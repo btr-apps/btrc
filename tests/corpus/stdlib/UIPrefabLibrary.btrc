@@ -170,8 +170,8 @@ void library() {
 		names.push(prefab.schema().name);
 		Expect.isTrue(UIPrefabRegistry.find(prefab.schema().name) != null, "every prefab registers");
 	}
-	Expect.isTrue(names.join(",") == "Button,Toggle,Slider,TextField,List,Toolbar,Split,Inspector,Tabs,Dialog", "ten prefabs");
-	print("PASS: the library registers ten prefabs");
+	Expect.isTrue(names.join(",") == "Button,Toggle,Slider,TextField,Search,List,Toolbar,Split,Inspector,Tabs,Dialog", "eleven prefabs");
+	print("PASS: the library registers eleven prefabs");
 }
 
 void buttons() {

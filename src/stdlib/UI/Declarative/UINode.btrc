@@ -8,6 +8,8 @@ import Library.UI.Declarative.UIBindings;
 import Library.UI.Native;
 import Library.UI.Native.ContinuousGesture;
 import Library.UI.Native.ContextInteraction;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledViewList;
 
 /// Common contract implemented by every declarative UI node.
 ///
@@ -1359,12 +1361,186 @@ class UIForEachReconciler implements IReactiveObserver, IUIDisposable {
 	}
 }
 
-/// Declarative keyed list container backed by an `IStack` and `UIForEachReconciler`.
+/// Item count above which vertical `UIForEach` automatically mounts via `RecycledViewList`.
+const int UI_FOREACH_VIRTUALIZE_THRESHOLD = 64;
+
+/// Recycled native slot container owned by `UIForEachRecycledRows`.
+class UIForEachRecycledSlot {
+	/// Native column container reused across logical row bindings.
+	public IStack container;
+	/// Currently mounted child view inside `container`, or null when unbound.
+	public IView? childView = null;
+	/// Scoped binding lifetime for `childView`, or null when unbound.
+	public UIMountContext? childContext = null;
+	/// Item value currently bound in this slot.
+	public string boundKey = "";
+	/// Logical row index currently bound in this slot, or -1 when unbound.
+	public int boundIndex = -1;
+	/// Whether this slot has been bound at least once.
+	public bool everBound = false;
+
+	/// Wraps recycled row container `container`.
+	public UIForEachRecycledSlot(IStack container) {
+		self.container = container;
+	}
+}
+
+/// `IRecycledRows` adapter backing virtualized `UIForEach` lists with O(visible) native row slots.
+class UIForEachRecycledRows implements IRecycledRows {
+	private StateCell<Vector<string>> _itemsCell;
+	private IUIStringItemBuilder _builder;
+	private double _rowHeight;
+	private UIMountStats _stats;
+	private UIMountRegistry _registry;
+	private Vector<UIForEachRecycledSlot> _slots = [];
+
+	/// Creates a recycled row adapter reading `itemsCell` and building rows via `builder`.
+	public UIForEachRecycledRows(StateCell<Vector<string>> itemsCell, IUIStringItemBuilder builder, double rowHeight, UIMountStats stats, UIMountRegistry registry) {
+		self._itemsCell = itemsCell;
+		self._builder = builder;
+		self._rowHeight = rowHeight > 0.0 ? rowHeight : 32.0;
+		self._stats = stats;
+		self._registry = registry;
+	}
+
+	/// Total item count in `itemsCell`.
+	public int count() { return self._itemsCell.peek().length; }
+
+	/// Single homogeneous row kind (`0`).
+	public int kind(int index) { return 0; }
+
+	/// Fixed logical row height in points.
+	public double height(int index) { return self._rowHeight; }
+
+	/// Stable logical row key.
+	public long long key(int index) { return (long long)index; }
+
+	/// Allocates one reusable row slot container.
+	public IView create(int kind) {
+		IStack host = GUI.createColumn(0.0);
+		self._stats.recordNativeControl();
+		self._slots.push(UIForEachRecycledSlot(host));
+		return host;
+	}
+
+	private UIForEachRecycledSlot? slotFor(IView slot) {
+		for (int i = 0; i < self._slots.length; i++) {
+			var entry = self._slots.get(i);
+			if (entry.container == slot) { return entry; }
+		}
+		return null;
+	}
+
+	private void clearSlot(UIForEachRecycledSlot entry) {
+		var childCtx = entry.childContext;
+		entry.childContext = null;
+		if (childCtx != null) { childCtx.dispose(); }
+		var childView = entry.childView;
+		entry.childView = null;
+		if (childView != null) {
+			if (entry.container.isOpen()) { entry.container.detach(childView); }
+			if (childView.isOpen()) { childView.close(); }
+		}
+		entry.boundKey = "";
+		entry.boundIndex = -1;
+	}
+
+	/// Binds recycled slot `slot` to logical item `index`.
+	@ui
+	public void bind(IView slot, int kind, int index) {
+		var entry = self.slotFor(slot);
+		if (entry == null) { return; }
+		Vector<string> items = self._itemsCell.peek();
+		if (index < 0 || index >= items.length) { self.clearSlot(entry); return; }
+		string key = items.get(index);
+		if (entry.boundIndex == index && entry.boundKey == key && entry.childView != null) { return; }
+		self.clearSlot(entry);
+		var childCtx = UIMountContext.createChild(self._stats, self._registry);
+		IView view = self._builder.build(key, index).mount(childCtx);
+		entry.container.attach(view);
+		childCtx.flushPendingArranges();
+		entry.container.layout();
+		entry.childView = view;
+		entry.childContext = childCtx;
+		entry.boundKey = key;
+		entry.boundIndex = index;
+		if (entry.everBound) {
+			self._stats.recordForEachRecycled();
+		} else {
+			entry.everBound = true;
+			self._stats.recordForEachCreated();
+		}
+	}
+
+	/// Releases the currently bound item in recycled slot `slot`.
+	@ui
+	public void unbind(IView slot, int kind, int index) {
+		var entry = self.slotFor(slot);
+		if (entry != null) { self.clearSlot(entry); }
+	}
+
+	/// Disposes every child context owned by live recycled slots.
+	public void disposeAll() {
+		for (int i = self._slots.length - 1; i >= 0; i--) {
+			self.clearSlot(self._slots.get(i));
+		}
+		self._slots = [];
+	}
+}
+
+/// Reloads a virtualized `UIForEach` `RecycledViewList` whenever `itemsCell` changes.
+class UIForEachRecycledBinding implements IReactiveObserver, IUIDisposable {
+	private RecycledViewList? _list;
+	private UIForEachRecycledRows? _rows;
+	private StateCell<Vector<string>>? _itemsCell;
+	private UIMountStats? _stats;
+	private int _subscriptionId = 0;
+
+	/// Subscribes `list` to `itemsCell`.
+	public UIForEachRecycledBinding(RecycledViewList list, UIForEachRecycledRows rows, StateCell<Vector<string>> itemsCell, UIMountStats stats) {
+		self._list = list;
+		self._rows = rows;
+		self._itemsCell = itemsCell;
+		self._stats = stats;
+		self._subscriptionId = itemsCell.subscribe(self);
+	}
+
+	/// Reloads visible recycled slots when the backing vector changes.
+	public void onStateChanged() {
+		var list = self._list;
+		if (list != null) {
+			list.reload(true);
+			var stats = self._stats;
+			if (stats != null) { stats.recordPatch(); }
+		}
+	}
+
+	/// Unsubscribes and closes the recycled list and its slot contexts.
+	public void dispose() {
+		var cell = self._itemsCell;
+		if (cell != null && self._subscriptionId > 0) {
+			cell.unsubscribe(self._subscriptionId);
+			self._subscriptionId = 0;
+		}
+		var list = self._list;
+		self._list = null;
+		if (list != null) { (void)list.close(); }
+		var rows = self._rows;
+		self._rows = null;
+		if (rows != null) { rows.disposeAll(); }
+		self._itemsCell = null;
+		self._stats = null;
+	}
+}
+
+/// Declarative keyed list container backed by an `IStack` for short lists or `RecycledViewList` when virtualized.
 class UIForEach implements IUINode {
 	private StateCell<Vector<string>> _itemsCell;
 	private IUIStringItemBuilder _builder;
 	private double _gap;
 	private bool _horizontal;
+	private bool _virtualized = false;
+	private double _rowHeight = 32.0;
 	private UINodeStyle _style = UINodeStyle();
 
 	/// Creates a keyed reactive list rendering `items` via `builder`.
@@ -1378,11 +1554,31 @@ class UIForEach implements IUINode {
 	/// Sets logical spacing between rendered items.
 	public UIForEach gap(double spacing) { self._gap = spacing; return self; }
 
+	/// Enables recycled viewport virtualization with fixed `rowHeight` in logical points.
+	public UIForEach virtualized(double rowHeight = 32.0) {
+		self._virtualized = true;
+		self._rowHeight = rowHeight > 0.0 ? rowHeight : 32.0;
+		return self;
+	}
+
+	/// Reports whether this list mounts through `RecycledViewList`.
+	public bool isVirtualized() {
+		return self._virtualized || (!self._horizontal && self._itemsCell.peek().length > UI_FOREACH_VIRTUALIZE_THRESHOLD);
+	}
+
 	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
 	public UIForEach id(string value) { self._style.setId(value); return self; }
 
-	/// Mounts the host stack once and binds keyed reactive reconciliation.
+	/// Mounts either a `RecycledViewList` (when virtualized or over 64 vertical items) or a keyed `IStack`.
 	public IView mount(UIMountContext context) {
+		if (self.isVirtualized()) {
+			var rows = UIForEachRecycledRows(self._itemsCell, self._builder, self._rowHeight, context.stats(), context.registry());
+			var list = RecycledViewList(rows);
+			var binding = UIForEachRecycledBinding(list, rows, self._itemsCell, context.stats());
+			context.track(binding);
+			context.stats().recordNativeControl();
+			return self._style.apply(list.root(), context);
+		}
 		IStack stack = self._horizontal ? GUI.createRow(self._gap) : GUI.createColumn(self._gap);
 		context.stats().recordNativeControl();
 		var reconciler = UIForEachReconciler(stack, self._itemsCell, self._builder, context.stats(), context.registry());

@@ -334,8 +334,8 @@
 
 /* VoiceOver reads the row count as AXRowCount, and the rows as AXRows. */
 - (NSInteger)accessibleRowCount {
-	id count = [_table accessibilityAttributeValue:NSAccessibilityRowCountAttribute];
-	if ([count respondsToSelector:@selector(integerValue)]) return [count integerValue];
+	NSInteger count = [_table accessibilityRowCount];
+	if (count > 0 || _rows == 0) return count;
 	return (NSInteger)[[_table accessibilityRows] count];
 }
 

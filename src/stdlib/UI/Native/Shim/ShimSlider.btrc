@@ -20,6 +20,12 @@ class ShimSlider extends ShimNodeView implements ISlider {
 	private BtrcShimControl* _control;
 	private SliderInteraction _interaction;
 	private bool _enabled = true;
+	private bool _shown = false;
+	private double _shownMin = 0.0;
+	private double _shownMax = 0.0;
+	private double _shownStep = 0.0;
+	private double _shownValue = 0.0;
+	private bool _shownEnabled = false;
 
 	public ShimSlider(ShimContext context, double minimum, double maximum, int intervals) {
 		self.adoptNode(ShimViewNode(context));
@@ -37,8 +43,20 @@ class ShimSlider extends ShimNodeView implements ISlider {
 	private void show() {
 		if (self._control == null) { return; }
 		var range = self._interaction.range();
-		btrcShimSliderSet(self._control, range.minimum, range.maximum, range.step, self._interaction.value());
-		btrcShimControlSetEnabled(self._control, self._enabled && !self._interaction.inert());
+		double val = self._interaction.value();
+		bool effectiveEnabled = self._enabled && !self._interaction.inert();
+		if (!self._shown || range.minimum != self._shownMin || range.maximum != self._shownMax || range.step != self._shownStep || val != self._shownValue) {
+			self._shownMin = range.minimum;
+			self._shownMax = range.maximum;
+			self._shownStep = range.step;
+			self._shownValue = val;
+			btrcShimSliderSet(self._control, range.minimum, range.maximum, range.step, val);
+		}
+		if (!self._shown || effectiveEnabled != self._shownEnabled) {
+			self._shownEnabled = effectiveEnabled;
+			btrcShimControlSetEnabled(self._control, effectiveEnabled);
+		}
+		self._shown = true;
 	}
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }

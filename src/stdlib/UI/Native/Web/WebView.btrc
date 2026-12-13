@@ -1161,6 +1161,9 @@ class WebButton extends WebDomView implements IButton {
 	private string _symbolName = "";
 	private ButtonRole _role = BUTTON_ROLE_DEFAULT;
 	private double _fontSize = 14.0;
+	private bool _fontApplied = false;
+	private bool _centered = false;
+	private bool _centeredApplied = false;
 	private bool _selected = false;
 	private bool _bordered = true;
 	private bool _transparent = false;
@@ -1191,6 +1194,7 @@ class WebButton extends WebDomView implements IButton {
 	public void setTitle(string title) {
 		self.requireOpen();
 		if (title == null) { throw "Button title is missing"; }
+		if (title == self._title) { return; }
 		self._title = title;
 		btrcWebDomElementSetText(self.elementId(), title);
 	}
@@ -1201,6 +1205,7 @@ class WebButton extends WebDomView implements IButton {
 	/// Enables or disables the `<button>` element.
 	public void setEnabled(bool enabled) {
 		self.requireOpen();
+		if (enabled == self.localEnabled()) { return; }
 		self.updateLocalEnabled(enabled);
 		btrcWebDomElementSetEnabled(self.elementId(), enabled);
 	}
@@ -1210,13 +1215,18 @@ class WebButton extends WebDomView implements IButton {
 		self.requireOpen();
 		double limit = self._bordered ? ButtonTypography.borderedMaximumSize() : ButtonTypography.maximumSize();
 		if (!Math.isFinite(size) || size <= 0.0 || size > limit) { throw "Button font size exceeds supported typography"; }
+		if (self._fontApplied && size == self._fontSize) { return; }
 		self._fontSize = size;
+		self._fontApplied = true;
 		btrcWebDomElementSetFont(self.elementId(), size, false);
 	}
 
 	/// Selects centered alignment for button text.
 	public void setCentered(bool centered) {
 		self.requireOpen();
+		if (self._centeredApplied && centered == self._centered) { return; }
+		self._centered = centered;
+		self._centeredApplied = true;
 		btrcWebDomElementSetCentered(self.elementId(), centered);
 	}
 
@@ -1360,6 +1370,21 @@ class WebButton extends WebDomView implements IButton {
 /// Browser DOM `<span>` label implementing `ILabel`.
 class WebLabel extends WebDomView implements ILabel {
 	private string _text;
+	private double _fontSize = 13.0;
+	private bool _bold = false;
+	private bool _fontApplied = false;
+	private bool _secondary = false;
+	private bool _secondaryApplied = false;
+	private bool _centered = false;
+	private bool _centeredApplied = false;
+	private bool _wrapping = false;
+	private bool _wrappingApplied = false;
+	private bool _monospacedDigits = false;
+	private bool _monospacedApplied = false;
+	private bool _hasTextColor = false;
+	private int _textColorPacked = 0;
+	private TextAlignment _alignment = TEXT_ALIGN_LEADING;
+	private bool _alignmentApplied = false;
 
 	/// Creates a browser `<span>` label initialized with the supplied text.
 	public WebLabel(string text) {
@@ -1370,7 +1395,9 @@ class WebLabel extends WebDomView implements ILabel {
 	/// Replaces the displayed label text.
 	public void setText(string text) {
 		self.requireOpen();
-		self._text = text == null ? "" : text;
+		string normalized = text == null ? "" : text;
+		if (normalized == self._text) { return; }
+		self._text = normalized;
 		btrcWebDomElementSetText(self.elementId(), self._text);
 	}
 
@@ -1381,30 +1408,46 @@ class WebLabel extends WebDomView implements ILabel {
 	public void setFont(double size, bool bold = false) {
 		self.requireOpen();
 		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid label font size"; }
+		if (self._fontApplied && size == self._fontSize && bold == self._bold) { return; }
+		self._fontSize = size;
+		self._bold = bold;
+		self._fontApplied = true;
 		btrcWebDomElementSetFont(self.elementId(), size, bold);
 	}
 
 	/// Selects dimmed secondary text styling for the label.
 	public void setSecondary(bool secondary) {
 		self.requireOpen();
+		if (self._secondaryApplied && secondary == self._secondary) { return; }
+		self._secondary = secondary;
+		self._secondaryApplied = true;
 		btrcWebDomElementSetSecondary(self.elementId(), secondary);
 	}
 
 	/// Selects centered text alignment for the label.
 	public void setCentered(bool centered) {
 		self.requireOpen();
+		if (self._centeredApplied && centered == self._centered) { return; }
+		self._centered = centered;
+		self._centeredApplied = true;
 		btrcWebDomElementSetCentered(self.elementId(), centered);
 	}
 
 	/// Enables or disables multiline wrapping for the label.
 	public void setWrapping(bool wrapping) {
 		self.requireOpen();
+		if (self._wrappingApplied && wrapping == self._wrapping) { return; }
+		self._wrapping = wrapping;
+		self._wrappingApplied = true;
 		btrcWebDomElementSetWrapping(self.elementId(), wrapping);
 	}
 
 	/// Enables or disables tabular monospaced digits for numeric readouts.
 	public void setMonospacedDigits(bool enabled) {
 		self.requireOpen();
+		if (self._monospacedApplied && enabled == self._monospacedDigits) { return; }
+		self._monospacedDigits = enabled;
+		self._monospacedApplied = true;
 		btrcWebDomElementSetMonospacedDigits(self.elementId(), enabled);
 	}
 
@@ -1412,16 +1455,25 @@ class WebLabel extends WebDomView implements ILabel {
 	public void setTextColor(RGBA? color) {
 		self.requireOpen();
 		if (color == null) {
+			if (!self._hasTextColor) { return; }
+			self._hasTextColor = false;
 			btrcWebDomElementSetTextColor(self.elementId(), false, 0, 0, 0, 0);
 			return;
 		}
 		var resolved = (RGBA)color;
+		int packed = ((resolved.red & 255) << 24) | ((resolved.green & 255) << 16) | ((resolved.blue & 255) << 8) | (resolved.alpha & 255);
+		if (self._hasTextColor && packed == self._textColorPacked) { return; }
+		self._hasTextColor = true;
+		self._textColorPacked = packed;
 		btrcWebDomElementSetTextColor(self.elementId(), true, resolved.red, resolved.green, resolved.blue, resolved.alpha);
 	}
 
 	/// Sets horizontal text alignment within the label's bounds.
 	public void setAlignment(TextAlignment alignment) {
 		self.requireOpen();
+		if (self._alignmentApplied && alignment == self._alignment) { return; }
+		self._alignment = alignment;
+		self._alignmentApplied = true;
 		int code = 0;
 		if (alignment == TEXT_ALIGN_CENTER) { code = 1; }
 		else if (alignment == TEXT_ALIGN_TRAILING) { code = 2; }

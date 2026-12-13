@@ -238,6 +238,7 @@ class LinuxTray implements ITray {
 		self._connection.send(signal);
 	}
 
+	@blocking(io)
 	public void refreshCheckItems() {
 		if (!self._open) { return; }
 		self.announceCheckItems(self.probeCheckItems());
@@ -293,6 +294,7 @@ class LinuxTray implements ITray {
 		throw self._failure;
 	}
 
+	@blocking(io)
 	public bool pump(int timeoutMs) {
 		if (!self._failure.isEmpty()) { throw self._failure; }
 		if (!self._open || self._quitRequested) { return false; }
@@ -323,6 +325,7 @@ class LinuxTray implements ITray {
 		return !self._quitRequested;
 	}
 
+	@blocking(io)
 	public void run() {
 		if (!self._failure.isEmpty()) { throw self._failure; }
 		if (!self._open) { throw "Native tray is closed"; }

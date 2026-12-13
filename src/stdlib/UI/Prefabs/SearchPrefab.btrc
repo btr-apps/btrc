@@ -1,0 +1,364 @@
+//! `Search`: a search field with a leading magnifier icon, live query text,
+//! clear action, and submit command.
+//!
+//! Native mode mounts `Library.UI.Native.SearchField` (including optional
+//! keystroke debounce and clear button); themed mode draws a search input with
+//! leading search badge, trailing clear button while non-empty, Escape-to-clear,
+//! Return-to-submit, and full input-method composition support.
+//!
+//! @example
+//!     import Library.UI.Declarative.UIPrefab;
+//!     import Library.UI.Prefabs.SearchPrefab;
+//!
+//!     int main() {
+//!     	var props = PrefabProps(SearchPrefab().schema()).setText("placeholder", "Filter");
+//!     	var search = ThemedSearch(props, PrefabBindings());
+//!     	search.insertText("drum");
+//!     	return props.text("query") == "drum" ? 0 : 1;
+//!     }
+
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.SearchField;
+import Library.UI.Native.TextInputBridge;
+import Library.UI.Prefabs.PrefabSupport;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+/// The `Search` prefab.
+class SearchPrefab implements IUIPrefab {
+	/// Creates the search prefab.
+	public SearchPrefab() {}
+
+	/// `query`, `placeholder`, `command`, `change_command`, `argument`, and `debounce_ms`.
+	///
+	/// @returns the schema
+	public PrefabSchema schema() {
+		var schema = PrefabSchema("Search");
+		schema.summary = "A search field with live query binding, clear button, and submit command.";
+		schema.prop(PrefabPropSpec.text("query", "").describe("The current search query."));
+		schema.prop(PrefabPropSpec.text("placeholder", "Search").describe("Hint shown while the query is empty."));
+		schema.prop(PrefabPropSpec.command("command", "").describe("The command Return runs with the query."));
+		schema.prop(PrefabPropSpec.command("change_command", "").describe("Optional command run whenever the query changes."));
+		schema.prop(PrefabPropSpec.text("argument", "query").describe("The command argument carrying the query string."));
+		schema.prop(PrefabPropSpec.integer("debounce_ms", 0).describe("Optional keystroke debounce interval in milliseconds."));
+		return schema;
+	}
+
+	/// Mounts a native `SearchField` synced two-way with the `query` prop.
+	///
+	/// @param props the use's props
+	/// @param bindings its commands
+	/// @param context the mount's lifetime
+	/// @returns the search field's root view
+	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		int debounce_ms = props.integer("debounce_ms");
+		double debounceSeconds = debounce_ms > 0 ? (double)debounce_ms / 1000.0 : 0.0;
+		var search = SearchField(props.text("placeholder"), context.scope(), debounceSeconds);
+		string initial = props.text("query");
+		if (!initial.isEmpty()) { search.setQuery(initial); }
+		var bridge = NativeSearchBridge(search, props, bindings);
+		search.onSearch(bridge, context.scope());
+		context.track(bridge);
+		context.stats().recordNativeControl();
+		return search.root();
+	}
+
+	/// Returns the themed search field renderer.
+	///
+	/// @param props the use's props
+	/// @param bindings its commands
+	/// @returns the renderer
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) { return ThemedSearch(props, bindings); }
+
+	/// Reports unregistered submit or live-change commands.
+	///
+	/// @param props the use's props
+	/// @param audit where findings go
+	public void audit(PrefabProps props, PrefabAudit audit) {
+		audit.command("Search", props.text("command"));
+		audit.command("Search", props.text("change_command"));
+	}
+}
+
+/// Bridges a native `SearchField` with `SearchPrefab`'s `query` state cell and commands.
+class NativeSearchBridge implements ISearchFieldHandler, IReactiveObserver, IUIDisposable {
+	private SearchField? _field;
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+	private StateCell<string> _cell;
+	private int _subscription = 0;
+	private bool _syncing = false;
+
+	/// Connects `field` to `props` and `bindings`.
+	public NativeSearchBridge(SearchField field, PrefabProps props, PrefabBindings bindings) {
+		self._field = field;
+		self._props = props;
+		self._bindings = bindings;
+		self._cell = props.prop("query").texts();
+		self._subscription = self._cell.subscribe(self);
+	}
+
+	private void invokeCommand(string name, string query) {
+		if (name.isEmpty()) { return; }
+		var args = JSONValue.makeObject();
+		args.set(self._props.text("argument"), JSONValue.makeString(query));
+		self._bindings.run(name, args);
+	}
+
+	/// Updates the `query` prop and runs any `change_command`.
+	@ui
+	public void searchChanged(string query) {
+		self._syncing = true;
+		self._props.setText("query", query);
+		self._syncing = false;
+		self.invokeCommand(self._props.text("change_command"), query);
+	}
+
+	/// Updates the `query` prop and runs the submit `command`.
+	@ui
+	public void searchSubmitted(string query) {
+		self._syncing = true;
+		self._props.setText("query", query);
+		self._syncing = false;
+		self.invokeCommand(self._props.text("command"), query);
+	}
+
+	/// Propagates programmatic `query` state writes back into the native `SearchField`.
+	public void onStateChanged() {
+		if (self._syncing) { return; }
+		var field = self._field;
+		if (field == null) { return; }
+		string next = self._cell.peek();
+		if (field.query() != next) { field.setQuery(next); }
+	}
+
+	/// Unsubscribes from the `query` cell and releases the field reference.
+	public void dispose() {
+		if (self._subscription > 0) {
+			self._cell.unsubscribe(self._subscription);
+			self._subscription = 0;
+		}
+		self._field = null;
+	}
+}
+
+/// A search field drawn from theme tokens.
+class ThemedSearch implements IThemedPrefab, IThemedTextInput {
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+	private UIId _id = UIIds.none();
+	private ThemedPress _press = ThemedPress();
+	private bool _focused = false;
+	private string _composing = "";
+
+	/// Creates a themed search field for one use.
+	///
+	/// @param props the use's props
+	/// @param bindings its commands
+	public ThemedSearch(PrefabProps props, PrefabBindings bindings) {
+		self._props = props;
+		self._bindings = bindings;
+	}
+
+	private UIId labelId() { return UIIds.child(self._id, "query"); }
+
+	private UIId clearId() { return UIIds.child(self._id, "clear"); }
+
+	private string shown() {
+		string text = self._props.text("query") + self._composing;
+		return text.isEmpty() ? self._props.text("placeholder") : text;
+	}
+
+	private void emitQueryCommand(string commandName, string value) {
+		if (commandName.isEmpty()) { return; }
+		var args = JSONValue.makeObject();
+		args.set(self._props.text("argument"), JSONValue.makeString(value));
+		self._bindings.run(commandName, args);
+	}
+
+	/// Measures the rounded search capsule with leading icon slot, query text, and trailing clear button.
+	///
+	/// @param layout the frame's arena
+	/// @param id the search field's element
+	public void measure(UILayoutArena layout, UIId id) {
+		self._id = id;
+		self._press.layout = layout;
+		layout.open(id, UILayoutStyle.row().withPaddingSides(8.0f, 4.0f, 6.0f, 4.0f).withGap(6.0f).withSize(UISizing.grow(180.0f), UISizing.fit(28.0f)).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+		layout.leaf(UIIds.child(id, "icon"), UILayoutStyle.row().withSize(UISizing.fixed(14.0f), UISizing.fixed(14.0f)));
+		layout.open(UIIds.child(id, "textSlot"), UILayoutStyle.row().withSize(UISizing.grow(80.0f), UISizing.fit(18.0f)).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+		layout.text(self.labelId(), self.shown(), ThemedPaint.body());
+		layout.close();
+		bool nonEmpty = !(self._props.text("query") + self._composing).isEmpty();
+		if (nonEmpty) {
+			layout.open(self.clearId(), UILayoutStyle.row().withSize(UISizing.fixed(18.0f), UISizing.fixed(18.0f)).withAlignment(UI_ALIGN_CENTER, UI_ALIGN_CENTER));
+			layout.text(UIIds.child(self.clearId(), "x"), "×", ThemedPaint.body());
+			layout.close();
+		}
+		layout.close();
+	}
+
+	/// Draws the sunken capsule, leading search glyph, text or placeholder, caret, and clear affordance.
+	///
+	/// @param layout the solved arena
+	/// @param commands the frame's commands
+	/// @param tokens the theme
+	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) {
+		BoundingBox box = layout.boxOf(self._id);
+		float radius = box.height * 0.5f;
+		commands.rectangle(box, ThemedPaint.color(tokens, "surface.sunken"), radius, 1);
+		commands.border(box, ThemedPaint.color(tokens, "control.border"), 1.0f, radius, 1);
+		bool focused = self._focused && ThemedPaint.focused(layout, self._id);
+		if (focused) { ThemedPaint.focusRing(commands, layout, self._id, box, tokens); }
+		/* Leading magnifier ring indicator. */
+		int iconEl = layout.find(UIIds.child(self._id, "icon"));
+		if (iconEl >= 0) {
+			BoundingBox ib = layout.box(iconEl);
+			commands.border(BoundingBoxes.of(ib.x + 1.0f, ib.y + 1.0f, 9.0f, 9.0f), ThemedPaint.color(tokens, "text.secondary"), 1.5f, 4.5f, 2);
+		}
+		bool empty = (self._props.text("query") + self._composing).isEmpty();
+		ThemedPaint.text(commands, layout, self.labelId(), tokens, empty ? "text.secondary" : "text.primary");
+		if (focused) {
+			BoundingBox textBox = layout.boxOf(self.labelId());
+			float caretX = empty ? textBox.x : textBox.x + textBox.width;
+			commands.rectangle(BoundingBoxes.of(caretX, textBox.y + 1.0f, 1.5f, textBox.height > 2.0f ? textBox.height - 2.0f : 14.0f), ThemedPaint.color(tokens, "accent.primary"), 0.0f, 3);
+		}
+		int clearEl = layout.find(self.clearId());
+		if (clearEl >= 0) {
+			BoundingBox cb = layout.box(clearEl);
+			commands.rectangle(cb, ThemedPaint.color(tokens, self._press.holds(self.clearId()) ? "control.pressed" : "control.background"), cb.height * 0.5f, 2);
+			ThemedPaint.text(commands, layout, UIIds.child(self.clearId(), "x"), tokens, "text.secondary");
+		}
+	}
+
+	/// Exposes the search field and clear button to assistive technology.
+	///
+	/// @param tree the frame's description
+	/// @param layout the solved arena
+	public void describe(AccessibilityTree tree, UILayoutArena layout) {
+		var node = AccessibleElements.add(tree, layout, self._id, ACCESSIBLE_TEXT_FIELD, self._props.text("placeholder"));
+		if (node != null) {
+			node.value = self._props.text("query");
+			node.focused = self._focused;
+		}
+		if (layout.find(self.clearId()) >= 0) {
+			AccessibleElements.add(tree, layout, self.clearId(), ACCESSIBLE_BUTTON, "Clear search", self._id);
+		}
+	}
+
+	/// Focuses the field on press, or clears the query when the clear button is pressed.
+	///
+	/// @param target the element under the pointer
+	/// @param event the event
+	/// @returns true when the event is inside the search field
+	public bool pointer(UIId target, AppPointerEvent event) {
+		if (self._press.track(target, event, self.clearId())) {
+			self.clear();
+			return true;
+		}
+		bool inside = self._press.within(target, self._id);
+		if (event.action == APP_POINTER_PRESSED) { self._focused = inside; }
+		return inside;
+	}
+
+	/// Escape clears the query; Return submits; Backspace edits when focused.
+	///
+	/// @param event the event
+	/// @returns true when handled
+	public bool key(AppKeyboardEvent event) {
+		if (!self._focused || event.textEditing) { return false; }
+		if (ThemedKeys.pressed(event, APP_KEY_ESCAPE)) {
+			self.clear();
+			return true;
+		}
+		if (ThemedKeys.pressed(event, APP_KEY_ENTER)) {
+			return self.submit();
+		}
+		if (ThemedKeys.pressed(event, APP_KEY_BACKSPACE)) {
+			string cur = self._props.text("query");
+			if (!cur.isEmpty()) {
+				string next = PrefabEditing.dropLast(cur);
+				self._props.setText("query", next);
+				self.emitQueryCommand(self._props.text("change_command"), next);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/// Returns this search field as its own text-input receiver.
+	public IThemedTextInput? textInput() { return self; }
+
+	/// Handles assistive focus or clear-button activation.
+	public bool perform(long long key, AccessibleAction action) {
+		if (action == ACCESSIBLE_ACTION_PRESS && key == AccessibleElements.keyOf(self.clearId())) {
+			self.clear();
+			return true;
+		}
+		if (action == ACCESSIBLE_ACTION_FOCUS && key == AccessibleElements.keyOf(self._id)) {
+			self._focused = true;
+			return true;
+		}
+		return false;
+	}
+
+	/// Clears the search query and notifies any `change_command`.
+	public void clear() {
+		self._composing = "";
+		if (!self._props.text("query").isEmpty()) {
+			self._props.setText("query", "");
+			self.emitQueryCommand(self._props.text("change_command"), "");
+		}
+	}
+
+	/// Submits the current query through `command`.
+	public bool submit() {
+		string query = self._props.text("query");
+		string cmd = self._props.text("command");
+		if (cmd.isEmpty()) { return false; }
+		self.emitQueryCommand(cmd, query);
+		return true;
+	}
+
+	/// Whether the search field currently holds text focus.
+	public bool focused() { return self._focused; }
+
+	/// Reports the caret box in surface coordinates for IME candidate windows.
+	public BoundingBox caret(UILayoutArena layout) {
+		BoundingBox textBox = layout.boxOf(self.labelId());
+		bool empty = (self._props.text("query") + self._composing).isEmpty();
+		return BoundingBoxes.of(empty ? textBox.x : textBox.x + textBox.width, textBox.y, 2.0f, textBox.height > 0.0f ? textBox.height : 16.0f);
+	}
+
+	/// Appends committed text to `query` and clears any active composition.
+	public void insertText(string text) {
+		self._composing = "";
+		string next = self._props.text("query") + text;
+		self._props.setText("query", next);
+		self.emitQueryCommand(self._props.text("change_command"), next);
+	}
+
+	/// Updates the marked IME composition string.
+	public void composeText(string text, int selectionStart, int selectionLength) { self._composing = text; }
+
+	/// Handles backspace, newline submit, and escape clear from the text input bridge.
+	public void textCommand(TextCommand command, string name) {
+		if (command == TEXT_COMMAND_DELETE_BACKWARD) {
+			string cur = self._props.text("query");
+			if (!cur.isEmpty()) {
+				string next = PrefabEditing.dropLast(cur);
+				self._props.setText("query", next);
+				self.emitQueryCommand(self._props.text("change_command"), next);
+			}
+		}
+		if (command == TEXT_COMMAND_NEWLINE) { self.submit(); }
+		if (command == TEXT_COMMAND_CANCEL) { self.clear(); }
+	}
+}

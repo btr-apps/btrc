@@ -76,6 +76,9 @@ class UI {
 	/// Renders a keyed reactive list of string items, recycling retained child views across updates.
 	class UIForEach forEach(StateCell<Vector<string>> items, IUIStringItemBuilder itemBuilder, double gap = 0.0, bool horizontal = false) { return UIForEach(items, itemBuilder, gap, horizontal); }
 
+	/// Renders a virtualized reactive list backed by `RecycledViewList`, mounting only O(visible) native row slots.
+	class UIForEach virtualForEach(StateCell<Vector<string>> items, IUIStringItemBuilder itemBuilder, double rowHeight = 32.0) { return UIForEach(items, itemBuilder).virtualized(rowHeight); }
+
 	/// Creates a declarative GPU canvas (`IGPUView`) with optional frame capture, continuous gestures, and context action.
 	class UIGPUCanvas gpuCanvas(bool capture = false) { return UIGPUCanvas(capture); }
 

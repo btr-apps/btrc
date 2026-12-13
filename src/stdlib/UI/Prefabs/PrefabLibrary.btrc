@@ -1,7 +1,7 @@
 //! The built-in prefabs: `Button`, `Toggle`, `Slider`, `TextField`,
-//! `List`, `Toolbar`, `Split`, `Inspector`, `Tabs` and `Dialog`, and the
-//! `Label` that definitions use for text. Each has a native renderer, from
-//! the platform's controls, and a themed one, drawn from theme tokens;
+//! `Search`, `List`, `Toolbar`, `Split`, `Inspector`, `Tabs` and `Dialog`,
+//! and the `Label` that definitions use for text. Each has a native renderer,
+//! from the platform's controls, and a themed one, drawn from theme tokens;
 //! which one a use gets follows its presentation setting (see
 //! `UIPresentations`). Both run the same commands.
 //!
@@ -32,6 +32,7 @@ import Library.UI.Prefabs.DialogPrefab;
 import Library.UI.Prefabs.InspectorPrefab;
 import Library.UI.Prefabs.LabelPrefab;
 import Library.UI.Prefabs.ListPrefab;
+import Library.UI.Prefabs.SearchPrefab;
 import Library.UI.Prefabs.SliderPrefab;
 import Library.UI.Prefabs.SplitPrefab;
 import Library.UI.Prefabs.TabsPrefab;
@@ -49,14 +50,14 @@ class PrefabLibrary {
 		return [PrefabDefinition.wrap(NATIVE_CONTROL_BUTTON, ButtonPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_TOGGLE, TogglePrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_SLIDER, SliderPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_LABEL, LabelPrefab())];
 	}
 
-	/// The ten built-in prefabs, in documentation order: `Button`,
+	/// The eleven built-in prefabs, in documentation order: `Button`,
 	/// `Toggle` and `Slider` as their compiled templates, the rest as
 	/// their hand-written renderers.
 	///
 	/// @returns each prefab
 	class Vector<IUIPrefab> all() {
 		var compiled = PrefabLibrary.definitions();
-		return [PrefabCompiler.compile(compiled.get(0)), PrefabCompiler.compile(compiled.get(1)), PrefabCompiler.compile(compiled.get(2)), TextFieldPrefab(), ListPrefab(), ToolbarPrefab(), SplitPrefab(), InspectorPrefab(), TabsPrefab(), DialogPrefab()];
+		return [PrefabCompiler.compile(compiled.get(0)), PrefabCompiler.compile(compiled.get(1)), PrefabCompiler.compile(compiled.get(2)), TextFieldPrefab(), SearchPrefab(), ListPrefab(), ToolbarPrefab(), SplitPrefab(), InspectorPrefab(), TabsPrefab(), DialogPrefab()];
 	}
 
 	/// Registers every built-in prefab and `Label` under its name,

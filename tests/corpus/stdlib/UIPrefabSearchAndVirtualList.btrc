@@ -1,0 +1,229 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Reactive.StateCell;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.TextInputBridge;
+import Library.UI.Prefabs;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+class EventLog {
+	public Vector<string> lines = [];
+}
+
+class RecordCmd implements ICommand {
+	private EventLog _log;
+	private string _tag;
+	public RecordCmd(EventLog log, string tag) {
+		self._log = log;
+		self._tag = tag;
+	}
+
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self._log.lines.push(f"{self._tag} {args.encoded()}");
+		return CommandResult.done();
+	}
+}
+
+class TestStage {
+	public IThemedPrefab prefab;
+	public UIId id = UIIds.of("prefab");
+	public UILayoutArena layout = UILayoutArena(512);
+	public UIRenderCommandBuffer commands = UIRenderCommandBuffer(512);
+	public AccessibilityTree tree = AccessibilityTree();
+	public ThemeTokens tokens = UIThemeTokens.studioDark().semantic;
+	public float width = 260.0f;
+	public float height = 260.0f;
+
+	public TestStage(IThemedPrefab prefab) {
+		self.prefab = prefab;
+		self.frame();
+	}
+
+	public void frame() {
+		self.layout.beginFrame(self.width, self.height);
+		self.layout.open(UIIds.of("root"), UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()));
+		self.prefab.measure(self.layout, self.id);
+		self.layout.close();
+		self.layout.endFrame();
+		self.commands.reset();
+		self.prefab.emitCommands(self.layout, self.commands, self.tokens);
+		self.tree.begin();
+		self.prefab.describe(self.tree, self.layout);
+		self.tree.end();
+	}
+
+	public AppPointerEvent pointerEvent(AppPointerAction action, double x, double y) {
+		return AppPointerEvent(action, APP_POINTER_BUTTON_PRIMARY, x, y, AppKeyModifiers(false, false, false, false));
+	}
+
+	public bool click(UIId target) {
+		BoundingBox box = self.layout.boxOf(target);
+		double x = (double)(box.x + box.width * 0.5f);
+		double y = (double)(box.y + box.height * 0.5f);
+		UIId hit = self.layout.hitTest((float)x, (float)y);
+		bool down = self.prefab.pointer(hit, self.pointerEvent(APP_POINTER_PRESSED, x, y));
+		bool up = self.prefab.pointer(hit, self.pointerEvent(APP_POINTER_RELEASED, x, y));
+		self.frame();
+		return down || up;
+	}
+
+	public bool pressKey(AppKeyCode key) {
+		bool handled = self.prefab.key(AppKeyboardEvent(APP_KEY_PRESSED, key, AppKeyModifiers(false, false, false, false)));
+		self.frame();
+		return handled;
+	}
+
+	public AccessibleNode? node(UIId target) { return self.tree.find(AccessibleElements.keyOf(target)); }
+}
+
+void testSearchPrefab() {
+	PrefabLibrary.addAll();
+	Expect.isTrue(PrefabLibrary.all().length == 11, "eleven built-in prefabs");
+	IUIPrefab? found = UIPrefabRegistry.find("Search");
+	Expect.isTrue(found != null, "Search prefab registered");
+
+	var log = EventLog();
+	var commands = Commands();
+	commands.registry.add(CommandSpec.action("catalog.search", "Search").argument(ArgumentSpec.text("query")), RecordCmd(log, "submit"));
+	commands.registry.add(CommandSpec.action("catalog.filter", "Filter").argument(ArgumentSpec.text("query")), RecordCmd(log, "change"));
+	var bindings = PrefabBindings(commands);
+
+	var props = PrefabProps(SearchPrefab().schema())
+		.setText("placeholder", "Filter photos")
+		.setText("command", "catalog.search")
+		.setText("change_command", "catalog.filter");
+	var search = ThemedSearch(props, bindings);
+	var stage = TestStage(search);
+
+	Expect.isTrue(stage.commands.length >= 3, "search capsule draws background, border, icon, placeholder");
+	var fieldNode = stage.node(stage.id);
+	Expect.isTrue(fieldNode != null && fieldNode.role == ACCESSIBLE_TEXT_FIELD && fieldNode.label == "Filter photos", "accessible text field");
+	Expect.isTrue(stage.node(UIIds.child(stage.id, "clear")) == null, "no clear button when empty");
+
+	Expect.isTrue(stage.click(stage.id), "click focuses search field");
+	IThemedTextInput? maybeInput = search.textInput();
+	if (maybeInput == null) { throw "expected Search textInput"; }
+	IThemedTextInput input = maybeInput;
+	Expect.isTrue(input.focused(), "search field focused");
+
+	input.composeText("ra", 0, 2);
+	stage.frame();
+	Expect.isTrue(stage.node(UIIds.child(stage.id, "clear")) != null, "clear button appears during composition");
+	input.insertText("raw");
+	stage.frame();
+	Expect.isTrue(props.text("query") == "raw", "live query updated");
+	Expect.isTrue(log.lines.length == 1 && log.lines.get(0).contains("change"), "change_command fired on insertText");
+
+	input.textCommand(TEXT_COMMAND_DELETE_BACKWARD, "deleteBackward");
+	stage.frame();
+	Expect.isTrue(props.text("query") == "ra", "backspace removes trailing character");
+
+	input.insertText("w");
+	stage.frame();
+	Expect.isTrue(stage.pressKey(APP_KEY_ENTER), "Enter submits search");
+	Expect.isTrue(log.lines.get(log.lines.length - 1).contains("submit"), "submit command fired on Enter");
+
+	/* Clear button clears query and triggers change_command. */
+	UIId clearId = UIIds.child(stage.id, "clear");
+	Expect.isTrue(stage.node(clearId) != null, "clear button accessible when non-empty");
+	Expect.isTrue(stage.click(clearId), "click clear button");
+	Expect.isTrue(props.text("query") == "", "clear button emptied query");
+	Expect.isTrue(stage.node(clearId) == null, "clear button hidden once empty");
+
+	/* Escape also clears a non-empty query. */
+	input.insertText("iso");
+	stage.frame();
+	Expect.isTrue(props.text("query") == "iso", "query repopulated");
+	Expect.isTrue(stage.pressKey(APP_KEY_ESCAPE), "Escape clears search");
+	Expect.isTrue(props.text("query") == "", "Escape emptied query");
+
+	/* Audit reports unregistered search commands. */
+	var audit = PrefabAudit(commands);
+	SearchPrefab().audit(PrefabProps(SearchPrefab().schema()).setText("command", "missing.submit").setText("change_command", "missing.change"), audit);
+	Expect.isTrue(audit.problems.length == 2, "audit reports both missing commands");
+
+	PrefabLibrary.removeAll();
+	print("PASS: SearchPrefab live query, submit, clear button, Escape, IME, accessibility, and audit");
+}
+
+void testVirtualThemedList() {
+	var log = EventLog();
+	var commands = Commands();
+	commands.registry.add(CommandSpec.action("item.open", "Open").argument(ArgumentSpec.integer("index")).argument(ArgumentSpec.text("row")), RecordCmd(log, "open"));
+	var bindings = PrefabBindings(commands);
+
+	Vector<string> rows = [];
+	for (int i = 0; i < 100000; i++) {
+		rows.push(f"Asset {i}");
+	}
+	var props = PrefabProps(ListPrefab().schema())
+		.setText("title", "Library")
+		.setList("rows", rows)
+		.setText("command", "item.open");
+	var list = ThemedList(props, bindings);
+	var stage = TestStage(list);
+	/* Second frame reads solved 260 pt viewport height. */
+	stage.frame();
+
+	Expect.isTrue(list.firstBuiltRow == 0, "starts at row 0");
+	Expect.isTrue(list.builtRowCount > 0 && list.builtRowCount <= 25, "100k themed list builds only visible window plus overscan");
+	Expect.isTrue(stage.layout.length < 80, "layout arena stays O(visible) for 100k rows");
+
+	/* Scroll far down into the 100,000-row list. */
+	list.setScrollOffset(30000.0f);
+	stage.frame();
+	Expect.isTrue(list.firstBuiltRow > 1100, "scrolling advances visible row window");
+	Expect.isTrue(list.builtRowCount <= 25, "built row count stays bounded after scrolling");
+
+	/* Selecting row 50,000 auto-scrolls it into view and emits the command. */
+	Expect.isTrue(list.choose(50000), "choose row 50000");
+	stage.frame();
+	Expect.isTrue(props.integer("selected") == 50000, "selection stored");
+	Expect.isTrue(list.firstBuiltRow <= 50000 && list.firstBuiltRow + list.builtRowCount > 50000, "chosen row scrolled into built window");
+	Expect.isTrue(log.lines.length == 1 && log.lines.get(0).contains("50000"), "command ran for chosen row");
+
+	/* Wheel scroll event moves viewport. */
+	float before = list.scrollOffset;
+	bool scrolled = list.scroll(AppScrollEvent(0.0f, -120.0f, 100.0f, 100.0f, true));
+	Expect.isTrue(scrolled && list.scrollOffset > before, "wheel scroll advances virtualized list");
+
+	print("PASS: ThemedList virtualizes 100,000 rows in O(visible) layout and auto-scrolls selection");
+}
+
+void testUIForEachVirtualizationSelection() {
+	Vector<string> small = ["A", "B", "C"];
+	var smallCell = new StateCell<Vector<string>>(small);
+	var shortList = UI.forEach(smallCell, (item, idx) => UI.text(item));
+	Expect.isTrue(!shortList.isVirtualized(), "short UI.forEach stays direct stack");
+	var explicitVirtual = UI.virtualForEach(smallCell, (item, idx) => UI.text(item), 28.0);
+	Expect.isTrue(explicitVirtual.isVirtualized(), "UI.virtualForEach opts into RecycledViewList");
+
+	Vector<string> large = [];
+	for (int i = 0; i < 200; i++) {
+		large.push(f"Row {i}");
+	}
+	var largeCell = new StateCell<Vector<string>>(large);
+	var autoVirtual = UI.forEach(largeCell, (item, idx) => UI.text(item));
+	Expect.isTrue(autoVirtual.isVirtualized(), "vertical UI.forEach > 64 items auto-virtualizes");
+	var horizLarge = UI.forEach(largeCell, (item, idx) => UI.text(item), 4.0, true);
+	Expect.isTrue(!horizLarge.isVirtualized(), "horizontal UI.forEach stays horizontal stack unless explicitly virtualized");
+
+	print("PASS: UIForEach virtualizes explicitly and automatically above 64 vertical items");
+}
+
+int main() {
+	testSearchPrefab();
+	testVirtualThemedList();
+	testUIForEachVirtualizationSelection();
+	return 0;
+}

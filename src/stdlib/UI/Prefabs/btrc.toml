@@ -11,6 +11,7 @@ exports = [
 	"PrefabLibrary",
 	"Prefabs",
 	"PrefabSupport",
+	"SearchPrefab",
 	"SliderPrefab",
 	"SplitPrefab",
 	"TabsPrefab",

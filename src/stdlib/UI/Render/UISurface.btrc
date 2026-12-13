@@ -610,27 +610,64 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		int viewH = view.pixelHeight();
 		bool canPreUpdate = self._hasPreviousCommands && viewW > 0 && viewH > 0 && viewW == self._presentedWidth && viewH == self._presentedHeight && scale == self._presentedScale;
 		if (renderer != null && canPreUpdate) {
-			self._clock.start();
-			self.update((float)viewW / scale, (float)viewH / scale, scale, null);
-			if (!self._uncapped && !self._clearDirty && self._frameDamage.isEmpty() && !renderer.atlas().hasPendingGlyphs()) {
-				self.skippedDraws++;
-				if (!self._animating && !self._dirty) { self.sleep(); }
-				return;
-			}
-			var availability = self._uncapped || self._frameDamage.isFull() ? view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w) : view.beginFrameDamaged(self._frameDamage, (double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
-			if (availability != GPU_SURFACE_FRAME_READY) {
-				if (availability == GPU_SURFACE_FRAME_EMPTY) {
-					self.sleep();
+			/* The cycle collector waits until the frame is presented. */
+			CycleCollector.frameBegin();
+			bool drew = false;
+			try {
+				self._clock.start();
+				self.update((float)viewW / scale, (float)viewH / scale, scale, null);
+				if (!self._uncapped && !self._clearDirty && self._frameDamage.isEmpty() && !renderer.atlas().hasPendingGlyphs()) {
+					self.skippedDraws++;
 				} else {
-					self._dirty = true;
-					self._pendingDamage.markFull();
+					var availability = self._uncapped || self._frameDamage.isFull() ? view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w) : view.beginFrameDamaged(self._frameDamage, (double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
+					if (availability == GPU_SURFACE_FRAME_READY) {
+						var target = view.frameRenderer();
+						if (target.width() != viewW || target.height() != viewH) {
+							self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
+						}
+						long long encodeStart = MonotonicClock.nanoseconds();
+						self.draw(target);
+						long long encoded = MonotonicClock.nanoseconds() - encodeStart;
+						self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
+						UITelemetry.recordFrameWork(self.lastFrameMillis);
+						self.present(target);
+						self._presentedWidth = target.width();
+						self._presentedHeight = target.height();
+						self._presentedScale = scale;
+						long long input = self._inputNanoseconds;
+						self._inputNanoseconds = 0LL;
+						UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
+						drew = true;
+					} else if (availability == GPU_SURFACE_FRAME_EMPTY) {
+						self.sleep();
+					} else {
+						self._dirty = true;
+						self._pendingDamage.markFull();
+					}
 				}
-				return;
+			} finally {
+				CycleCollector.frameEnd();
 			}
+			if (drew && !self._animating && !self._dirty && !self._uncapped) {
+				self.sleep();
+				CycleCollector.collect();
+			} else if (!drew && !self._animating && !self._dirty && !self._uncapped) {
+				self.sleep();
+				CycleCollector.collect();
+			}
+			return;
+		}
+		var availability = view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
+		if (availability != GPU_SURFACE_FRAME_READY) {
+			if (availability == GPU_SURFACE_FRAME_EMPTY) { self.sleep(); }
+			return;
+		}
+		/* The cycle collector waits until the frame is presented. */
+		CycleCollector.frameBegin();
+		try {
+			self._clock.start();
 			var target = view.frameRenderer();
-			if (target.width() != viewW || target.height() != viewH) {
-				self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
-			}
+			self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
 			long long encodeStart = MonotonicClock.nanoseconds();
 			self.draw(target);
 			long long encoded = MonotonicClock.nanoseconds() - encodeStart;
@@ -643,30 +680,13 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 			long long input = self._inputNanoseconds;
 			self._inputNanoseconds = 0LL;
 			UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
-			if (!self._animating && !self._dirty && !self._uncapped) { self.sleep(); }
-			return;
+		} finally {
+			CycleCollector.frameEnd();
 		}
-		var availability = view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
-		if (availability != GPU_SURFACE_FRAME_READY) {
-			if (availability == GPU_SURFACE_FRAME_EMPTY) { self.sleep(); }
-			return;
+		if (!self._animating && !self._dirty && !self._uncapped) {
+			self.sleep();
+			CycleCollector.collect();
 		}
-		self._clock.start();
-		var target = view.frameRenderer();
-		self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
-		long long encodeStart = MonotonicClock.nanoseconds();
-		self.draw(target);
-		long long encoded = MonotonicClock.nanoseconds() - encodeStart;
-		self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
-		UITelemetry.recordFrameWork(self.lastFrameMillis);
-		self.present(target);
-		self._presentedWidth = target.width();
-		self._presentedHeight = target.height();
-		self._presentedScale = scale;
-		long long input = self._inputNanoseconds;
-		self._inputNanoseconds = 0LL;
-		UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
-		if (!self._animating && !self._dirty && !self._uncapped) { self.sleep(); }
 	}
 
 	/// Routes a pointer event to the element under it; a press captures its

@@ -1,0 +1,209 @@
+/* Windowed uncapped UISurface GPU benchmark: opens a real window and IGPUView,
+ * enables surface.setUncapped(true) (DISPLAY_FRAME_PACING_UNCAPPED +
+ * GPU_PRESENT_IMMEDIATE), and runs N live moving-card frames on the real OS
+ * event loop so every phase (build, layout, record, GPU upload/draw, submit,
+ * present) executes on each frame.
+ *
+ * Usage: UISurfaceUncapped <elements> <frames>. Run with BTRC_GUI_BACKGROUND=1.
+ * Prints one line:
+ *   UI_UNCAPPED|elements|frames|fps|p50_ms|p95_ms|p99_ms|max_ms|draws|builds|update_us|layout_us|record_us|submit_us|gpu_us|present_wait_us
+ */
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.GPU.GPUDevice;
+import Library.Interop.Callback;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.UITelemetry;
+import Library.UI.Render;
+
+class BenchStyles {
+	public UILayoutStyle list = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.fit()).withPadding(12.0f).withGap(8.0f);
+	public UILayoutStyle row = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fit()).withGap(8.0f);
+	public UILayoutStyle card = UILayoutStyle.column().withSize(UISizing.grow(40.0f), UISizing.fit()).withPadding(8.0f).withGap(4.0f);
+	public UILayoutStyle icon = UILayoutStyle.row().withSize(UISizing.fixed(16.0f), UISizing.fixed(16.0f));
+	public UILayoutStyle badge = UILayoutStyle.row().withSize(UISizing.percent(0.5f), UISizing.fixed(4.0f));
+	public UITextStyle title = UITextStyle(13.0f);
+}
+
+class BenchSurfaceContent implements IUISurfaceContent {
+	public BenchStyles styles = BenchStyles();
+	public Vector<string> labels = [];
+	public int cards;
+	public int frame = 0;
+
+	public BenchSurfaceContent(int elements) {
+		self.cards = elements / 4;
+		if (self.cards < 1) { self.cards = 1; }
+		for (int i = 0; i < 64; i++) { self.labels.push(f"Card {i} item"); }
+	}
+
+	public void build(UILayoutArena layout) {
+		layout.open(UIIds.of("list"), self.styles.list);
+		int index = 0;
+		int row = 0;
+		while (index < self.cards) {
+			layout.open(UIIds.of("row", row), self.styles.row);
+			for (int col = 0; col < 8 && index < self.cards; col++) {
+				layout.open(UIIds.of("card", index), self.styles.card);
+				layout.leaf(UIIds.of("icon", index), self.styles.icon);
+				layout.text(UIIds.of("title", index), self.labels.get((index + self.frame) % self.labels.length), self.styles.title);
+				layout.leaf(UIIds.of("badge", index), self.styles.badge);
+				layout.close();
+				index++;
+			}
+			layout.close();
+			row++;
+		}
+		layout.close();
+	}
+
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		var cardColor = UIColors.hex(0x2C2C2EFF);
+		var iconColor = (self.frame & 1) == 0 ? UIColors.hex(0x0A84FFFF) : UIColors.hex(0x30D158FF);
+		var textColor = UIColors.hex(0xFFFFFFFF);
+		for (int element = 1; element < layout.length; element++) {
+			var node = layout.element(element);
+			if (node.isText) {
+				commands.textElement(layout, element, textColor, 1);
+			} else if (node.childCount == 3) {
+				commands.rectangle(layout.box(element), cardColor, 8.0f);
+			} else if (node.childCount == 0) {
+				commands.rectangle(layout.box(element), iconColor, 4.0f, 1);
+			}
+		}
+		commands.sortByZ();
+	}
+}
+
+double percentile(Vector<double> sorted, double fraction) {
+	int rank = (int)Math.ceilDouble(fraction * (double)sorted.length) - 1;
+	if (rank < 0) { rank = 0; }
+	if (rank >= sorted.length) { rank = sorted.length - 1; }
+	return sorted.get(rank);
+}
+
+double nsToUs(long long ns) { return ns < 0LL ? -1.0 : (double)ns / 1000.0; }
+
+class UncappedMonitor implements IWindowDisplayFrameHandler {
+	public UISurface surface;
+	public BenchSurfaceContent content;
+	public IWindow window;
+	public int warmup = 20;
+	public int targetFrames;
+	public int lastDraws = 0;
+	public long long measureStartNs = 0LL;
+	public long long lastDrawNs = 0LL;
+	public Vector<double> workMs = [];
+	public Vector<double> wallMs = [];
+	public bool done = false;
+	public int exitCode = 0;
+
+	public UncappedMonitor(UISurface surface, BenchSurfaceContent content, IWindow window, int targetFrames) {
+		self.surface = surface;
+		self.content = content;
+		self.window = window;
+		self.targetFrames = targetFrames;
+		self.workMs.reserve(targetFrames);
+		self.wallMs.reserve(targetFrames);
+	}
+
+	public void displayFrame(DisplayFrameEvent event) {
+		if (self.done) { return; }
+		int draws = self.surface.draws;
+		if (draws <= self.lastDraws) { return; }
+		self.lastDraws = draws;
+		long long now = MonotonicClock.nanoseconds();
+		self.content.frame++;
+		if (draws < self.warmup) { return; }
+		if (draws == self.warmup) {
+			UITelemetry.resetFramePhases();
+			self.measureStartNs = now;
+			self.lastDrawNs = now;
+			return;
+		}
+		double deltaMs = (double)(now - self.lastDrawNs) / 1000000.0;
+		self.lastDrawNs = now;
+		self.workMs.push(self.surface.lastFrameMillis);
+		self.wallMs.push(deltaMs);
+		if (self.workMs.length >= self.targetFrames) {
+			self.done = true;
+			double elapsedSec = (double)(now - self.measureStartNs) / 1000000000.0;
+			int collected = self.workMs.length;
+			double fps = elapsedSec > 0.0 ? (double)collected / elapsedSec : 0.0;
+			self.workMs.sort();
+			self.wallMs.sort();
+			double p50 = percentile(self.workMs, 0.50);
+			double p95 = percentile(self.workMs, 0.95);
+			double p99 = percentile(self.workMs, 0.99);
+			double maxMs = self.workMs.get(collected - 1);
+			double wallP95 = percentile(self.wallMs, 0.95);
+
+			double updUs = nsToUs(UITelemetry.framePhasePercentileNanoseconds(UI_PHASE_UPDATE, 0.95));
+			double layUs = nsToUs(UITelemetry.framePhasePercentileNanoseconds(UI_PHASE_LAYOUT, 0.95));
+			double recUs = nsToUs(UITelemetry.framePhasePercentileNanoseconds(UI_PHASE_RECORD, 0.95));
+			double subUs = nsToUs(UITelemetry.framePhasePercentileNanoseconds(UI_PHASE_SUBMIT, 0.95));
+			double gpuUs = nsToUs(UITelemetry.framePhasePercentileNanoseconds(UI_PHASE_GPU, 0.95));
+			double waitUs = nsToUs(UITelemetry.framePhasePercentileNanoseconds(UI_PHASE_PRESENT_WAIT, 0.95));
+
+			print(f"UI_UNCAPPED|{self.surface.layout().length}|{collected}|{fps}|{p50}|{p95}|{p99}|{maxMs}|{wallP95}|{self.surface.draws}|{self.surface.builds}|{updUs}|{layUs}|{recUs}|{subUs}|{gpuUs}|{waitUs}");
+			self.surface.close();
+			self.window.close();
+			GUI.requestQuit();
+		}
+	}
+}
+
+class UncappedWatchdog implements IApplicationWork {
+	public UncappedMonitor monitor;
+	public UncappedWatchdog(UncappedMonitor monitor) { self.monitor = monitor; }
+
+	public void run() {
+		if (self.monitor.done) { return; }
+		print(f"SKIP: uncapped benchmark timed out (draws={self.monitor.surface.draws}, collected={self.monitor.workMs.length})");
+		self.monitor.exitCode = 77;
+		self.monitor.done = true;
+		self.monitor.surface.close();
+		self.monitor.window.close();
+		GUI.requestQuit();
+	}
+}
+
+int main(Vector<string> args) {
+	if (args.length != 2) { throw "usage: UISurfaceUncapped <elements> <frames>"; }
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	int elements = Strings.toInt(args.get(0));
+	int frames = Strings.toInt(args.get(1));
+	if (elements <= 0 || frames <= 0) { throw "elements and frames must be positive"; }
+
+	string? fontPath = UIFontSet.systemFontPath();
+	UIFontSet? fonts = fontPath != null ? UIFontSet(fontPath) : null;
+
+	GUI.initialize();
+	var scope = CallbackScope();
+	var window = GUI.createWindow("UISurfaceUncapped", 1280.0, 800.0);
+	var view = GUI.createGPUView();
+	window.attachRoot(view);
+
+	var content = BenchSurfaceContent(elements);
+	var surface = UISurface(content, fonts);
+	surface.attach(window, view);
+	surface.arrange(0.0, 0.0, 1280.0, 800.0);
+	var monitor = UncappedMonitor(surface, content, window, frames);
+	window.onDisplayFrame(monitor, scope);
+	surface.setUncapped(true);
+	window.show();
+
+	GUI.postAfter(20.0, UncappedWatchdog(monitor));
+	GUI.run();
+	(void)scope.cancel();
+	GUI.close();
+	return monitor.exitCode;
+}

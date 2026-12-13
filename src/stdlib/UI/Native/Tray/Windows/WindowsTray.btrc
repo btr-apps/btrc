@@ -72,6 +72,7 @@ class WindowsTray implements ITray {
 	}
 
 	/// Processes pending tray window messages for up to `timeoutMs` milliseconds.
+	@blocking(io)
 	public bool pump(int timeoutMs) {
 		if (self._closed || self._tray == null || !btrcWin32TrayIsRunning(self._tray)) { return false; }
 		int ev = btrcWin32TrayPump(self._tray, timeoutMs);
@@ -85,6 +86,7 @@ class WindowsTray implements ITray {
 	}
 
 	/// Rebuilds the tray menu to reflect updated check states and dynamic labels.
+	@blocking(io)
 	public void refreshCheckItems() {
 		if (!self._closed) { self.rebuildMenu(); }
 	}
@@ -104,6 +106,7 @@ class WindowsTray implements ITray {
 	}
 
 	/// Runs the tray message loop until `quit` or `close` stops it.
+	@blocking(io)
 	public void run() {
 		while (self.pump(50)) {}
 	}
