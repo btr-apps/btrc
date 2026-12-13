@@ -19,6 +19,8 @@ void btrcTelemetryRecordInputEvent(uint64_t count);
 void btrcTelemetryUpdateDisplayRefresh(double hz);
 BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void);
 bool btrcTelemetryWriteSnapshot(const char* path);
+/* Writes `text`, a snapshot with sections added, to `path`. */
+bool btrcTelemetryWriteText(const char* path, const char* text);
 const char* btrcTelemetryBufferText(const BtrcTelemetryBuffer* buffer);
 void btrcTelemetryBufferRelease(BtrcTelemetryBuffer* buffer);
 

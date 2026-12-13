@@ -306,13 +306,48 @@ class UITelemetry {
 #endif
 	}
 
-	/// Writes the current telemetry JSON snapshot to `path`, as the platform
-	/// records it: sections added with `addSection` are in `snapshotJson` only.
+	/// Writes the current telemetry JSON snapshot to `path`: the text
+	/// `snapshotJson` returns, with any sections added with `addSection`.
 	///
 	/// @param path destination file path
 	/// @returns true when the snapshot file was written successfully
+	///
+	/// @example A section reaches the written snapshot
+	/// ```btrc
+	/// import Library.Core.Data.JSON;
+	/// import Library.System.FileSystem;
+	/// import Library.UI.Native.UITelemetry;
+	///
+	/// class FrameCounts implements IUITelemetrySection {
+	/// 	public string telemetryKey() { return "frame_counts"; }
+	///
+	/// 	public string telemetryJson() { return "{\"shown\":3}"; }
+	/// }
+	///
+	/// int main() {
+	/// 	UITelemetry.addSection(FrameCounts());
+	/// 	string directory = FileSystem.tempDir("telemetry");
+	/// 	if (directory.isEmpty()) { return 1; }
+	/// 	string path = directory + "/snapshot.json";
+	/// 	bool written = UITelemetry.writeSnapshot(path);
+	/// 	var doc = JSONValue.parse(FileSystem.readText(path));
+	/// 	FileSystem.removeRecursive(directory);
+	/// 	if (!written || doc.isError() || !doc.has("frame_counts")) { return 1; }
+	/// 	return doc.get("frame_counts").get("shown").asInt() == 3 ? 0 : 1;
+	/// }
+	/// ```
 	class bool writeSnapshot(string path) {
 		if (path == null || path.isEmpty()) { return false; }
+		var sections = UITelemetry._sections;
+		if (sections != null && sections.length > 0) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+			return btrcTelemetryWriteText(path, UITelemetry.snapshotJson());
+#elif defined(__EMSCRIPTEN__)
+			return false;
+#else
+			return btrcShimTelemetryWriteText(path, UITelemetry.snapshotJson());
+#endif
+		}
 		var bridge = UITelemetryBridgeSlot.current();
 		if (bridge != null) { return bridge.writeSnapshot(path); }
 #if defined(__APPLE__) && TARGET_OS_OSX

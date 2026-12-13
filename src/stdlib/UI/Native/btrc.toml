@@ -2093,7 +2093,7 @@ symbols = [
 	"BtrcTelemetryBuffer",
 	"btrcTelemetryStart", "btrcTelemetryStop", "btrcTelemetryIsRunning", "btrcTelemetryReset",
 	"btrcTelemetryRecordInputEvent", "btrcTelemetryUpdateDisplayRefresh",
-	"btrcTelemetrySnapshotJson", "btrcTelemetryWriteSnapshot",
+	"btrcTelemetrySnapshotJson", "btrcTelemetryWriteSnapshot", "btrcTelemetryWriteText",
 	"btrcTelemetryBufferText", "btrcTelemetryBufferRelease",
 	"btrcTelemetryMaxHitchMs", "btrcTelemetryHitches16Ms", "btrcTelemetryHitches33Ms",
 	"btrcTelemetryHitches100Ms", "btrcTelemetryHitches500Ms",
@@ -2101,7 +2101,7 @@ symbols = [
 	"btrcTelemetryDisplayRefreshHz", "btrcTelemetryPhysFootprintMb", "btrcTelemetryGpuAllocatedMb",
 	"btrcTelemetryProcessId"
 ]
-read-only-borrows = ["btrcTelemetryWriteSnapshot.path"]
+read-only-borrows = ["btrcTelemetryWriteSnapshot.path", "btrcTelemetryWriteText.path", "btrcTelemetryWriteText.text"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -2152,7 +2152,7 @@ symbols = [
 	"BtrcShimTelemetryBuffer",
 	"btrcShimTelemetryStart", "btrcShimTelemetryStop", "btrcShimTelemetryIsRunning", "btrcShimTelemetryReset",
 	"btrcShimTelemetryRecordInputEvent", "btrcShimTelemetryUpdateDisplayRefresh",
-	"btrcShimTelemetrySnapshotJson", "btrcShimTelemetryWriteSnapshot",
+	"btrcShimTelemetrySnapshotJson", "btrcShimTelemetryWriteSnapshot", "btrcShimTelemetryWriteText",
 	"btrcShimTelemetryBufferText", "btrcShimTelemetryBufferRelease",
 	"btrcShimTelemetryMaxHitchMs", "btrcShimTelemetryHitches16Ms", "btrcShimTelemetryHitches33Ms",
 	"btrcShimTelemetryHitches100Ms", "btrcShimTelemetryHitches500Ms",
@@ -2160,7 +2160,7 @@ symbols = [
 	"btrcShimTelemetryDisplayRefreshHz", "btrcShimTelemetryPhysFootprintMb", "btrcShimTelemetryGpuAllocatedMb",
 	"btrcShimTelemetryProcessId"
 ]
-read-only-borrows = ["btrcShimTelemetryWriteSnapshot.path"]
+read-only-borrows = ["btrcShimTelemetryWriteSnapshot.path", "btrcShimTelemetryWriteText.path", "btrcShimTelemetryWriteText.text"]
 os = ["linux", "windows", "ios", "android"]
 
 [[native.bindings]]
