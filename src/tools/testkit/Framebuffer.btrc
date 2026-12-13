@@ -2,6 +2,7 @@ import Library.Media.Image.Pixels;
 import Library.System.Process;
 
 import ./Check.btrc;
+import ./FramebufferOcr.btrc;
 
 class Framebuffer {
 	private TestVNC session;
@@ -46,8 +47,8 @@ class Framebuffer {
 		var deadline = MonotonicClock.deadlineAfter(timeoutSeconds * 1000);
 		var observed = "";
 		while (MonotonicClock.before(deadline)) {
-			self.save(path);
-			observed = Check.exited(ChildProcess.run("tesseract", [path, "stdout"], timeoutMilliseconds=10000)).stdout();
+			var frame = self.save(path);
+			observed = FramebufferOcr.readText(frame, path, text);
 			if (observed.contains(text)) { print(f"Verified actual console frame {path}: {text}"); return; }
 			Timer.sleepMillis(1000);
 		}
