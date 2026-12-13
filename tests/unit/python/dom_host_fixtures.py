@@ -33,6 +33,19 @@ def keep_host_services(ui_native: Path, manifest: str) -> str:
     application.write_text(source, encoding="utf-8")
 
     manifest = manifest.replace("Web/WebAccessibility", "DomHost/WebAccessibility")
+    manifest = manifest.replace('"Web.', '"DomHost.')
+    manifest = manifest.replace(
+        'implementation = "MacOS.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"'
+    )
+    manifest = manifest.replace(
+        'implementation = "Shim.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"'
+    )
+    manifest = manifest.replace(
+        '[[package.providers]]\nmodule = "RecycledViewList"\n'
+        'implementation = "DomHost.RecycledListProvider"\nos = ["web", "macos", "linux", "windows"]\n',
+        "",
+        1,
+    )
     manifest, removed = _PAGE_ONLY_PROVIDERS.subn("", manifest)
     assert removed == 3, removed
     return manifest

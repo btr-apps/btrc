@@ -52,7 +52,7 @@ class GUIProvider {
 
 	class void rasterizeText(IApplication? application, TextRasterization request) { MacOSSystemText.rasterize(request); }
 
-	class Image capture(IApplication application, IView root, Vector<GUICaptureLayer> layers) {
+	@ui(allowBlocking) class Image capture(IApplication application, IView root, Vector<GUICaptureLayer> layers) {
 		var native = (IMacOSView?)root;
 		if (native == null) { throw "Capture root belongs to another GUI provider"; }
 		Vector<MacOSCaptureLayer> nativeLayers = [];

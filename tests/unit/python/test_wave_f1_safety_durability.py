@@ -467,8 +467,14 @@ import Library.UI.Native.IProgressIndicator;
 import Library.UI.Native.IScrollView;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.ISlider;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.ISplitLayout;
 import Library.UI.Native.IStack;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.ITableView;
 import Library.UI.Native.ITextField;
+import Library.UI.Native.IToolbar;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.Menu;
@@ -507,7 +513,7 @@ class HeadlessPublisher implements IApplicationPublisher {
         while (!self._lastSeq.compareExchangeStrong(&prev, seq32, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
             if (seq32 <= prev) { return PUBLISH_STALE; }
         }
-        self.wakeups.push(sequence);
+        if (self.wakeups.tryPush(sequence) != CONCURRENT_QUEUE_READY) { return PUBLISH_FULL; }
         return PUBLISH_ACCEPTED;
     }
 
@@ -574,6 +580,12 @@ class HeadlessApp implements IApplication {
     public ISelect createSelect() { throw "unused"; }
     public IScrollView createScrollView() { throw "unused"; }
     public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { throw "unused"; }
+    public IToolbar createToolbar(IWindow window) { (void)window; throw "unused"; }
+    public ISplitLayout createSplitLayout(IWindow window, int panes) { (void)window; (void)panes; throw "unused"; }
+    public ITableView createTableView(bool outline) { (void)outline; throw "unused"; }
+    public IPopoverView createPopoverView() { throw "unused"; }
+    public IContentDialog createContentDialog(IWindow window, string title) { (void)window; (void)title; throw "unused"; }
+    public ITabView createTabView(TabViewStyle style) { (void)style; throw "unused"; }
     public AppKeyModifiers modifierState() { throw "unused"; }
     public bool hasSystemMenuBar() { return false; }
     public bool hasNativeContextMenus() { return false; }

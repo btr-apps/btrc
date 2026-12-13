@@ -56,7 +56,7 @@ class QuitOnTimer implements IAppKitDelayedWork {
 		self._pending = pending;
 	}
 
-	public void invoke(NSTimer timer) {
+	@blocking(threadWait) public void invoke(NSTimer timer) {
 		Expect.isTrue(self._application.isRunning() && ApplicationProbe.hasDelegate() && timer.isValid());
 		bool rejected = false;
 		try { self._application.run(); } catch (string error) { rejected = true; }

@@ -302,6 +302,13 @@ PROVIDER_GUI_FIXTURES = {
         ("NativeToolkitUpgrades", "native UI toolkit upgrades verified end-to-end"),
         ("NativeGrid", "native grid layout, resizing"),
         ("NativeLevelIndicator", "native level value"),
+        ("GPUOverlayAndPresentationLive", "GPUOverlayAndPresentationLive OK"),
+        ("GoalsDrawerLiveMount", "PASS: GoalsDrawerLiveMount"),
+        ("ImageGridIncrementalLayoutCheck", "PASS: ImageGridIncrementalLayoutCheck"),
+        ("MacOSRecycledTableInputLive", "PASS: MacOSRecycledTableInputLive"),
+        ("SwitchNativeLive", "PASS: native ISwitch, UISwitch and SwitchPrefab live check"),
+        ("UIGPUCanvasLiveMount", "PASS: UIGPUCanvasLiveMount"),
+        ("VirtualLogViewerLiveMount", "PASS: VirtualLogViewerLiveMount"),
     ],
 )
 @pytest.mark.macos_gui
@@ -418,6 +425,7 @@ def test_macos_panel_and_progress_controls(
             '"-[NSTimer invalidate]", "-[NSApplication terminate:]"]\n'
             '[native.bindings.callbacks."+[ApplicationProbe modalTimer:].block"]\n'
             'interface = "IAppKitDelayedWork"\nlifetime = "stored"\nfailure = "abort"\nexecutor = "caller"\n'
+            'blocking = "threadWait"\n'
             'unregister = "-[NSTimer invalidate]"\nactivation-failure = "abort"\ncancellation = "entry-barrier"\n'
             '[[native.sources]]\npath = "ApplicationProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
         )
