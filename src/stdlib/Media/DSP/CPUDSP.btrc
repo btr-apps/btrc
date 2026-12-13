@@ -2,12 +2,389 @@
 
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
+import Library.Core.Math;
 import Library.Media.DSP.DspCpuWorkers;
 import Library.Media.DSP.DspHelpers;
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.DspKernels;
 import Library.Media.DSP.IDSP;
 import Library.Media.DSP.Signal;
+
+/// Reusable scratch workspace for O(N log N) double-precision FFT YIN CMNDF estimation.
+///
+/// Preallocating a `YinCmndfScratch` once for the maximum `(windowFrames, maxLag)`
+/// lets pitch detection and guitar/bass tuner loops run across hops with zero
+/// per-call heap allocations and double-precision cross-correlation (eliminating
+/// catastrophic cancellation near periodic pitch minima where `d(tau) ~= 0`).
+class YinCmndfScratch {
+	private int _fftSize = 0;
+	private int _allocations = 0;
+	private Array<int> _bitRev;
+	private Array<double> _cosTable;
+	private Array<double> _sinTable;
+	private Array<double> _frame;
+	private Array<double> _workRe;
+	private Array<double> _workIm;
+	private Array<double> _specARe;
+	private Array<double> _specAIm;
+	private Array<double> _specBRe;
+	private Array<double> _specBIm;
+	private Array<double> _corr;
+	private Array<double> _prefix;
+
+	/// Creates a reusable YIN FFT workspace, optionally preallocating immediately
+	/// when `maxWindowFrames > 0` and `maxLag > 0`.
+	///
+	/// @param maxWindowFrames maximum YIN integration window in samples (0 to defer)
+	/// @param maxLag maximum lag tau in samples (0 to defer)
+	public YinCmndfScratch(int maxWindowFrames = 0, int maxLag = 0) {
+		self._bitRev = Array(0);
+		self._cosTable = Array(0);
+		self._sinTable = Array(0);
+		self._frame = Array(0);
+		self._workRe = Array(0);
+		self._workIm = Array(0);
+		self._specARe = Array(0);
+		self._specAIm = Array(0);
+		self._specBRe = Array(0);
+		self._specBIm = Array(0);
+		self._corr = Array(0);
+		self._prefix = Array(0);
+		if (maxWindowFrames > 0 && maxLag > 0) {
+			self.ensureCapacity(maxWindowFrames, maxLag);
+		}
+	}
+
+	/// Ensures the workspace holds at least `windowFrames + maxLag` samples.
+	///
+	/// Does nothing and performs zero allocations when already sized.
+	///
+	/// @param windowFrames YIN integration window length
+	/// @param maxLag maximum lag tau
+	public void ensureCapacity(int windowFrames, int maxLag) {
+		if (windowFrames < 1 || maxLag < 1) { throw "YinCmndfScratch.ensureCapacity: windowFrames and maxLag must be >= 1"; }
+		int needed = windowFrames + maxLag;
+		if (self._fftSize > 0 && needed <= self._fftSize) { return; }
+		int maxSize = 16777216;
+		int fftSize = 4;
+		while (fftSize < needed) {
+			if (fftSize > maxSize / 2) { throw f"YinCmndfScratch: required FFT size exceeds {maxSize}"; }
+			fftSize = fftSize * 2;
+		}
+		int half = fftSize / 2;
+		int log2Half = 0;
+		for (int v = half; v > 1; v = v / 2) { log2Half++; }
+		Array<int> bitRev = Array(half);
+		for (int i = 0; i < half; i++) {
+			int r = 0;
+			int x = i;
+			for (int b = 0; b < log2Half; b++) {
+				r = (r << 1) | (x & 1);
+				x = x >> 1;
+			}
+			bitRev[i] = r;
+		}
+		Array<double> cosTable = Array(half);
+		Array<double> sinTable = Array(half);
+		double invN = 6.283185307179586476925286766559 / (double)fftSize;
+		for (int k = 0; k < half; k++) {
+			double angle = invN * (double)k;
+			cosTable[k] = Math.cosDouble(angle);
+			sinTable[k] = Math.sinDouble(angle);
+		}
+		self._fftSize = fftSize;
+		self._bitRev = bitRev;
+		self._cosTable = cosTable;
+		self._sinTable = sinTable;
+		self._frame = Array(fftSize);
+		self._workRe = Array(half);
+		self._workIm = Array(half);
+		self._specARe = Array(half + 1);
+		self._specAIm = Array(half + 1);
+		self._specBRe = Array(half + 1);
+		self._specBIm = Array(half + 1);
+		self._corr = Array(fftSize);
+		self._prefix = Array(fftSize + 1);
+		self._allocations = self._allocations + 1;
+	}
+
+	/// Active power-of-two real FFT size, or 0 before initialization or after `close()`.
+	public int fftSize() { return self._fftSize; }
+
+	/// Maximum combined `windowFrames + maxLag` currently accommodated without reallocation.
+	public int capacityFrames() { return self._fftSize; }
+
+	/// Number of times this workspace allocated or grew its FFT and buffers.
+	public int allocationCount() { return self._allocations; }
+
+	/// Releases the preallocated tables and work buffers and resets capacity to 0.
+	public void close() {
+		self._fftSize = 0;
+		self._bitRev = Array(0);
+		self._cosTable = Array(0);
+		self._sinTable = Array(0);
+		self._frame = Array(0);
+		self._workRe = Array(0);
+		self._workIm = Array(0);
+		self._specARe = Array(0);
+		self._specAIm = Array(0);
+		self._specBRe = Array(0);
+		self._specBIm = Array(0);
+		self._corr = Array(0);
+		self._prefix = Array(0);
+	}
+
+	private void runComplexFft(bool inverse) {
+		int half = self._fftSize / 2;
+		Array<double> workRe = self._workRe;
+		Array<double> workIm = self._workIm;
+		Array<double> cosTable = self._cosTable;
+		Array<double> sinTable = self._sinTable;
+		double sign = inverse ? 1.0 : -1.0;
+		for (int span = 1; span < half; span = span * 2) {
+			int step = span * 2;
+			int stride = half / span;
+			for (int g = 0; g < half; g = g + step) {
+				for (int j = 0; j < span; j++) {
+					int tidx = j * stride;
+					double wr = cosTable[tidx];
+					double wi = sign * sinTable[tidx];
+					int i0 = g + j;
+					int i1 = i0 + span;
+					double ur = workRe[i0];
+					double ui = workIm[i0];
+					double vr = workRe[i1];
+					double vi = workIm[i1];
+					double tr = wr * vr - wi * vi;
+					double ti = wr * vi + wi * vr;
+					workRe[i0] = ur + tr;
+					workIm[i0] = ui + ti;
+					workRe[i1] = ur - tr;
+					workIm[i1] = ui - ti;
+				}
+			}
+		}
+	}
+
+	private void forwardReal(int validLen, Array<double> specRe, Array<double> specIm) {
+		int half = self._fftSize / 2;
+		Array<int> bitRev = self._bitRev;
+		Array<double> frame = self._frame;
+		Array<double> workRe = self._workRe;
+		Array<double> workIm = self._workIm;
+		Array<double> cosTable = self._cosTable;
+		Array<double> sinTable = self._sinTable;
+		for (int m = 0; m < half; m++) {
+			int dst = bitRev[m];
+			int i0 = m * 2;
+			int i1 = i0 + 1;
+			workRe[dst] = i0 < validLen ? frame[i0] : 0.0;
+			workIm[dst] = i1 < validLen ? frame[i1] : 0.0;
+		}
+		self.runComplexFft(false);
+		double z0r = workRe[0];
+		double z0i = workIm[0];
+		specRe[0] = z0r + z0i;
+		specIm[0] = 0.0;
+		specRe[half] = z0r - z0i;
+		specIm[half] = 0.0;
+		int quarter = half / 2;
+		for (int k = 1; k <= quarter; k++) {
+			int mk = half - k;
+			double zr = workRe[k];
+			double zi = workIm[k];
+			double cr = workRe[mk];
+			double ci = -workIm[mk];
+			double er = 0.5 * (zr + cr);
+			double ei = 0.5 * (zi + ci);
+			double or_ = 0.5 * (zi - ci);
+			double oi = -0.5 * (zr - cr);
+			double wr = cosTable[k];
+			double wi = -sinTable[k];
+			double tr = wr * or_ - wi * oi;
+			double ti = wr * oi + wi * or_;
+			specRe[k] = er + tr;
+			specIm[k] = ei + ti;
+			if (k != mk) {
+				specRe[mk] = er - tr;
+				specIm[mk] = -ei + ti;
+			}
+		}
+	}
+
+	private void inverseReal(Array<double> specRe, Array<double> specIm, Array<double> out) {
+		int half = self._fftSize / 2;
+		Array<int> bitRev = self._bitRev;
+		Array<double> workRe = self._workRe;
+		Array<double> workIm = self._workIm;
+		Array<double> cosTable = self._cosTable;
+		Array<double> sinTable = self._sinTable;
+		for (int k = 0; k < half; k++) {
+			int mk = half - k;
+			double xr = specRe[k];
+			double xi = specIm[k];
+			double cr = specRe[mk];
+			double ci = -specIm[mk];
+			double er = 0.5 * (xr + cr);
+			double ei = 0.5 * (xi + ci);
+			double dr = 0.5 * (xr - cr);
+			double di = 0.5 * (xi - ci);
+			double wr = cosTable[k];
+			double wi = sinTable[k];
+			double or_ = wr * dr - wi * di;
+			double oi = wr * di + wi * dr;
+			int dst = bitRev[k];
+			workRe[dst] = er - oi;
+			workIm[dst] = ei + or_;
+		}
+		self.runComplexFft(true);
+		double invHalf = 1.0 / (double)half;
+		for (int m = 0; m < half; m++) {
+			out[m * 2] = workRe[m] * invHalf;
+			out[m * 2 + 1] = workIm[m] * invHalf;
+		}
+	}
+
+	/* Executes conj(FFT(x[0..W-1])) * FFT(x[0..W+maxLag-1]) -> IFFT into `_corr`.
+	 * Caller must already have populated `_frame[0..W+maxLag-1]`. */
+	private void runCrossCorrelation(int windowFrames, int maxLag) {
+		int half = self._fftSize / 2;
+		self.forwardReal(windowFrames + maxLag, self._specBRe, self._specBIm);
+		self.forwardReal(windowFrames, self._specARe, self._specAIm);
+		Array<double> aRe = self._specARe;
+		Array<double> aIm = self._specAIm;
+		Array<double> bRe = self._specBRe;
+		Array<double> bIm = self._specBIm;
+		for (int k = 0; k <= half; k++) {
+			double ar = aRe[k];
+			double ai = aIm[k];
+			double br = bRe[k];
+			double bi = bIm[k];
+			aRe[k] = ar * br + ai * bi;
+			aIm[k] = ar * bi - ai * br;
+		}
+		self.inverseReal(aRe, aIm, self._corr);
+	}
+
+	/// Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` from a `SignalBuffer`
+	/// track into `outCmndf` using O(N log N) double-precision FFT correlation.
+	///
+	/// Reuses existing slots in `outCmndf` so repeated hops allocate zero heap
+	/// memory once this workspace and `outCmndf` are warmed up.
+	///
+	/// @param input CPU-resident planar `SignalBuffer`
+	/// @param trackIndex track index in `input`
+	/// @param startFrame starting frame index (clamped to >= 0)
+	/// @param windowFrames YIN integration window in frames (`>= 1`)
+	/// @param minLag smallest lag tau (`>= 1`)
+	/// @param maxLag largest lag tau (`>= minLag`)
+	/// @param outCmndf destination vector overwritten with `maxLag - minLag + 1` values
+	/// @returns number of CMNDF values written (`maxLag - minLag + 1`)
+	public int computeSignalInto(SignalBuffer input, int trackIndex, int startFrame, int windowFrames, int minLag, int maxLag, Vector<float> outCmndf) {
+		if (trackIndex < 0 || trackIndex >= input.spec.tracks) { throw f"YinCmndfScratch.computeSignalInto: trackIndex {trackIndex} out of range"; }
+		if (windowFrames < 1) { throw f"YinCmndfScratch.computeSignalInto: windowFrames must be >= 1, got {windowFrames}"; }
+		if (minLag < 1 || maxLag < minLag) { throw f"YinCmndfScratch.computeSignalInto: invalid lag range [{minLag}, {maxLag}]"; }
+		if (outCmndf == null) { throw "YinCmndfScratch.computeSignalInto: outCmndf is null"; }
+		input.ensureCpuResident();
+		self.ensureCapacity(windowFrames, maxLag);
+		int safeStart = startFrame < 0 ? 0 : startFrame;
+		int channels = input.spec.channels;
+		int frames = input.spec.frames;
+		int trackBase = trackIndex * channels * frames;
+		float invChannels = 1.0f / (float)channels;
+		int totalLen = windowFrames + maxLag;
+		Array<double> frame = self._frame;
+		Array<double> prefix = self._prefix;
+		prefix[0] = 0.0;
+		double accum = 0.0;
+		for (int k = 0; k < totalLen; k++) {
+			int f = safeStart + k;
+			float sample = 0.0f;
+			if (f >= 0 && f < frames) {
+				if (channels == 1) {
+					sample = input.data[trackBase + f];
+				} else {
+					for (int c = 0; c < channels; c++) { sample = sample + input.data[trackBase + c * frames + f]; }
+					sample = sample * invChannels;
+				}
+			}
+			double dSample = (double)sample;
+			frame[k] = dSample;
+			accum = accum + dSample * dSample;
+			prefix[k + 1] = accum;
+		}
+		self.runCrossCorrelation(windowFrames, maxLag);
+		Array<double> corr = self._corr;
+		double headEnergy = prefix[windowFrames];
+		double running = 0.0;
+		int count = maxLag - minLag + 1;
+		if (outCmndf.length < count) { outCmndf.reserve(count); }
+		int writeIdx = 0;
+		for (int tau = 1; tau <= maxLag; tau++) {
+			double d = headEnergy + (prefix[tau + windowFrames] - prefix[tau]) - 2.0 * corr[tau];
+			if (d < 0.0) { d = 0.0; }
+			running = running + d;
+			if (tau >= minLag) {
+				float val = running > (double)DSP_DENORMAL_FLOOR ? (float)(d * (double)tau / running) : 1.0f;
+				if (writeIdx < outCmndf.length) {
+					outCmndf.set(writeIdx, val);
+				} else {
+					outCmndf.push(val);
+				}
+				writeIdx++;
+			}
+		}
+		while (outCmndf.length > count) { outCmndf.pop(); }
+		return count;
+	}
+
+	/// Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` from borrowed mono
+	/// samples into a caller-owned `Span<float>` with zero heap allocations once
+	/// this workspace is sized for `windowFrames + maxLag`.
+	///
+	/// @param monoSamples borrowed mono input samples (samples past `length` are treated as 0)
+	/// @param windowFrames YIN integration window in samples (`>= 1`)
+	/// @param minLag smallest lag tau (`>= 1`)
+	/// @param maxLag largest lag tau (`>= minLag`)
+	/// @param outCmndf destination span with room for at least `maxLag - minLag + 1` floats
+	/// @returns number of CMNDF values written, or 0 if inputs or destination span are invalid
+	public int computeSpanInto(Span<const float> monoSamples, int windowFrames, int minLag, int maxLag, Span<float> outCmndf) {
+		if (!monoSamples.isValid() || !outCmndf.isValid() || windowFrames < 1 || minLag < 1 || maxLag < minLag) { return 0; }
+		int count = maxLag - minLag + 1;
+		if (outCmndf.length < (size_t)count) { return 0; }
+		self.ensureCapacity(windowFrames, maxLag);
+		int totalLen = windowFrames + maxLag;
+		Array<double> frame = self._frame;
+		Array<double> prefix = self._prefix;
+		prefix[0] = 0.0;
+		double accum = 0.0;
+		size_t sampleCount = monoSamples.length;
+		for (int k = 0; k < totalLen; k++) {
+			float sample = 0.0f;
+			if ((size_t)k < sampleCount) { monoSamples.tryGet((size_t)k, &sample); }
+			double dSample = (double)sample;
+			frame[k] = dSample;
+			accum = accum + dSample * dSample;
+			prefix[k + 1] = accum;
+		}
+		self.runCrossCorrelation(windowFrames, maxLag);
+		Array<double> corr = self._corr;
+		double headEnergy = prefix[windowFrames];
+		double running = 0.0;
+		int writeIdx = 0;
+		for (int tau = 1; tau <= maxLag; tau++) {
+			double d = headEnergy + (prefix[tau + windowFrames] - prefix[tau]) - 2.0 * corr[tau];
+			if (d < 0.0) { d = 0.0; }
+			running = running + d;
+			if (tau >= minLag) {
+				float val = running > (double)DSP_DENORMAL_FLOOR ? (float)(d * (double)tau / running) : 1.0f;
+				outCmndf.trySet((size_t)writeIdx, val);
+				writeIdx++;
+			}
+		}
+		return count;
+	}
+}
 
 /// Deterministic multi-core CPU DSP backend implementing every `IDSP` operation with zero GPU dependency.
 ///
@@ -20,9 +397,13 @@ class CPUDSP implements IDSP {
 	private long _dispatches = 0L;
 	private long _cpuDispatches = 0L;
 	private bool _closed = false;
+	private YinCmndfScratch _yinScratch;
 
 	/// Creates a CPU DSP backend (`workerThreads = 0` auto-detects online cores; `1` pins single-threaded execution).
-	public CPUDSP(int workerThreads = 0) { self._workerThreads = workerThreads < 0 ? 0 : workerThreads; }
+	public CPUDSP(int workerThreads = 0) {
+		self._workerThreads = workerThreads < 0 ? 0 : workerThreads;
+		self._yinScratch = YinCmndfScratch();
+	}
 
 	/// Configured thread budget (`0` means auto).
 	public int workerThreads() { return self._workerThreads; }
@@ -97,7 +478,10 @@ class CPUDSP implements IDSP {
 	public DspStats stats() { return DspStats(self._dispatches, 0L, self._cpuDispatches, self.backendName(), false); }
 
 	/// Marks this backend closed. Idempotent.
-	public void close() { self._closed = true; }
+	public void close() {
+		self._closed = true;
+		self._yinScratch.close();
+	}
 
 	/// No-op batch begin on CPUDSP (nestable with `endBatch()`).
 	public void beginBatch() {}
@@ -248,52 +632,52 @@ class CPUDSP implements IDSP {
 		return self.arrayToVector(outArr);
 	}
 
-	/// Computes YIN Cumulative Mean Normalized Difference Function (`d'(tau)`) across `minLag..maxLag`.
+	/// Computes YIN Cumulative Mean Normalized Difference Function (`d'(tau)`) across `minLag..maxLag`
+	/// using O(N log N) double-precision FFT cross-correlation with cached scratch buffers.
 	public Vector<float> computeYinCmndf(SignalBuffer input, int trackIndex, int startFrame, int windowFrames, int minLag, int maxLag) {
 		self.recordDispatch();
 		if (trackIndex < 0 || trackIndex >= input.spec.tracks) { throw f"CPUDSP.computeYinCmndf: trackIndex {trackIndex} out of range"; }
 		if (windowFrames < 1) { throw f"CPUDSP.computeYinCmndf: windowFrames must be >= 1, got {windowFrames}"; }
 		if (minLag < 1 || maxLag < minLag) { throw f"CPUDSP.computeYinCmndf: invalid lag range [{minLag}, {maxLag}]"; }
-		input.ensureCpuResident();
-		int safeStart = startFrame < 0 ? 0 : startFrame;
-		int channels = input.spec.channels;
-		int frames = input.spec.frames;
-		int trackBase = trackIndex * channels * frames;
-		float invChannels = 1.0f / (float)channels;
-		Array<float> diff = Array(maxLag + 1);
-		diff[0] = 0.0f;
-		for (int tau = 1; tau <= maxLag; tau++) {
-			DspKahan sum = {0.0f, 0.0f};
-			for (int j = 0; j < windowFrames; j++) {
-				int f0 = safeStart + j;
-				int f1 = f0 + tau;
-				float x0 = 0.0f;
-				float x1 = 0.0f;
-				if (f0 >= 0 && f0 < frames) {
-					for (int c = 0; c < channels; c++) { x0 = x0 + input.data[trackBase + c * frames + f0]; }
-					x0 = x0 * invChannels;
-				}
-				if (f1 >= 0 && f1 < frames) {
-					for (int c = 0; c < channels; c++) { x1 = x1 + input.data[trackBase + c * frames + f1]; }
-					x1 = x1 * invChannels;
-				}
-				float delta = x0 - x1;
-				sum = dspKahanAdd(sum, delta * delta);
-			}
-			diff[tau] = sum.total;
-		}
 		Vector<float> out = [];
-		out.reserve(maxLag - minLag + 1);
-		DspKahan running = {0.0f, 0.0f};
-		for (int tau = 1; tau <= maxLag; tau++) {
-			float d = diff[tau];
-			running = dspKahanAdd(running, d);
-			if (tau >= minLag) {
-				float val = running.total > DSP_DENORMAL_FLOOR ? (d * (float)tau / running.total) : 1.0f;
-				out.push(val);
-			}
-		}
+		self._yinScratch.computeSignalInto(input, trackIndex, startFrame, windowFrames, minLag, maxLag, out);
 		return out;
+	}
+
+	/// Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` into caller-provided
+	/// `outCmndf` using a caller-owned `YinCmndfScratch` with zero per-call heap
+	/// allocations once warmed up.
+	///
+	/// @param input planar `SignalBuffer`
+	/// @param trackIndex track index in `input`
+	/// @param startFrame starting frame index (clamped to >= 0)
+	/// @param windowFrames YIN integration window in frames (`>= 1`)
+	/// @param minLag smallest lag tau (`>= 1`)
+	/// @param maxLag largest lag tau (`>= minLag`)
+	/// @param scratch caller-owned reusable FFT workspace
+	/// @param outCmndf caller-owned destination vector overwritten in place
+	/// @returns number of CMNDF values written (`maxLag - minLag + 1`)
+	public int computeYinCmndfInto(SignalBuffer input, int trackIndex, int startFrame, int windowFrames, int minLag, int maxLag, YinCmndfScratch scratch, Vector<float> outCmndf) {
+		self.recordDispatch();
+		if (scratch == null) { throw "CPUDSP.computeYinCmndfInto: scratch is null"; }
+		return scratch.computeSignalInto(input, trackIndex, startFrame, windowFrames, minLag, maxLag, outCmndf);
+	}
+
+	/// Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` from a borrowed mono
+	/// `Span<const float>` into `Span<float>` using a caller-owned `YinCmndfScratch`
+	/// with zero heap allocations once warmed up.
+	///
+	/// @param monoSamples borrowed mono samples
+	/// @param windowFrames YIN integration window in samples (`>= 1`)
+	/// @param minLag smallest lag tau (`>= 1`)
+	/// @param maxLag largest lag tau (`>= minLag`)
+	/// @param scratch caller-owned reusable FFT workspace
+	/// @param outCmndf destination span (`>= maxLag - minLag + 1`)
+	/// @returns number of CMNDF values written, or 0 on invalid arguments
+	public int computeYinCmndfSpanInto(Span<const float> monoSamples, int windowFrames, int minLag, int maxLag, YinCmndfScratch scratch, Span<float> outCmndf) {
+		self.recordDispatch();
+		if (scratch == null) { return 0; }
+		return scratch.computeSpanInto(monoSamples, windowFrames, minLag, maxLag, outCmndf);
 	}
 
 	/// Computes a multi-level `L0..L(levels-1)` waveform peak and RMS mipmap pyramid across all tracks.

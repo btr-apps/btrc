@@ -967,12 +967,14 @@ class RealtimeClipTransportTelemetry {
 	private unsigned long long _droppedEvents;
 	private unsigned long long _droppedRetirements;
 	private unsigned long long _rejectedCommands;
+	private int _wsolaMaxLagsPerCallback;
+	private unsigned long long _wsolaIncrementalHits;
 
 	/// Records counters; the transport makes them in `telemetry`.
 	///
 	/// @throws "invalid realtime clip transport telemetry" when `stagedClips` is
 	/// negative
-	public RealtimeClipTransportTelemetry(int stagedClips, unsigned long long renderCalls, unsigned long long renderedFrames, unsigned long long silentFrames, unsigned long long completedClips, unsigned long long droppedEvents, unsigned long long droppedRetirements, unsigned long long rejectedCommands) {
+	public RealtimeClipTransportTelemetry(int stagedClips, unsigned long long renderCalls, unsigned long long renderedFrames, unsigned long long silentFrames, unsigned long long completedClips, unsigned long long droppedEvents, unsigned long long droppedRetirements, unsigned long long rejectedCommands, int wsolaMaxLagsPerCallback = 0, unsigned long long wsolaIncrementalHits = 0ULL) {
 		if (stagedClips < 0) { throw "invalid realtime clip transport telemetry"; }
 		self._stagedClips = stagedClips;
 		self._renderCalls = renderCalls;
@@ -982,6 +984,8 @@ class RealtimeClipTransportTelemetry {
 		self._droppedEvents = droppedEvents;
 		self._droppedRetirements = droppedRetirements;
 		self._rejectedCommands = rejectedCommands;
+		self._wsolaMaxLagsPerCallback = wsolaMaxLagsPerCallback;
+		self._wsolaIncrementalHits = wsolaIncrementalHits;
 	}
 
 	/// Clips the transport holds, staged or current, that are not yet freed.
@@ -1025,6 +1029,17 @@ class RealtimeClipTransportTelemetry {
 	///
 	/// @returns the count
 	public unsigned long long rejectedCommands() { return self._rejectedCommands; }
+
+	/// Peak WSOLA lag evaluations executed within any single audio callback.
+	///
+	/// @returns the high-water lag evaluation count per callback
+	public int wsolaMaxLagsPerCallback() { return self._wsolaMaxLagsPerCallback; }
+
+	/// WSOLA hops whose best-lag search finished incrementally before the hop
+	/// boundary so synthesis performed zero lag evaluations on that callback.
+	///
+	/// @returns the count of incrementally completed hops
+	public unsigned long long wsolaIncrementalHits() { return self._wsolaIncrementalHits; }
 }
 
 /// The outcome of `RealtimeClipTransport.telemetry`: counters, or a status.
@@ -1788,8 +1803,10 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		unsigned long long droppedEvents = 0ULL;
 		unsigned long long droppedRetirements = 0ULL;
 		unsigned long long rejectedCommands = 0ULL;
-		if (!btrcRealtimeClipTransportOwnerReadTelemetry(self._owner, &snapshot, &stagedClips, &droppedEvents, &droppedRetirements, &rejectedCommands)) { return RealtimeClipTransportTelemetryResult.Failed(REALTIME_CLIP_TRANSPORT_FAILED); }
-		return RealtimeClipTransportTelemetryResult.Available(RealtimeClipTransportTelemetry(stagedClips, snapshot.renderSequence, snapshot.renderedFrames, snapshot.silentFrames, snapshot.completedClips, droppedEvents, droppedRetirements, rejectedCommands));
+		int wsolaMaxLagsPerCallback = 0;
+		unsigned long long wsolaIncrementalHits = 0ULL;
+		if (!btrcRealtimeClipTransportOwnerReadTelemetry(self._owner, &snapshot, &stagedClips, &droppedEvents, &droppedRetirements, &rejectedCommands, &wsolaMaxLagsPerCallback, &wsolaIncrementalHits)) { return RealtimeClipTransportTelemetryResult.Failed(REALTIME_CLIP_TRANSPORT_FAILED); }
+		return RealtimeClipTransportTelemetryResult.Available(RealtimeClipTransportTelemetry(stagedClips, snapshot.renderSequence, snapshot.renderedFrames, snapshot.silentFrames, snapshot.completedClips, droppedEvents, droppedRetirements, rejectedCommands, wsolaMaxLagsPerCallback, wsolaIncrementalHits));
 	}
 
 	/// Takes the oldest unread practice snapshot.

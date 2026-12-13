@@ -55,6 +55,8 @@ enum BtrcRealtimeClipTransportAtomicIndex {
 	BTRC_REALTIME_CLIP_TRANSPORT_GATE,
 	BTRC_REALTIME_CLIP_TRANSPORT_SNAPSHOT_DEVICE_FRAME_LOW,
 	BTRC_REALTIME_CLIP_TRANSPORT_SNAPSHOT_DEVICE_FRAME_HIGH,
+	BTRC_REALTIME_CLIP_TRANSPORT_WSOLA_MAX_LAGS_PER_CALLBACK,
+	BTRC_REALTIME_CLIP_TRANSPORT_WSOLA_INCREMENTAL_HITS,
 	BTRC_REALTIME_CLIP_TRANSPORT_ATOMIC_COUNT
 };
 
@@ -169,6 +171,7 @@ struct BtrcRealtimeClipTransportContext {
 	int wsolaSearchRadius;
 	float wsolaInvChannels;
 	double wsolaInvRadius;
+	double wsolaInvHop;
 	struct OwnedBufferStorage* wsolaWindowOwner;
 	struct OwnedBufferStorage* wsolaOutputOwner;
 	struct OwnedBufferStorage* wsolaTailOwner;
@@ -182,6 +185,30 @@ struct BtrcRealtimeClipTransportContext {
 	bool wsolaPrimed;
 	int wsolaOutIndex;
 	long long wsolaNaturalNext;
+	/* Incremental WSOLA best-lag search state spread across callbacks within a hop.
+	 * wsolaSearchState: 0 = idle, 1 = coarse, 2 = fine, 3 = done. */
+	int wsolaSearchState;
+	long long wsolaSearchNominal;
+	long long wsolaSearchNaturalNext;
+	int wsolaSearchLoopEnabled;
+	long long wsolaSearchLoopStart;
+	long long wsolaSearchLoopEnd;
+	int wsolaSearchMinLag;
+	int wsolaSearchMaxLag;
+	int wsolaSearchCoarseCursor;
+	int wsolaSearchCoarseTotal;
+	bool wsolaSearchCoarseStep2;
+	bool wsolaSearchDecimate4;
+	int wsolaSearchFineMin;
+	int wsolaSearchFineCursor;
+	int wsolaSearchFineTotal;
+	bool wsolaSearchHaveBest;
+	int wsolaSearchBestLag;
+	double wsolaSearchBestNum;
+	double wsolaSearchBestDen;
+	int wsolaCallbackLagEvals;
+	int wsolaMaxLagsPerCallback;
+	unsigned long long wsolaIncrementalHits;
 	struct BtrcRealtimeClipPracticeContext practice;
 };
 
@@ -293,6 +320,7 @@ static OwnedBufferOpenKind btrcRealtimeClipTransportContextOpen(int sampleRate, 
 	context->wsolaSearchRadius = wsolaSearch;
 	context->wsolaInvChannels = 1.0f / (float)channels;
 	context->wsolaInvRadius = wsolaSearch > 0 ? 1.0 / (double)wsolaSearch : 0.0;
+	context->wsolaInvHop = wsolaHop > 0 ? 1.0 / (double)wsolaHop : 0.0;
 	OwnedBufferOpenKind winOpened = OwnedBuffers.tryOpen((size_t)wsolaWindow, sizeof(float), &context->wsolaWindowOwner);
 	OwnedBufferOpenKind outOpened = winOpened == OWNED_BUFFER_OPENED ? OwnedBuffers.tryOpen((size_t)channels * (size_t)wsolaHop, sizeof(float), &context->wsolaOutputOwner) : winOpened;
 	OwnedBufferOpenKind tailOpened = outOpened == OWNED_BUFFER_OPENED ? OwnedBuffers.tryOpen((size_t)channels * (size_t)wsolaHop, sizeof(float), &context->wsolaTailOwner) : outOpened;
@@ -463,11 +491,23 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	return true;
 }
 
+@realtime static void btrcRealtimeClipWsolaCancelSearch(struct BtrcRealtimeClipTransportContext* context) {
+	if (context == null) { return; }
+	context->wsolaSearchState = 0;
+	context->wsolaSearchCoarseCursor = 0;
+	context->wsolaSearchCoarseTotal = 0;
+	context->wsolaSearchFineCursor = 0;
+	context->wsolaSearchFineTotal = 0;
+	context->wsolaSearchHaveBest = false;
+	context->wsolaSearchBestLag = 0;
+}
+
 @realtime static void btrcRealtimeClipWsolaReset(struct BtrcRealtimeClipTransportContext* context) {
 	if (context == null) { return; }
 	context->wsolaPrimed = false;
 	context->wsolaOutIndex = 0;
 	context->wsolaNaturalNext = 0LL;
+	btrcRealtimeClipWsolaCancelSearch(context);
 }
 
 @realtime static bool btrcRealtimeClipWsolaCanUse(struct BtrcRealtimeClipTransportContext* context) {
@@ -538,10 +578,15 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	*outDen = eCand;
 }
 
-@realtime static int btrcRealtimeClipWsolaFindBestLag(struct BtrcRealtimeClipTransportContext* context, long long nominal) {
+@realtime static void btrcRealtimeClipWsolaSearchBegin(struct BtrcRealtimeClipTransportContext* context, long long nominal, bool speculative) {
 	int hop = context->wsolaHopSize;
 	int radius = context->wsolaSearchRadius;
-	double invRadius = context->wsolaInvRadius;
+	context->wsolaSearchState = 0;
+	context->wsolaSearchNominal = nominal;
+	context->wsolaSearchNaturalNext = context->wsolaNaturalNext;
+	context->wsolaSearchLoopEnabled = context->loopEnabled;
+	context->wsolaSearchLoopStart = context->loopStart;
+	context->wsolaSearchLoopEnd = context->loopEnd;
 	int minLag = -radius;
 	int maxLag = radius;
 	if (context->loopEnabled == 0) {
@@ -551,14 +596,24 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 		}
 		long long maxAllowed = context->activeFrames - 1LL - nominal;
 		if (maxAllowed < (long long)maxLag) { maxLag = maxAllowed < (long long)minLag ? minLag : (int)maxAllowed; }
-		if (minLag > maxLag) { return 0; }
+		if (minLag > maxLag) {
+			context->wsolaSearchBestLag = 0;
+			context->wsolaSearchState = 3;
+			return;
+		}
 	}
+	bool hadStreamMiss = context->streamMiss;
 	bool useChannelZeroOnly = false;
 	double eRefFull = 0.0;
 	for (int i = 0; i < hop; i++) {
 		float sample = btrcRealtimeClipWsolaReadMono(context, context->wsolaNaturalNext + (long long)i, false);
 		context->wsolaRef[i] = sample;
 		eRefFull += (double)sample * (double)sample;
+	}
+	if (speculative && !hadStreamMiss && context->streamMiss) {
+		context->streamMiss = false;
+		context->wsolaSearchState = 0;
+		return;
 	}
 	if (eRefFull <= 1.0e-12 && context->channels > 1) {
 		useChannelZeroOnly = true;
@@ -568,10 +623,24 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 			context->wsolaRef[i] = sample;
 			eRefFull += (double)sample * (double)sample;
 		}
+		if (speculative && !hadStreamMiss && context->streamMiss) {
+			context->streamMiss = false;
+			context->wsolaSearchState = 0;
+			return;
+		}
 	}
-	if (eRefFull <= 1.0e-12) { return 0; }
+	if (eRefFull <= 1.0e-12) {
+		context->wsolaSearchBestLag = 0;
+		context->wsolaSearchState = 3;
+		return;
+	}
 	int searchLen = maxLag - minLag + hop;
 	for (int i = 0; i < searchLen; i++) { context->wsolaSearch[i] = btrcRealtimeClipWsolaReadMono(context, nominal + (long long)minLag + (long long)i, useChannelZeroOnly); }
+	if (speculative && !hadStreamMiss && context->streamMiss) {
+		context->streamMiss = false;
+		context->wsolaSearchState = 0;
+		return;
+	}
 	bool coarseLagStep2 = radius > 32;
 	bool decimate4 = hop >= 256;
 	if (decimate4) {
@@ -586,60 +655,143 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	int bestLag = 0;
 	if (bestLag < minLag) { bestLag = minLag; }
 	if (bestLag > maxLag) { bestLag = maxLag; }
-	bool haveBest = false;
-	double bestNum = 0.0;
-	double bestDen = 1.0;
 	int lagSpan = maxLag - minLag;
-	if (coarseLagStep2) {
-		int steps = (lagSpan >> 1) + 1;
-		for (int s = 0; s < steps; s++) {
-			int lag = minLag + (s << 1);
+	context->wsolaSearchMinLag = minLag;
+	context->wsolaSearchMaxLag = maxLag;
+	context->wsolaSearchCoarseStep2 = coarseLagStep2;
+	context->wsolaSearchDecimate4 = decimate4;
+	context->wsolaSearchCoarseTotal = coarseLagStep2 ? (lagSpan >> 1) + 1 : lagSpan + 1;
+	context->wsolaSearchCoarseCursor = 0;
+	context->wsolaSearchFineMin = bestLag;
+	context->wsolaSearchFineCursor = 0;
+	context->wsolaSearchFineTotal = 0;
+	context->wsolaSearchHaveBest = false;
+	context->wsolaSearchBestLag = bestLag;
+	context->wsolaSearchBestNum = 0.0;
+	context->wsolaSearchBestDen = 1.0;
+	context->wsolaSearchState = 1;
+}
+
+@realtime static void btrcRealtimeClipWsolaSearchTransitionFine(struct BtrcRealtimeClipTransportContext* context) {
+	if (!context->wsolaSearchCoarseStep2 && !context->wsolaSearchDecimate4) {
+		context->wsolaSearchState = 3;
+		return;
+	}
+	int refineRadius = context->wsolaSearchCoarseStep2 ? 2 : 1;
+	int fineMin = context->wsolaSearchBestLag - refineRadius;
+	if (fineMin < context->wsolaSearchMinLag) { fineMin = context->wsolaSearchMinLag; }
+	int fineMax = context->wsolaSearchBestLag + refineRadius;
+	if (fineMax > context->wsolaSearchMaxLag) { fineMax = context->wsolaSearchMaxLag; }
+	context->wsolaSearchFineMin = fineMin;
+	context->wsolaSearchFineTotal = fineMax - fineMin + 1;
+	context->wsolaSearchFineCursor = 0;
+	context->wsolaSearchHaveBest = false;
+	context->wsolaSearchState = 2;
+}
+
+@realtime static void btrcRealtimeClipWsolaSearchStep(struct BtrcRealtimeClipTransportContext* context, int maxEvaluations) {
+	if (maxEvaluations <= 0) { return; }
+	int hop = context->wsolaHopSize;
+	double invRadius = context->wsolaInvRadius;
+	for (int iter = 0; iter < maxEvaluations; iter++) {
+		if (context->wsolaSearchState == 1) {
+			if (context->wsolaSearchCoarseCursor >= context->wsolaSearchCoarseTotal) {
+				btrcRealtimeClipWsolaSearchTransitionFine(context);
+				if (context->wsolaSearchState == 3) { break; }
+			}
+			if (context->wsolaSearchState == 1) {
+				int s = context->wsolaSearchCoarseCursor;
+				context->wsolaSearchCoarseCursor = s + 1;
+				int lag = context->wsolaSearchMinLag + (context->wsolaSearchCoarseStep2 ? (s << 1) : s);
+				double num = 0.0;
+				double den = 1.0;
+				btrcRealtimeClipWsolaEvalLag(context->wsolaRef, context->wsolaSearch, hop, lag - context->wsolaSearchMinLag, lag, invRadius, context->wsolaSearchDecimate4, &num, &den);
+				context->wsolaCallbackLagEvals++;
+				if (!context->wsolaSearchHaveBest || num * context->wsolaSearchBestDen > context->wsolaSearchBestNum * den) {
+					context->wsolaSearchHaveBest = true;
+					context->wsolaSearchBestNum = num;
+					context->wsolaSearchBestDen = den;
+					context->wsolaSearchBestLag = lag;
+				}
+				if (context->wsolaSearchCoarseCursor >= context->wsolaSearchCoarseTotal) {
+					btrcRealtimeClipWsolaSearchTransitionFine(context);
+				}
+			}
+		} else if (context->wsolaSearchState == 2) {
+			if (context->wsolaSearchFineCursor >= context->wsolaSearchFineTotal) {
+				context->wsolaSearchState = 3;
+				break;
+			}
+			int f = context->wsolaSearchFineCursor;
+			context->wsolaSearchFineCursor = f + 1;
+			int lag = context->wsolaSearchFineMin + f;
 			double num = 0.0;
 			double den = 1.0;
-			btrcRealtimeClipWsolaEvalLag(context->wsolaRef, context->wsolaSearch, hop, lag - minLag, lag, invRadius, decimate4, &num, &den);
-			if (!haveBest || num * bestDen > bestNum * den) {
-				haveBest = true;
-				bestNum = num;
-				bestDen = den;
-				bestLag = lag;
+			btrcRealtimeClipWsolaEvalLag(context->wsolaRef, context->wsolaSearch, hop, lag - context->wsolaSearchMinLag, lag, invRadius, false, &num, &den);
+			context->wsolaCallbackLagEvals++;
+			if (!context->wsolaSearchHaveBest || num * context->wsolaSearchBestDen > context->wsolaSearchBestNum * den) {
+				context->wsolaSearchHaveBest = true;
+				context->wsolaSearchBestNum = num;
+				context->wsolaSearchBestDen = den;
+				context->wsolaSearchBestLag = lag;
 			}
+			if (context->wsolaSearchFineCursor >= context->wsolaSearchFineTotal) {
+				context->wsolaSearchState = 3;
+				break;
+			}
+		} else {
+			break;
+		}
+	}
+}
+
+@realtime static bool btrcRealtimeClipWsolaSearchMatches(struct BtrcRealtimeClipTransportContext* context, long long nominal) { return context->wsolaSearchState != 0 && context->wsolaSearchNominal == nominal && context->wsolaSearchNaturalNext == context->wsolaNaturalNext && context->wsolaSearchLoopEnabled == context->loopEnabled && context->wsolaSearchLoopStart == context->loopStart && context->wsolaSearchLoopEnd == context->loopEnd; }
+
+@realtime static void btrcRealtimeClipWsolaAdvanceIncremental(struct BtrcRealtimeClipTransportContext* context, int framesProduced) {
+	if (framesProduced <= 0) { return; }
+	int remainingOut = context->wsolaHopSize - context->wsolaOutIndex;
+	if (remainingOut <= 0) { return; }
+	long double endPos = context->position + (long double)remainingOut * (long double)context->speed;
+	if (context->loopEnabled != 0) {
+		long double loopLength = (long double)(context->loopEnd - context->loopStart);
+		if (loopLength > (long double)0.0) {
+			for (int wrapAttempt = 0; wrapAttempt < 4; wrapAttempt++) {
+				if (endPos < (long double)context->loopEnd) { break; }
+				endPos -= loopLength;
+			}
+			if (endPos >= (long double)context->loopEnd) { endPos = (long double)context->loopStart; }
+		}
+	} else if (endPos >= (long double)context->activeFrames) {
+		return;
+	}
+	long long predictedNominal = (long long)endPos;
+	if (!btrcRealtimeClipWsolaSearchMatches(context, predictedNominal)) {
+		btrcRealtimeClipWsolaSearchBegin(context, predictedNominal, true);
+	}
+	if (context->wsolaSearchState == 1 || context->wsolaSearchState == 2) {
+		int totalWork = context->wsolaSearchCoarseTotal + 6;
+		int sliceTarget = (int)((double)totalWork * (double)framesProduced * context->wsolaInvHop) + 12;
+		if (sliceTarget < 1) { sliceTarget = 1; }
+		if (sliceTarget > totalWork) { sliceTarget = totalWork; }
+		int budget = sliceTarget - context->wsolaCallbackLagEvals;
+		if (budget > 0) { btrcRealtimeClipWsolaSearchStep(context, budget); }
+	}
+}
+
+@realtime static int btrcRealtimeClipWsolaFindBestLag(struct BtrcRealtimeClipTransportContext* context, long long nominal) {
+	if (btrcRealtimeClipWsolaSearchMatches(context, nominal)) {
+		if (context->wsolaSearchState == 3) {
+			btrcRealtimeIncrement(&context->wsolaIncrementalHits);
+		} else {
+			int remaining = (context->wsolaSearchCoarseTotal - context->wsolaSearchCoarseCursor) + (context->wsolaSearchFineTotal - context->wsolaSearchFineCursor) + 8;
+			btrcRealtimeClipWsolaSearchStep(context, remaining);
 		}
 	} else {
-		int steps = lagSpan + 1;
-		for (int s = 0; s < steps; s++) {
-			int lag = minLag + s;
-			double num = 0.0;
-			double den = 1.0;
-			btrcRealtimeClipWsolaEvalLag(context->wsolaRef, context->wsolaSearch, hop, lag - minLag, lag, invRadius, decimate4, &num, &den);
-			if (!haveBest || num * bestDen > bestNum * den) {
-				haveBest = true;
-				bestNum = num;
-				bestDen = den;
-				bestLag = lag;
-			}
-		}
+		btrcRealtimeClipWsolaSearchBegin(context, nominal, false);
+		btrcRealtimeClipWsolaSearchStep(context, context->wsolaSearchCoarseTotal + 16);
 	}
-	if (coarseLagStep2 || decimate4) {
-		int refineRadius = coarseLagStep2 ? 2 : 1;
-		int fineMin = bestLag - refineRadius;
-		if (fineMin < minLag) { fineMin = minLag; }
-		int fineMax = bestLag + refineRadius;
-		if (fineMax > maxLag) { fineMax = maxLag; }
-		int fineCount = fineMax - fineMin + 1;
-		haveBest = false;
-		for (int f = 0; f < fineCount; f++) {
-			int lag = fineMin + f;
-			double num = 0.0;
-			double den = 1.0;
-			btrcRealtimeClipWsolaEvalLag(context->wsolaRef, context->wsolaSearch, hop, lag - minLag, lag, invRadius, false, &num, &den);
-			if (!haveBest || num * bestDen > bestNum * den) {
-				haveBest = true;
-				bestNum = num;
-				bestDen = den;
-				bestLag = lag;
-			}
-		}
-	}
+	int bestLag = context->wsolaSearchBestLag;
+	btrcRealtimeClipWsolaCancelSearch(context);
 	return bestLag;
 }
 
@@ -787,6 +939,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 		bool changed = context->speed != command->speed;
 		context->speed = command->speed;
 		if (context->speed == 1.0) { btrcRealtimeClipWsolaReset(context); }
+		else if (changed) { btrcRealtimeClipWsolaCancelSearch(context); }
 		if (changed) {
 			btrcRealtimeClipTransportAdvanceMapping(context);
 			if (context->playbackState == REALTIME_CLIP_PLAYING) { btrcRealtimeClipPracticeDiscontinuity(&context->practice, deviceFrame, context->position, context->speed, context->mappingGeneration, false); }
@@ -797,6 +950,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 		context->loopEnabled = command->loopEnabled;
 		context->loopStart = command->loopStart;
 		context->loopEnd = command->loopEnd;
+		btrcRealtimeClipWsolaCancelSearch(context);
 		/* Editing a paused region changes bounds, not the playhead. PLAY
 		 * enters the selected interval before publishing its new mapping. */
 		if (context->playbackState == REALTIME_CLIP_PLAYING && context->loopEnabled != 0 && (context->position < (long double)context->loopStart || context->position >= (long double)context->loopEnd)) {
@@ -888,6 +1042,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	}
 
 	btrcRealtimeClipTransportClear(outputs);
+	context->wsolaCallbackLagEvals = 0;
 	btrcRealtimeIncrement(&context->renderCalls);
 	unsigned long long blockDeviceFrame = block.outputDeviceFrame;
 	btrcRealtimeClipTransportFollowDevice(context, block);
@@ -975,6 +1130,14 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 			}
 		}
 	}
+	if (!suspended && context->activeToken != 0ULL && context->playbackState == REALTIME_CLIP_PLAYING && btrcRealtimeClipWsolaCanUse(context) && context->wsolaPrimed && produced > 0) {
+		btrcRealtimeClipWsolaAdvanceIncremental(context, produced);
+	}
+	if (context->wsolaCallbackLagEvals > context->wsolaMaxLagsPerCallback) {
+		context->wsolaMaxLagsPerCallback = context->wsolaCallbackLagEvals;
+		context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_WSOLA_MAX_LAGS_PER_CALLBACK].store((uint)context->wsolaMaxLagsPerCallback, MemoryOrder.RELEASE);
+	}
+	context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_WSOLA_INCREMENTAL_HITS].store((uint)(context->wsolaIncrementalHits & 4294967295ULL), MemoryOrder.RELEASE);
 	btrcRealtimeClipTransportStreamStatus(context);
 	btrcRealtimeAdd(&context->renderedFrames, (unsigned long long)produced);
 	btrcRealtimeAdd(&context->silentFrames, (unsigned long long)(frames - produced));
@@ -1260,8 +1423,8 @@ static RealtimeClipTransportStatus btrcRealtimeClipTransportOwnerReadClock(void*
 	return REALTIME_CLIP_TRANSPORT_OK;
 }
 
-static bool btrcRealtimeClipTransportOwnerReadTelemetry(void* opaque, struct BtrcRealtimeClipTransportSnapshotValue* output, int* outputStagedClips, unsigned long long* outputDroppedEvents, unsigned long long* outputDroppedRetirements, unsigned long long* outputRejectedCommands) {
-	if (output == null || outputStagedClips == null || outputDroppedEvents == null || outputDroppedRetirements == null || outputRejectedCommands == null) { return false; }
+static bool btrcRealtimeClipTransportOwnerReadTelemetry(void* opaque, struct BtrcRealtimeClipTransportSnapshotValue* output, int* outputStagedClips, unsigned long long* outputDroppedEvents, unsigned long long* outputDroppedRetirements, unsigned long long* outputRejectedCommands, int* outputWsolaMaxLagsPerCallback, unsigned long long* outputWsolaIncrementalHits) {
+	if (output == null || outputStagedClips == null || outputDroppedEvents == null || outputDroppedRetirements == null || outputRejectedCommands == null || outputWsolaMaxLagsPerCallback == null || outputWsolaIncrementalHits == null) { return false; }
 	struct BtrcRealtimeClipTransportOwner* owner = (struct BtrcRealtimeClipTransportOwner*)opaque;
 	if (owner == null || owner->context == null) { return false; }
 	btrcRealtimeClipTransportOwnerDrainRetirements(owner);
@@ -1274,6 +1437,8 @@ static bool btrcRealtimeClipTransportOwnerReadTelemetry(void* opaque, struct Btr
 	*outputDroppedEvents = (unsigned long long)owner->context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_DROPPED_EVENTS].load(MemoryOrder.ACQUIRE);
 	*outputDroppedRetirements = (unsigned long long)owner->context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_DROPPED_RETIREMENTS].load(MemoryOrder.ACQUIRE);
 	*outputRejectedCommands = owner->rejectedCommands;
+	*outputWsolaMaxLagsPerCallback = (int)owner->context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_WSOLA_MAX_LAGS_PER_CALLBACK].load(MemoryOrder.ACQUIRE);
+	*outputWsolaIncrementalHits = (unsigned long long)owner->context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_WSOLA_INCREMENTAL_HITS].load(MemoryOrder.ACQUIRE);
 	return true;
 }
 
