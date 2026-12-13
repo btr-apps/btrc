@@ -346,10 +346,13 @@ class ProbeResult:
         return [line[len(prefix) :].strip() for line in self.stdout.splitlines() if line.startswith(prefix)]
 
 
-def vulkan_probe_sources() -> tuple[Path, ...]:
+def vulkan_probe_sources(*, includes_driver: bool = False) -> tuple[Path, ...]:
     """The Vulkan backend and its shared driver code, also for probes on non-Linux hosts."""
     plan = ProviderSources.of("linux-x86_64", DRIVER_MODULE)
-    return (*plan.in_directory(VULKAN), *plan.in_directory(GPU))
+    shared = plan.in_directory(GPU)
+    if includes_driver:
+        return shared
+    return (*plan.in_directory(VULKAN), *shared)
 
 
 @dataclass(frozen=True)
@@ -367,15 +370,16 @@ class VulkanProbe:
         binary = directory / source.stem
         # A probe that needs private driver state includes the implementation
         # in its own translation unit. Compile it exactly once in either case.
-        driver_input = f"-I{DRIVER.parent}" if includes_driver else str(DRIVER)
+        include_flags = [f"-I{directory}", f"-I{DRIVER_HEADER_DIRECTORY}"]
+        if includes_driver:
+            include_flags.append(f"-I{VULKAN}")
         command = [
             *configured_c_compiler(),
             *STRICT_C11,
-            f"-I{directory}",
-            f"-I{DRIVER_HEADER_DIRECTORY}",
+            *include_flags,
+            "-DBTRC_GPU_NO_PLATFORM_BACKENDS",
             str(source),
-            driver_input,
-            str(SPIRV_FUSE),
+            *map(str, vulkan_probe_sources(includes_driver=includes_driver)),
             "-o",
             str(binary),
             "-lm",
