@@ -46,6 +46,7 @@ FAMILIES = {
     "ACCESSIBILITY_HOOKS": ("ShimAccessibility.h",),
     "WEB": ("ShimWeb.h",),
     "COLOR": ("Shim.h",),
+    "LIST": ("ShimViews.h",),
 }
 # ShimViews.h's families, each the functions of one view; the backdrop's
 # are the rest.
@@ -57,6 +58,7 @@ VIEWS = {
     "POPOVER": "Popover",
     "DIALOG": "Dialog",
     "TABS": "Tabs",
+    "LIST": "List",
 }
 OPTIONAL = (
     "CANVAS",
@@ -70,6 +72,7 @@ OPTIONAL = (
     "ACCESSIBILITY_HOOKS",
     "WEB",
     "COLOR",
+    "LIST",
 )
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}

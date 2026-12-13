@@ -11,16 +11,28 @@ class MacOSLabel implements ILabel, IMacOSView {
 	private MacOSView _view;
 	private bool _wrapping = false;
 	private double _arrangedWidth = 0.0;
+	private string _text = "";
 	private double _fontSize = 13.0;
 	private bool _bold = false;
+	private bool _fontApplied = false;
 	private bool _monospacedDigits = false;
 	private bool _secondary = false;
+	private bool _hasCustomColor = false;
+	private int _customColorPacked = 0;
+	private TextAlignment _alignment = TEXT_ALIGN_LEADING;
+	private bool _alignmentApplied = false;
+	private bool _wrappingApplied = false;
+	private bool _fittingValid = false;
+	private double _fittingWidth = 0.0;
+	private double _fittingHeight = 0.0;
 
 	public MacOSLabel(string text = "") {
 		if (!NSThread.isMainThread()) { throw "Native labels require the main thread"; }
-		var label = NSTextField.labelWithString(AppKitText.nativeValue(text));
+		string normalized = text == null ? "" : text;
+		var label = NSTextField.labelWithString(AppKitText.nativeValue(normalized));
 		if (label == null) { throw "Cannot create native label"; }
 		self._label = label;
+		self._text = normalized;
 		self._view = MacOSView(label);
 		self.setWrapping(false);
 	}
@@ -38,20 +50,40 @@ class MacOSLabel implements ILabel, IMacOSView {
 	public void detachFrom(NSView parent) {
 		self._view.detachFrom(parent);
 		self._arrangedWidth = 0.0;
+		self._fittingValid = false;
 		if (self._wrapping && self._label != null) { self._label.setPreferredMaxLayoutWidth(0.0); }
 	}
 
 	public bool isOpen() { return self._view.isOpen(); }
 
-	public double fittingWidth() { return self._view.fittingWidth(); }
+	private void ensureFitting() {
+		if (self._fittingValid) { return; }
+		var size = self._view.nativeView().fittingSize();
+		self._fittingWidth = size.width;
+		self._fittingHeight = size.height;
+		self._fittingValid = true;
+	}
 
-	public double fittingHeight() { return self._view.fittingHeight(); }
+	public double fittingWidth() {
+		self.ensureFitting();
+		return self._fittingWidth;
+	}
+
+	public double fittingHeight() {
+		self.ensureFitting();
+		return self._fittingHeight;
+	}
 
 	/* A wrapping label measures itself at the width it was last given. */
 	public void arrange(double x, double y, double width, double height) {
 		self._view.arrangeOrMeasure(x, y, width, height);
-		self._arrangedWidth = width;
-		if (self._wrapping) { self.control().setPreferredMaxLayoutWidth(width); }
+		if (self._wrapping && width != self._arrangedWidth) {
+			self._arrangedWidth = width;
+			self._fittingValid = false;
+			self.control().setPreferredMaxLayoutWidth(width);
+		} else {
+			self._arrangedWidth = width;
+		}
 	}
 
 	public bool isVisible() { return self._view.isVisible(); }
@@ -90,44 +122,78 @@ class MacOSLabel implements ILabel, IMacOSView {
 		return self._label;
 	}
 
-	public void setText(string text) { self.control().setStringValue(AppKitText.nativeValue(text)); }
+	public void setText(string text) {
+		var label = self.control();
+		string normalized = text == null ? "" : text;
+		if (normalized == self._text) { return; }
+		self._text = normalized;
+		self._fittingValid = false;
+		label.setStringValue(AppKitText.nativeValue(normalized));
+	}
 
 	public string text() { return AppKitText.ownedValue(self.control().stringValue()); }
 
 	public void setFont(double size, bool bold = false) {
 		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid native label font size"; }
+		var label = self.control();
+		if (self._fontApplied && size == self._fontSize && bold == self._bold) { return; }
 		self._fontSize = size;
 		self._bold = bold;
-		self.control().btrcSetLabelFontSize(size, bold, self._monospacedDigits);
+		self._fontApplied = true;
+		self._fittingValid = false;
+		label.btrcSetLabelFontSize(size, bold, self._monospacedDigits);
 	}
 
 	public void setMonospacedDigits(bool enabled) {
 		self.stateNode().requireMutation();
+		var label = self.control();
+		if (self._fontApplied && enabled == self._monospacedDigits) { return; }
 		self._monospacedDigits = enabled;
-		self.control().btrcSetLabelFontSize(self._fontSize, self._bold, enabled);
+		self._fontApplied = true;
+		self._fittingValid = false;
+		label.btrcSetLabelFontSize(self._fontSize, self._bold, enabled);
 	}
 
 	public void setSecondary(bool secondary) {
+		var label = self.control();
+		if (!self._hasCustomColor && secondary == self._secondary) { return; }
 		self._secondary = secondary;
-		self.control().setTextColor(secondary ? NSColor.secondaryLabelColor() : NSColor.labelColor());
+		self._hasCustomColor = false;
+		label.setTextColor(secondary ? NSColor.secondaryLabelColor() : NSColor.labelColor());
 	}
 
 	public void setTextColor(RGBA? color) {
 		self.stateNode().requireMutation();
 		var label = self.control();
 		if (color == null) {
+			if (!self._hasCustomColor) { return; }
+			self._hasCustomColor = false;
 			label.setTextColor(self._secondary ? NSColor.secondaryLabelColor() : NSColor.labelColor());
 			return;
 		}
+		int packed = ((color.red & 255) << 24) | ((color.green & 255) << 16) | ((color.blue & 255) << 8) | (color.alpha & 255);
+		if (self._hasCustomColor && packed == self._customColorPacked) { return; }
+		self._hasCustomColor = true;
+		self._customColorPacked = packed;
 		label.setTextColor(NSColor.colorWithSRGBRed((double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0));
 	}
 
-	public void setCentered(bool centered) { self.control().setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft); }
+	public void setCentered(bool centered) {
+		var label = self.control();
+		TextAlignment next = centered ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEADING;
+		if (self._alignmentApplied && self._alignment == next) { return; }
+		self._alignment = next;
+		self._alignmentApplied = true;
+		label.setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft);
+	}
 
 	public void setAlignment(TextAlignment alignment) {
 		self.stateNode().requireMutation();
 		if (alignment < TEXT_ALIGN_LEADING || alignment > TEXT_ALIGN_TRAILING) { throw "Invalid native label text alignment"; }
 		var label = self.control();
+		if (self._alignmentApplied && self._alignment == alignment) { return; }
+		self._alignment = alignment;
+		self._alignmentApplied = true;
 		if (alignment == TEXT_ALIGN_CENTER) { label.setAlignment(NSTextAlignmentCenter); }
 		else if (alignment == TEXT_ALIGN_TRAILING) { label.setAlignment(NSTextAlignmentRight); }
 		else { label.setAlignment(NSTextAlignmentLeft); }
@@ -135,7 +201,10 @@ class MacOSLabel implements ILabel, IMacOSView {
 
 	public void setWrapping(bool wrapping) {
 		var label = self.control();
+		if (self._wrappingApplied && wrapping == self._wrapping) { return; }
 		self._wrapping = wrapping;
+		self._wrappingApplied = true;
+		self._fittingValid = false;
 		label.btrcSetWrapping(wrapping, self._arrangedWidth);
 	}
 

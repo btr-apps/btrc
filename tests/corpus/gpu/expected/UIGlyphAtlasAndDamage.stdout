@@ -1,0 +1,2 @@
+PASS: UIGlyphAtlas LRU paging, prewarm, and per-frame raster budget
+PASS: UISurface GPUDamage diffing, command culling, and partial rendering

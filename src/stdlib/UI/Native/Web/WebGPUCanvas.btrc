@@ -3,6 +3,7 @@
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Core.Text.Strings;
+import Library.GPU.GPUDamage;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUReadback;
 import Library.GPU.GPURenderPipeline;
@@ -297,8 +298,7 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 		return ok;
 	}
 
-	/// Acquires the canvas's next frame, cleared to the color. On the 2D fallback it clears the canvas and there is nothing to draw into.
-	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
+	private GPUFrameAvailability beginFrameInternal(GPUDamage? damage, double red, double green, double blue, double alpha) {
 		self.requireOpen();
 		if (!self.isVisible() || self.pixelWidth() <= 0 || self.pixelHeight() <= 0) {
 			return GPU_SURFACE_FRAME_EMPTY;
@@ -332,7 +332,7 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 			renderer.requestCapture();
 			self._captureRequested = false;
 		}
-		var avail = renderer.beginFrame(red, green, blue, alpha);
+		var avail = damage != null ? renderer.beginFrameDamaged(damage, red, green, blue, alpha) : renderer.beginFrame(red, green, blue, alpha);
 		/* Host submission gives no GPU duration. Only a timestamp query
 		 * can contribute a sample to the execution percentiles. */
 		if (avail == GPU_SURFACE_FRAME_UNAVAILABLE) { btrcWebTelemetryRecordGpuError(); }
@@ -340,6 +340,16 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 			btrcWebTelemetryRecordGpuPresent((double)btrcWebDomMonotonicNowNs() / 1000000000.0);
 		}
 		return avail;
+	}
+
+	/// Acquires the canvas's next frame, cleared to the color. On the 2D fallback it clears the canvas and there is nothing to draw into.
+	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
+		return self.beginFrameInternal(null, red, green, blue, alpha);
+	}
+
+	/// Acquires the canvas's next frame with pixel-space damage hints for partial rendering.
+	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) {
+		return self.beginFrameInternal(damage, red, green, blue, alpha);
 	}
 
 	/// Creates a render pipeline on the canvas renderer's GPU device. The view closes it with its device.

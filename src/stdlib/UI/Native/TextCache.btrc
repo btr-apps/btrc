@@ -65,8 +65,8 @@ class TextCacheNode {
 	}
 }
 
-/* Fixed-capacity open-addressed LRU table keyed by (string, TextCacheKey).
- * Zero allocations on lookup hits and single-probe open addressing. */
+/// Fixed-capacity open-addressed LRU table keyed by `(text, TextCacheKey)`
+/// with zero allocations on lookup hits and single-probe open addressing.
 class TextLruTable {
 	private int _capacity;
 	private int _bucketMask;
@@ -87,6 +87,7 @@ class TextLruTable {
 	private Array<int> _next;
 	private Array<bool> _used;
 
+	/// Allocates a fixed-capacity LRU table holding at most `capacity` entries.
 	public TextLruTable(int capacity) {
 		self._capacity = capacity;
 		int buckets = 8;
@@ -106,8 +107,10 @@ class TextLruTable {
 		self.clear();
 	}
 
+	/// Number of live entries currently cached in the table.
 	public int length() { return self._count; }
 
+	/// Removes every cached entry and resets the LRU list and probe buckets.
 	public void clear() {
 		int bucketCount = self._bucketMask + 1;
 		for (int i = 0; i < bucketCount; i++) { self._buckets.set(i, -1); }
@@ -178,7 +181,7 @@ class TextLruTable {
 		return self._texts.get(slot) == text;
 	}
 
-	/* Single-probe lookup that promotes hits to MRU with zero allocations. */
+	/// Single-probe lookup that promotes hits to most-recently-used with zero allocations.
 	public CachedText? lookup(string text, TextCacheKey key) {
 		int idx = (int)(key.hash & (unsigned long long)self._bucketMask);
 		int bucketCount = self._bucketMask + 1;
@@ -221,6 +224,7 @@ class TextLruTable {
 		return victim;
 	}
 
+	/// Inserts `value` under `(text, key)`, evicting the least-recently-used entry when full.
 	public void insert(string text, TextCacheKey key, CachedText value) {
 		int slot = -1;
 		if (self._count >= self._capacity) {

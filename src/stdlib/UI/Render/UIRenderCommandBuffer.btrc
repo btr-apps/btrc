@@ -16,6 +16,8 @@
 //!     commands.sortByZ();
 //!     if (commands.length != 2 || commands.command(0).kind != UI_COMMAND_SHADOW) { return 1; }
 
+import Library.Core.Math;
+import Library.GPU.GPUDamage;
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Render.UIRenderCommand;
@@ -524,6 +526,184 @@ class UIRenderCommandBuffer {
 	public UIRenderCommand command(int index) {
 		if (index < 0 || index >= self._count) { throw "UIRenderCommandBuffer: command index out of range"; }
 		return self._commands[index];
+	}
+
+	/* Visual bounds of a command in logical points, expanding shadows and borders. */
+	@alloc(none)
+	private class BoundingBox visualBounds(UIRenderCommand* command) {
+		BoundingBox box = command->box;
+		if (command->kind == UI_COMMAND_SHADOW) {
+			float margin = command->spread + command->blur * 2.0f + 1.0f;
+			return BoundingBoxes.of(box.x + command->offsetX - margin, box.y + command->offsetY - margin, box.width + 2.0f * margin, box.height + 2.0f * margin);
+		}
+		if (command->kind == UI_COMMAND_BORDER && command->borderWidth > 0.0f) {
+			float pad = command->borderWidth;
+			return BoundingBoxes.of(box.x - pad, box.y - pad, box.width + 2.0f * pad, box.height + 2.0f * pad);
+		}
+		return box;
+	}
+
+	@alloc(none)
+	private class uint64_t mixBytes(uint64_t hash, unsigned char* data, int length) {
+		for (int i = 0; i < length; i++) {
+			hash ^= (uint64_t)data[i];
+			hash *= 1099511628211ULL;
+		}
+		return hash;
+	}
+
+	@alloc(none)
+	private class uint64_t mixFloat(uint64_t hash, float value) {
+		uint32_t bits = 0u;
+		memcpy(&bits, &value, sizeof(uint32_t));
+		return UIRenderCommandBuffer.mixBytes(hash, (unsigned char*)&bits, 4);
+	}
+
+	@alloc(none)
+	private class uint64_t mixInt(uint64_t hash, int value) {
+		uint32_t bits = (uint32_t)value;
+		return UIRenderCommandBuffer.mixBytes(hash, (unsigned char*)&bits, 4);
+	}
+
+	/* Compares two commands for visual equivalence (ignoring recording order and text pool offset). */
+	@alloc(none)
+	private class bool sameCommand(UIRenderCommandBuffer a, UIRenderCommand* ca, UIRenderCommandBuffer b, UIRenderCommand* cb) {
+		if (ca->kind != cb->kind || ca->z != cb->z || ca->shape != cb->shape || ca->font != cb->font || ca->image != cb->image || ca->custom != cb->custom || ca->textLength != cb->textLength) { return false; }
+		if (ca->box.x != cb->box.x || ca->box.y != cb->box.y || ca->box.width != cb->box.width || ca->box.height != cb->box.height) { return false; }
+		if (ca->color.x != cb->color.x || ca->color.y != cb->color.y || ca->color.z != cb->color.z || ca->color.w != cb->color.w) { return false; }
+		if (ca->endColor.x != cb->endColor.x || ca->endColor.y != cb->endColor.y || ca->endColor.z != cb->endColor.z || ca->endColor.w != cb->endColor.w) { return false; }
+		if (ca->radii.x != cb->radii.x || ca->radii.y != cb->radii.y || ca->radii.z != cb->radii.z || ca->radii.w != cb->radii.w) { return false; }
+		if (ca->uv.x != cb->uv.x || ca->uv.y != cb->uv.y || ca->uv.z != cb->uv.z || ca->uv.w != cb->uv.w) { return false; }
+		if (ca->gradientAngle != cb->gradientAngle || ca->borderWidth != cb->borderWidth || ca->blur != cb->blur || ca->spread != cb->spread || ca->offsetX != cb->offsetX || ca->offsetY != cb->offsetY || ca->fontSize != cb->fontSize) { return false; }
+		if (ca->kind == UI_COMMAND_TEXT && ca->textLength > 0) {
+			if (ca->textStart < 0 || ca->textStart + ca->textLength >= a._textCapacity) { return false; }
+			if (cb->textStart < 0 || cb->textStart + cb->textLength >= b._textCapacity) { return false; }
+			return memcmp(a._textBytes + ca->textStart, b._textBytes + cb->textStart, (size_t)ca->textLength) == 0;
+		}
+		return true;
+	}
+
+	private class void addScaledBounds(GPUDamage damage, BoundingBox box, float scale) {
+		if (box.width <= 0.0f || box.height <= 0.0f) { return; }
+		float s = scale > 0.0f ? scale : 1.0f;
+		int x0 = (int)Math.floor((double)(box.x * s)) - 1;
+		int y0 = (int)Math.floor((double)(box.y * s)) - 1;
+		int x1 = (int)Math.ceil((double)((box.x + box.width) * s)) + 1;
+		int y1 = (int)Math.ceil((double)((box.y + box.height) * s)) + 1;
+		if (x0 < 0) { x0 = 0; }
+		if (y0 < 0) { y0 = 0; }
+		if (x1 > x0 && y1 > y0) { damage.add(x0, y0, x1 - x0, y1 - y0); }
+	}
+
+	/// Computes an FNV-1a fingerprint over every visual command and text byte
+	/// without allocating.
+	@alloc(none)
+	public uint64_t contentHash() {
+		uint64_t h = 14695981039346656037ULL;
+		h = UIRenderCommandBuffer.mixInt(h, self._count);
+		for (int i = 0; i < self._count; i++) {
+			UIRenderCommand* c = self._commands + i;
+			h = UIRenderCommandBuffer.mixInt(h, (int)c->kind);
+			h = UIRenderCommandBuffer.mixInt(h, c->z);
+			h = UIRenderCommandBuffer.mixInt(h, (int)c->shape);
+			h = UIRenderCommandBuffer.mixInt(h, c->font);
+			h = UIRenderCommandBuffer.mixInt(h, c->image);
+			h = UIRenderCommandBuffer.mixInt(h, c->custom);
+			h = UIRenderCommandBuffer.mixFloat(h, c->box.x);
+			h = UIRenderCommandBuffer.mixFloat(h, c->box.y);
+			h = UIRenderCommandBuffer.mixFloat(h, c->box.width);
+			h = UIRenderCommandBuffer.mixFloat(h, c->box.height);
+			h = UIRenderCommandBuffer.mixFloat(h, c->color.x);
+			h = UIRenderCommandBuffer.mixFloat(h, c->color.y);
+			h = UIRenderCommandBuffer.mixFloat(h, c->color.z);
+			h = UIRenderCommandBuffer.mixFloat(h, c->color.w);
+			h = UIRenderCommandBuffer.mixFloat(h, c->endColor.x);
+			h = UIRenderCommandBuffer.mixFloat(h, c->endColor.y);
+			h = UIRenderCommandBuffer.mixFloat(h, c->endColor.z);
+			h = UIRenderCommandBuffer.mixFloat(h, c->endColor.w);
+			h = UIRenderCommandBuffer.mixFloat(h, c->radii.x);
+			h = UIRenderCommandBuffer.mixFloat(h, c->radii.y);
+			h = UIRenderCommandBuffer.mixFloat(h, c->radii.z);
+			h = UIRenderCommandBuffer.mixFloat(h, c->radii.w);
+			h = UIRenderCommandBuffer.mixFloat(h, c->uv.x);
+			h = UIRenderCommandBuffer.mixFloat(h, c->uv.y);
+			h = UIRenderCommandBuffer.mixFloat(h, c->uv.z);
+			h = UIRenderCommandBuffer.mixFloat(h, c->uv.w);
+			h = UIRenderCommandBuffer.mixFloat(h, c->gradientAngle);
+			h = UIRenderCommandBuffer.mixFloat(h, c->borderWidth);
+			h = UIRenderCommandBuffer.mixFloat(h, c->blur);
+			h = UIRenderCommandBuffer.mixFloat(h, c->spread);
+			h = UIRenderCommandBuffer.mixFloat(h, c->offsetX);
+			h = UIRenderCommandBuffer.mixFloat(h, c->offsetY);
+			h = UIRenderCommandBuffer.mixFloat(h, c->fontSize);
+			if (c->kind == UI_COMMAND_TEXT && c->textLength > 0 && c->textStart >= 0 && c->textStart + c->textLength < self._textCapacity) {
+				h = UIRenderCommandBuffer.mixInt(h, c->textLength);
+				h = UIRenderCommandBuffer.mixBytes(h, (unsigned char*)(self._textBytes + c->textStart), c->textLength);
+			}
+		}
+		return h;
+	}
+
+	/// Copies every command and text byte from `other` into this buffer,
+	/// growing backing storage only when `other` exceeds current capacity.
+	public void copyFrom(UIRenderCommandBuffer other) {
+		if (other == self) { return; }
+		if (other._count > self._capacity) { self.allocate(other._count); }
+		if (other._textUsed > self._textCapacity) { self.allocateText(other._textUsed); }
+		if (other._count > 0) { memcpy(self._commands, other._commands, (size_t)other._count * sizeof(UIRenderCommand)); }
+		if (other._textUsed > 0) { memcpy(self._textBytes, other._textBytes, (size_t)other._textUsed); }
+		self._count = other._count;
+		self._wanted = other._count;
+		self._textUsed = other._textUsed;
+		self._wantedText = other._textUsed;
+		self._clipDepth = 0;
+		self.dropped = 0;
+		self._revision++;
+	}
+
+	/// Records pixel-space damage into `damage` for every command that differs
+	/// between `previous` and this buffer. Does not allocate.
+	///
+	/// Custom GPU draw commands always damage their box because their internal
+	/// draw state is opaque to the command buffer. Changed clip scopes fall
+	/// back conservatively to full-frame damage.
+	public void diffDamage(UIRenderCommandBuffer previous, float scale, GPUDamage damage) {
+		int curCount = self._count;
+		int prevCount = previous._count;
+		int common = curCount < prevCount ? curCount : prevCount;
+		for (int i = 0; i < common; i++) {
+			UIRenderCommand* cur = self._commands + i;
+			UIRenderCommand* prev = previous._commands + i;
+			if (cur->kind == UI_COMMAND_CUSTOM || prev->kind == UI_COMMAND_CUSTOM) {
+				UIRenderCommandBuffer.addScaledBounds(damage, UIRenderCommandBuffer.visualBounds(prev), scale);
+				UIRenderCommandBuffer.addScaledBounds(damage, UIRenderCommandBuffer.visualBounds(cur), scale);
+				continue;
+			}
+			if (!UIRenderCommandBuffer.sameCommand(self, cur, previous, prev)) {
+				if (cur->kind == UI_COMMAND_CLIP_BEGIN || cur->kind == UI_COMMAND_CLIP_END || prev->kind == UI_COMMAND_CLIP_BEGIN || prev->kind == UI_COMMAND_CLIP_END) {
+					damage.markFull();
+					return;
+				}
+				UIRenderCommandBuffer.addScaledBounds(damage, UIRenderCommandBuffer.visualBounds(prev), scale);
+				UIRenderCommandBuffer.addScaledBounds(damage, UIRenderCommandBuffer.visualBounds(cur), scale);
+			}
+		}
+		for (int i = common; i < curCount; i++) {
+			UIRenderCommand* cur = self._commands + i;
+			if (cur->kind == UI_COMMAND_CLIP_BEGIN || cur->kind == UI_COMMAND_CLIP_END) {
+				damage.markFull();
+				return;
+			}
+			UIRenderCommandBuffer.addScaledBounds(damage, UIRenderCommandBuffer.visualBounds(cur), scale);
+		}
+		for (int i = common; i < prevCount; i++) {
+			UIRenderCommand* prev = previous._commands + i;
+			if (prev->kind == UI_COMMAND_CLIP_BEGIN || prev->kind == UI_COMMAND_CLIP_END) {
+				damage.markFull();
+				return;
+			}
+			UIRenderCommandBuffer.addScaledBounds(damage, UIRenderCommandBuffer.visualBounds(prev), scale);
+		}
 	}
 
 	/// Frees the storage.

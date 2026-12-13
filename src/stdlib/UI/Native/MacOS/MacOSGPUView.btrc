@@ -2,6 +2,7 @@ import Library.Core.AOP.CallSite;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.Interop.Callback;
 import Library.Core.Collections.Vector;
+import Library.GPU.GPUDamage;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSurfaceRenderer;
@@ -172,14 +173,25 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView {
 	}
 
 	@skip(RequireGPUViewOpen)
-	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
+	private GPUFrameAvailability beginFrameInternal(GPUDamage? damage, double red, double green, double blue, double alpha) {
 		var renderer = self.frameRenderer();
 		self._target.refreshBackingSize();
 		bool visible = !self.nativeView().isHiddenOrHasHiddenAncestor();
 		renderer.resize(visible ? self._target.pixelWidth() : 0, visible ? self._target.pixelHeight() : 0);
 		/* A reconfigured surface may have reset the layer's EDR state. */
 		if (self._configuration == null && renderer.isHDR() && self._target.extendedDynamicRangeEnabled() != self._preferHDR) { self._target.setExtendedDynamicRange(self._preferHDR); }
+		if (damage != null) { return renderer.beginFrameDamaged(damage, red, green, blue, alpha); }
 		return renderer.beginFrame(red, green, blue, alpha);
+	}
+
+	@skip(RequireGPUViewOpen)
+	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
+		return self.beginFrameInternal(null, red, green, blue, alpha);
+	}
+
+	@skip(RequireGPUViewOpen)
+	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) {
+		return self.beginFrameInternal(damage, red, green, blue, alpha);
 	}
 
 	@skip(RequireGPUViewOpen)

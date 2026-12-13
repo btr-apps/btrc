@@ -40,6 +40,11 @@ static BtrcShimControl* moduleToolbarCreate(BtrcShimWindow* window, unsigned int
 
 static const char* moduleBackdropLimitation(void) { return "module backdrop"; }
 
+static int moduleListEndVisible(BtrcShimControl* list) {
+	(void)list;
+	return 7;
+}
+
 /* The id tells us how many calls should have reached this module already. */
 static BtrcShimControl* moduleWebCreate(unsigned int id) {
 	return id == (unsigned int)fakeCalls ? (BtrcShimControl*)&fakeCalls : NULL;

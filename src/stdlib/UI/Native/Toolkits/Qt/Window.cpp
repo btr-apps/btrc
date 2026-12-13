@@ -1161,6 +1161,18 @@ bool btrcShimPushWake(void) {
 	return btrcQtPush(event);
 }
 
+bool btrcShimApplicationActivate(void) {
+	bool activated = false;
+	for (BtrcShimWindow* window : windows) {
+		if (window != nullptr && window->window != nullptr && window->window->isVisible()) {
+			window->window->raise();
+			window->window->activateWindow();
+			activated = true;
+		}
+	}
+	return activated;
+}
+
 unsigned int btrcShimWindowNamed(const char* title) {
 	if (title == nullptr) { return 0; }
 	QString wanted = QString::fromUtf8(title);

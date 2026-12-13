@@ -129,6 +129,7 @@
 	F(int, btrcShimPollEvent, pollEvent, (BtrcShimEvent* out), (out)) \
 	F(int, btrcShimWaitEvent, waitEvent, (BtrcShimEvent* out, int timeoutMilliseconds), (out, timeoutMilliseconds)) \
 	F(bool, btrcShimPushWake, pushWake, (void), ()) \
+	F(bool, btrcShimApplicationActivate, applicationActivate, (void), ()) \
 	F(BtrcShimFolderDialog*, btrcShimFolderDialogOpen, folderDialogOpen, (BtrcShimWindow* window, const char* initialDirectory, const char* title), (window, initialDirectory, title)) \
 	F(int, btrcShimFolderDialogState, folderDialogState, (BtrcShimFolderDialog* dialog), (dialog)) \
 	F(const char*, btrcShimFolderDialogPath, folderDialogPath, (const BtrcShimFolderDialog* dialog), (dialog)) \
@@ -511,10 +512,33 @@ typedef struct BtrcShimWebFamily {
 	BTRC_SHIM_WEB(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimWebFamily;
 
+/* Recycling lists whose cells show BTRC's controls (ShimViews.h). Optional;
+ * appended after `connect`. */
+#define BTRC_SHIM_LIST(F, V) \
+	F(BtrcShimControl*, btrcShimListCreate, listCreate, (unsigned int id), (id)) \
+	V(btrcShimListStage, listStage, (BtrcShimControl* list, int kind, double height), (list, kind, height)) \
+	V(btrcShimListReload, listReload, (BtrcShimControl* list, int count), (list, count)) \
+	V(btrcShimListReloadRows, listReloadRows, (BtrcShimControl* list, int first, int count), (list, first, count)) \
+	V(btrcShimListInsert, listInsert, (BtrcShimControl* list, int index, int count), (list, index, count)) \
+	V(btrcShimListRemove, listRemove, (BtrcShimControl* list, int index, int count), (list, index, count)) \
+	V(btrcShimListMove, listMove, (BtrcShimControl* list, int from, int to), (list, from, to)) \
+	V(btrcShimListScrollToRow, listScrollToRow, (BtrcShimControl* list, int row, int alignment), (list, row, alignment)) \
+	F(int, btrcShimListFirstVisible, listFirstVisible, (BtrcShimControl* list), (list)) \
+	F(int, btrcShimListEndVisible, listEndVisible, (BtrcShimControl* list), (list)) \
+	V(btrcShimListBeginPlacement, listBeginPlacement, (BtrcShimControl* list, int cell, double height), (list, cell, height)) \
+	V(btrcShimListPlace, listPlace, (BtrcShimControl* list, int cell, BtrcShimControl* control, double x, double y, double width, double height), (list, cell, control, x, y, width, height)) \
+	V(btrcShimListEndPlacement, listEndPlacement, (BtrcShimControl* list, int cell), (list, cell)) \
+	F(int, btrcShimListAccessibleRowCount, listAccessibleRowCount, (BtrcShimControl* list), (list))
+
 typedef struct BtrcShimColorFamily {
 	unsigned int size;
 	BTRC_SHIM_COLOR(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimColorFamily;
+
+typedef struct BtrcShimListFamily {
+	unsigned int size;
+	BTRC_SHIM_LIST(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimListFamily;
 
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
@@ -585,6 +609,7 @@ typedef struct BtrcShimToolkit {
 	/* Optional families appended after connect. */
 	const BtrcShimWebFamily* web;
 	const BtrcShimColorFamily* color;
+	const BtrcShimListFamily* list;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

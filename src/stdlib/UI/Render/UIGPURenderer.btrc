@@ -135,11 +135,11 @@ class UIGPURenderer {
 	private int _imageResets = 0;
 	/* The ASCII glyphs and the line metrics, in pixels, of the font and size
 	 * text last drew in, so text skips the atlas's hash lookup and the font
-	 * set's face lookup; the glyphs are valid while the atlas has not reset. */
+	 * set's face lookup; the glyphs are valid while the atlas generation has not changed. */
 	private UIGlyph* _ascii = null;
 	private int _asciiFont = -1;
 	private int _asciiPixels = -1;
-	private int _asciiResets = -1;
+	private int _asciiGeneration = -1;
 	private float _asciiAscent = 0.0f;
 	private float _asciiHeight = 0.0f;
 	/* Retained frames: what the stream's buffers were converted from. Slot i
@@ -151,10 +151,14 @@ class UIGPURenderer {
 	private float _sourceScale = 0.0f;
 	private int _sourceWidth = 0;
 	private int _sourceHeight = 0;
-	private int _sourceResets = -1;
+	private int _sourceGeneration = -1;
 	/// How many `render` calls drew instances kept from an earlier frame,
 	/// converting no command.
 	public int retainedFrames = 0;
+	/// How many `render` calls drew a partial-damage frame (`target.isPartialFrame()`).
+	public int partialFrames = 0;
+	/// How many commands were culled outside the active damage scissor in the last `render`.
+	public int culledCommands = 0;
 	private IUICustomDraw? _custom = null;
 	private IGPUView? _view = null;
 	private bool _closed = false;
@@ -461,11 +465,11 @@ class UIGPURenderer {
 		var fonts = self._fonts;
 		int font = command->font;
 		int pixels = fonts.pixelSize(command->fontSize);
-		if (font != self._asciiFont || pixels != self._asciiPixels || atlas.resets != self._asciiResets) {
+		if (font != self._asciiFont || pixels != self._asciiPixels || atlas.generation != self._asciiGeneration) {
 			memset(self._ascii, 0, (size_t)128 * sizeof(UIGlyph));
 			self._asciiFont = font;
 			self._asciiPixels = pixels;
-			self._asciiResets = atlas.resets;
+			self._asciiGeneration = atlas.generation;
 			self._asciiAscent = fonts.ascent(font, command->fontSize) * scale;
 			self._asciiHeight = fonts.lineHeight(font, command->fontSize) * scale;
 		}
@@ -499,13 +503,13 @@ class UIGPURenderer {
 				glyph = ascii[codepoint];
 				if (glyph.key == 0ULL) {
 					glyph = atlas.glyph(font, pixels, codepoint);
-					/* Rasterizing may have reset the atlas: the cache holds
-					 * this glyph only while it did not. */
-					if (atlas.resets != self._asciiResets) {
+					/* Rasterizing may have evicted a page or reset the atlas: the cache holds
+					 * this glyph only while the generation did not change and it wasn't deferred. */
+					if (atlas.generation != self._asciiGeneration) {
 						memset(ascii, 0, (size_t)128 * sizeof(UIGlyph));
-						self._asciiResets = atlas.resets;
+						self._asciiGeneration = atlas.generation;
 					}
-					ascii[codepoint] = glyph;
+					if (!atlas.hasPendingGlyphs() || glyph.width > 0) { ascii[codepoint] = glyph; }
 				}
 			} else {
 				codepoint = UTF8.decode((string)content, length, &position);
@@ -527,14 +531,24 @@ class UIGPURenderer {
 		self._count = count;
 	}
 
+	@alloc(none)
+	private class bool intersectsClip(Float4 clip, float x, float y, float width, float height) {
+		return x + width > clip.x && x < clip.z && y + height > clip.y && y < clip.w;
+	}
+
 	/// Converts the commands to instances, uploads them, and draws them in
 	/// the target's open pass, in the buffer's order. Sort the buffer by z
 	/// first when the recording order is not the draw order.
 	///
+	/// When `target.isPartialFrame()` is true, clears `target.activeDamage()`
+	/// with `partialClear` (or opaque black) and culls commands outside the
+	/// active damage bounds before instance upload.
+	///
 	/// @param commands the frame's commands
 	/// @param target a surface renderer whose frame has begun
 	/// @param scale backing pixels per logical point
-	public void render(UIRenderCommandBuffer commands, GPUSurfaceRenderer target, float scale) {
+	/// @param partialClear backdrop colour used to clear the damaged scissor region on partial frames
+	public void render(UIRenderCommandBuffer commands, GPUSurfaceRenderer target, float scale, Float4 partialClear = Float4(0.0f, 0.0f, 0.0f, 1.0f)) {
 		var gpu = self.gpu();
 		var format = target.format();
 		if (format != self._format) {
@@ -544,18 +558,22 @@ class UIGPURenderer {
 		}
 		self._fonts.scale = scale;
 		var atlas = gpu.atlas;
+		atlas.beginFrame();
 		var stream = gpu.stream;
+		bool partial = target.isPartialFrame();
 		long revision = commands.revision;
-		if (commands != self._source || scale != self._sourceScale || target.width() != self._sourceWidth || target.height() != self._sourceHeight || atlas.resets != self._sourceResets) {
+		int generationBefore = atlas.generation;
+		if (commands != self._source || scale != self._sourceScale || target.width() != self._sourceWidth || target.height() != self._sourceHeight || generationBefore != self._sourceGeneration) {
 			self.forget();
 			self._source = commands;
 			self._sourceScale = scale;
 			self._sourceWidth = target.width();
 			self._sourceHeight = target.height();
-			self._sourceResets = atlas.resets;
+			self._sourceGeneration = generationBefore;
 		}
+		self.culledCommands = 0;
 		int slot = stream.driverSlot;
-		if (revision == self._builtRevision && self._slotRevision[slot] == revision) {
+		if (!partial && revision == self._builtRevision && self._slotRevision[slot] == revision) {
 			self.retainedFrames++;
 			self.draw(stream.driverCommitUnchanged(), target, gpu, scale);
 			return;
@@ -564,17 +582,75 @@ class UIGPURenderer {
 		self._batchCount = 0;
 		self._clipDepth = 0;
 		self._clipRadii[0] = 0.0f;
-		self._clips[0] = Float4(0.0f, 0.0f, (float)target.width(), (float)target.height());
+		Float4 rootClip = Float4(0.0f, 0.0f, (float)target.width(), (float)target.height());
+		if (partial) {
+			var dmg = target.activeDamage();
+			rootClip = Float4((float)dmg.boundsX(), (float)dmg.boundsY(), (float)(dmg.boundsX() + dmg.boundsWidth()), (float)(dmg.boundsY() + dmg.boundsHeight()));
+			self.partialFrames++;
+		}
+		self._clips[0] = rootClip;
 		self.refreshImages(atlas);
 		self._white = atlas.white();
-		/* At most one instance per command and one per byte of text. */
+		/* At most one clear rect, one instance per command, and one per byte of text. */
 		int commandCount = commands.length;
-		self._room = commandCount + commands.textBytes;
+		self._room = commandCount + commands.textBytes + (partial ? 1 : 0);
 		self._out = gpu.stream.driverReserve(self._room);
 		UIDrawInstance item;
+		if (partial) {
+			self.drawing(-1);
+			item.rect = Float4(rootClip.x, rootClip.y, rootClip.z - rootClip.x, rootClip.w - rootClip.y);
+			item.shape = item.rect;
+			item.color = partialClear;
+			item.endColor = partialClear;
+			item.radii = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+			item.uv = self._white;
+			item.clip = rootClip;
+			item.params = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+			item.kind = (int)UI_DRAW_FILL;
+			item.squircle = 0;
+			item.reserved0 = 0;
+			item.reserved1 = 0;
+			self.store(&item);
+		}
 		for (int index = 0; index < commandCount; index++) {
 			UIRenderCommand* command = commands.driverCommand(index);
 			var kind = command->kind;
+			if (kind == UI_COMMAND_CLIP_BEGIN) {
+				self.pushClip(*command, scale);
+				continue;
+			}
+			if (kind == UI_COMMAND_CLIP_END) {
+				if (self._clipDepth > 0) { self._clipDepth--; }
+				continue;
+			}
+			if (partial) {
+				var clip = self._clips[self._clipDepth];
+				if (clip.z <= clip.x || clip.w <= clip.y) {
+					self.culledCommands++;
+					continue;
+				}
+				float cx = command->box.x * scale;
+				float cy = command->box.y * scale;
+				float cw = command->box.width * scale;
+				float ch = command->box.height * scale;
+				if (kind == UI_COMMAND_SHADOW) {
+					float m = (command->spread + command->blur * 2.0f + 1.0f) * scale;
+					cx = (command->box.x + command->offsetX) * scale - m;
+					cy = (command->box.y + command->offsetY) * scale - m;
+					cw += 2.0f * m;
+					ch += 2.0f * m;
+				} else if (kind == UI_COMMAND_BORDER) {
+					float bw = command->borderWidth * scale;
+					cx -= bw;
+					cy -= bw;
+					cw += 2.0f * bw;
+					ch += 2.0f * bw;
+				}
+				if (!UIGPURenderer.intersectsClip(clip, cx, cy, cw, ch)) {
+					self.culledCommands++;
+					continue;
+				}
+			}
 			if (kind == UI_COMMAND_RECTANGLE) {
 				self.drawing(-1);
 				self.shape(command, scale, UI_DRAW_FILL, &item);
@@ -604,21 +680,17 @@ class UIGPURenderer {
 				var region = self._imageRegions[image];
 				item.uv = Float4(region.x + (region.z - region.x) * command->uv.x, region.y + (region.w - region.y) * command->uv.y, region.x + (region.z - region.x) * command->uv.z, region.y + (region.w - region.y) * command->uv.w);
 				self.store(&item);
-			} else if (kind == UI_COMMAND_CLIP_BEGIN) {
-				self.pushClip(*command, scale);
-			} else if (kind == UI_COMMAND_CLIP_END) {
-				if (self._clipDepth > 0) { self._clipDepth--; }
 			} else if (kind == UI_COMMAND_CUSTOM) {
 				if (self._custom != null) { self.batch(-1, command->custom, command->box); }
 			}
 		}
 		self._out = null;
-		/* Glyphs rasterized this frame may have reset the atlas, which moves
-		 * what earlier instances sample: keep nothing of such a frame. */
-		if (atlas.resets == self._sourceResets) {
+		/* Only full frames populate retained instance slots; partial frames and
+		 * frames whose atlas generation changed or deferred glyphs do not. */
+		if (!partial && atlas.generation == generationBefore && !atlas.hasPendingGlyphs()) {
 			self._builtRevision = revision;
 			self._slotRevision[slot] = revision;
-		} else {
+		} else if (atlas.generation != generationBefore) {
 			self.forget();
 		}
 		self.draw(stream.driverCommit(self._count), target, gpu, scale);

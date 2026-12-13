@@ -1273,6 +1273,18 @@ bool btrcShimPushWake(void) {
 	return btrcGtkPush(&event, NULL);
 }
 
+bool btrcShimApplicationActivate(void) {
+	bool activated = false;
+	for (GList* link = windows; link != NULL; link = link->next) {
+		BtrcShimWindow* window = link->data;
+		if (window != NULL && window->window != NULL && gtk_widget_get_visible(window->window)) {
+			gtk_window_present(GTK_WINDOW(window->window));
+			activated = true;
+		}
+	}
+	return activated;
+}
+
 unsigned int btrcShimWindowNamed(const char* title) {
 	for (GList* link = windows; link != NULL; link = link->next) {
 		BtrcShimWindow* window = link->data;

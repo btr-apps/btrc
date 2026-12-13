@@ -51,8 +51,10 @@
 //! ```
 
 import Library.Core.Collections.Vector;
+import Library.Core.Math;
 import Library.Core.Memory.CycleCollector;
 import Library.Core.Reactive.StateCell;
+import Library.GPU.GPUDamage;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.Core.Time.Timer;
 import Library.Interop.Callback;
@@ -170,7 +172,19 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	private IUISurfaceInput? _input = null;
 	private UILayoutArena _layout;
 	private UIRenderCommandBuffer _commands;
+	private UIRenderCommandBuffer _previousCommands;
+	private GPUDamage _pendingDamage = GPUDamage();
+	private GPUDamage _frameDamage = GPUDamage();
+	private bool _hasPreviousCommands = false;
+	private bool _clearDirty = true;
 	private float _width = 0.0f;
+	private float _height = 0.0f;
+	private float _previousWidth = 0.0f;
+	private float _previousHeight = 0.0f;
+	private float _previousScale = 0.0f;
+	private int _presentedWidth = 0;
+	private int _presentedHeight = 0;
+	private float _presentedScale = 0.0f;
 	private UIFontSet _fonts;
 	private UIGPURenderer? _renderer = null;
 	private IWindow? _window = null;
@@ -194,6 +208,10 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	public int builds = 0;
 	/// Frames drawn on the GPU.
 	public int draws = 0;
+	/// Frames drawn using partial-damage rendering (`GPUSurfaceRenderer.beginFrameDamaged`).
+	public int partialFrames = 0;
+	/// Display turns whose command diff produced zero visual change and skipped GPU submission.
+	public int skippedDraws = 0;
 	/// Calls made to native views' `arrange` and `setVisible`.
 	public int nativeUpdates = 0;
 	/// Milliseconds of CPU work in the last frame: build, solve, record,
@@ -219,6 +237,9 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		self._fonts = set;
 		self._layout = UILayoutArena(1024, set);
 		self._commands = UIRenderCommandBuffer(4096);
+		self._previousCommands = UIRenderCommandBuffer(4096);
+		self._pendingDamage.markFull();
+		self._frameDamage.markFull();
 		self._observer = ReactiveScope.nextObserverId();
 		self._captured = UIIds.none();
 		self._clear = Float4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -290,7 +311,9 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	///
 	/// @param color straight-alpha sRGB, 0 to 1
 	public void setClearColor(Float4 color) {
+		if (color.x == self._clear.x && color.y == self._clear.y && color.z == self._clear.z && color.w == self._clear.w) { return; }
 		self._clear = color;
+		self._clearDirty = true;
 		self.invalidate();
 	}
 
@@ -335,8 +358,29 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	/// Marks the surface dirty: the next display frame builds and draws once.
 	public void invalidate() {
 		self._dirty = true;
+		self._pendingDamage.markFull();
 		self.wake();
 	}
+
+	/// Marks only `rect` (in logical points) dirty for the next frame.
+	///
+	/// @param rect logical-point region that changed
+	public void invalidateRect(BoundingBox rect) {
+		self._dirty = true;
+		if (!self._pendingDamage.isFull() && rect.width > 0.0f && rect.height > 0.0f) {
+			int x0 = (int)Math.floor((double)rect.x) - 1;
+			int y0 = (int)Math.floor((double)rect.y) - 1;
+			int x1 = (int)Math.ceil((double)(rect.x + rect.width)) + 1;
+			int y1 = (int)Math.ceil((double)(rect.y + rect.height)) + 1;
+			if (x0 < 0) { x0 = 0; }
+			if (y0 < 0) { y0 = 0; }
+			if (x1 > x0 && y1 > y0) { self._pendingDamage.add(x0, y0, x1 - x0, y1 - y0); }
+		}
+		self.wake();
+	}
+
+	/// Pixel-space damage computed by the most recent `update`.
+	public GPUDamage lastDamage() { return self._frameDamage; }
 
 	/// Called on the first change since the last build to a `@state` value
 	/// that build read; later changes before the next build are not heard.
@@ -426,6 +470,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		self._frame.begin();
 		self._dirty = false;
 		self._width = width;
+		self._height = height;
 		long long started = MonotonicClock.nanoseconds();
 		self._layout.beginFrame(width, height);
 		ReactiveScope.pushFrame(self._observer, self, self._frame);
@@ -442,10 +487,44 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		if (self.mirrored) { self._commands.mirror(width); }
 		self._commands.sortByZ();
 		self.placeChildren();
+		self.computeFrameDamage(width, height, scale);
+		self._previousCommands.copyFrom(self._commands);
+		self._hasPreviousCommands = true;
+		self._previousWidth = width;
+		self._previousHeight = height;
+		self._previousScale = scale;
+		self._pendingDamage.reset();
 		self.lastUpdateNanoseconds = built - started;
 		self.lastLayoutNanoseconds = solved - built;
 		self.lastRecordNanoseconds = MonotonicClock.nanoseconds() - solved;
 		self.builds++;
+	}
+
+	private void computeFrameDamage(float width, float height, float scale) {
+		float s = scale > 0.0f ? scale : 1.0f;
+		int pixelW = (int)Math.ceil((double)(width * s));
+		int pixelH = (int)Math.ceil((double)(height * s));
+		if (!self._hasPreviousCommands || self._clearDirty || self._uncapped || width != self._previousWidth || height != self._previousHeight || scale != self._previousScale) {
+			self._frameDamage.markFull();
+			return;
+		}
+		self._frameDamage.reset();
+		self._commands.diffDamage(self._previousCommands, s, self._frameDamage);
+		if (!self._pendingDamage.isFull() && !self._pendingDamage.isEmpty()) {
+			int count = self._pendingDamage.rectCount();
+			for (int i = 0; i < count; i++) {
+				int lx = self._pendingDamage.rectX(i);
+				int ly = self._pendingDamage.rectY(i);
+				int lw = self._pendingDamage.rectWidth(i);
+				int lh = self._pendingDamage.rectHeight(i);
+				int px = (int)Math.floor((double)lx * (double)s);
+				int py = (int)Math.floor((double)ly * (double)s);
+				int pr = (int)Math.ceil((double)(lx + lw) * (double)s);
+				int pb = (int)Math.ceil((double)(ly + lh) * (double)s);
+				if (pr > px && pb > py) { self._frameDamage.add(px, py, pr - px, pb - py); }
+			}
+		}
+		self._frameDamage.clampTo(pixelW, pixelH);
 	}
 
 	private void placeChildren() {
@@ -476,8 +555,12 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	/// @param target the frame's renderer
 	public void draw(GPUSurfaceRenderer target) {
 		if (self._closed) { throw "UISurface is closed"; }
-		self.ensureRenderer(target).render(self._commands, target, self._scale);
+		if (target.isPartialFrame()) { self.partialFrames++; }
+		var renderer = self.ensureRenderer(target);
+		renderer.render(self._commands, target, self._scale, self._clear);
+		self._clearDirty = false;
 		self.draws++;
+		if (renderer.atlas().hasPendingGlyphs()) { self.invalidate(); }
 	}
 
 	/// Presents the frame `target` has open, unless something already
@@ -520,6 +603,49 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 			CycleCollector.collect();
 			return;
 		}
+		var renderer = self._renderer;
+		float scale = (float)view.backingScale();
+		if (scale <= 0.0f) { scale = 1.0f; }
+		int viewW = view.pixelWidth();
+		int viewH = view.pixelHeight();
+		bool canPreUpdate = self._hasPreviousCommands && viewW > 0 && viewH > 0 && viewW == self._presentedWidth && viewH == self._presentedHeight && scale == self._presentedScale;
+		if (renderer != null && canPreUpdate) {
+			self._clock.start();
+			self.update((float)viewW / scale, (float)viewH / scale, scale, null);
+			if (!self._uncapped && !self._clearDirty && self._frameDamage.isEmpty() && !renderer.atlas().hasPendingGlyphs()) {
+				self.skippedDraws++;
+				if (!self._animating && !self._dirty) { self.sleep(); }
+				return;
+			}
+			var availability = self._uncapped || self._frameDamage.isFull() ? view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w) : view.beginFrameDamaged(self._frameDamage, (double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
+			if (availability != GPU_SURFACE_FRAME_READY) {
+				if (availability == GPU_SURFACE_FRAME_EMPTY) {
+					self.sleep();
+				} else {
+					self._dirty = true;
+					self._pendingDamage.markFull();
+				}
+				return;
+			}
+			var target = view.frameRenderer();
+			if (target.width() != viewW || target.height() != viewH) {
+				self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
+			}
+			long long encodeStart = MonotonicClock.nanoseconds();
+			self.draw(target);
+			long long encoded = MonotonicClock.nanoseconds() - encodeStart;
+			self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
+			UITelemetry.recordFrameWork(self.lastFrameMillis);
+			self.present(target);
+			self._presentedWidth = target.width();
+			self._presentedHeight = target.height();
+			self._presentedScale = scale;
+			long long input = self._inputNanoseconds;
+			self._inputNanoseconds = 0LL;
+			UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
+			if (!self._animating && !self._dirty && !self._uncapped) { self.sleep(); }
+			return;
+		}
 		var availability = view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
 		if (availability != GPU_SURFACE_FRAME_READY) {
 			if (availability == GPU_SURFACE_FRAME_EMPTY) { self.sleep(); }
@@ -527,8 +653,6 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		}
 		self._clock.start();
 		var target = view.frameRenderer();
-		float scale = (float)view.backingScale();
-		if (scale <= 0.0f) { scale = 1.0f; }
 		self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
 		long long encodeStart = MonotonicClock.nanoseconds();
 		self.draw(target);
@@ -536,6 +660,9 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
 		UITelemetry.recordFrameWork(self.lastFrameMillis);
 		self.present(target);
+		self._presentedWidth = target.width();
+		self._presentedHeight = target.height();
+		self._presentedScale = scale;
 		long long input = self._inputNanoseconds;
 		self._inputNanoseconds = 0LL;
 		UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());

@@ -44,6 +44,12 @@ class MacOSView implements IMacOSView, IMacOSViewEligibility {
 	private bool _attached = false;
 	private bool _closing = false;
 	private CallbackScope _input = CallbackScope();
+	private ViewCursorKind _cursor = VIEW_CURSOR_DEFAULT;
+	private bool _hasPixelCursor = false;
+	private string _accessibilityLabel = "";
+	private bool _hasAccessibilityLabel = false;
+	private string _toolTip = "";
+	private bool _hasToolTip = false;
 
 	@RequireMainThread("Native views require the main thread")
 	public MacOSView(NSView? view = null) {
@@ -156,22 +162,33 @@ class MacOSView implements IMacOSView, IMacOSViewEligibility {
 
 	public void setCursor(ViewCursorKind kind) {
 		self._state.requireMutation();
-		self.nativeView().btrcSetCursorKind((int)kind);
+		var view = self.nativeView();
+		if (!self._hasPixelCursor && self._cursor == kind) { return; }
+		self._cursor = kind;
+		self._hasPixelCursor = false;
+		view.btrcSetCursorKind((int)kind);
 	}
 
 	public bool setPixelCursor(CursorImage? image) {
 		self._state.requireMutation();
 		var view = self.nativeView();
 		if (image == null || image.image == null || image.image.isEmpty() || image.image.data == null) {
+			self._hasPixelCursor = false;
 			return view.btrcSetPixelCursor(null, 0, 0, 0, 0, 1.0);
 		}
-		return view.btrcSetPixelCursor(image.image.data, image.image.width, image.image.height, image.hotX, image.hotY, image.scale);
+		bool ok = view.btrcSetPixelCursor(image.image.data, image.image.width, image.image.height, image.hotX, image.hotY, image.scale);
+		self._hasPixelCursor = ok;
+		return ok;
 	}
 
 	public void setAccessibilityLabel(string label) {
 		self._state.requireMutation();
 		var view = self.nativeView();
-		view.setAccessibilityLabel(label == null || label.isEmpty() ? null : AppKitText.nativeValue(label));
+		string normalized = label == null ? "" : label;
+		if (self._hasAccessibilityLabel && self._accessibilityLabel == normalized) { return; }
+		self._accessibilityLabel = normalized;
+		self._hasAccessibilityLabel = true;
+		view.setAccessibilityLabel(normalized.isEmpty() ? null : AppKitText.nativeValue(normalized));
 	}
 
 	public string accessibilityLabel() {
@@ -182,7 +199,11 @@ class MacOSView implements IMacOSView, IMacOSViewEligibility {
 	public void setToolTip(string text) {
 		self._state.requireMutation();
 		var view = self.nativeView();
-		view.setToolTip(text == null || text.isEmpty() ? null : AppKitText.nativeValue(text));
+		string normalized = text == null ? "" : text;
+		if (self._hasToolTip && self._toolTip == normalized) { return; }
+		self._toolTip = normalized;
+		self._hasToolTip = true;
+		view.setToolTip(normalized.isEmpty() ? null : AppKitText.nativeValue(normalized));
 	}
 
 	public string toolTip() {
@@ -225,7 +246,14 @@ class MacOSView implements IMacOSView, IMacOSViewEligibility {
 		view.setFrame(frame);
 	}
 
-	public void setHidden(bool hidden) { self._state.requireMutation(); var view = self.nativeView(); bool previous = !view.isHidden(); self._state.setVisible(!hidden); try { view.setHidden(hidden); } catch (string error) { self._state.setVisible(previous); throw error; } }
+	public void setHidden(bool hidden) {
+		self._state.requireMutation();
+		var view = self.nativeView();
+		bool previous = !view.isHidden();
+		if (hidden == !previous) { return; }
+		self._state.setVisible(!hidden);
+		try { view.setHidden(hidden); } catch (string error) { self._state.setVisible(previous); throw error; }
+	}
 
 	public CallbackCancellation pollClose() {
 		var view = self._view;

@@ -1,0 +1,178 @@
+// BTRC_TEST_REQUIRES: gpu
+import Library.GPU.GPUDamage;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.UI.Layout;
+import Library.UI.Render;
+
+bool near(RGBA color, int red, int green, int blue) {
+	int tolerance = 3;
+	return abs(color.red - red) <= tolerance && abs(color.green - green) <= tolerance && abs(color.blue - blue) <= tolerance;
+}
+
+class DamageBoard implements IUISurfaceContent {
+	public int activeCard = -1;
+	public bool moveActive = false;
+
+	public void build(UILayoutArena layout) {
+		layout.leaf(UIIds.of("root"), UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()));
+	}
+
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		for (int i = 0; i < 20; i++) {
+			int col = i % 5;
+			int row = i / 5;
+			float x = 8.0f + (float)col * 38.0f;
+			float y = 8.0f + (float)row * 26.0f;
+			Float4 color = UIColors.hex(0x0000FFFF);
+			if (i == self.activeCard) {
+				color = UIColors.hex(0xFF0000FF);
+				if (self.moveActive) { y += 10.0f; }
+			}
+			commands.rectangle(BoundingBoxes.of(x, y, 28.0f, 18.0f), color);
+		}
+	}
+}
+
+void verifyGlyphAtlasPagingAndBudget(GPUDevice device, string fontPath) {
+	var fonts = UIFontSet(fontPath);
+	/* Small 128x128 atlas forces per-page LRU eviction without resetting permanent images. */
+	var atlas = UIGlyphAtlas(device, fonts, 128);
+	var icon = Image(8, 8);
+	icon.fill(RGBA(255, 200, 0, 255));
+	int iconSlot = atlas.addImage(icon);
+	Float4 iconRegionBefore = atlas.region(iconSlot);
+	Expect.isTrue(atlas.pageCount() >= 2, "atlas partitions glyph region into multiple pages");
+
+	/* Prewarm ASCII populates glyphs once; second prewarm rasterizes 0 new glyphs. */
+	var warmAtlas = UIGlyphAtlas(device, fonts, 1024);
+	int warmed = warmAtlas.prewarmASCII(0, 16);
+	Expect.isTrue(warmed > 50, "prewarmASCII rasterizes printable ASCII");
+	Expect.intEq(warmAtlas.prewarmASCII(0, 16), 0, "second prewarmASCII hits 100% cache");
+	Expect.intEq(warmAtlas.prewarmText(0, 16, "Hello World 123!"), 0, "prewarmText hits warmed ASCII");
+	warmAtlas.close();
+
+	/* Fill small atlas across frames: touches page 0 repeatedly on recent frames, overflows older pages. */
+	for (int frame = 0; frame < 6; frame++) {
+		atlas.beginFrame();
+		/* Keep 'A' hot on every frame. */
+		atlas.glyph(0, 18, 65);
+		int baseCp = 33 + frame * 15;
+		for (int i = 0; i < 15; i++) {
+			atlas.glyph(0, 18 + (frame % 3) * 4, baseCp + i);
+		}
+	}
+	Expect.isTrue(atlas.pageEvictions >= 1, "small atlas evicts single LRU pages instead of full reset");
+	Expect.intEq(atlas.resets, 0, "permanent images were never reset during LRU glyph page eviction");
+	Float4 iconRegionAfter = atlas.region(iconSlot);
+	Expect.isTrue(iconRegionBefore.x == iconRegionAfter.x && iconRegionBefore.y == iconRegionAfter.y, "permanent icon coordinates unchanged");
+
+	/* Per-frame cold raster budget caps work per frame and finishes progressively. */
+	var budgetAtlas = UIGlyphAtlas(device, fonts, 1024);
+	budgetAtlas.setPerFrameRasterBudget(4);
+	string sample = "ABCDEFGHIJKLMNOPQRST";
+	int frames = 0;
+	while (frames < 10) {
+		budgetAtlas.beginFrame();
+		int before = budgetAtlas.rasterized;
+		for (int i = 0; i < 20; i++) {
+			budgetAtlas.glyph(0, 16, 65 + i);
+		}
+		int delta = budgetAtlas.rasterized - before;
+		Expect.isTrue(delta <= 4, "cold rasterizations stay within per-frame budget");
+		frames++;
+		if (!budgetAtlas.hasPendingGlyphs()) { break; }
+	}
+	Expect.isTrue(frames >= 5 && !budgetAtlas.hasPendingGlyphs(), "budgeted glyphs converge across frames");
+	Expect.intEq(budgetAtlas.rasterized, 20, "all 20 glyphs rasterized cleanly");
+	budgetAtlas.close();
+	atlas.close();
+	print("PASS: UIGlyphAtlas LRU paging, prewarm, and per-frame raster budget");
+}
+
+void verifySurfaceDamageAndPartialRender(GPUDevice device, string fontPath) {
+	var target = GPUTexture2D.create(device, 200, 120, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE | GPU_TEXTURE_USE_SAMPLED, false);
+	var offscreen = GPUSurfaceRenderer.offscreen(device, target);
+	var board = DamageBoard();
+	var surface = UISurface(board, UIFontSet(fontPath));
+
+	/* Frame 1: initial full frame. */
+	offscreen.beginFrame(0.0, 0.0, 0.0, 1.0);
+	surface.update(200.0f, 120.0f, 1.0f, offscreen);
+	Expect.isTrue(surface.lastDamage().isFull(), "first frame is full damage");
+	surface.draw(offscreen);
+	surface.present(offscreen);
+	uint64_t hash1 = surface.commands().contentHash();
+
+	/* Frame 2: identical content produces empty damage and identical content hash. */
+	surface.update(200.0f, 120.0f, 1.0f, offscreen);
+	Expect.isTrue(surface.lastDamage().isEmpty(), "unchanged frame has empty damage");
+	Expect.isTrue(surface.commands().contentHash() == hash1, "unchanged commands keep contentHash");
+
+	/* Frame 3: recolor only card #12 (col=2, row=2 -> x=84, y=60, 28x18). */
+	board.activeCard = 12;
+	surface.update(200.0f, 120.0f, 1.0f, offscreen);
+	var dmg = surface.lastDamage();
+	Expect.isTrue(!dmg.isEmpty() && !dmg.isFull(), "single-card edit yields bounded partial damage");
+	Expect.isTrue(dmg.boundsWidth() <= 34 && dmg.boundsHeight() <= 24, "damage tightly encloses edited card");
+
+	var avail = offscreen.beginFrameDamaged(dmg, 0.0, 0.0, 0.0, 1.0);
+	Expect.isTrue(avail == GPU_SURFACE_FRAME_READY, "damaged frame ready");
+	Expect.isTrue(offscreen.isPartialFrame(), "offscreen target preserves prior pixels with partial frame");
+	surface.draw(offscreen);
+	surface.present(offscreen);
+
+	var renderer = surface.renderer();
+	if (renderer == null) { Expect.fail("renderer exists"); return; }
+	Expect.intEq(surface.partialFrames, 1, "surface counted partial frame");
+	Expect.intEq(renderer.partialFrames, 1, "renderer counted partial frame");
+	Expect.isTrue(renderer.culledCommands >= 15, "renderer culled untouched cards outside activeDamage");
+
+	var img = target.readbackImage();
+	Expect.isTrue(near(img.pixel(98, 69), 255, 0, 0), "damaged card #12 updated to red");
+	Expect.isTrue(near(img.pixel(20, 16), 0, 0, 255), "untouched card #0 preserved blue via GPU_LOAD_KEEP");
+	Expect.isTrue(near(img.pixel(170, 95), 0, 0, 255), "untouched card #19 preserved blue via GPU_LOAD_KEEP");
+
+	/* Frame 4: move card #12 down by 10px -> old top strip clears cleanly to black, new bottom strip draws red. */
+	board.moveActive = true;
+	surface.update(200.0f, 120.0f, 1.0f, offscreen);
+	var moveDmg = surface.lastDamage();
+	Expect.isTrue(!moveDmg.isEmpty() && !moveDmg.isFull(), "card move stays partial damage");
+	offscreen.beginFrameDamaged(moveDmg, 0.0, 0.0, 0.0, 1.0);
+	Expect.isTrue(offscreen.isPartialFrame(), "move frame is partial");
+	surface.draw(offscreen);
+	surface.present(offscreen);
+
+	img = target.readbackImage();
+	Expect.isTrue(near(img.pixel(98, 63), 0, 0, 0), "vacated top strip of moved card cleared to backdrop");
+	Expect.isTrue(near(img.pixel(98, 82), 255, 0, 0), "new bottom strip of moved card rendered red");
+	Expect.isTrue(near(img.pixel(20, 16), 0, 0, 255), "untouched card #0 still intact");
+
+	/* Explicit invalidateRect adds bounded logical damage. */
+	surface.invalidateRect(BoundingBoxes.of(10.0f, 10.0f, 20.0f, 15.0f));
+	surface.update(200.0f, 120.0f, 1.0f, offscreen);
+	var rectDmg = surface.lastDamage();
+	Expect.isTrue(!rectDmg.isEmpty() && !rectDmg.isFull() && rectDmg.boundsWidth() <= 26, "invalidateRect tracks explicit bounded damage");
+
+	surface.close();
+	print("PASS: UISurface GPUDamage diffing, command culling, and partial rendering");
+}
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	string? fontPath = UIFontSet.systemFontPath();
+	if (fontPath == null) {
+		print("SKIP: requires a system interface font");
+		return 77;
+	}
+	var device = GPUDevice.openHeadless();
+	verifyGlyphAtlasPagingAndBudget(device, fontPath);
+	verifySurfaceDamageAndPartialRender(device, fontPath);
+	return 0;
+}

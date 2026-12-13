@@ -1,6 +1,7 @@
 //! Acquires drawable frames for a native GPU view. Rendering, capture and HDR require support from the GPU surface and display.
 
 import Library.UI.Native.IView;
+import Library.GPU.GPUDamage;
 import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUReadback;
@@ -72,6 +73,8 @@ interface IGPUView extends IView {
 	GPUSurfaceRenderer frameRenderer();
 	/// Acquires a drawable frame and supplies its clear color. Inspect the returned availability before drawing.
 	GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0);
+	/// Acquires a drawable frame with pixel-space damage hints for partial rendering and incremental present.
+	GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0);
 	/// A pipeline of a `@gpu(vertex)` and a `@gpu(pixel)` function on the view's
 	/// device. `state` names the color target: the frame renderer's format()
 	/// once a frame has begun, for a surface may settle on another format than

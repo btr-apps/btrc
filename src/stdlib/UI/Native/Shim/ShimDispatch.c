@@ -75,6 +75,7 @@ BTRC_SHIM_FAMILY_CHECKER(ShimBackdropFamily, BTRC_SHIM_BACKDROP)
 BTRC_SHIM_FAMILY_CHECKER(ShimAccessibilityHooksFamily, BTRC_SHIM_ACCESSIBILITY_HOOKS)
 BTRC_SHIM_FAMILY_CHECKER(ShimWebFamily, BTRC_SHIM_WEB)
 BTRC_SHIM_FAMILY_CHECKER(ShimColorFamily, BTRC_SHIM_COLOR)
+BTRC_SHIM_FAMILY_CHECKER(ShimListFamily, BTRC_SHIM_LIST)
 
 static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) { return fail("the %s table is older than this program's ABI%s", name, ""); }
@@ -99,6 +100,7 @@ static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->accessibilityHooks != NULL && !checkShimAccessibilityHooksFamily(toolkit->accessibilityHooks, "accessibilityHooks")) { return false; }
 	if (toolkit->web != NULL && !checkShimWebFamily(toolkit->web, "web")) { return false; }
 	if (toolkit->color != NULL && !checkShimColorFamily(toolkit->color, "color")) { return false; }
+	if (toolkit->list != NULL && !checkShimListFamily(toolkit->list, "list")) { return false; }
 	/* The composite views place controls in hosts. */
 	if ((toolkit->split != NULL || toolkit->popover != NULL || toolkit->dialog != NULL || toolkit->tabs != NULL) && toolkit->host == NULL) { return fail("the %s table has views with hosts but no host family%s", name, ""); }
 	return true;
@@ -302,6 +304,7 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "accessibilityHooks") == 0) { return chosen->accessibilityHooks != NULL; }
 	if (strcmp(family, "web") == 0) { return chosen->web != NULL; }
 	if (strcmp(family, "color") == 0) { return chosen->color != NULL; }
+	if (strcmp(family, "list") == 0) { return chosen->list != NULL; }
 	return false;
 }
 
