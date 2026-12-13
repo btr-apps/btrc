@@ -80,11 +80,16 @@ struct PeakTileAddress {
 /// A fixed set of waveform tiles for the current view. One owner makes all
 /// requests, commits and lookups. Decoders can stage the data on workers.
 /// Use the original asset ID and increase its revision when the audio changes.
+/// Use separate caches or disjoint asset IDs for different open stores.
 class PeakTileCache {
 	private GPUTilePool _pool;
 	private SlotPool _slots;
 	private Array<int> _revisions;
 	private Array<int> _buckets;
+	private Array<unsigned char> _protected;
+	private Array<int> _drawn;
+	private int _drawnCount = 0;
+	private bool _recording = false;
 
 	/// Takes exclusive use of an empty keyed pool. Its owner keeps the pool
 	/// open until the workers have returned every staged upload.
@@ -95,6 +100,31 @@ class PeakTileCache {
 		self._slots = slots;
 		self._revisions = Array(pool.capacity);
 		self._buckets = Array(pool.capacity);
+		self._protected = Array(pool.capacity);
+		self._drawn = Array(pool.capacity);
+	}
+
+	/// Start recording a draw. Each successful lookup now protects its slot,
+	/// including a coarser fallback, until the owner calls endFrame.
+	@alloc(none)
+	public void beginFrame() {
+		if (self._recording) { throw "A waveform frame is already open"; }
+		self._recording = true;
+	}
+
+	/// Release the recorded slots after submission or abandonment. Keep
+	/// uploads and the draw on the same device queue. A submitted draw
+	/// then precedes any later overwrite without a CPU wait.
+	@alloc(none)
+	public void endFrame() {
+		if (!self._recording) { throw "No waveform frame is open"; }
+		for (int i = 0; i < self._drawnCount; i++) {
+			int slot = self._drawn[i];
+			self._protected[slot] = (unsigned char)0;
+			if (self._revisions[slot] < 0) { self._slots.evict(slot); }
+		}
+		self._drawnCount = 0;
+		self._recording = false;
 	}
 
 	/* Level zero covers 2^14 source frames per tile. Its largest tile
@@ -118,11 +148,11 @@ class PeakTileCache {
 		unavailable.item = -1LL;
 		unavailable.stage = 0;
 		unavailable.generation = 0u;
-		if (asset < 0 || revision < 0 || level < 0 || level > 6 || tile < 0LL || tile > (562949953421311LL >> (2 * level))) { return unavailable; }
+		if (self._drawnCount == self._slots.capacity || asset < 0 || revision < 0 || level < 0 || level > 6 || tile < 0LL || tile > (562949953421311LL >> (2 * level))) { return unavailable; }
 		long long key = self.key(level, tile);
 		int slot = self._slots.locate(key, asset);
 		if (slot >= 0 && self._revisions[slot] >= revision) { return unavailable; }
-		SlotLease lease = self._slots.acquire(key, asset);
+		SlotLease lease = self._slots.acquireExcept(key, asset, self._protected);
 		if (lease.slot >= 0) {
 			self._revisions[lease.slot] = revision;
 			self._buckets[lease.slot] = 0;
@@ -156,27 +186,47 @@ class PeakTileCache {
 		if (self._slots.isCurrent(lease) && self._slots.stageAt(lease.slot) == lease.stage && self._slots.stateAt(lease.slot) == SLOT_LOADING) { self._slots.cancel(lease); }
 	}
 
-	/// Removes an asset, including stale work and pinned tiles. Call when the
-	/// asset closes or its revision counter resets, outside the draw loop.
+	/// Remove an asset when it closes or its revision counter resets. Hide
+	/// drawn tiles immediately but retain their pixels until endFrame.
+	@alloc(none)
 	public void remove(int asset) {
 		for (int slot = 0; slot < self._slots.capacity; slot++) {
-			if (self._slots.stateAt(slot) != SLOT_FREE && self._slots.stageAt(slot) == asset) { self._slots.evict(slot); }
+			if (self._slots.stateAt(slot) == SLOT_FREE || self._slots.stageAt(slot) != asset) { continue; }
+			if (self._protected[slot] != (unsigned char)0) {
+				self._revisions[slot] = -1;
+			} else {
+				self._slots.evict(slot);
+			}
 		}
 	}
+
+	/// Look for the exact resolution before requesting a finer upload. A
+	/// miss leaves any coarser tile available for replacement. If the upload
+	/// is unavailable, use lookup to protect the fallback that will be drawn.
+	@alloc(none)
+	public struct PeakTileAddress lookupExact(int asset, int revision, int level, long long frame, long long displayFrame) { return self.findResident(asset, revision, level, level, frame, displayFrame); }
 
 	/// Returns the requested resolution or the finest coarser tile covering
 	/// the source frame. Padding at the end of a short tile is never visible.
 	/// Pass the display frame number for clock eviction.
 	@alloc(none)
-	public struct PeakTileAddress lookup(int asset, int revision, int level, long long frame, long long displayFrame) {
+	public struct PeakTileAddress lookup(int asset, int revision, int level, long long frame, long long displayFrame) { return self.findResident(asset, revision, level, 6, frame, displayFrame); }
+
+	@alloc(none)
+	private struct PeakTileAddress findResident(int asset, int revision, int level, int lastLevel, long long frame, long long displayFrame) {
 		struct PeakTileAddress result = {-1, 0, 0LL, 0, 0};
 		if (asset < 0 || revision < 0 || level < 0 || level > 6 || frame < 0LL) { return result; }
 		long long bucket = frame >> (4 + level * 2);
-		for (int current = level; current <= 6; current++) {
+		for (int current = level; current <= lastLevel; current++) {
 			long long tile = bucket >> 10;
 			int index = (int)(bucket & 1023LL);
 			int slot = self._slots.find(self.key(current, tile), asset);
 			if (slot >= 0 && self._revisions[slot] == revision && index < self._buckets[slot]) {
+				if (self._recording && self._protected[slot] == (unsigned char)0) {
+					self._protected[slot] = (unsigned char)1;
+					self._drawn[self._drawnCount] = slot;
+					self._drawnCount++;
+				}
 				self._slots.touch(slot, displayFrame);
 				result.slot = slot;
 				result.level = current;
