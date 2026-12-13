@@ -1021,6 +1021,7 @@ static const BtrcGpuDriver fake_driver = {
     NULL,
     fake_surface_capabilities,
     fake_fence_gpu_time,
+    NULL,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};

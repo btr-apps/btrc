@@ -108,7 +108,11 @@ typedef struct FrontFusedEntry {
 
 /* A persistently mapped UPLOAD buffer. Small uploads can wrap into the
  * first half while the GPU still reads the second. A large upload may
- * span both halves. Each half remembers the last flush that uses it. */
+ * span both halves. Each half remembers the last flush that uses it and
+ * counts spans reserved and not yet committed or cancelled; a half holding
+ * an open span is never overwritten and a page holding any open span is
+ * never reclaimed, so a writer may take as long as it needs across any
+ * number of flushes. */
 typedef struct FrontUploadPage {
     BtrcGpuBuffer* buffer;
     unsigned char* bytes;
@@ -116,6 +120,8 @@ typedef struct FrontUploadPage {
     uint64_t used;
     uint64_t firstFlush;
     uint64_t secondFlush;
+    uint32_t firstOpen;
+    uint32_t secondOpen;
     struct FrontUploadPage* next;
 } FrontUploadPage;
 
@@ -2509,7 +2515,7 @@ static void front_upload_reclaim(FrontDevice* device) {
 static FrontUploadPage* front_upload_page(FrontDevice* device, uint64_t size, BtrcGpuError* error) {
     for (FrontUploadPage** link = &device->uploadPages; *link != NULL; link = &(*link)->next) {
         FrontUploadPage* page = *link;
-        if (page->size >= size && page->firstFlush <= device->uploadCompleted && page->secondFlush <= device->uploadCompleted) {
+        if (page->size >= size && page->firstOpen == 0u && page->secondOpen == 0u && page->firstFlush <= device->uploadCompleted && page->secondFlush <= device->uploadCompleted) {
             *link = page->next;
             page->next = NULL;
             page->used = 0u;
@@ -2561,11 +2567,11 @@ static bool front_upload_fit(const FrontUploadPage* page, uint64_t size, uint64_
     if (page == NULL || size > page->size) { return false; }
     uint64_t at = (page->used + alignment - 1u) & ~(alignment - 1u);
     if (at > page->size - size) {
-        if (page->firstFlush > completed) { return false; }
+        if (page->firstOpen > 0u || page->firstFlush > completed) { return false; }
         at = 0u;
     }
     uint64_t middle = page->size / 2u;
-    if ((at == 0u || page->used <= middle) && at + size > middle && page->secondFlush > completed) { return false; }
+    if ((at == 0u || page->used <= middle) && at + size > middle && (page->secondOpen > 0u || page->secondFlush > completed)) { return false; }
     *offset = at;
     return true;
 }
@@ -2573,6 +2579,16 @@ static bool front_upload_fit(const FrontUploadPage* page, uint64_t size, uint64_
 static void front_upload_mark(FrontUploadPage* page, uint64_t offset, uint64_t size, uint64_t flush) {
     if (offset < page->size / 2u) { page->firstFlush = flush; }
     if (offset + size > page->size / 2u) { page->secondFlush = flush; }
+}
+
+static void front_upload_open(FrontUploadPage* page, uint64_t offset, uint64_t size) {
+    if (offset < page->size / 2u) { page->firstOpen++; }
+    if (offset + size > page->size / 2u) { page->secondOpen++; }
+}
+
+static void front_upload_close_span(FrontUploadPage* page, uint64_t offset, uint64_t size) {
+    if (offset < page->size / 2u && page->firstOpen > 0u) { page->firstOpen--; }
+    if (offset + size > page->size / 2u && page->secondOpen > 0u) { page->secondOpen--; }
 }
 
 void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t alignment, BtrcGpuUploadSpan* span, BtrcGpuError* error) {
@@ -2602,6 +2618,7 @@ void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t ali
         at = 0u;
     }
     page->used = at + size;
+    front_upload_open(page, at, size);
     front_upload_mark(page, at, size, device->uploadNextFlush);
     span->bytes = page->bytes + at;
     span->buffer = page->buffer;
@@ -2649,6 +2666,7 @@ static bool front_upload_span(FrontDevice* device, const BtrcGpuUploadSpan* span
     if (page == NULL || span->offset > page->size || page->size - span->offset < span->size) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the upload span is not one this device's upload ring reserved");
     }
+    front_upload_close_span(page, span->offset, span->size);
     front_upload_mark(page, span->offset, span->size, device->uploadNextFlush);
     btrc_gpu_buffer_did_modify(span->buffer, span->offset, span->size);
     return true;
@@ -2740,7 +2758,9 @@ void btrc_gpu_upload_cancel(BtrcGpuDevice* handle, const BtrcGpuUploadSpan* span
     if (device == NULL || span == NULL) { return; }
     front_upload_lock(device);
     FrontUploadPage* page = front_upload_find(device, span->buffer);
-    if (page != NULL && page->open > 0u) { page->open--; }
+    if (page != NULL && span->offset <= page->size && page->size - span->offset >= span->size) {
+        front_upload_close_span(page, span->offset, span->size);
+    }
     front_upload_unlock(device);
 }
 

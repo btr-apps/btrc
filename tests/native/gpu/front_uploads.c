@@ -163,18 +163,80 @@ static void test_page_wrap(void) {
     printf("PASS page wrap\n");
 }
 
-/* Recorded copies that were never submitted are dropped with the device. */
+/* Open spans keep their half out of wraparound and their page out of reclaim
+ * until committed or cancelled, so a worker may write across flushes. */
+static void test_open_spans_and_cancel(void) {
+    BtrcGpuDevice* device = front_open_device();
+    const uint64_t half = 2u * 1024u * 1024u;
+    BtrcGpuBuffer* target = front_new_buffer(device, half, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE);
+    BtrcGpuUploadSpan openFirst, tail, probe, big;
+    BtrcGpuUploadSpan firstDone, openSecond, wrapFirst, cross;
+
+    /* Hold an open span in the first half while the second half flushes. */
+    ACCEPTED(btrc_gpu_upload_reserve(device, 64u, 16u, &openFirst, &error_) != NULL);
+    BtrcGpuBuffer* page0 = openFirst.buffer;
+    ACCEPTED(btrc_gpu_upload_reserve(device, half, 16u, &tail, &error_) != NULL);
+    CHECK(tail.buffer == page0);
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &tail, target, 0u, &error_));
+    ACCEPTED(btrc_gpu_upload_flush(device, &error_));
+    /* The flush completed, but openFirst is still open: cannot wrap into page0. */
+    ACCEPTED(btrc_gpu_upload_reserve(device, half, 16u, &probe, &error_) != NULL);
+    CHECK(probe.buffer != page0);
+    btrc_gpu_upload_cancel(device, &probe);
+    /* Cancelling openFirst frees page0 for reclaim. */
+    btrc_gpu_upload_cancel(device, &openFirst);
+    ACCEPTED(btrc_gpu_upload_reserve(device, 3u * 1024u * 1024u, 16u, &big, &error_) != NULL);
+    CHECK(big.buffer == page0);
+    btrc_gpu_upload_cancel(device, &big);
+    btrc_gpu_buffer_destroy(target);
+    btrc_gpu_device_close(device);
+
+    /* Hold an open span in the second half: wrap into first half is allowed,
+     * crossing into second half must park the page. */
+    device = front_open_device();
+    target = front_new_buffer(device, half, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE);
+    ACCEPTED(btrc_gpu_upload_reserve(device, half, 16u, &firstDone, &error_) != NULL);
+    BtrcGpuBuffer* page = firstDone.buffer;
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &firstDone, target, 0u, &error_));
+    ACCEPTED(btrc_gpu_upload_flush(device, &error_));
+    ACCEPTED(btrc_gpu_upload_reserve(device, half, 16u, &openSecond, &error_) != NULL);
+    CHECK(openSecond.buffer == page && openSecond.offset == half);
+    ACCEPTED(btrc_gpu_upload_reserve(device, half - 16u, 16u, &wrapFirst, &error_) != NULL);
+    CHECK(wrapFirst.buffer == page && wrapFirst.offset == 0u);
+    btrc_gpu_upload_cancel(device, &wrapFirst);
+    ACCEPTED(btrc_gpu_upload_reserve(device, 32u, 16u, &cross, &error_) != NULL);
+    CHECK(cross.buffer != page);
+    btrc_gpu_upload_cancel(device, &cross);
+    btrc_gpu_upload_cancel(device, &openSecond);
+    btrc_gpu_buffer_destroy(target);
+    btrc_gpu_device_close(device);
+    printf("PASS open spans and cancel\n");
+}
+
+/* Committed copies are queued until flush; destroying a target drops its
+ * queued copies, and closing the device drops remaining ones without opening
+ * a backend batch. */
 static void test_close_with_pending_copies(void) {
     BtrcGpuDevice* device = front_open_device();
-    BtrcGpuBuffer* target = front_new_buffer(device, 64u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE);
+    BtrcGpuBuffer* dropped = front_new_buffer(device, 64u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE);
+    BtrcGpuBuffer* live = front_new_buffer(device, 64u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE);
     BtrcGpuUploadSpan span;
     BtrcGpuError error;
     memset(&error, 0, sizeof error);
     CHECK(btrc_gpu_upload_reserve(device, 64u, 16u, &span, &error) != NULL);
-    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, target, 0u, &error_));
-    btrc_gpu_buffer_destroy(target);
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, dropped, 0u, &error_));
+    btrc_gpu_buffer_destroy(dropped);
+    /* Flushing after the destination was destroyed submits nothing. */
+    ACCEPTED(btrc_gpu_upload_flush(device, &error_));
+    CHECK(btrc_gpu_fake_call_count("batch_begin") == 0u && btrc_gpu_fake_call_count("batch_submit") == 0u);
+
+    CHECK(btrc_gpu_upload_reserve(device, 64u, 16u, &span, &error) != NULL);
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, live, 0u, &error_));
+    btrc_gpu_buffer_destroy(live);
     btrc_gpu_device_close(device);
-    CHECK(btrc_gpu_fake_call_count("batch_discard") == 1u);
+    CHECK(btrc_gpu_fake_call_count("batch_begin") == 0u);
+    CHECK(btrc_gpu_fake_call_count("batch_submit") == 0u);
+    CHECK(btrc_gpu_fake_call_count("batch_discard") == 0u);
     printf("PASS close with pending copies\n");
 }
 
@@ -186,6 +248,7 @@ int main(void) {
     test_page_reuse(device);
     btrc_gpu_device_close(device);
     test_page_wrap();
+    test_open_spans_and_cancel();
     btrc_gpu_fake_reset();
     test_close_with_pending_copies();
     return front_finish("front_uploads");

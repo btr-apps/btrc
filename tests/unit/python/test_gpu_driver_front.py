@@ -201,3 +201,18 @@ def test_only_the_front_includes_the_backend_table() -> None:
         if path.suffix in {".c", ".h", ".m"} and '#include "btrc_gpu_backends.h"' in path.read_text(encoding="utf-8")
     ]
     assert including == ["src/runtime/gpu/btrc_gpu.c"]
+
+
+@pytest.mark.parametrize(("backend", "relative"), sorted(BACKEND_SOURCES.items()))
+def test_every_backend_driver_table_names_every_member(backend: str, relative: str) -> None:
+    """Each production driver table explicitly initializes every BtrcGpuDriver function member."""
+    header = (GPU / "btrc_gpu_driver.h").read_text(encoding="utf-8")
+    table = header[header.index("struct BtrcGpuDriver {") :]
+    table = table[: table.index("\n} BtrcGpuDriver;")]
+    members = set(re.findall(r"\(\*(\w+)\)\(", table))
+    source = (STDLIB_GPU / relative).read_text(encoding="utf-8")
+    match = re.search(r"static const BtrcGpuDriver \w+ = \{(.*?)\n\s*\};", source, re.DOTALL)
+    assert match is not None, f"{backend} ({relative}) has no static const BtrcGpuDriver initializer"
+    assigned = set(re.findall(r"\.(\w+)\s*=", match.group(1)))
+    assert members - assigned == set(), (backend, sorted(members - assigned))
+    assert assigned - members - {"abi", "backend", "name"} == set(), (backend, sorted(assigned - members))

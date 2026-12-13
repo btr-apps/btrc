@@ -2017,6 +2017,8 @@ static const BtrcGpuDriver wg_driver = {
     /* No GPU timestamps: the browser's timestamp-query feature is optional
      * and quantized, so the front reports none. */
     .fence_gpu_time = NULL,
+    /* DMA-BUF import is Linux-only. */
+    .texture_import_dmabuf = NULL,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

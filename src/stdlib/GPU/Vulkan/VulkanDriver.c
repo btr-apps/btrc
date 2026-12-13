@@ -2589,6 +2589,11 @@ static const BtrcGpuDriver bvk_driver = {
     .fused_pipeline_create = bvk_fused_pipeline_create,
     .surface_capabilities = bvk_surface_capabilities,
     .fence_gpu_time = bvk_fence_gpu_time,
+#if defined(__linux__) && !defined(__ANDROID__)
+    .texture_import_dmabuf = bvk_texture_import_dmabuf,
+#else
+    .texture_import_dmabuf = NULL,
+#endif
 };
 
 

@@ -962,6 +962,15 @@ typedef struct BtrcGpuDriver {
      * false while the fence is pending, after a failure, or when the device
      * offers no timestamps. Never blocks and never allocates. Any thread. */
     bool (*fence_gpu_time)(BtrcGpuFence* fence, uint64_t* nanoseconds);
+
+    /* Optional (ABI v5): NULL means the backend imports no DMA-BUF.
+     * Wraps the planes in a texture of the front's `texture` description
+     * (2D, one mip level, one sample). The first batch that uses the
+     * texture takes it over from the image's producer, so that batch sees the
+     * contents the producer left; to see what the producer writes after that,
+     * import the image again. Fails with BTRC_GPU_UNSUPPORTED when the device
+     * cannot import this format and modifier for the usage asked. */
+    BtrcGpuTexture* (*texture_import_dmabuf)(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* texture, const BtrcGpuDmaBufDescriptor* image, BtrcGpuError* error);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its

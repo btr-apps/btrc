@@ -2563,6 +2563,8 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.fused_pipeline_create = btrcMetalFusedPipelineCreate,
 		.surface_capabilities = btrcMetalSurfaceCapabilities,
 		.fence_gpu_time = btrcMetalFenceGpuTime,
+		/* DMA-BUF import is Linux-only. */
+		.texture_import_dmabuf = NULL,
 	};
 	return &driver;
 }
