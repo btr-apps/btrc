@@ -97,13 +97,13 @@ interface IUserspaceFileSystem {
 	///
 	/// When none are left, the kernel no longer knows the node and the file
 	/// system may discard it. There is no reply.
-	void forget(long node, long count);
+	@blocking(io) void forget(long node, long count);
 
 	/// Reports a node's attributes.
 	///
 	/// @param handle the handle of the open file the caller asked through, as
 	/// with `fstat`, or 0
-	void attributes(UserspaceAttributesReply reply, long node, long handle);
+	@blocking(io) void attributes(UserspaceAttributesReply reply, long node, long handle);
 
 	/// Opens a file.
 	///
@@ -112,7 +112,7 @@ interface IUserspaceFileSystem {
 	///
 	/// @param flags the `open` flags the caller gave, such as `O_RDWR`; with
 	/// `O_TRUNC` the file system empties the file itself
-	void open(UserspaceOpenReply reply, long node, int flags);
+	@blocking(io) void open(UserspaceOpenReply reply, long node, int flags);
 
 	/// Reads up to `size` bytes of an open file from `offset`.
 	///
@@ -123,13 +123,13 @@ interface IUserspaceFileSystem {
 	@blocking(io) void read(UserspaceDataReply reply, long node, long handle, long offset, int size);
 
 	/// Closes an open file: its last use is gone, so its handle may be released.
-	void close(UserspaceDoneReply reply, long node, long handle);
+	@blocking(io) void close(UserspaceDoneReply reply, long node, long handle);
 
 	/// Opens a directory for listing.
 	///
 	/// Answer `reply.opened` with a handle that `list` and `closeDirectory` get
 	/// back.
-	void openDirectory(UserspaceOpenReply reply, long node);
+	@blocking(io) void openDirectory(UserspaceOpenReply reply, long node);
 
 	/// Lists a directory's names from `offset` on.
 	///
@@ -139,12 +139,12 @@ interface IUserspaceFileSystem {
 	@blocking(io) void list(UserspaceListReply reply, long node, long handle, long offset);
 
 	/// Closes a directory opened with `openDirectory`.
-	void closeDirectory(UserspaceDoneReply reply, long node, long handle);
+	@blocking(io) void closeDirectory(UserspaceDoneReply reply, long node, long handle);
 
 	/// Reports the file system's room and counts, as `statfs` asks.
 	///
 	/// @param node the node the caller asked about
-	void statistics(UserspaceStatisticsReply reply, long node);
+	@blocking(io) void statistics(UserspaceStatisticsReply reply, long node);
 }
 
 /// The attributes a change request names: each value comes with a flag that
@@ -211,14 +211,14 @@ interface IUserspaceWriter {
 	/// Writes `data` to an open file at `offset`.
 	///
 	/// @param data at most 1 MiB, the largest write the mount accepts
-	void write(UserspaceWriteReply reply, long node, long handle, long offset, Bytes data);
+	@blocking(io) void write(UserspaceWriteReply reply, long node, long handle, long offset, Bytes data);
 
 	/// Changes the attributes that `changes` names, then answers with the node's
 	/// new attributes.
 	///
 	/// @param handle the open file the change came through, as with `ftruncate`,
 	/// or 0
-	void change(UserspaceAttributesReply reply, long node, long handle, UserspaceChanges changes);
+	@blocking(io) void change(UserspaceAttributesReply reply, long node, long handle, UserspaceChanges changes);
 
 	/// Makes a directory.
 	///
@@ -227,10 +227,10 @@ interface IUserspaceWriter {
 	@blocking(io) void makeDirectory(UserspaceEntryReply reply, long parent, string name, int permissions);
 
 	/// Removes a name that is not a directory, as `unlink` asks.
-	void remove(UserspaceDoneReply reply, long parent, string name);
+	@blocking(io) void remove(UserspaceDoneReply reply, long parent, string name);
 
 	/// Removes an empty directory, as `rmdir` asks.
-	void removeDirectory(UserspaceDoneReply reply, long parent, string name);
+	@blocking(io) void removeDirectory(UserspaceDoneReply reply, long parent, string name);
 
 	/// Moves the name `name` in `parent` to `newName` in `newParent`.
 	///
@@ -238,27 +238,27 @@ interface IUserspaceWriter {
 	/// `newName` (`RENAME_NOREPLACE`)
 	/// @param exchange swap the two names, both of which must exist
 	/// (`RENAME_EXCHANGE`)
-	void rename(UserspaceDoneReply reply, long parent, string name, long newParent, string newName, bool exclusive, bool exchange);
+	@blocking(io) void rename(UserspaceDoneReply reply, long parent, string name, long newParent, string newName, bool exclusive, bool exchange);
 
 	/// Reports that one of the descriptors of an open file was closed.
-	void flush(UserspaceDoneReply reply, long node, long handle);
+	@blocking(io) void flush(UserspaceDoneReply reply, long node, long handle);
 
 	/// Saves an open file or directory to stable storage, as `fsync` asks.
 	///
 	/// @param dataOnly only the contents need saving, as `fdatasync` asks
-	void synchronize(UserspaceDoneReply reply, long node, long handle, bool dataOnly);
+	@blocking(io) void synchronize(UserspaceDoneReply reply, long node, long handle, bool dataOnly);
 
 	/// Reserves, frees or zeroes a range of an open file, as `fallocate` asks.
 	///
 	/// @param mode the `fallocate` mode bits; 0 reserves the range
-	void allocate(UserspaceDoneReply reply, long node, long handle, int mode, long offset, long length);
+	@blocking(io) void allocate(UserspaceDoneReply reply, long node, long handle, int mode, long offset, long length);
 }
 
 /// The operations of a file system with links: reading and making symbolic
 /// links, and giving a node another name.
 interface IUserspaceLinker {
 	/// Reads a symbolic link's target.
-	void readLink(UserspaceDataReply reply, long node);
+	@blocking(io) void readLink(UserspaceDataReply reply, long node);
 
 	/// Makes a symbolic link `name` in `parent` that points to `target`.
 	@blocking(io) void symbolicLink(UserspaceEntryReply reply, long parent, string name, string target);
@@ -281,23 +281,23 @@ interface IUserspaceAttributeStore {
 	///
 	/// @param size the room the caller has; 0 asks only how long the value is, to
 	/// be answered through `sized`
-	void attribute(UserspaceDataReply reply, UserspaceSizeReply sized, long node, string name, int size);
+	@blocking(io) void attribute(UserspaceDataReply reply, UserspaceSizeReply sized, long node, string name, int size);
 
 	/// Lists the names of a node's extended attributes, each followed by a zero
 	/// byte.
 	///
 	/// @param size the room the caller has; 0 asks only how long the list is, to
 	/// be answered through `sized`
-	void attributeNames(UserspaceDataReply reply, UserspaceSizeReply sized, long node, int size);
+	@blocking(io) void attributeNames(UserspaceDataReply reply, UserspaceSizeReply sized, long node, int size);
 
 	/// Sets an extended attribute.
 	///
 	/// @param flags `XATTR_CREATE` to fail when it exists, `XATTR_REPLACE` to fail
 	/// when it does not, or 0
-	void setAttribute(UserspaceDoneReply reply, long node, string name, Bytes value, int flags);
+	@blocking(io) void setAttribute(UserspaceDoneReply reply, long node, string name, Bytes value, int flags);
 
 	/// Removes an extended attribute.
-	void removeAttribute(UserspaceDoneReply reply, long node, string name);
+	@blocking(io) void removeAttribute(UserspaceDoneReply reply, long node, string name);
 }
 
 /// The operation of a file system that knows where a sparse file's data and
@@ -306,7 +306,7 @@ interface IUserspaceSeeker {
 	/// Finds the next data, or the next hole, at or after `offset`.
 	///
 	/// @param toHole look for a hole (`SEEK_HOLE`) rather than data (`SEEK_DATA`)
-	void seek(UserspaceOffsetReply reply, long node, long handle, long offset, bool toHole);
+	@blocking(io) void seek(UserspaceOffsetReply reply, long node, long handle, long offset, bool toHole);
 }
 
 /// How a file system is mounted.
@@ -380,5 +380,5 @@ interface IUserspaceMount {
 	void forgetContents(long node, long offset, long length);
 
 	/// Unmounts and closes the device.
-	void close();
+	@blocking(io) void close();
 }
