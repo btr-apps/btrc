@@ -1110,38 +1110,74 @@ def test_reader_rejects_frameworks_for_non_apple_target(tmp_path: Path) -> None:
         NativePlanReader().read(plan)
 
 
-def test_example_makefile_realizes_the_canonical_plan(tmp_path: Path) -> None:
+def test_example_native_package_realizes_the_canonical_plan(tmp_path: Path) -> None:
     toolchain = default_toolchain()
-    make = shutil.which("make")
-    if toolchain is None or make is None:
-        pytest.skip("native Make proof needs make, C, and C++ compilers")
-    environment = cross_target_environment(tmp_path, HOST_LABEL, {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    try:
-        completed = subprocess.run(
-            [
-                make,
-                "-C",
-                str(EXAMPLE),
-                "clean",
-                "run",
-                f"TARGET={HOST_LABEL}",
-                f"PYTHON={sys.executable}",
-                f"CC={toolchain[0]}",
-                f"CXX={toolchain[1]}",
-            ],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            env=environment,
-            timeout=TRANSPILE_TIMEOUT,
-        )
-        assert completed.returncode == 0, completed.stderr
-        assert "PASS: native package graph" in completed.stdout
-        plan = EXAMPLE / "build/native-package.link.json"
-        assert plan.is_file()
-        assert json.loads(plan.read_text())["units"][1]["language"] == "c++"
-    finally:
-        shutil.rmtree(EXAMPLE / "build", ignore_errors=True)
+    if toolchain is None:
+        pytest.skip("native package proof needs C and C++ compilers")
+    project = tmp_path / "native-package"
+    shutil.copytree(EXAMPLE, project, ignore=shutil.ignore_patterns(".btrc-cache", "build"))
+    build_dir = project / "build"
+    build_dir.mkdir()
+    generated = build_dir / "native-package.c"
+    plan = build_dir / "native-package.link.json"
+    program = build_dir / ("native-package.exe" if sys.platform == "win32" else "native-package")
+    environment = cross_target_environment(
+        tmp_path,
+        HOST_LABEL,
+        {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(REPO)},
+    )
+    transpiled = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.compiler.python.main",
+            "--no-stdlib",
+            "--no-cache",
+            "--target",
+            HOST_LABEL,
+            "--emit-link-plan",
+            str(plan),
+            "src/Main.btrc",
+            "-o",
+            str(generated),
+        ],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=TRANSPILE_TIMEOUT,
+    )
+    assert transpiled.returncode == 0, transpiled.stderr
+    built = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.runtime.link_plan.native_plan",
+            "--plan",
+            str(plan),
+            "--generated-c",
+            str(generated),
+            "--output",
+            str(program),
+            "--cc",
+            toolchain[0],
+            "--cxx",
+            toolchain[1],
+        ],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=TRANSPILE_TIMEOUT,
+    )
+    assert built.returncode == 0, built.stderr
+    ran = subprocess.run(
+        [str(program)], cwd=project, capture_output=True, text=True, env=environment, timeout=RUN_TIMEOUT
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert "PASS: native package graph" in ran.stdout
+    assert plan.is_file()
+    assert json.loads(plan.read_text())["units"][1]["language"] == "c++"
 
 
 def test_adapter_has_no_shell_or_source_discovery_surface() -> None:

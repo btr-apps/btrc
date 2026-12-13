@@ -14151,3 +14151,45 @@ accepted_path = "accepted/runtime-catalog.shared.runtime-metadata.0842.bin"
 accepted_sha256 = "fcdb7a9788beae68ce87a9f79c82147194ac0b272e3f5c1b3e3603c787b8659e"
 reason = "ui-prefabs plan step 1: the runtime counts its allocations. __btrc_allocation_state (one relaxed atomic counter, its own archive state group) and __btrc_allocation_count (its reader, which RuntimeCounters.allocations() calls) join core.c at the head of both catalog orders, so every later row moves by two; __btrc_strdup, __btrc_safe_realloc and __btrc_safe_calloc add one to the counter per block they hand out, which changes the text of every unit that allocates and nothing else."
 regressions = ["tests/unit/python/test_stdlib_archive_shared_state.py", "tests/unit/python/test_boundary_manifest.py"]
+
+[[records]]
+id = "runtime-catalog.shared.runtime-metadata.0843"
+fixture = "runtime-catalog"
+capability = "shared.runtime-metadata"
+compiler = "shared"
+boundary = "runtime-helper-metadata"
+channel = "helper.__btrc_arc_collect_idle"
+baseline_path = "baseline/runtime-catalog.shared.runtime-metadata.0843.bin"
+baseline_sha256 = "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+accepted_path = "accepted/runtime-catalog.shared.runtime-metadata.0843.bin"
+accepted_sha256 = "465a6d38a5b3cfdc96d209c77180866481cbaf9ed2b5d6d973abfa7a2807bf32"
+reason = "Re-recorded on m2/arc-perf for frame-scoped collection: cycles.c adds __btrc_arc_frame_begin, __btrc_arc_frame_end and __btrc_arc_collect_idle, defers drains during display frames, and stops collector snapshots at witness-proven live objects."
+regressions = ["tests/unit/python/test_runtime_helper_registry.py", "tests/unit/python/test_boundary_manifest.py", "tests/unit/python/test_hosted_abi_contract.py"]
+
+[[records]]
+id = "runtime-catalog.shared.runtime-metadata.0844"
+fixture = "runtime-catalog"
+capability = "shared.runtime-metadata"
+compiler = "shared"
+boundary = "runtime-helper-metadata"
+channel = "helper.__btrc_arc_frame_begin"
+baseline_path = "baseline/runtime-catalog.shared.runtime-metadata.0844.bin"
+baseline_sha256 = "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+accepted_path = "accepted/runtime-catalog.shared.runtime-metadata.0844.bin"
+accepted_sha256 = "e9a7e5ce594bfc0331e7186153eb1ac61fce6d4ddf1518e8621cb3aa77cf6320"
+reason = "Re-recorded on m2/arc-perf for frame-scoped collection: cycles.c adds __btrc_arc_frame_begin, __btrc_arc_frame_end and __btrc_arc_collect_idle, defers drains during display frames, and stops collector snapshots at witness-proven live objects."
+regressions = ["tests/unit/python/test_runtime_helper_registry.py", "tests/unit/python/test_boundary_manifest.py", "tests/unit/python/test_hosted_abi_contract.py"]
+
+[[records]]
+id = "runtime-catalog.shared.runtime-metadata.0845"
+fixture = "runtime-catalog"
+capability = "shared.runtime-metadata"
+compiler = "shared"
+boundary = "runtime-helper-metadata"
+channel = "helper.__btrc_arc_frame_end"
+baseline_path = "baseline/runtime-catalog.shared.runtime-metadata.0845.bin"
+baseline_sha256 = "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+accepted_path = "accepted/runtime-catalog.shared.runtime-metadata.0845.bin"
+accepted_sha256 = "64031b61b8b508047229f89e880d43f47a46e78669ca25f455f45ae19877d792"
+reason = "Re-recorded on m2/arc-perf for frame-scoped collection: cycles.c adds __btrc_arc_frame_begin, __btrc_arc_frame_end and __btrc_arc_collect_idle, defers drains during display frames, and stops collector snapshots at witness-proven live objects."
+regressions = ["tests/unit/python/test_runtime_helper_registry.py", "tests/unit/python/test_boundary_manifest.py", "tests/unit/python/test_hosted_abi_contract.py"]

@@ -1,0 +1,1 @@
+{"asset":"cycles.c","btrc_order":779,"category":"cycles","dependencies":["__btrc_arc_drain"],"headers":[],"name":"__btrc_arc_frame_begin","provided_objects":[],"provided_types":[],"python_order":779,"realtime_effect":"safe","source_sha256":"814bea61182776d8825739495ef3644ff1f8aa6daac89c65bacd13a2f2b37636","source_size":380,"source_visible":true}

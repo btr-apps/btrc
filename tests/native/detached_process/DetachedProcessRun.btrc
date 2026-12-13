@@ -13,7 +13,18 @@ void observeBlocking(string operation) {
 /* The child stays alive until the test writes a file in its working
  * directory. Bound the wait so a failed test cannot leave the child behind. */
 class Detached {
-	class string groupOf(int pid) { return Process.run("ps", ["-o", "pgid=", "-p", f"{pid}"], check=true).trimmed(); }
+	class string groupOf(int pid) {
+		string statPath = f"/proc/{pid}/stat";
+		if (FileSystem.isFile(statPath)) {
+			string stat = FileSystem.readText(statPath);
+			int close = stat.lastIndexOf(")");
+			if (close >= 0) {
+				Vector<string> fields = Strings.split(stat.substring(close + 1, stat.length - close - 1).trim(), " ");
+				if (fields.length >= 3) { return fields.get(2); }
+			}
+		}
+		return Process.run("ps", ["-o", "pgid=", "-p", f"{pid}"], check=true).trimmed();
+	}
 
 	class bool alive(int pid) { return Process.run("/bin/sh", ["-c", f"kill -0 {pid} 2>/dev/null"]).code == 0; }
 
