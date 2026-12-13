@@ -1193,6 +1193,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("createDevice", "AudioDeviceProviderOpenResult", "method", (), "Opens the device provider for the platform the program was compiled for and reads its first inventory."),
         BuiltinMemberSpec("audioBackendName", "string", "method", (), "Canonical audio backend name for the target platform (for example \"CoreAudio\", \"ALSA\", \"WASAPI\", \"AAudio\", \"AVAudioSession\", or \"WebAudio\")."),
     )),
+    ("AudioDevices", (
+        BuiltinMemberSpec("watch", "AudioDeviceWatcherOpenResult", "method", (("IAudioDeviceProvider", "provider"),), "watch"),
+    )),
     ("RealtimeAudioSamples", (
         BuiltinMemberSpec("silence", "void", "method", (("Span<float>", "samples"),), "Writes 0 to every sample of `samples`."),
         BuiltinMemberSpec("gather", "void", "method", (("Span<float>", "physical"), ("int", "physicalChannels"), ("Span<int>", "channels"), ("Span<float>", "selected"), ("int", "frames"),), "Copies the device channels listed in `channels` out of an interleaved block into a dense block with `channels.length` channels, in that order."),
