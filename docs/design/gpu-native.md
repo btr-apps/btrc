@@ -1448,8 +1448,13 @@ allocation counter (`tests/benchmarks/pools/alloc_counter.c`) and runs each
 scene for 200 and for 1,200 frames; the program's own allocations must not
 differ, so 1,000 steady frames allocate nothing. Allocations system libraries
 make for the program (Metal creates command buffers and encoders per frame)
-are reported beside it. Vulkan keeps each batch's command pool with its one
-command buffer as a pair and reuses both.
+are reported beside it. `tests/unit/python/test_gpu_steady_frames.py` covers
+the driver objects the counter cannot see: on the machine's own GPU (Vulkan,
+Metal or Direct3D 12) it renders 1,000 frames through `UIGPURenderer` with a
+texture upload each, after 300 frames of warm-up, and requires the resident
+set to grow by less than 2 MiB, so no batch may keep a command buffer,
+command pool, descriptor pool or staging page. Vulkan keeps each batch's
+command pool with its one command buffer as a pair and reuses both.
 
 ### 5.9 The upload ring
 

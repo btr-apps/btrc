@@ -127,8 +127,9 @@ class GpuLibraryProgram:
         )
         ran = subprocess.run([str(executable)], capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT)
         if ran.returncode == SKIP_STATUS and not self.fake:
-            assert f"SKIP: {NO_DEVICE}" in ran.stdout, ran.stdout
-            pytest.skip(NO_DEVICE)
+            reasons = [line[len("SKIP: ") :] for line in ran.stdout.splitlines() if line.startswith("SKIP: ")]
+            assert reasons, ran.stdout
+            pytest.skip(reasons[0])
         assert ran.returncode == 0, ran.stdout + ran.stderr
         return ran.stdout
 

@@ -1,0 +1,71 @@
+/* 1,000 steady frames on the machine's GPU, one batch each, through
+ * UIGPURenderer with the commands recorded again every frame and a texture
+ * upload through the upload ring every frame. The process's resident memory
+ * must stay flat: no frame may leak a command buffer, a command pool, a
+ * descriptor pool, a staging page or a fence. */
+
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Media.Image;
+import Library.Testing.QA;
+import Library.UI.Layout;
+import Library.UI.Render;
+
+const int WARM_FRAMES = 300;
+const int STEADY_FRAMES = 1000;
+
+/* One frame: commands recorded afresh, a texture upload, one batch. */
+void frame(GPUSurfaceRenderer surface, UIGPURenderer renderer, UIRenderCommandBuffer commands, GPUTexture2D texture, Image pixels, int image) {
+	commands.reset();
+	var white = UIColors.hex(0xFFFFFFFF);
+	for (int row = 0; row < 8; row++) {
+		commands.rectangle(BoundingBoxes.of(4.0f, 4.0f + (float)row * 12.0f, 100.0f, 10.0f), UIColors.hex(0x3366CCFF), 3.0f);
+		commands.text(BoundingBoxes.of(8.0f, 4.0f + (float)row * 12.0f, 100.0f, 10.0f), "steady frame", 0, 12, 0, 8.0f, white);
+	}
+	commands.image(BoundingBoxes.of(120.0f, 4.0f, 32.0f, 32.0f), image, white);
+	texture.uploadImage(pixels);
+	while (surface.beginFrame(0.0, 0.0, 0.0, 1.0) != GPU_SURFACE_FRAME_READY) {}
+	renderer.render(commands, surface, 1.0f);
+	if (!surface.present()) { throw surface.error(); }
+}
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	if (UIFontSet.systemFontPath() == null) {
+		print("SKIP: requires a system interface font");
+		return 77;
+	}
+	var device = GPUDevice.open();
+	var target = GPUTexture2D.create(device, 256, 128, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_SAMPLED, false);
+	var surface = GPUSurfaceRenderer.offscreen(device, target);
+	surface.setPresentMode(GPU_PRESENT_IMMEDIATE);
+	var renderer = UIGPURenderer(device, GPU_FORMAT_RGBA8_UNORM, UIFontSet());
+	var commands = UIRenderCommandBuffer(256);
+	var pixels = Image(64, 64);
+	pixels.fill(RGBA(200, 100, 50, 255));
+	var texture = GPUTexture2D.fromImage(device, pixels);
+	int image = renderer.addImage(Image(16, 16));
+	for (int index = 0; index < WARM_FRAMES; index++) { frame(surface, renderer, commands, texture, pixels, image); }
+	device.waitIdle();
+	long long before = QAProcessMetrics.rssBytes();
+	for (int index = 0; index < STEADY_FRAMES; index++) { frame(surface, renderer, commands, texture, pixels, image); }
+	device.waitIdle();
+	long long after = QAProcessMetrics.rssBytes();
+	long long growth = after - before;
+	print(f"frames: {STEADY_FRAMES}");
+	print(f"rss measured: {before > 0LL}");
+	print(f"rss growth under 2 MiB: {growth < 2097152LL}");
+	if (growth >= 2097152LL) { print(f"rss growth bytes: {growth}"); }
+	print(f"ring pages flat: {device.uploadRingBytes() <= 8388608L}");
+	renderer.close();
+	texture.close();
+	surface.close();
+	target.close();
+	device.close();
+	print("PASS: steady frames");
+	return 0;
+}
