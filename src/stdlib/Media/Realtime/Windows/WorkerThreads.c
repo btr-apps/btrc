@@ -40,9 +40,9 @@ struct BtrcRealtimePlatform {
     HANDLE *mmcss;
     /* The MMCSS task the first worker made; 0 until then. */
     volatile LONG task;
-    /* WaitOnAddress / WakeByAddress* resolved once at open so MinGW/zig and
-     * MSVC link identically without requiring MSVC's synchronization.lib. */
-    HMODULE synchModule;
+    /* WaitOnAddress / WakeByAddress* resolved once at open from the already-
+     * loaded kernelbase module so MinGW/zig and MSVC link identically without
+     * requiring MSVC's synchronization.lib or an extra LoadLibrary. */
     BtrcWaitOnAddressFn waitOnAddress;
     BtrcWakeByAddressSingleFn wakeByAddressSingle;
     BtrcWakeByAddressAllFn wakeByAddressAll;
@@ -124,10 +124,9 @@ BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNano
     }
     platform->workers = workers;
     platform->periodNanoseconds = periodNanoseconds;
-    HMODULE synch = LoadLibraryW(L"api-ms-win-core-synch-l1-2-0.dll");
-    if (synch == NULL) { synch = LoadLibraryW(L"kernelbase.dll"); }
+    HMODULE synch = GetModuleHandleW(L"kernelbase.dll");
+    if (synch == NULL) { synch = GetModuleHandleW(L"api-ms-win-core-synch-l1-2-0.dll"); }
     if (synch != NULL) {
-        platform->synchModule = synch;
         platform->waitOnAddress = (BtrcWaitOnAddressFn)(void (*)(void))GetProcAddress(synch, "WaitOnAddress");
         platform->wakeByAddressSingle = (BtrcWakeByAddressSingleFn)(void (*)(void))GetProcAddress(synch, "WakeByAddressSingle");
         platform->wakeByAddressAll = (BtrcWakeByAddressAllFn)(void (*)(void))GetProcAddress(synch, "WakeByAddressAll");
@@ -137,7 +136,6 @@ BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNano
 
 void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
     if (platform == NULL) { return; }
-    if (platform->synchModule != NULL) { FreeLibrary(platform->synchModule); }
     free(platform->threads);
     free(platform->starts);
     free(platform->mmcss);
