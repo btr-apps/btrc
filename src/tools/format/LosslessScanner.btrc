@@ -177,6 +177,11 @@ class LosslessScanner {
 			self.scanString();
 			return LEXEME_STRING;
 		}
+		if (character == 'f' && self.peek(1) == '"') {
+			self.advance();
+			self.scanFString();
+			return LEXEME_STRING;
+		}
 		if (character == '\'') {
 			self.scanQuoted('\'');
 			return LEXEME_CHARACTER;
@@ -234,6 +239,75 @@ class LosslessScanner {
 				return;
 			}
 			self.scanLiteralCharacter();
+		}
+	}
+
+	private void scanFString() {
+		bool triple = self.atTripleQuote();
+		if (triple) {
+			self.position += 3;
+			self.linePrefix = false;
+		} else {
+			self.advance();
+		}
+		int braceDepth = 0;
+		while (self.position < self.length) {
+			char character = self.source[self.position];
+			if (braceDepth == 0) {
+				if (triple) {
+					if (self.atTripleQuote()) {
+						self.position += 3;
+						return;
+					}
+				} else if (character == '"') {
+					self.advance();
+					return;
+				}
+				if (character == '{') {
+					if (self.peek(1) == '{') {
+						self.advance();
+						self.advance();
+					} else {
+						braceDepth = 1;
+						self.advance();
+					}
+				} else if (character == '}') {
+					if (self.peek(1) == '}') {
+						self.advance();
+						self.advance();
+					} else {
+						self.advance();
+					}
+				} else {
+					self.scanLiteralCharacter();
+				}
+				continue;
+			}
+			if (character == '{') {
+				braceDepth++;
+				self.advance();
+			} else if (character == '}') {
+				braceDepth--;
+				self.advance();
+			} else if (character == '"') {
+				self.scanString();
+			} else if (character == '\'') {
+				self.scanQuoted('\'');
+			} else if (character == '_' || LosslessScanner.letter(character)) {
+				if (character == 'f' && self.peek(1) == '"') {
+					self.advance();
+					self.scanFString();
+				} else {
+					self.advance();
+					char next = self.peek(0);
+					while (next == '_' || LosslessScanner.letter(next) || LosslessScanner.digit(next)) {
+						self.advance();
+						next = self.peek(0);
+					}
+				}
+			} else {
+				self.scanLiteralCharacter();
+			}
 		}
 	}
 

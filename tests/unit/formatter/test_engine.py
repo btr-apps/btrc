@@ -1241,3 +1241,31 @@ def test_gpu_surface_formatting_is_idempotent_in_every_style(style: dict[str, ob
     assert formatted(result, **style) == result
     if not style:
         assert result == _GPU_SURFACE
+
+
+def test_fstring_with_nested_quotes_and_braces_preserves_token_stream() -> None:
+    source = (
+        "class Repro {\n"
+        '    public string ternary(bool x) { return f"a {x ? "yes" : "no"} b"; }\n'
+        '    public string nested(bool x, bool y) { return f"outer {x ? f"inner {y ? "a" : "b"}" : "c"}"; }\n'
+        '    public string escaped(bool x) { return f"escaped {{ {x ? "say \\"hi\\"" : "bye"} }} \\"end\\""; }\n'
+        '    public string chars(char ch) { return f"{ch == \'"\' ? "q" : ch == \'a\' ? "a" : "o"}"; }\n'
+        '    public string empty() { return f""; }\n'
+        "}\n"
+    )
+    expected = (
+        "class Repro {\n"
+        '\tpublic string ternary(bool x) { return f"a {x ? "yes" : "no"} b"; }\n'
+        "\n"
+        '\tpublic string nested(bool x, bool y) { return f"outer {x ? f"inner {y ? "a" : "b"}" : "c"}"; }\n'
+        "\n"
+        '\tpublic string escaped(bool x) { return f"escaped {{ {x ? "say \\"hi\\"" : "bye"} }} \\"end\\""; }\n'
+        "\n"
+        '\tpublic string chars(char ch) { return f"{ch == \'"\' ? "q" : ch == \'a\' ? "a" : "o"}"; }\n'
+        "\n"
+        '\tpublic string empty() { return f""; }\n'
+        "}\n"
+    )
+    result = formatted(source)
+    assert result == expected
+    assert formatted(result) == result

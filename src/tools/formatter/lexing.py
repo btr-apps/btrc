@@ -127,6 +127,10 @@ class LosslessScanner:
         if character == '"':
             self._scan_string()
             return LexemeKind.STRING
+        if character == "f" and self._peek(1) == '"':
+            self._advance()
+            self._scan_fstring()
+            return LexemeKind.STRING
         if character == "'":
             self._scan_quoted("'")
             return LexemeKind.CHARACTER
@@ -154,38 +158,80 @@ class LosslessScanner:
                 if self.source.startswith('"""', self._position):
                     self._advance(3)
                     return
-                if self._peek() == "\\":
-                    self._advance()
-                    if self._position < len(self.source):
-                        if self._peek() in "\r\n":
-                            self._consume_newline(in_token=True)
-                        else:
-                            self._advance()
-                elif self._peek() in "\r\n":
-                    self._consume_newline(in_token=True)
-                else:
-                    self._advance()
+                self._scan_literal_character()
             return
         self._scan_quoted('"')
+
+    def _scan_literal_character(self) -> None:
+        character = self._peek()
+        if character == "\\":
+            self._advance()
+            if self._position >= len(self.source):
+                return
+            character = self._peek()
+        if character in "\r\n":
+            self._consume_newline(in_token=True)
+        else:
+            self._advance()
+
+    def _scan_fstring(self) -> None:
+        triple = self.source.startswith('"""', self._position)
+        self._advance(3 if triple else 1)
+        brace_depth = 0
+        while self._position < len(self.source):
+            character = self._peek()
+            if brace_depth == 0:
+                if triple:
+                    if self.source.startswith('"""', self._position):
+                        self._advance(3)
+                        return
+                elif character == '"':
+                    self._advance()
+                    return
+                if character == "{":
+                    if self._peek(1) == "{":
+                        self._advance(2)
+                    else:
+                        brace_depth = 1
+                        self._advance()
+                elif character == "}":
+                    if self._peek(1) == "}":
+                        self._advance(2)
+                    else:
+                        self._advance()
+                else:
+                    self._scan_literal_character()
+                continue
+            if character == "{":
+                brace_depth += 1
+                self._advance()
+            elif character == "}":
+                brace_depth -= 1
+                self._advance()
+            elif character == '"':
+                self._scan_string()
+            elif character == "'":
+                self._scan_quoted("'")
+            elif character == "_" or (character.isascii() and character.isalpha()):
+                if character == "f" and self._peek(1) == '"':
+                    self._advance()
+                    self._scan_fstring()
+                else:
+                    self._advance()
+                    while (next_character := self._peek()) == "_" or (
+                        next_character.isascii() and next_character.isalnum()
+                    ):
+                        self._advance()
+            else:
+                self._scan_literal_character()
 
     def _scan_quoted(self, delimiter: str) -> None:
         self._advance()
         while self._position < len(self.source):
-            character = self._peek()
-            if character == "\\":
-                self._advance()
-                if self._position < len(self.source):
-                    if self._peek() in "\r\n":
-                        self._consume_newline(in_token=True)
-                    else:
-                        self._advance()
-            elif character == delimiter:
+            if self._peek() == delimiter:
                 self._advance()
                 return
-            elif character in "\r\n":
-                self._consume_newline(in_token=True)
-            else:
-                self._advance()
+            self._scan_literal_character()
 
     def _scan_number(self) -> None:
         self._advance()

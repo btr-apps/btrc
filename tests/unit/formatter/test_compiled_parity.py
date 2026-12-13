@@ -458,3 +458,30 @@ def test_the_known_differences_are_the_parsers(
     assert reference(monkeypatch, ["check", "wording.btrc"], cwd=tmp_path) == (2, "", reference_error)
     status = 2 if compiled_error else 0
     assert compiled(compiled_formatter, ["check", "wording.btrc"], cwd=tmp_path) == (status, "", compiled_error)
+
+
+def test_fstring_nested_quotes_parity(
+    compiled_formatter: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #290: nested quotes inside f-string interpolations format cleanly without BTRC-FMT002."""
+
+    unformatted = (
+        "class Repro {\n"
+        '    public string ternary(bool x) { return f"a {x ? "yes" : "no"} b"; }\n'
+        '    public string nested(bool x, bool y) { return f"outer {x ? f"inner {y ? "a" : "b"}" : "c"}"; }\n'
+        '    public string escaped(bool x) { return f"escaped {{ {x ? "say \\"hi\\"" : "bye"} }} \\"end\\""; }\n'
+        '    public string empty() { return f""; }\n'
+        "}\n"
+    )
+    already_formatted = 'class Repro {\n\tpublic string ternary(bool x) { return f"a {x ? "yes" : "no"} b"; }\n}\n'
+    (tmp_path / "messy.btrc").write_text(unformatted, encoding="utf-8")
+    (tmp_path / "clean.btrc").write_text(already_formatted, encoding="utf-8")
+
+    expected_clean = reference(monkeypatch, ["check", "clean.btrc"], cwd=tmp_path)
+    assert expected_clean == (0, "", "")
+    assert compiled(compiled_formatter, ["check", "clean.btrc"], cwd=tmp_path) == expected_clean
+
+    expected_diff = reference(monkeypatch, ["check", "--diff", "messy.btrc"], cwd=tmp_path)
+    assert expected_diff[0] == 1
+    assert "BTRC-FMT002" not in expected_diff[2]
+    assert compiled(compiled_formatter, ["check", "--diff", "messy.btrc"], cwd=tmp_path) == expected_diff
