@@ -248,6 +248,9 @@ struct BtrcGpuDevice {
     bool swapchains;        /* VK_KHR_swapchain is enabled */
     bool incrementalPresent; /* VK_KHR_incremental_present is enabled */
     bool dmabuf;            /* DMA-BUF images can be imported (texture_import_dmabuf) */
+    bool dmabufExport;      /* DMA-BUF images can be exported (texture_create_shared) */
+    bool foreignQueue;      /* VK_EXT_queue_family_foreign is enabled */
+    bool drmModifiers;      /* VK_EXT_image_drm_format_modifier is enabled */
     bool pushDescriptors;   /* VK_KHR_push_descriptor is active with >= 16 slots */
     bool isVulkan12;        /* instance and physical device run Vulkan 1.2+ */
     bool hasTimeline;       /* timeline semaphores (1.2 core or KHR) are active */
@@ -368,6 +371,9 @@ struct BtrcGpuTexture {
      * over from its producer (bvk_flush_image). The memory of its second to
      * fourth plane when the planes lie in separate buffers. */
     bool foreignOwned;
+    bool exported;          /* created with texture_create_shared */
+    bool hasExportedFd;     /* true when exportedFd holds an owned POSIX fd */
+    int exportedFd;         /* borrowed by BtrcGpuSharedTexture; closed in texture_free */
     uint32_t planeMemoryCount;
     VkDeviceMemory planeMemory[3];
     uint64_t planeMemorySize[3];
@@ -412,6 +418,8 @@ struct BtrcGpuPipeline {
     VkSpecializationInfo specializations[2];
     /* Render only: what a further variant is built from. */
     BtrcGpuRenderPipelineDescriptor render;
+    BtrcGpuBlendState blendStates[BTRC_GPU_MAX_COLOR_TARGETS];
+    bool hasBlendStates;
     VkShaderModule modules[2];
     const char* entries[2];
     BvkVariant* variants;
@@ -1007,20 +1015,28 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     device->isVulkan12 = isVulkan12;
     bool hasTimelineExt = !isVulkan12 && !forceV11 && bvk_has_extension(extensions, extensionCount, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
 #if defined(__linux__) && !defined(__ANDROID__)
-    /* DMA-BUF import: the memory, the image layout a modifier names, and the
-     * hand-over from the producer. Vulkan 1.2 has the format list in core. */
+    /* DMA-BUF export needs VK_KHR_external_memory_fd + VK_EXT_external_memory_dma_buf;
+     * import and explicit modifier selection also use VK_EXT_image_drm_format_modifier
+     * and VK_EXT_queue_family_foreign (Vulkan 1.2 has image format list in core). */
+    bool hasExternalFd = bvk_has_extension(extensions, extensionCount, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    bool hasDmaBuf = bvk_has_extension(extensions, extensionCount, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+    bool hasDrmModifier = bvk_has_extension(extensions, extensionCount, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+    bool hasForeign = bvk_has_extension(extensions, extensionCount, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
     bool formatList = isVulkan12 || bvk_has_extension(extensions, extensionCount, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
-    if (formatList && bvk.GetPhysicalDeviceFormatProperties2 != NULL
-        && bvk_has_extension(extensions, extensionCount, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
-        && bvk_has_extension(extensions, extensionCount, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)
-        && bvk_has_extension(extensions, extensionCount, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME)
-        && bvk_has_extension(extensions, extensionCount, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) {
+    if (hasExternalFd && hasDmaBuf) {
         enabled[enabledCount++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         enabled[enabledCount++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
-        enabled[enabledCount++] = VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
-        enabled[enabledCount++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
-        if (!isVulkan12) { enabled[enabledCount++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME; }
-        device->dmabuf = true;
+        device->dmabufExport = true;
+        if (hasForeign) {
+            enabled[enabledCount++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+            device->foreignQueue = true;
+        }
+        if (formatList && hasDrmModifier && bvk.GetPhysicalDeviceFormatProperties2 != NULL) {
+            enabled[enabledCount++] = VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
+            if (!isVulkan12) { enabled[enabledCount++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME; }
+            device->drmModifiers = true;
+            if (hasForeign) { device->dmabuf = true; }
+        }
     }
 #endif
     free(extensions);
@@ -1158,6 +1174,8 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     }
     device->vk.GetDeviceQueue(device->device, queueFamily, 0, &device->queue);
     device->dmabuf = device->dmabuf && device->vk.GetMemoryFdPropertiesKHR != NULL && device->vk.GetImageMemoryRequirements2 != NULL && device->vk.BindImageMemory2 != NULL;
+    device->dmabufExport = device->dmabufExport && device->vk.GetMemoryFdKHR != NULL;
+    device->drmModifiers = device->drmModifiers && device->vk.GetImageDrmFormatModifierPropertiesEXT != NULL;
     device->pushDescriptors = pushDescriptors && device->vk.CmdPushDescriptorSetKHR != NULL;
 
     if (hostPointers && device->vk.GetMemoryHostPointerPropertiesEXT != NULL) {
@@ -1187,6 +1205,9 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     if (offered.features.shaderStorageImageWriteWithoutFormat == VK_TRUE) { features |= BTRC_GPU_FEATURE_FORMATLESS_STORAGE; }
     if (device->hostPointerAlignment != 0) { features |= BTRC_GPU_FEATURE_HOST_NO_COPY; }
     if (!device->mirrorShared) { features |= BTRC_GPU_FEATURE_UNIFIED_MEMORY; }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (device->dmabufExport) { features |= BTRC_GPU_FEATURE_SHARED_TEXTURE; }
+#endif
     info->features = features;
     uint64_t largestHeap = 0;
     for (uint32_t index = 0; index < device->memory.memoryHeapCount; index++) {
@@ -1608,6 +1629,13 @@ static void bvk_texture_free(BtrcGpuTexture* texture) {
         if (texture->memory != VK_NULL_HANDLE) { bvk_memory_free(device, texture->memory, texture->memorySize); }
         for (uint32_t plane = 0; plane < texture->planeMemoryCount; plane++) { bvk_memory_free(device, texture->planeMemory[plane], texture->planeMemorySize[plane]); }
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (texture->hasExportedFd && texture->exportedFd >= 0) {
+        close(texture->exportedFd);
+        texture->exportedFd = -1;
+        texture->hasExportedFd = false;
+    }
+#endif
     free(texture->views);
     free(texture->uses);
     free(texture);
@@ -1944,6 +1972,208 @@ static BtrcGpuTexture* bvk_texture_import_dmabuf(BtrcGpuDevice* device, const Bt
         bvk_texture_free(texture);
         return NULL;
     }
+    return texture;
+}
+
+/* ---- DMA-BUF export (texture_create_shared) ------------------------ */
+
+static uint32_t bvk_shared_fourcc(uint32_t format) {
+    switch (format) {
+        case BTRC_GPU_FORMAT_BGRA8_UNORM:
+        case BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB:
+            return 0x34325241u; /* DRM_FORMAT_ARGB8888 (B,G,R,A bytes LE) */
+        case BTRC_GPU_FORMAT_RGBA8_UNORM:
+        case BTRC_GPU_FORMAT_RGBA8_UNORM_SRGB:
+            return 0x34324241u; /* DRM_FORMAT_ABGR8888 (R,G,B,A bytes LE) */
+        case BTRC_GPU_FORMAT_RGBA16_FLOAT:
+            return 0x48344241u; /* DRM_FORMAT_ABGR16161616F */
+        default:
+            return 0u;
+    }
+}
+
+/* Collects single-plane DRM modifiers supporting `needed` for `format`,
+ * placing DRM_FORMAT_MOD_LINEAR (0) alone when linear supports `needed` so
+ * external display consumers and CPU mappers see a linear scanout buffer. */
+static uint32_t bvk_pick_export_modifiers(BtrcGpuDevice* device, VkFormat format, VkFormatFeatureFlags needed, uint64_t* out, uint32_t capacity) {
+    if (!device->drmModifiers || bvk.GetPhysicalDeviceFormatProperties2 == NULL) { return 0u; }
+    VkDrmFormatModifierPropertiesListEXT list = {.sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
+    VkFormatProperties2 properties = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &list};
+    bvk.GetPhysicalDeviceFormatProperties2(device->physical, format, &properties);
+    if (list.drmFormatModifierCount == 0u) { return 0u; }
+    VkDrmFormatModifierPropertiesEXT* modifiers = calloc(list.drmFormatModifierCount, sizeof *modifiers);
+    if (modifiers == NULL) { return 0u; }
+    list.pDrmFormatModifierProperties = modifiers;
+    bvk.GetPhysicalDeviceFormatProperties2(device->physical, format, &properties);
+    uint32_t count = 0u;
+    for (uint32_t index = 0u; index < list.drmFormatModifierCount; index++) {
+        if (modifiers[index].drmFormatModifier == 0ull && modifiers[index].drmFormatModifierPlaneCount == 1u
+            && (modifiers[index].drmFormatModifierTilingFeatures & needed) == needed) {
+            out[0] = 0ull;
+            free(modifiers);
+            return 1u;
+        }
+    }
+    for (uint32_t index = 0u; index < list.drmFormatModifierCount && count < capacity; index++) {
+        if (modifiers[index].drmFormatModifierPlaneCount == 1u
+            && (modifiers[index].drmFormatModifierTilingFeatures & needed) == needed) {
+            out[count++] = modifiers[index].drmFormatModifier;
+        }
+    }
+    free(modifiers);
+    return count;
+}
+
+static BtrcGpuTexture* bvk_texture_create_shared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
+    if (!device->dmabufExport) {
+        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' lacks DMA-BUF export (VK_KHR_external_memory_fd, VK_EXT_external_memory_dma_buf)", device->info.name);
+        return NULL;
+    }
+    uint32_t fourcc = bvk_shared_fourcc(descriptor->format);
+    const BvkFormat* format = bvk_format(descriptor->format);
+    if (fourcc == 0u || format->format == VK_FORMAT_UNDEFINED) {
+        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: shared DMA-BUF textures do not support format %u", (unsigned)descriptor->format);
+        return NULL;
+    }
+    VkImageUsageFlags usage = 0;
+    VkFormatFeatureFlags needed = 0;
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_SAMPLED) != 0u) {
+        usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        needed |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    }
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u) {
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        needed |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+    }
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0u) {
+        usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        needed |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    }
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_COPY_SOURCE) != 0u) {
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        needed |= VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    }
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_COPY_DESTINATION) != 0u) {
+        usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        needed |= VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    }
+
+    uint64_t modifiers[64];
+    uint32_t modifierCount = bvk_pick_export_modifiers(device, format->format, needed, modifiers, 64u);
+    bool useDrmModifier = modifierCount > 0u;
+    if (!useDrmModifier) {
+        VkFormatProperties props;
+        bvk.GetPhysicalDeviceFormatProperties(device->physical, format->format, &props);
+        if ((props.linearTilingFeatures & needed) != needed) {
+            bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' cannot allocate an exportable shared image for format %u and usage 0x%x", device->info.name, (unsigned)descriptor->format, (unsigned)descriptor->usage);
+            return NULL;
+        }
+    }
+
+    BtrcGpuTexture* texture = calloc(1, sizeof *texture);
+    if (texture == NULL) {
+        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a shared texture");
+        return NULL;
+    }
+    texture->object.kind = BVK_KIND_TEXTURE;
+    texture->object.id = ++device->nextObjectId;
+    texture->device = device;
+    texture->descriptor = *descriptor;
+    texture->descriptor.label = NULL;
+    texture->format = format->format;
+    texture->aspect = format->aspect;
+    texture->mips = 1u;
+    texture->layers = 1u;
+    texture->exported = true;
+    texture->exportedFd = -1;
+
+    VkImageDrmFormatModifierListCreateInfoEXT modList = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+        .drmFormatModifierCount = modifierCount,
+        .pDrmFormatModifiers = modifiers,
+    };
+    VkExternalMemoryImageCreateInfo external = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+        .pNext = useDrmModifier ? &modList : NULL,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+    VkImageCreateInfo create = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .pNext = &external,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = format->format,
+        .extent = {descriptor->width, descriptor->height, 1u},
+        .mipLevels = 1u,
+        .arrayLayers = 1u,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = useDrmModifier ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT : VK_IMAGE_TILING_LINEAR,
+        .usage = usage,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VkResult result = device->vk.CreateImage(device->device, &create, NULL, &texture->image);
+    if (result == VK_SUCCESS) {
+        VkMemoryRequirements requirements;
+        device->vk.GetImageMemoryRequirements(device->device, texture->image, &requirements);
+        uint32_t type = bvk_memory_type(device, requirements.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkMemoryDedicatedAllocateInfo dedicated = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+            .image = texture->image,
+        };
+        VkExportMemoryAllocateInfo exportInfo = {
+            .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+            .pNext = &dedicated,
+            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        VkMemoryAllocateInfo allocate = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = &exportInfo,
+            .allocationSize = requirements.size,
+            .memoryTypeIndex = type,
+        };
+        result = type == UINT32_MAX ? VK_ERROR_FEATURE_NOT_PRESENT : bvk_memory_allocate(device, &allocate, &texture->memory, &texture->memorySize);
+    }
+    if (result == VK_SUCCESS) { result = device->vk.BindImageMemory(device->device, texture->image, texture->memory, 0); }
+    int fd = -1;
+    if (result == VK_SUCCESS) {
+        VkMemoryGetFdInfoKHR getFd = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+            .memory = texture->memory,
+            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        result = device->vk.GetMemoryFdKHR(device->device, &getFd, &fd);
+    }
+    if (result == VK_SUCCESS && fd >= 0) {
+        texture->exportedFd = fd;
+        texture->hasExportedFd = true;
+    }
+    uint64_t chosenModifier = 0ull;
+    VkSubresourceLayout subLayout;
+    memset(&subLayout, 0, sizeof subLayout);
+    if (result == VK_SUCCESS) {
+        if (useDrmModifier) {
+            VkImageDrmFormatModifierPropertiesEXT modProps = {.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT};
+            result = device->vk.GetImageDrmFormatModifierPropertiesEXT(device->device, texture->image, &modProps);
+            if (result == VK_SUCCESS) {
+                chosenModifier = modProps.drmFormatModifier;
+                VkImageSubresource sub = {.aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, .mipLevel = 0u, .arrayLayer = 0u};
+                device->vk.GetImageSubresourceLayout(device->device, texture->image, &sub, &subLayout);
+            }
+        } else {
+            VkImageSubresource sub = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .arrayLayer = 0u};
+            device->vk.GetImageSubresourceLayout(device->device, texture->image, &sub, &subLayout);
+        }
+    }
+    if (!bvk_check(device, result, "creating a shared DMA-BUF texture", error) || !bvk_texture_finish(texture, error)) {
+        bvk_texture_free(texture);
+        return NULL;
+    }
+    shared->ioSurface = NULL;
+    shared->dmabufFd = fd;
+    shared->fourcc = fourcc;
+    shared->stride = (uint32_t)subLayout.rowPitch;
+    shared->offset = (uint32_t)subLayout.offset;
+    shared->modifier = chosenModifier;
     return texture;
 }
 #endif
@@ -2431,7 +2661,7 @@ static VkRenderPass bvk_render_pass(BtrcGpuDevice* device, const BvkPassKey* key
     VkSubpassDescription subpass = {
         .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
         .colorAttachmentCount = key->colorCount,
-        .pColorAttachments = colors,
+        .pColorAttachments = key->colorCount > 0u ? colors : NULL,
         .pResolveAttachments = resolving ? resolves : NULL,
         .pDepthStencilAttachment = key->depth != VK_FORMAT_UNDEFINED ? &depth : NULL,
     };
@@ -2493,7 +2723,62 @@ static VkStencilOpState bvk_stencil_face(const BtrcGpuStencilFace* face, const B
     };
 }
 
-static VkPipelineColorBlendAttachmentState bvk_blend(uint32_t blend) {
+static VkBlendFactor bvk_blend_factor(uint32_t factor) {
+    switch (factor) {
+        case BTRC_GPU_BLEND_FACTOR_ZERO: return VK_BLEND_FACTOR_ZERO;
+        case BTRC_GPU_BLEND_FACTOR_ONE: return VK_BLEND_FACTOR_ONE;
+        case BTRC_GPU_BLEND_FACTOR_SRC_COLOR: return VK_BLEND_FACTOR_SRC_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_DST_COLOR: return VK_BLEND_FACTOR_DST_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA: return VK_BLEND_FACTOR_SRC_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_DST_ALPHA: return VK_BLEND_FACTOR_DST_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_CONSTANT_ALPHA: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+        default: return VK_BLEND_FACTOR_ONE;
+    }
+}
+
+static VkBlendOp bvk_blend_op(uint32_t op) {
+    switch (op) {
+        case BTRC_GPU_BLEND_OP_SUBTRACT: return VK_BLEND_OP_SUBTRACT;
+        case BTRC_GPU_BLEND_OP_REVERSE_SUBTRACT: return VK_BLEND_OP_REVERSE_SUBTRACT;
+        case BTRC_GPU_BLEND_OP_MIN: return VK_BLEND_OP_MIN;
+        case BTRC_GPU_BLEND_OP_MAX: return VK_BLEND_OP_MAX;
+        default: return VK_BLEND_OP_ADD;
+    }
+}
+
+static VkColorComponentFlags bvk_color_write_mask(uint32_t mask) {
+    VkColorComponentFlags out = 0;
+    if ((mask & BTRC_GPU_COLOR_WRITE_R) != 0u) { out |= VK_COLOR_COMPONENT_R_BIT; }
+    if ((mask & BTRC_GPU_COLOR_WRITE_G) != 0u) { out |= VK_COLOR_COMPONENT_G_BIT; }
+    if ((mask & BTRC_GPU_COLOR_WRITE_B) != 0u) { out |= VK_COLOR_COMPONENT_B_BIT; }
+    if ((mask & BTRC_GPU_COLOR_WRITE_A) != 0u) { out |= VK_COLOR_COMPONENT_A_BIT; }
+    return out;
+}
+
+static VkPipelineColorBlendAttachmentState bvk_blend(const BtrcGpuRenderPipelineDescriptor* descriptor, uint32_t index) {
+    if (descriptor->blendStates != NULL) {
+        const BtrcGpuBlendState* bs = &descriptor->blendStates[index];
+        VkPipelineColorBlendAttachmentState state = {
+            .blendEnable = bs->blendEnable ? VK_TRUE : VK_FALSE,
+            .srcColorBlendFactor = bs->blendEnable ? bvk_blend_factor(bs->srcColor) : VK_BLEND_FACTOR_ONE,
+            .dstColorBlendFactor = bs->blendEnable ? bvk_blend_factor(bs->dstColor) : VK_BLEND_FACTOR_ZERO,
+            .colorBlendOp = bs->blendEnable ? bvk_blend_op(bs->colorOp) : VK_BLEND_OP_ADD,
+            .srcAlphaBlendFactor = bs->blendEnable ? bvk_blend_factor(bs->srcAlpha) : VK_BLEND_FACTOR_ONE,
+            .dstAlphaBlendFactor = bs->blendEnable ? bvk_blend_factor(bs->dstAlpha) : VK_BLEND_FACTOR_ZERO,
+            .alphaBlendOp = bs->blendEnable ? bvk_blend_op(bs->alphaOp) : VK_BLEND_OP_ADD,
+            .colorWriteMask = bvk_color_write_mask(bs->colorWriteMask),
+        };
+        return state;
+    }
+    uint32_t blend = descriptor->blend[index];
     VkPipelineColorBlendAttachmentState state = {
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
@@ -2540,9 +2825,10 @@ static bool bvk_render_pipeline_build(BtrcGpuDevice* device, BtrcGpuPipeline* pi
     }
     VkRenderPass pass = bvk_render_pass(device, &key, error);
     if (pass == VK_NULL_HANDLE) { return false; }
+    uint32_t stageCount = descriptor->pixel != NULL ? 2u : 1u;
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = pipeline->modules[0], .pName = pipeline->entries[0], .pSpecializationInfo = descriptor->vertex->specializationCount == 0u ? NULL : &pipeline->specializations[0]},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = pipeline->modules[1], .pName = pipeline->entries[1], .pSpecializationInfo = descriptor->pixel->specializationCount == 0u ? NULL : &pipeline->specializations[1]},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = pipeline->modules[1], .pName = pipeline->entries[1], .pSpecializationInfo = (descriptor->pixel == NULL || descriptor->pixel->specializationCount == 0u) ? NULL : &pipeline->specializations[1]},
     };
 
     const BtrcGpuShaderDescriptor* vertex = descriptor->vertex;
@@ -2609,21 +2895,21 @@ static bool bvk_render_pipeline_build(BtrcGpuDevice* device, BtrcGpuPipeline* pi
         .maxDepthBounds = 1.0f,
     };
     VkPipelineColorBlendAttachmentState blends[BTRC_GPU_MAX_COLOR_TARGETS];
-    for (uint32_t index = 0; index < descriptor->colorTargetCount; index++) { blends[index] = bvk_blend(descriptor->blend[index]); }
+    for (uint32_t index = 0; index < descriptor->colorTargetCount; index++) { blends[index] = bvk_blend(descriptor, index); }
     VkPipelineColorBlendStateCreateInfo blend = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = descriptor->colorTargetCount,
-        .pAttachments = blends,
+        .pAttachments = descriptor->colorTargetCount > 0u ? blends : NULL,
     };
-    const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+    const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo dynamic = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = 3,
+        .dynamicStateCount = 4,
         .pDynamicStates = dynamics,
     };
     VkGraphicsPipelineCreateInfo create = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .stageCount = 2,
+        .stageCount = stageCount,
         .pStages = stages,
         .pVertexInputState = &input,
         .pInputAssemblyState = &assembly,
@@ -2658,9 +2944,11 @@ static VkPipeline bvk_render_variant(BtrcGpuPipeline* pipeline, uint32_t resolve
 }
 
 static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
-    if (!device->independentBlend) {
-        for (uint32_t index = 1; index < descriptor->colorTargetCount; index++) {
-            if (descriptor->blend[index] != descriptor->blend[0]) {
+    if (!device->independentBlend && descriptor->colorTargetCount > 1u) {
+        VkPipelineColorBlendAttachmentState first = bvk_blend(descriptor, 0u);
+        for (uint32_t index = 1u; index < descriptor->colorTargetCount; index++) {
+            VkPipelineColorBlendAttachmentState other = bvk_blend(descriptor, index);
+            if (memcmp(&first, &other, sizeof first) != 0) {
                 bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' blends every color target the same way", device->info.name);
                 return NULL;
             }
@@ -2671,11 +2959,19 @@ static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const 
     pipeline->bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     pipeline->render = *descriptor;
     pipeline->render.label = NULL;
+    if (descriptor->blendStates != NULL && descriptor->colorTargetCount > 0u) {
+        memcpy(pipeline->blendStates, descriptor->blendStates, descriptor->colorTargetCount * sizeof pipeline->blendStates[0]);
+        pipeline->hasBlendStates = true;
+        pipeline->render.blendStates = pipeline->blendStates;
+    } else {
+        pipeline->hasBlendStates = false;
+        pipeline->render.blendStates = NULL;
+    }
     bool ready = bvk_shader_module(device, descriptor->vertex, &pipeline->modules[0], &pipeline->entries[0], error)
-        && bvk_shader_module(device, descriptor->pixel, &pipeline->modules[1], &pipeline->entries[1], error);
+        && (descriptor->pixel == NULL || bvk_shader_module(device, descriptor->pixel, &pipeline->modules[1], &pipeline->entries[1], error));
     /* Build the variant a pass most likely needs now, so a pipeline that
      * cannot be built fails here: a multisampled one resolves every target. */
-    uint32_t resolveMask = descriptor->sampleCount > 1 ? (1u << descriptor->colorTargetCount) - 1u : 0u;
+    uint32_t resolveMask = (descriptor->sampleCount > 1u && descriptor->colorTargetCount > 0u) ? (1u << descriptor->colorTargetCount) - 1u : 0u;
     pipeline->pipeline = ready ? bvk_render_variant(pipeline, resolveMask, error) : VK_NULL_HANDLE;
     if (pipeline->pipeline == VK_NULL_HANDLE) {
         bvk_pipeline_free(pipeline);
@@ -2765,8 +3061,14 @@ static const BtrcGpuDriver bvk_driver = {
     .texture_import_dmabuf = NULL,
 #endif
     .batch_present_damaged = bvk_batch_present_damaged,
+#if defined(__linux__) && !defined(__ANDROID__)
+    .texture_create_shared = bvk_texture_create_shared,
+    .batch_texture_share = bvk_batch_texture_share,
+#else
     .texture_create_shared = NULL,
     .batch_texture_share = NULL,
+#endif
+    .batch_set_blend_constants = bvk_batch_set_blend_constants,
 };
 
 

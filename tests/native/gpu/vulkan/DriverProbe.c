@@ -29,6 +29,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "ProbeShaders.h"
 #include "btrc_gpu_driver.h"
@@ -1711,6 +1716,244 @@ static void case_validation_control(void) {
     if (buffer != NULL) { vk->buffer_destroy(buffer); }
 }
 
+/* General per-target blend factors/ops, partial color write mask, dynamic
+ * blend constants, and depth-only (colorTargetCount == 0, pixel == NULL)
+ * render pass + pipeline. */
+static void case_general_blend_and_depth_only(void) {
+    enum { SIDE = 8 };
+    BtrcGpuTexture* color = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1, 1, 1, TARGET);
+    BtrcGpuTexture* depth = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT, SIDE, SIDE, 1, 1, 1, TARGET);
+
+    BtrcGpuBlendState blendStates[1] = {{
+        .blendEnable = true,
+        .srcColor = BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR,
+        .dstColor = BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
+        .colorOp = BTRC_GPU_BLEND_OP_ADD,
+        .srcAlpha = BTRC_GPU_BLEND_FACTOR_ONE,
+        .dstAlpha = BTRC_GPU_BLEND_FACTOR_ZERO,
+        .alphaOp = BTRC_GPU_BLEND_OP_ADD,
+        .colorWriteMask = BTRC_GPU_COLOR_WRITE_R | BTRC_GPU_COLOR_WRITE_G | BTRC_GPU_COLOR_WRITE_A,
+    }};
+    BtrcGpuRenderPipelineDescriptor blendDesc = render_descriptor(&tintQuad__gpu);
+    blendDesc.colorFormats[0] = BTRC_GPU_FORMAT_RGBA8_UNORM;
+    blendDesc.blendStates = blendStates;
+    BtrcGpuPipeline* blendPipe = render_pipeline(&blendDesc);
+
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    Corner whole[6];
+    Corner quadrant[6];
+    square(whole, -1.0f, -1.0f, 1.0f, 1.0f, red);
+    square(quadrant, -1.0f, 0.0f, 0.0f, 1.0f, red);
+    const Placement one[1] = {{{0.0f, 0.0f}, 0, 0}};
+    BtrcGpuBuffer* wholeBuf = vertex_buffer(whole, sizeof whole, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* quadBuf = vertex_buffer(quadrant, sizeof quadrant, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* placeBuf = vertex_buffer(one, sizeof one, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* biasBuf = vertex_buffer(zero, sizeof zero, BTRC_GPU_BUFFER_STORAGE);
+
+    BtrcGpuRenderPassDescriptor pass;
+    memset(&pass, 0, sizeof pass);
+    pass.colorCount = 1;
+    pass.colors[0] = (BtrcGpuColorAttachment){
+        .texture = color,
+        .load = BTRC_GPU_LOAD_CLEAR,
+        .store = BTRC_GPU_STORE_KEEP,
+        .clear = {0.2f, 0.4f, 0.6f, 1.0f},
+    };
+    BtrcGpuError error = {0};
+    BtrcGpuBatch* batch = begin();
+    succeeded(vk->batch_render_begin(batch, &pass, &error), &error, "batch_render_begin");
+    Draw draw;
+    draw_init(&draw, &tintQuad__gpu, biasBuf, 1.0f);
+    vk->batch_set_vertex_buffer(batch, 0, wholeBuf, 0);
+    vk->batch_set_vertex_buffer(batch, 1, placeBuf, 0);
+    vk->batch_set_blend_constants(batch, 0.5f, 0.25f, 1.0f, 1.0f);
+    succeeded(vk->batch_draw(batch, blendPipe, &draw.arguments, 6, 1, 0, 0, &error), &error, "general blend draw");
+    vk->batch_render_end(batch);
+    BtrcGpuBuffer* colorReadback = record_texel_readback(batch, color, SIDE, SIDE, 4);
+    submit_and_wait(batch);
+
+    const uint8_t* p = vk->buffer_contents(colorReadback);
+    /* R = 1.0*0.5 + 0.2*0.5 = 0.6 (~153); G = 0.0*0.25 + 0.4*0.75 = 0.3 (~77); B = masked 0.6 (~153); A = 1.0 (255). */
+    if (abs((int)p[0] - 153) > 2 || abs((int)p[1] - 77) > 2 || abs((int)p[2] - 153) > 2 || p[3] != 255u) {
+        fail("general blend + writeMask pixel is %u %u %u %u (expected ~153 ~77 ~153 255)", p[0], p[1], p[2], p[3]);
+    }
+
+    /* Depth-only render pipeline (colorTargetCount == 0, pixel == NULL) into depth-only render pass. */
+    BtrcGpuRenderPipelineDescriptor depthDesc = render_descriptor(&tintQuad__gpu);
+    depthDesc.pixel = NULL;
+    depthDesc.colorTargetCount = 0;
+    depthDesc.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT;
+    depthDesc.depthCompare = BTRC_GPU_COMPARE_LESS;
+    depthDesc.depthWrite = true;
+    BtrcGpuPipeline* depthPipe = render_pipeline(&depthDesc);
+
+    BtrcGpuRenderPassDescriptor depthPass;
+    memset(&depthPass, 0, sizeof depthPass);
+    depthPass.colorCount = 0;
+    depthPass.depthStencil = (BtrcGpuDepthStencilAttachment){
+        .texture = depth,
+        .depthLoad = BTRC_GPU_LOAD_CLEAR,
+        .depthStore = BTRC_GPU_STORE_KEEP,
+        .stencilLoad = BTRC_GPU_LOAD_DISCARD,
+        .stencilStore = BTRC_GPU_STORE_DISCARD,
+        .clearDepth = 1.0f,
+    };
+    Draw depthDraw;
+    memset(&depthDraw, 0, sizeof depthDraw);
+    memcpy(depthDraw.vertexUniforms + STRUCT_placeQuad_GpuUniforms_transform, IDENTITY, sizeof IDENTITY);
+    depthDraw.arguments.shaders[0] = &placeQuad__gpu;
+    depthDraw.arguments.shaders[1] = NULL;
+    depthDraw.arguments.uniforms[0] = depthDraw.vertexUniforms;
+
+    batch = begin();
+    succeeded(vk->batch_render_begin(batch, &depthPass, &error), &error, "depth-only render_begin");
+    vk->batch_set_vertex_buffer(batch, 0, quadBuf, 0);
+    vk->batch_set_vertex_buffer(batch, 1, placeBuf, 0);
+    succeeded(vk->batch_draw(batch, depthPipe, &depthDraw.arguments, 6, 1, 0, 0, &error), &error, "depth-only draw");
+    vk->batch_render_end(batch);
+    BtrcGpuBuffer* depthReadback = record_texel_readback(batch, depth, SIDE, SIDE, 4);
+    submit_and_wait(batch);
+
+    const float* depths = vk->buffer_contents(depthReadback);
+    float topLeft = depths[1 * SIDE + 1];
+    float bottomRight = depths[(SIDE - 2) * SIDE + (SIDE - 2)];
+    if (!near(topLeft, 0.0f, 0.002f) || !near(bottomRight, 1.0f, 0.002f)) {
+        fail("depth-only pass topLeft=%g bottomRight=%g (expected 0.0 and 1.0)", (double)topLeft, (double)bottomRight);
+    }
+
+    vk->buffer_destroy(depthReadback);
+    vk->buffer_destroy(colorReadback);
+    vk->buffer_destroy(wholeBuf);
+    vk->buffer_destroy(quadBuf);
+    vk->buffer_destroy(placeBuf);
+    vk->buffer_destroy(biasBuf);
+    vk->pipeline_destroy(depthPipe);
+    vk->pipeline_destroy(blendPipe);
+    vk->texture_destroy(depth);
+    vk->texture_destroy(color);
+}
+
+/* Linux DMA-BUF shared texture export, acquire/release ownership transitions,
+ * zero-copy round-trip DMA-BUF import pixel verification, and fd cleanup. */
+static void case_shared_dmabuf(void) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if ((info.features & BTRC_GPU_FEATURE_SHARED_TEXTURE) == 0u || vk->texture_create_shared == NULL || vk->batch_texture_share == NULL) {
+        printf("INFO shared_dmabuf=unsupported\n");
+        return;
+    }
+    enum { W = 48, H = 24 };
+    BtrcGpuTextureDescriptor desc = {
+        .dimension = BTRC_GPU_TEXTURE_2D,
+        .format = BTRC_GPU_FORMAT_BGRA8_UNORM,
+        .width = W,
+        .height = H,
+        .depthOrLayers = 1u,
+        .mipLevels = 1u,
+        .sampleCount = 1u,
+        .usage = BTRC_GPU_TEXTURE_COPY_DESTINATION | BTRC_GPU_TEXTURE_RENDER_TARGET,
+        .label = "shared-dmabuf",
+    };
+    BtrcGpuSharedTexture shared;
+    memset(&shared, 0, sizeof shared);
+    BtrcGpuError error = {0};
+    BtrcGpuTexture* sharedTex = vk->texture_create_shared(device, &desc, &shared, &error);
+    succeeded(sharedTex != NULL, &error, "texture_create_shared");
+    check(shared.ioSurface == NULL, "ioSurface must be NULL on Linux Vulkan");
+    check(shared.dmabufFd >= 0, "dmabufFd must be >= 0");
+    check(shared.fourcc == 0x34325241u, "expected DRM_FORMAT_ARGB8888 fourcc");
+    check(shared.stride >= W * 4u, "stride must be >= width * 4");
+    int exportedFd = shared.dmabufFd;
+
+    BtrcGpuTexture* src = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_BGRA8_UNORM, W, H, 1u, 1u, 1u, TARGET);
+    BtrcGpuTextureRegion srcRegion = {.texture = src, .width = W, .height = H, .depth = 1u};
+    BtrcGpuTextureRegion dstRegion = {.texture = sharedTex, .width = W, .height = H, .depth = 1u};
+
+    /* Frame 1: clear orange (1, 0.5, 0, 1), copy to shared, release to external. */
+    BtrcGpuRenderPassDescriptor pass1;
+    memset(&pass1, 0, sizeof pass1);
+    pass1.colorCount = 1u;
+    pass1.colors[0] = (BtrcGpuColorAttachment){
+        .texture = src, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP, .clear = {1.0f, 0.5f, 0.0f, 1.0f},
+    };
+    BtrcGpuBatch* batch = begin();
+    succeeded(vk->batch_render_begin(batch, &pass1, &error), &error, "frame1 render_begin");
+    vk->batch_render_end(batch);
+    succeeded(vk->batch_copy_texture(batch, &srcRegion, &dstRegion, &error), &error, "frame1 copy to shared");
+    succeeded(vk->batch_texture_share(batch, sharedTex, true, &error), &error, "frame1 release shared");
+    submit_and_wait(batch);
+
+    /* Round-trip verify via DMA-BUF import when supported by the device. */
+    BtrcGpuDmaBufDescriptor importDesc;
+    memset(&importDesc, 0, sizeof importDesc);
+    importDesc.width = W;
+    importDesc.height = H;
+    importDesc.fourcc = shared.fourcc;
+    importDesc.planeCount = 1u;
+    importDesc.modifier = shared.modifier;
+    importDesc.usage = BTRC_GPU_TEXTURE_COPY_SOURCE;
+    importDesc.planes[0].fd = shared.dmabufFd;
+    importDesc.planes[0].offset = shared.offset;
+    importDesc.planes[0].stride = shared.stride;
+    importDesc.label = "reimport-frame1";
+    BtrcGpuTextureDescriptor importTexDesc = {
+        .dimension = BTRC_GPU_TEXTURE_2D, .format = BTRC_GPU_FORMAT_BGRA8_UNORM,
+        .width = W, .height = H, .depthOrLayers = 1u, .mipLevels = 1u, .sampleCount = 1u,
+        .usage = BTRC_GPU_TEXTURE_COPY_SOURCE,
+    };
+    if (vk->texture_import_dmabuf != NULL) {
+        BtrcGpuTexture* imported1 = vk->texture_import_dmabuf(device, &importTexDesc, &importDesc, &error);
+        succeeded(imported1 != NULL, &error, "reimport frame1 dmabuf");
+        batch = begin();
+        BtrcGpuBuffer* rb1 = record_texel_readback(batch, imported1, W, H, 4u);
+        submit_and_wait(batch);
+        const uint8_t* p1 = (const uint8_t*)vk->buffer_contents(rb1) + (5u * W + 10u) * 4u;
+        if (p1[0] != 0u || abs((int)p1[1] - 128) > 1 || p1[2] != 255u || p1[3] != 255u) {
+            fail("frame1 dmabuf BGRA pixel is %u %u %u %u (expected 0 128 255 255)", p1[0], p1[1], p1[2], p1[3]);
+        }
+        vk->buffer_destroy(rb1);
+        vk->texture_destroy(imported1);
+    }
+
+    /* Frame 2: acquire back, clear teal (0, 1, 0.25, 1), copy to shared, release again. */
+    BtrcGpuRenderPassDescriptor pass2 = pass1;
+    pass2.colors[0].clear[0] = 0.0f;
+    pass2.colors[0].clear[1] = 1.0f;
+    pass2.colors[0].clear[2] = 0.25f;
+    pass2.colors[0].clear[3] = 1.0f;
+    batch = begin();
+    succeeded(vk->batch_texture_share(batch, sharedTex, false, &error), &error, "frame2 acquire shared");
+    succeeded(vk->batch_render_begin(batch, &pass2, &error), &error, "frame2 render_begin");
+    vk->batch_render_end(batch);
+    succeeded(vk->batch_copy_texture(batch, &srcRegion, &dstRegion, &error), &error, "frame2 copy to shared");
+    succeeded(vk->batch_texture_share(batch, sharedTex, true, &error), &error, "frame2 release shared");
+    submit_and_wait(batch);
+
+    if (vk->texture_import_dmabuf != NULL) {
+        BtrcGpuTexture* imported2 = vk->texture_import_dmabuf(device, &importTexDesc, &importDesc, &error);
+        succeeded(imported2 != NULL, &error, "reimport frame2 dmabuf");
+        batch = begin();
+        BtrcGpuBuffer* rb2 = record_texel_readback(batch, imported2, W, H, 4u);
+        submit_and_wait(batch);
+        const uint8_t* p2 = (const uint8_t*)vk->buffer_contents(rb2) + (5u * W + 10u) * 4u;
+        if (abs((int)p2[0] - 64) > 1 || p2[1] != 255u || p2[2] != 0u || p2[3] != 255u) {
+            fail("frame2 dmabuf BGRA pixel is %u %u %u %u (expected 64 255 0 255)", p2[0], p2[1], p2[2], p2[3]);
+        }
+        vk->buffer_destroy(rb2);
+        vk->texture_destroy(imported2);
+    }
+
+    vk->texture_destroy(src);
+    vk->texture_destroy(sharedTex);
+    /* Verify texture_destroy closed the owned DMA-BUF fd once no batches remained in flight. */
+    errno = 0;
+    check(fcntl(exportedFd, F_GETFD) == -1 && errno == EBADF, "texture_destroy must close exported DMA-BUF fd");
+    printf("INFO shared_dmabuf=ok stride=%u modifier=0x%llx\n", (unsigned)shared.stride, (unsigned long long)shared.modifier);
+#else
+    printf("INFO shared_dmabuf=nonlinux\n");
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -1759,6 +2002,10 @@ int main(int argc, char** argv) {
         case_indirect_barriers();
     } else if (strcmp(current, "errors") == 0) {
         case_errors();
+    } else if (strcmp(current, "general_blend_and_depth_only") == 0) {
+        case_general_blend_and_depth_only();
+    } else if (strcmp(current, "shared_dmabuf") == 0) {
+        case_shared_dmabuf();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {

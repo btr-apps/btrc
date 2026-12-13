@@ -2446,6 +2446,7 @@ static const BtrcGpuDriver cudaDriver = {
     .batch_present_damaged = NULL,
     .texture_create_shared = NULL,
     .batch_texture_share = NULL,
+    .batch_set_blend_constants = NULL,
 };
 
 

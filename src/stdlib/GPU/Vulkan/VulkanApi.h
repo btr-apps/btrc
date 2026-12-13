@@ -95,6 +95,7 @@ struct wl_surface;
     X(CreateImage) \
     X(DestroyImage) \
     X(GetImageMemoryRequirements) \
+    X(GetImageSubresourceLayout) \
     X(BindImageMemory) \
     X(CreateImageView) \
     X(DestroyImageView) \
@@ -150,6 +151,7 @@ struct wl_surface;
     X(CmdSetViewport) \
     X(CmdSetScissor) \
     X(CmdSetStencilReference) \
+    X(CmdSetBlendConstants) \
     X(CmdBindVertexBuffers) \
     X(CmdBindIndexBuffer) \
     X(CmdDraw) \
@@ -175,6 +177,8 @@ struct wl_surface;
     X(QueuePresentKHR) \
     X(GetMemoryHostPointerPropertiesEXT) \
     X(GetMemoryFdPropertiesKHR) \
+    X(GetMemoryFdKHR) \
+    X(GetImageDrmFormatModifierPropertiesEXT) \
     X(GetImageMemoryRequirements2) \
     X(BindImageMemory2) \
     X(CmdPushDescriptorSetKHR)

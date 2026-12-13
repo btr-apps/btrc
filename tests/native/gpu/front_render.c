@@ -762,6 +762,114 @@ static void test_shared_texture(void) {
     printf("PASS shared texture\n");
 }
 
+static void test_general_blend_and_depth_only(void) {
+    btrc_gpu_fake_install();
+    BtrcGpuDevice* device = front_open_device();
+    BtrcGpuShaderDescriptor vertex = front_shader(BTRC_GPU_STAGE_VERTEX, "vtx", NULL, 0u, 0u);
+    BtrcGpuShaderDescriptor pixel = front_shader(BTRC_GPU_STAGE_PIXEL, "px", NULL, 0u, 0u);
+    BtrcGpuShaderDescriptor depthPixel = front_shader(BTRC_GPU_STAGE_PIXEL, "dpx", NULL, 0u, 0u);
+    depthPixel.colorTargetCount = 0u;
+
+    BtrcGpuRenderPipelineDescriptor state;
+    memset(&state, 0, sizeof state);
+    state.vertex = &vertex;
+    state.pixel = &pixel;
+    state.colorTargetCount = 1u;
+    state.colorFormats[0] = BTRC_GPU_FORMAT_RGBA8_UNORM;
+    state.topology = BTRC_GPU_TOPOLOGY_TRIANGLE_LIST;
+    state.cullMode = BTRC_GPU_CULL_NONE;
+    state.frontFace = BTRC_GPU_FRONT_COUNTER_CLOCKWISE;
+    state.sampleCount = 1u;
+
+    /* General blend state validation: writeMask out of range and invalid factors/ops rejected. */
+    BtrcGpuBlendState bs[1];
+    memset(bs, 0, sizeof bs);
+    bs[0].colorWriteMask = 0x10u;
+    state.blendStates = bs;
+    REJECTED(btrc_gpu_render_pipeline_create(device, &state, &error_) != NULL, "general blend state");
+
+    bs[0].colorWriteMask = 0u; /* colorWriteMask == 0 with blend disabled is valid */
+    BtrcGpuPipeline* zeroMask = NULL;
+    ACCEPTED((zeroMask = btrc_gpu_render_pipeline_create(device, &state, &error_)) != NULL);
+    btrc_gpu_pipeline_destroy(zeroMask);
+
+    bs[0].blendEnable = true;
+    bs[0].srcColor = 0u;
+    bs[0].dstColor = BTRC_GPU_BLEND_FACTOR_ONE;
+    bs[0].colorOp = BTRC_GPU_BLEND_OP_ADD;
+    bs[0].srcAlpha = BTRC_GPU_BLEND_FACTOR_ONE;
+    bs[0].dstAlpha = BTRC_GPU_BLEND_FACTOR_ZERO;
+    bs[0].alphaOp = BTRC_GPU_BLEND_OP_ADD;
+    bs[0].colorWriteMask = BTRC_GPU_COLOR_WRITE_R | BTRC_GPU_COLOR_WRITE_A;
+    REJECTED(btrc_gpu_render_pipeline_create(device, &state, &error_) != NULL, "general blend state");
+
+    bs[0].srcColor = BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR;
+    bs[0].dstColor = BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    bs[0].colorOp = BTRC_GPU_BLEND_OP_REVERSE_SUBTRACT;
+    BtrcGpuPipeline* generalBlend = NULL;
+    ACCEPTED((generalBlend = btrc_gpu_render_pipeline_create(device, &state, &error_)) != NULL);
+
+    /* Blend constants setter rejected outside render pass (deferred), forwarded inside. */
+    BtrcGpuTexture* color = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET);
+    BtrcGpuTexture* depth = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT, 8u, 8u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET);
+    BtrcGpuArguments colorArgs = front_arguments(&vertex, &pixel, NULL, NULL, NULL, 0u);
+    BtrcGpuBatch* badBatch = front_new_batch(device);
+    btrc_gpu_batch_set_blend_constants(badBatch, 0.25f, 0.5f, 0.75f, 1.0f);
+    BtrcGpuRenderPassDescriptor colorPass = pass_on(color, NULL);
+    ACCEPTED(btrc_gpu_batch_render_begin(badBatch, &colorPass, &error_));
+    REJECTED(btrc_gpu_batch_draw(badBatch, generalBlend, &colorArgs, 3u, 1u, 0u, 0u, &error_), "outside a render pass");
+    btrc_gpu_batch_render_end(badBatch);
+    btrc_gpu_batch_discard(badBatch);
+
+    uint32_t beforeBlendConst = btrc_gpu_fake_call_count("batch_set_blend_constants");
+    BtrcGpuBatch* batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_render_begin(batch, &colorPass, &error_));
+    btrc_gpu_batch_set_blend_constants(batch, 0.25f, 0.5f, 0.75f, 1.0f);
+    ACCEPTED(btrc_gpu_batch_draw(batch, generalBlend, &colorArgs, 3u, 1u, 0u, 0u, &error_));
+    btrc_gpu_batch_render_end(batch);
+    CHECK(btrc_gpu_fake_call_count("batch_set_blend_constants") == beforeBlendConst + 1u);
+
+    /* Depth-only render pipelines (colorTargetCount == 0 with depth format). */
+    BtrcGpuRenderPipelineDescriptor depthState = state;
+    depthState.blendStates = NULL;
+    depthState.colorTargetCount = 0u;
+    depthState.depthStencilFormat = BTRC_GPU_FORMAT_UNDEFINED;
+    depthState.pixel = &depthPixel;
+    REJECTED(btrc_gpu_render_pipeline_create(device, &depthState, &error_) != NULL, "at least one color target or a depth attachment");
+
+    depthState.pixel = NULL;
+    depthState.colorTargetCount = 1u;
+    depthState.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT;
+    depthState.depthCompare = BTRC_GPU_COMPARE_LESS;
+    depthState.depthWrite = true;
+    REJECTED(btrc_gpu_render_pipeline_create(device, &depthState, &error_) != NULL, "depth-only");
+
+    depthState.colorTargetCount = 0u;
+    BtrcGpuPipeline* depthOnlyNoPixel = NULL;
+    ACCEPTED((depthOnlyNoPixel = btrc_gpu_render_pipeline_create(device, &depthState, &error_)) != NULL);
+
+    depthState.pixel = &depthPixel;
+    BtrcGpuPipeline* depthOnlyWithPixel = NULL;
+    ACCEPTED((depthOnlyWithPixel = btrc_gpu_render_pipeline_create(device, &depthState, &error_)) != NULL);
+
+    BtrcGpuRenderPassDescriptor depthPass = pass_on(NULL, depth);
+    BtrcGpuArguments depthArgsNoPixel = front_arguments(&vertex, NULL, NULL, NULL, NULL, 0u);
+    BtrcGpuArguments depthArgsWithPixel = front_arguments(&vertex, &depthPixel, NULL, NULL, NULL, 0u);
+    ACCEPTED(btrc_gpu_batch_render_begin(batch, &depthPass, &error_));
+    ACCEPTED(btrc_gpu_batch_draw(batch, depthOnlyNoPixel, &depthArgsNoPixel, 3u, 1u, 0u, 0u, &error_));
+    ACCEPTED(btrc_gpu_batch_draw(batch, depthOnlyWithPixel, &depthArgsWithPixel, 3u, 1u, 0u, 0u, &error_));
+    btrc_gpu_batch_render_end(batch);
+    CHECK(front_run_batch(batch));
+
+    btrc_gpu_pipeline_destroy(depthOnlyWithPixel);
+    btrc_gpu_pipeline_destroy(depthOnlyNoPixel);
+    btrc_gpu_pipeline_destroy(generalBlend);
+    btrc_gpu_texture_destroy(depth);
+    btrc_gpu_texture_destroy(color);
+    btrc_gpu_device_close(device);
+    printf("PASS general blend and depth only\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -803,6 +911,7 @@ int main(void) {
     btrc_gpu_device_close(device);
     test_dmabuf_import();
     test_shared_texture();
+    test_general_blend_and_depth_only();
     test_without_render();
     return front_finish("front_render");
 }

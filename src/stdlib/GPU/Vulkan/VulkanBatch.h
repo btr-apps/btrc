@@ -31,10 +31,12 @@ typedef enum BvkCommandKind {
     BVK_SET_VIEWPORT,
     BVK_SET_SCISSOR,
     BVK_SET_STENCIL_REFERENCE,
+    BVK_SET_BLEND_CONSTANTS,
     BVK_SET_VERTEX_BUFFER,
     BVK_SET_INDEX_BUFFER,
     BVK_DRAW,
-    BVK_PRESENT
+    BVK_PRESENT,
+    BVK_TEXTURE_SHARE
 } BvkCommandKind;
 
 /* A copied argument pack: the pipeline, the bound resources, and where each
@@ -92,6 +94,11 @@ typedef struct BvkCommand {
             uint32_t height;
         } scissor;
         uint32_t stencilReference;
+        float blendConstants[4];
+        struct {
+            BtrcGpuTexture* texture;
+            bool release;
+        } share;
         struct {
             BtrcGpuBuffer* buffer;
             uint64_t offset;
@@ -612,6 +619,25 @@ static void bvk_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t refere
     if (command != NULL) { command->u.stencilReference = reference; }
 }
 
+static void bvk_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
+    BvkCommand* command = bvk_batch_push(batch, BVK_SET_BLEND_CONSTANTS);
+    if (command == NULL) { return; }
+    command->u.blendConstants[0] = r;
+    command->u.blendConstants[1] = g;
+    command->u.blendConstants[2] = b;
+    command->u.blendConstants[3] = a;
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+static bool bvk_batch_texture_share(BtrcGpuBatch* batch, BtrcGpuTexture* texture, bool release, BtrcGpuError* error) {
+    BvkCommand* command = bvk_batch_push(batch, BVK_TEXTURE_SHARE);
+    if (command == NULL || !bvk_reference_texture(batch, texture)) { return bvk_record_failed(batch, error); }
+    command->u.share.texture = texture;
+    command->u.share.release = release;
+    return true;
+}
+#endif
+
 static void bvk_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset) {
     BvkCommand* command = bvk_batch_push(batch, BVK_SET_VERTEX_BUFFER);
     if (command == NULL) { return; }
@@ -1001,13 +1027,14 @@ static void bvk_flush_image(BvkEncoder* encoder, const BvkPendingImage* pending)
     encoder->imageBarriers = grown;
     VkPipelineStageFlags srcStages = use->waitStages | use->syncStages;
     if (srcStages == 0) { srcStages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
+    uint32_t externalQueue = texture->device->foreignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
     encoder->imageBarriers[encoder->imageBarrierCount++] = (VkImageMemoryBarrier){
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = use->writeAccess,
         .dstAccessMask = nextAccess,
         .oldLayout = use->layout,
         .newLayout = pending->layout,
-        .srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED,
+        .srcQueueFamilyIndex = acquire ? externalQueue : VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = acquire ? texture->device->queueFamily : VK_QUEUE_FAMILY_IGNORED,
         .image = texture->image,
         .subresourceRange = {texture->aspect, pending->level, 1, pending->slice, 1},
@@ -1597,6 +1624,8 @@ static bool bvk_encode_render_begin(BvkEncoder* encoder, uint32_t position, Btrc
     device->vk.CmdSetViewport(encoder->commands, 0, 1, &viewport);
     device->vk.CmdSetScissor(encoder->commands, 0, 1, &scissor);
     device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+    const float zeroBlend[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    device->vk.CmdSetBlendConstants(encoder->commands, zeroBlend);
     encoder->width = width;
     encoder->height = height;
     encoder->resolveMask = resolveMask;
@@ -1709,6 +1738,60 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
         case BVK_SET_STENCIL_REFERENCE:
             device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_FRONT_AND_BACK, command->u.stencilReference);
             return true;
+        case BVK_SET_BLEND_CONSTANTS:
+            device->vk.CmdSetBlendConstants(encoder->commands, command->u.blendConstants);
+            return true;
+        case BVK_TEXTURE_SHARE: {
+            BtrcGpuTexture* texture = command->u.share.texture;
+            BvkImageUse* use = &texture->uses[0];
+            uint32_t externalQueue = device->foreignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
+            if (command->u.share.release) {
+                if (texture->foreignOwned) { return true; }
+                VkPipelineStageFlags srcStages = use->waitStages | use->syncStages;
+                if (srcStages == 0) { srcStages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
+                VkImageMemoryBarrier barrier = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = use->writeAccess,
+                    .dstAccessMask = 0,
+                    .oldLayout = use->layout,
+                    .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                    .srcQueueFamilyIndex = device->queueFamily,
+                    .dstQueueFamilyIndex = externalQueue,
+                    .image = texture->image,
+                    .subresourceRange = {texture->aspect, 0u, 1u, 0u, 1u},
+                };
+                device->vk.CmdPipelineBarrier(encoder->commands, srcStages, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+                use->layout = VK_IMAGE_LAYOUT_GENERAL;
+                use->syncStages = 0;
+                use->writeAccess = 0;
+                use->waitStages = 0;
+                use->visibleStages = 0;
+                use->visibleAccess = 0;
+                texture->foreignOwned = true;
+            } else if (texture->foreignOwned) {
+                VkPipelineStageFlags dstStages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                VkImageMemoryBarrier barrier = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .srcAccessMask = 0,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                    .oldLayout = use->layout,
+                    .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                    .srcQueueFamilyIndex = externalQueue,
+                    .dstQueueFamilyIndex = device->queueFamily,
+                    .image = texture->image,
+                    .subresourceRange = {texture->aspect, 0u, 1u, 0u, 1u},
+                };
+                device->vk.CmdPipelineBarrier(encoder->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStages, 0, 0, NULL, 0, NULL, 1, &barrier);
+                use->layout = VK_IMAGE_LAYOUT_GENERAL;
+                use->syncStages = dstStages;
+                use->writeAccess = 0;
+                use->waitStages = dstStages;
+                use->visibleStages = 0;
+                use->visibleAccess = 0;
+                texture->foreignOwned = false;
+            }
+            return true;
+        }
         case BVK_SET_VERTEX_BUFFER: {
             VkDeviceSize offset = command->u.inputBuffer.offset;
             device->vk.CmdBindVertexBuffers(encoder->commands, command->u.inputBuffer.index, 1, &command->u.inputBuffer.buffer->buffer, &offset);

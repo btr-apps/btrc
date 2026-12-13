@@ -1550,6 +1550,46 @@ static D3D12_DEPTH_STENCILOP_DESC bdx_stencil_face(const BtrcGpuStencilFace* fac
     };
 }
 
+static D3D12_BLEND bdx_blend_factor(uint32_t factor, bool isAlpha) {
+    switch (factor) {
+        case BTRC_GPU_BLEND_FACTOR_ZERO: return D3D12_BLEND_ZERO;
+        case BTRC_GPU_BLEND_FACTOR_ONE: return D3D12_BLEND_ONE;
+        case BTRC_GPU_BLEND_FACTOR_SRC_COLOR: return isAlpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_SRC_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return isAlpha ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_INV_SRC_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_DST_COLOR: return isAlpha ? D3D12_BLEND_DEST_ALPHA : D3D12_BLEND_DEST_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return isAlpha ? D3D12_BLEND_INV_DEST_ALPHA : D3D12_BLEND_INV_DEST_COLOR;
+        case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA: return D3D12_BLEND_SRC_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return D3D12_BLEND_INV_SRC_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_DST_ALPHA: return D3D12_BLEND_DEST_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return D3D12_BLEND_INV_DEST_ALPHA;
+        case BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR:
+        case BTRC_GPU_BLEND_FACTOR_CONSTANT_ALPHA: return D3D12_BLEND_BLEND_FACTOR;
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR:
+        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return D3D12_BLEND_INV_BLEND_FACTOR;
+        case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE: return D3D12_BLEND_SRC_ALPHA_SAT;
+        default: return D3D12_BLEND_ONE;
+    }
+}
+
+static D3D12_BLEND_OP bdx_blend_op(uint32_t op) {
+    switch (op) {
+        case BTRC_GPU_BLEND_OP_SUBTRACT: return D3D12_BLEND_OP_SUBTRACT;
+        case BTRC_GPU_BLEND_OP_REVERSE_SUBTRACT: return D3D12_BLEND_OP_REV_SUBTRACT;
+        case BTRC_GPU_BLEND_OP_MIN: return D3D12_BLEND_OP_MIN;
+        case BTRC_GPU_BLEND_OP_MAX: return D3D12_BLEND_OP_MAX;
+        default: return D3D12_BLEND_OP_ADD;
+    }
+}
+
+static UINT8 bdx_color_write_mask(uint32_t mask) {
+    UINT8 out = 0;
+    if ((mask & BTRC_GPU_COLOR_WRITE_R) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_RED; }
+    if ((mask & BTRC_GPU_COLOR_WRITE_G) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_GREEN; }
+    if ((mask & BTRC_GPU_COLOR_WRITE_B) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_BLUE; }
+    if ((mask & BTRC_GPU_COLOR_WRITE_A) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_ALPHA; }
+    return out;
+}
+
 static D3D12_RENDER_TARGET_BLEND_DESC bdx_blend(uint32_t blend) {
     D3D12_RENDER_TARGET_BLEND_DESC state = {
         .BlendEnable = FALSE,
@@ -1573,16 +1613,37 @@ static D3D12_RENDER_TARGET_BLEND_DESC bdx_blend(uint32_t blend) {
     return state;
 }
 
+static D3D12_RENDER_TARGET_BLEND_DESC bdx_blend_state(const BtrcGpuRenderPipelineDescriptor* descriptor, uint32_t index) {
+    if (index >= descriptor->colorTargetCount) { return bdx_blend(BTRC_GPU_BLEND_NONE); }
+    if (descriptor->blendStates == NULL) { return bdx_blend(descriptor->blend[index]); }
+    const BtrcGpuBlendState* bs = &descriptor->blendStates[index];
+    D3D12_RENDER_TARGET_BLEND_DESC state = {
+        .BlendEnable = bs->blendEnable ? TRUE : FALSE,
+        .LogicOpEnable = FALSE,
+        .SrcBlend = bs->blendEnable ? bdx_blend_factor(bs->srcColor, false) : D3D12_BLEND_ONE,
+        .DestBlend = bs->blendEnable ? bdx_blend_factor(bs->dstColor, false) : D3D12_BLEND_ZERO,
+        .BlendOp = bs->blendEnable ? bdx_blend_op(bs->colorOp) : D3D12_BLEND_OP_ADD,
+        .SrcBlendAlpha = bs->blendEnable ? bdx_blend_factor(bs->srcAlpha, true) : D3D12_BLEND_ONE,
+        .DestBlendAlpha = bs->blendEnable ? bdx_blend_factor(bs->dstAlpha, true) : D3D12_BLEND_ZERO,
+        .BlendOpAlpha = bs->blendEnable ? bdx_blend_op(bs->alphaOp) : D3D12_BLEND_OP_ADD,
+        .LogicOp = D3D12_LOGIC_OP_NOOP,
+        .RenderTargetWriteMask = bdx_color_write_mask(bs->colorWriteMask),
+    };
+    return state;
+}
+
 static BtrcGpuPipeline* bdx_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
     D3D12_SHADER_BYTECODE vertexCode;
-    D3D12_SHADER_BYTECODE pixelCode;
-    if (!bdx_bytecode(descriptor->vertex, &vertexCode, error) || !bdx_bytecode(descriptor->pixel, &pixelCode, error)) { return NULL; }
+    D3D12_SHADER_BYTECODE pixelCode = {NULL, 0};
+    if (!bdx_bytecode(descriptor->vertex, &vertexCode, error)) { return NULL; }
+    if (descriptor->pixel != NULL && !bdx_bytecode(descriptor->pixel, &pixelCode, error)) { return NULL; }
     BtrcGpuPipeline* pipeline = bdx_pipeline_begin(device, true, error);
     if (pipeline == NULL) { return NULL; }
+    if (descriptor->pixel == NULL) { pipeline->stageCount = 1u; }
     BdxRootBuilder builder;
     memset(&builder, 0, sizeof builder);
     bool rooted = bdx_root_stage(&builder, &pipeline->stages[0], descriptor->vertex, D3D12_SHADER_VISIBILITY_VERTEX, error)
-        && bdx_root_stage(&builder, &pipeline->stages[1], descriptor->pixel, D3D12_SHADER_VISIBILITY_PIXEL, error)
+        && (descriptor->pixel == NULL || bdx_root_stage(&builder, &pipeline->stages[1], descriptor->pixel, D3D12_SHADER_VISIBILITY_PIXEL, error))
         && bdx_root_signature(device, &builder, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT, NULL, 0, &pipeline->root, error);
     if (!rooted) {
         bdx_pipeline_free(pipeline);
@@ -1616,7 +1677,7 @@ static BtrcGpuPipeline* bdx_render_pipeline_create(BtrcGpuDevice* device, const 
     desc.PS = pixelCode;
     desc.BlendState.AlphaToCoverageEnable = FALSE;
     desc.BlendState.IndependentBlendEnable = TRUE;
-    for (uint32_t index = 0; index < 8u; index++) { desc.BlendState.RenderTarget[index] = bdx_blend(index < descriptor->colorTargetCount ? descriptor->blend[index] : BTRC_GPU_BLEND_NONE); }
+    for (uint32_t index = 0; index < 8u; index++) { desc.BlendState.RenderTarget[index] = bdx_blend_state(descriptor, index); }
     desc.SampleMask = UINT32_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = descriptor->cullMode == BTRC_GPU_CULL_FRONT ? D3D12_CULL_MODE_FRONT : descriptor->cullMode == BTRC_GPU_CULL_BACK ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
@@ -1664,7 +1725,7 @@ static BtrcGpuPipeline* bdx_render_pipeline_create(BtrcGpuDevice* device, const 
     desc.SampleDesc.Quality = 0;
     HRESULT result = ID3D12Device_CreateGraphicsPipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
     char names[200];
-    snprintf(names, sizeof names, "vertex shader '%.80s' and pixel shader '%.80s'", vertex->name != NULL ? vertex->name : "", descriptor->pixel->name != NULL ? descriptor->pixel->name : "");
+    snprintf(names, sizeof names, "vertex shader '%.80s' and pixel shader '%.80s'", vertex->name != NULL ? vertex->name : "", descriptor->pixel != NULL && descriptor->pixel->name != NULL ? descriptor->pixel->name : "<none>");
     if (!bdx_check_pipeline(device, result, "ID3D12Device::CreateGraphicsPipelineState", names, error)) {
         bdx_pipeline_free(pipeline);
         return NULL;
@@ -1842,6 +1903,7 @@ static const BtrcGpuDriver bdx_driver = {
     .batch_present_damaged = bdx_batch_present_damaged,
     .texture_create_shared = NULL,
     .batch_texture_share = NULL,
+    .batch_set_blend_constants = bdx_batch_set_blend_constants,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

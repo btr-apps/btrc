@@ -44,6 +44,7 @@ RENDER_CASES = (
     "texture_copies",
     "surface",
     "shared_texture",
+    "general_blend_and_depth_only",
 )
 
 

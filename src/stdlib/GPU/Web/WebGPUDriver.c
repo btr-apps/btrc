@@ -485,6 +485,13 @@ EM_JS(void, btrcWgInstallCompute, (void), {
 		if (blend === 4) { return { color: { srcFactor: "one", dstFactor: "one", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } }; }
 		return undefined;
 	};
+	G.blendFactors = [null, "zero", "one", "src", "one-minus-src", "dst", "one-minus-dst", "src-alpha", "one-minus-src-alpha", "dst-alpha", "one-minus-dst-alpha", "constant", "one-minus-constant", "constant", "one-minus-constant", "src-alpha-saturated"];
+	G.blendOps = [null, "add", "subtract", "reverse-subtract", "min", "max"];
+	G.blendComp = function(src, dst, op) {
+		var name = G.blendOps[op] || "add";
+		if (name === "min" || name === "max") { return { srcFactor: "one", dstFactor: "one", operation: name }; }
+		return { srcFactor: G.blendFactors[src] || "one", dstFactor: G.blendFactors[dst] || "zero", operation: name };
+	};
 	G.stencilFace = function(at) {
 		return { compare: G.compares[HEAPU32[at]], failOp: G.stencilOperations[HEAPU32[at + 1]], depthFailOp: G.stencilOperations[HEAPU32[at + 2]], passOp: G.stencilOperations[HEAPU32[at + 3]] };
 	};
@@ -510,10 +517,22 @@ EM_JS(void, btrcWgInstallRenderParts, (void), {
 			var a = attributes + attribute * 4;
 			parts.buffers[HEAPU32[a + 3]].attributes.push({ shaderLocation: HEAPU32[a], format: G.vertexFormats[HEAPU32[a + 1]], offset: HEAPU32[a + 2] });
 		}
+		var blendPtr = HEAPU32[at + 42] >> 2;
 		for (var target = 0; target < HEAPU32[at + 6]; target++) {
 			var color = { format: G.format(dev, HEAPU32[at + 7 + target]) };
-			var blend = G.blends(HEAPU32[at + 15 + target]);
-			if (blend) { color.blend = blend; }
+			if (blendPtr !== 0) {
+				var b = blendPtr + target * 8;
+				color.writeMask = HEAPU32[b + 7] & 15;
+				if (HEAPU32[b] !== 0) {
+					color.blend = {
+						color: G.blendComp(HEAPU32[b + 1], HEAPU32[b + 2], HEAPU32[b + 3]),
+						alpha: G.blendComp(HEAPU32[b + 4], HEAPU32[b + 5], HEAPU32[b + 6])
+					};
+				}
+			} else {
+				var blend = G.blends(HEAPU32[at + 15 + target]);
+				if (blend) { color.blend = blend; }
+			}
 			parts.targets.push(color);
 		}
 		var depthFormat = HEAPU32[at + 23];
@@ -537,29 +556,30 @@ EM_JS(void, btrcWgInstallRender, (void), {
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
 		var at = wordsPtr >> 2;
 		var vertex = G.shader(HEAPU32[at]);
-		var pixel = G.shader(HEAPU32[at + 1]);
+		var pixelPtr = HEAPU32[at + 1];
+		var pixel = pixelPtr ? G.shader(pixelPtr) : null;
 		var parts = G.renderParts(dev, at);
-		var label = G.text(HEAPU32[at + 41]) || (vertex.name + " + " + pixel.name);
+		var label = G.text(HEAPU32[at + 41]) || (vertex.name + (pixel ? " + " + pixel.name : ""));
 		var vertexModule = await G.module(dev, vertex, errorPtr);
 		if (!vertexModule) { return 0; }
-		var pixelModule = await G.module(dev, pixel, errorPtr);
-		if (!pixelModule) { return 0; }
+		var pixelModule = pixel ? await G.module(dev, pixel, errorPtr) : null;
+		if (pixel && !pixelModule) { return 0; }
 		dev.device.pushErrorScope("validation");
 		var pipeline = { kind: "pipeline", dev: dev, groups: null, empty: null, variants: {}, variant: null, strip: parts.topology === 2 };
 		var gpu = null;
 		var reason = null;
 		try {
-			pipeline.groups = [G.group(dev, vertex, GPUShaderStage.VERTEX), G.group(dev, pixel, GPUShaderStage.FRAGMENT)];
-			var layout = dev.device.createPipelineLayout({ bindGroupLayouts: [pipeline.groups[0].layout, pipeline.groups[1].layout] });
+			pipeline.groups = pixel ? [G.group(dev, vertex, GPUShaderStage.VERTEX), G.group(dev, pixel, GPUShaderStage.FRAGMENT)] : [G.group(dev, vertex, GPUShaderStage.VERTEX)];
+			var layout = dev.device.createPipelineLayout({ bindGroupLayouts: pipeline.groups.map(function(g) { return g.layout; }) });
 			pipeline.empty = pipeline.groups.map(function(group) { return group.entryCount === 0 ? dev.device.createBindGroup({ layout: group.layout, entries: [] }) : null; });
 			var describe = function(stripFormat) {
 				var descriptor = {
 					label: label, layout: layout,
 					vertex: { module: vertexModule, entryPoint: vertex.entry, constants: vertex.constants, buffers: parts.buffers },
-					fragment: { module: pixelModule, entryPoint: pixel.entry, constants: pixel.constants, targets: parts.targets },
 					primitive: { topology: G.topologies[parts.topology], cullMode: parts.cull, frontFace: parts.frontFace },
 					multisample: { count: parts.samples }
 				};
+				if (pixel) { descriptor.fragment = { module: pixelModule, entryPoint: pixel.entry, constants: pixel.constants, targets: parts.targets }; }
 				if (stripFormat) { descriptor.primitive.stripIndexFormat = stripFormat; }
 				if (parts.depthStencil) { descriptor.depthStencil = parts.depthStencil; }
 				return descriptor;
@@ -940,6 +960,9 @@ EM_JS(void, btrcWgInstallDraws, (void), {
 	G.setStencilReference = function(batchId, reference) {
 		G.get(batchId).commands.push(function(E) { E.render.setStencilReference(reference); });
 	};
+	G.setBlendConstant = function(batchId, r, g, b, a) {
+		G.get(batchId).commands.push(function(E) { E.render.setBlendConstant({ r: r, g: g, b: b, a: a }); });
+	};
 	G.setVertexBuffer = function(batchId, index, bufferId, offset) {
 		var batch = G.get(batchId);
 		var buffer = G.get(bufferId);
@@ -961,8 +984,8 @@ EM_JS(void, btrcWgInstallDraws, (void), {
 	G.draw = function(batchId, pipelineId, vertexUniformPtr, pixelUniformPtr, words, count, drawPtr, errorPtr) {
 		var batch = G.get(batchId);
 		var pipeline = G.get(pipelineId);
-		var binds = [0, 1].map(function(stage) { return pipeline.empty[stage] ? function() { return pipeline.empty[stage]; } : G.bind(batch, pipeline.groups[stage], stage === 0 ? 2 : 4, stage === 0 ? vertexUniformPtr : pixelUniformPtr, words, count, null, errorPtr); });
-		if (!binds[0] || !binds[1]) { return 0; }
+		var binds = pipeline.groups.map(function(group, stage) { return pipeline.empty[stage] ? function() { return pipeline.empty[stage]; } : G.bind(batch, group, stage === 0 ? 2 : 4, stage === 0 ? vertexUniformPtr : pixelUniformPtr, words, count, null, errorPtr); });
+		if (binds.some(function(b) { return !b; })) { return 0; }
 		var at = drawPtr >> 2;
 		var mode = HEAPU32[at];
 		var a = HEAPU32[at + 1];
@@ -976,8 +999,7 @@ EM_JS(void, btrcWgInstallDraws, (void), {
 			var pass = E.render;
 			var indexed = mode === 1 || mode === 3;
 			pass.setPipeline(pipeline.variant(pipeline.strip && indexed ? E.indexFormat : null));
-			pass.setBindGroup(0, binds[0]());
-			pass.setBindGroup(1, binds[1]());
+			for (var s = 0; s < binds.length; s++) { pass.setBindGroup(s, binds[s]()); }
 			if (mode === 0) { pass.draw(a, b, c, d); }
 			else if (mode === 1) { pass.drawIndexed(a, b, c, d | 0, e); }
 			else {
@@ -1279,6 +1301,7 @@ EM_JS(void, btrcWgRenderEnd, (int batch), { Module.btrcGpu.renderEnd(batch); })
 EM_JS(void, btrcWgSetViewport, (int batch, double x, double y, double width, double height, double minDepth, double maxDepth), { Module.btrcGpu.setViewport(batch, x, y, width, height, minDepth, maxDepth); })
 EM_JS(void, btrcWgSetScissor, (int batch, double x, double y, double width, double height), { Module.btrcGpu.setScissor(batch, x, y, width, height); })
 EM_JS(void, btrcWgSetStencilReference, (int batch, double reference), { Module.btrcGpu.setStencilReference(batch, reference); })
+EM_JS(void, btrcWgSetBlendConstants, (int batch, double r, double g, double b, double a), { Module.btrcGpu.setBlendConstant(batch, r, g, b, a); })
 EM_JS(void, btrcWgSetVertexBuffer, (int batch, int index, int buffer, double offset), { Module.btrcGpu.setVertexBuffer(batch, index, buffer, offset); })
 EM_JS(void, btrcWgSetIndexBuffer, (int batch, int buffer, int format, double offset), { Module.btrcGpu.setIndexBuffer(batch, buffer, format, offset); })
 EM_JS(int, btrcWgDraw, (int batch, int pipeline, const void* vertexUniforms, const void* pixelUniforms, const uint32_t* resources, int count, const uint32_t* draw, BtrcGpuError* error), { return Module.btrcGpu.draw(batch, pipeline, vertexUniforms, pixelUniforms, resources, count, draw, error); })
@@ -1598,14 +1621,16 @@ static BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, const B
     WgShaderPack pixel;
     uint32_t attributes[BTRC_GPU_MAX_VERTEX_ATTRIBUTES * 4u];
     uint32_t buffers[BTRC_GPU_MAX_VERTEX_BUFFERS * 2u];
-    uint32_t words[42];
+    uint32_t blendWords[BTRC_GPU_MAX_COLOR_TARGETS * 8u];
+    uint32_t words[43];
     int id;
+    memset(&pixel, 0, sizeof pixel);
     if (descriptor->vertex->attributeCount > BTRC_GPU_MAX_VERTEX_ATTRIBUTES || descriptor->vertex->vertexBufferCount > BTRC_GPU_MAX_VERTEX_BUFFERS) {
         wg_fail(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the vertex shader declares more attributes or vertex buffers than exist");
         return NULL;
     }
     if (!wg_pack_shader(descriptor->vertex, &vertex, error)) { return NULL; }
-    if (!wg_pack_shader(descriptor->pixel, &pixel, error)) {
+    if (descriptor->pixel != NULL && !wg_pack_shader(descriptor->pixel, &pixel, error)) {
         free(vertex.constants);
         return NULL;
     }
@@ -1622,7 +1647,7 @@ static BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, const B
     }
     memset(words, 0, sizeof words);
     words[0] = (uint32_t)(uintptr_t)vertex.words;
-    words[1] = (uint32_t)(uintptr_t)pixel.words;
+    words[1] = descriptor->pixel != NULL ? (uint32_t)(uintptr_t)pixel.words : 0u;
     words[2] = (uint32_t)(uintptr_t)attributes;
     words[3] = descriptor->vertex->attributeCount;
     words[4] = (uint32_t)(uintptr_t)buffers;
@@ -1631,6 +1656,21 @@ static BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, const B
     for (uint32_t index = 0u; index < BTRC_GPU_MAX_COLOR_TARGETS; index++) {
         words[7u + index] = descriptor->colorFormats[index];
         words[15u + index] = descriptor->blend[index];
+    }
+    if (descriptor->blendStates != NULL && descriptor->colorTargetCount > 0u) {
+        for (uint32_t index = 0u; index < descriptor->colorTargetCount; index++) {
+            const BtrcGpuBlendState* bs = &descriptor->blendStates[index];
+            uint32_t* dst = &blendWords[index * 8u];
+            dst[0] = bs->blendEnable ? 1u : 0u;
+            dst[1] = bs->srcColor;
+            dst[2] = bs->dstColor;
+            dst[3] = bs->colorOp;
+            dst[4] = bs->srcAlpha;
+            dst[5] = bs->dstAlpha;
+            dst[6] = bs->alphaOp;
+            dst[7] = bs->colorWriteMask;
+        }
+        words[42] = (uint32_t)(uintptr_t)blendWords;
     }
     words[23] = descriptor->depthStencilFormat;
     words[24] = descriptor->depthCompare;
@@ -1834,6 +1874,10 @@ static void wg_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, ui
 
 static void wg_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference) { btrcWgSetStencilReference(batch->id, (double)reference); }
 
+static void wg_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
+    btrcWgSetBlendConstants(batch->id, (double)r, (double)g, (double)b, (double)a);
+}
+
 static void wg_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset) {
     btrcWgSetVertexBuffer(batch->id, (int)index, buffer->id, (double)offset);
 }
@@ -2022,6 +2066,7 @@ static const BtrcGpuDriver wg_driver = {
     .batch_present_damaged = NULL,
     .texture_create_shared = NULL,
     .batch_texture_share = NULL,
+    .batch_set_blend_constants = wg_batch_set_blend_constants,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

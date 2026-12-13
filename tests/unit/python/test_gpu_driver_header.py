@@ -79,7 +79,7 @@ class EnumSource:
 
     @staticmethod
     def _evaluate(expression: str) -> int:
-        cleaned = re.sub(r"(?<=\d)[uU]", "", expression)
+        cleaned = re.sub(r"(?<=[0-9a-fA-F])[uU]", "", expression)
         assert re.fullmatch(r"[0-9a-fA-Fx<>|() ]+", cleaned), expression
         # Digits, parentheses, shifts and ors only: checked on the line above.
         return int(eval(cleaned, {"__builtins__": {}}, {}))

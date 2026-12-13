@@ -1136,7 +1136,65 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 	}
 }
 
-static void btrcMetalBlend(MTLRenderPipelineColorAttachmentDescriptor* attachment, uint32_t blend) {
+static MTLBlendFactor btrcMetalBlendFactor(uint32_t factor) {
+	switch (factor) {
+	case BTRC_GPU_BLEND_FACTOR_ZERO: return MTLBlendFactorZero;
+	case BTRC_GPU_BLEND_FACTOR_ONE: return MTLBlendFactorOne;
+	case BTRC_GPU_BLEND_FACTOR_SRC_COLOR: return MTLBlendFactorSourceColor;
+	case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return MTLBlendFactorOneMinusSourceColor;
+	case BTRC_GPU_BLEND_FACTOR_DST_COLOR: return MTLBlendFactorDestinationColor;
+	case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return MTLBlendFactorOneMinusDestinationColor;
+	case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA: return MTLBlendFactorSourceAlpha;
+	case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return MTLBlendFactorOneMinusSourceAlpha;
+	case BTRC_GPU_BLEND_FACTOR_DST_ALPHA: return MTLBlendFactorDestinationAlpha;
+	case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return MTLBlendFactorOneMinusDestinationAlpha;
+	case BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR: return MTLBlendFactorBlendColor;
+	case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: return MTLBlendFactorOneMinusBlendColor;
+	case BTRC_GPU_BLEND_FACTOR_CONSTANT_ALPHA: return MTLBlendFactorBlendAlpha;
+	case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return MTLBlendFactorOneMinusBlendAlpha;
+	case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE: return MTLBlendFactorSourceAlphaSaturated;
+	default: return MTLBlendFactorOne;
+	}
+}
+
+static MTLBlendOperation btrcMetalBlendOperation(uint32_t op) {
+	switch (op) {
+	case BTRC_GPU_BLEND_OP_SUBTRACT: return MTLBlendOperationSubtract;
+	case BTRC_GPU_BLEND_OP_REVERSE_SUBTRACT: return MTLBlendOperationReverseSubtract;
+	case BTRC_GPU_BLEND_OP_MIN: return MTLBlendOperationMin;
+	case BTRC_GPU_BLEND_OP_MAX: return MTLBlendOperationMax;
+	default: return MTLBlendOperationAdd;
+	}
+}
+
+static MTLColorWriteMask btrcMetalColorWriteMask(uint32_t mask) {
+	MTLColorWriteMask out = MTLColorWriteMaskNone;
+	if ((mask & BTRC_GPU_COLOR_WRITE_R) != 0u) { out |= MTLColorWriteMaskRed; }
+	if ((mask & BTRC_GPU_COLOR_WRITE_G) != 0u) { out |= MTLColorWriteMaskGreen; }
+	if ((mask & BTRC_GPU_COLOR_WRITE_B) != 0u) { out |= MTLColorWriteMaskBlue; }
+	if ((mask & BTRC_GPU_COLOR_WRITE_A) != 0u) { out |= MTLColorWriteMaskAlpha; }
+	return out;
+}
+
+static void btrcMetalBlend(MTLRenderPipelineColorAttachmentDescriptor* attachment, const BtrcGpuRenderPipelineDescriptor* descriptor, uint32_t index) {
+	if (descriptor->blendStates != NULL) {
+		const BtrcGpuBlendState* state = &descriptor->blendStates[index];
+		attachment.writeMask = btrcMetalColorWriteMask(state->colorWriteMask);
+		if (state->blendEnable) {
+			attachment.blendingEnabled = YES;
+			attachment.sourceRGBBlendFactor = btrcMetalBlendFactor(state->srcColor);
+			attachment.destinationRGBBlendFactor = btrcMetalBlendFactor(state->dstColor);
+			attachment.rgbBlendOperation = btrcMetalBlendOperation(state->colorOp);
+			attachment.sourceAlphaBlendFactor = btrcMetalBlendFactor(state->srcAlpha);
+			attachment.destinationAlphaBlendFactor = btrcMetalBlendFactor(state->dstAlpha);
+			attachment.alphaBlendOperation = btrcMetalBlendOperation(state->alphaOp);
+		} else {
+			attachment.blendingEnabled = NO;
+		}
+		return;
+	}
+	uint32_t blend = descriptor->blend[index];
+	attachment.writeMask = MTLColorWriteMaskAll;
 	if (blend == BTRC_GPU_BLEND_ALPHA || blend == BTRC_GPU_BLEND_PREMULTIPLIED || blend == BTRC_GPU_BLEND_ADDITIVE) {
 		attachment.blendingEnabled = YES;
 		attachment.rgbBlendOperation = MTLBlendOperationAdd;
@@ -1165,8 +1223,8 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 		id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
 		id<MTLFunction> vertex = btrcMetalFunction(device, descriptor->vertex, error);
 		if (vertex == nil) { return NULL; }
-		id<MTLFunction> pixel = btrcMetalFunction(device, descriptor->pixel, error);
-		if (pixel == nil) {
+		id<MTLFunction> pixel = descriptor->pixel != NULL ? btrcMetalFunction(device, descriptor->pixel, error) : nil;
+		if (descriptor->pixel != NULL && pixel == nil) {
 			BTRC_METAL_DROP(vertex);
 			return NULL;
 		}
@@ -1177,7 +1235,7 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 		pipeline.rasterSampleCount = descriptor->sampleCount == 0u ? 1u : descriptor->sampleCount;
 		for (uint32_t index = 0; index < descriptor->colorTargetCount; index++) {
 			pipeline.colorAttachments[index].pixelFormat = btrcMetalPixelFormat(descriptor->colorFormats[index]);
-			btrcMetalBlend(pipeline.colorAttachments[index], descriptor->blend[index]);
+			btrcMetalBlend(pipeline.colorAttachments[index], descriptor, index);
 		}
 		if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
 			pipeline.depthAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
@@ -1227,7 +1285,7 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 		BtrcGpuPipeline* record = NULL;
 		if (state == nil) {
 			btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no render pipeline for '%s' and '%s': %s",
-				descriptor->vertex->name, descriptor->pixel->name, btrcMetalReason(failure));
+				descriptor->vertex->name, descriptor->pixel != NULL ? descriptor->pixel->name : "<none>", btrcMetalReason(failure));
 		} else if (depthState == nil || (record = calloc(1, sizeof *record)) == NULL) {
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
 		} else {
@@ -1933,6 +1991,10 @@ static void btrcMetalBatchSetStencilReference(BtrcGpuBatch* batch, uint32_t refe
 	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setStencilReferenceValue:reference];
 }
 
+static void btrcMetalBatchSetBlendConstants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setBlendColorRed:r green:g blue:b alpha:a];
+}
+
 static void btrcMetalBatchSetVertexBuffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset) {
 	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexBuffer:BTRC_METAL(id<MTLBuffer>, buffer->buffer)
 		offset:(NSUInteger)offset atIndex:BTRC_METAL_LAST_BUFFER_INDEX - index];
@@ -1952,7 +2014,9 @@ static id<MTLRenderCommandEncoder> btrcMetalPrepareDraw(BtrcGpuBatch* batch, Btr
 	[encoder setCullMode:pipeline->cull];
 	[encoder setFrontFacingWinding:pipeline->winding];
 	btrcMetalBind(batch, BTRC_METAL_VERTEX, pipeline->shaders[0], arguments->uniforms[0], arguments);
-	btrcMetalBind(batch, BTRC_METAL_PIXEL, pipeline->shaders[1], arguments->uniforms[1], arguments);
+	if (pipeline->shaders[1] != NULL) {
+		btrcMetalBind(batch, BTRC_METAL_PIXEL, pipeline->shaders[1], arguments->uniforms[1], arguments);
+	}
 	return encoder;
 }
 
@@ -2748,6 +2812,7 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.batch_present_damaged = NULL,
 		.texture_create_shared = btrcMetalTextureCreateShared,
 		.batch_texture_share = btrcMetalBatchTextureShare,
+		.batch_set_blend_constants = btrcMetalBatchSetBlendConstants,
 	};
 	return &driver;
 }

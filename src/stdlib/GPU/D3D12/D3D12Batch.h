@@ -31,6 +31,7 @@ typedef enum BdxOp {
     BDX_OP_VIEWPORT,
     BDX_OP_SCISSOR,
     BDX_OP_STENCIL_REFERENCE,
+    BDX_OP_BLEND_CONSTANTS,
     BDX_OP_VERTEX_BUFFER,
     BDX_OP_INDEX_BUFFER,
     BDX_OP_DRAW,
@@ -123,6 +124,7 @@ typedef struct BdxCommand {
             uint32_t height;
         } scissor;
         uint32_t reference;
+        float blendConstants[4];
         struct {
             uint32_t index;
             uint32_t format;
@@ -534,6 +536,15 @@ static void bdx_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, u
 static void bdx_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference) {
     BdxCommand* command = bdx_setter(batch, BDX_OP_STENCIL_REFERENCE);
     if (command != NULL) { command->u.reference = reference; }
+}
+
+static void bdx_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
+    BdxCommand* command = bdx_setter(batch, BDX_OP_BLEND_CONSTANTS);
+    if (command == NULL) { return; }
+    command->u.blendConstants[0] = r;
+    command->u.blendConstants[1] = g;
+    command->u.blendConstants[2] = b;
+    command->u.blendConstants[3] = a;
 }
 
 static void bdx_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset) {
@@ -1158,6 +1169,8 @@ static void bdx_encode_render_begin(BdxEncoder* encoder, const BdxPass* pass) {
     ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
     ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &scissor);
     ID3D12GraphicsCommandList_OMSetStencilRef(list, 0);
+    const FLOAT zeroBlend[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ID3D12GraphicsCommandList_OMSetBlendFactor(list, zeroBlend);
     encoder->pass = pass;
     memset(encoder->vertexBuffers, 0, sizeof encoder->vertexBuffers);
     encoder->indexBuffer = NULL;
@@ -1340,6 +1353,7 @@ static bool bdx_encode(BdxEncoder* encoder, BtrcGpuError* error) {
                 break;
             }
             case BDX_OP_STENCIL_REFERENCE: ID3D12GraphicsCommandList_OMSetStencilRef(list, command->u.reference); break;
+            case BDX_OP_BLEND_CONSTANTS: ID3D12GraphicsCommandList_OMSetBlendFactor(list, command->u.blendConstants); break;
             case BDX_OP_VERTEX_BUFFER:
                 if (command->u.vertex.index < BTRC_GPU_MAX_VERTEX_BUFFERS) {
                     encoder->vertexBuffers[command->u.vertex.index] = command->u.vertex.buffer;

@@ -216,6 +216,8 @@ typedef struct FrontRenderVariant {
 
 typedef struct FrontPipeline {
     BtrcGpuRenderPipelineDescriptor descriptor;
+    BtrcGpuBlendState blendStates[BTRC_GPU_MAX_COLOR_TARGETS];
+    bool hasBlendStates;
     FrontRenderVariant* variants;
     FrontDevice* device;
     char label[];
@@ -949,8 +951,8 @@ static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDes
                 return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': vertex attribute '%.60s' is invalid", name, front_text(attribute->name, "<unnamed>"));
             }
         }
-    } else if (!front_in_range(shader->colorTargetCount, 1u, BTRC_GPU_MAX_COLOR_TARGETS)) {
-        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' writes %u color targets; one to %u are allowed", name, (unsigned)shader->colorTargetCount, (unsigned)BTRC_GPU_MAX_COLOR_TARGETS);
+    } else if (shader->colorTargetCount > BTRC_GPU_MAX_COLOR_TARGETS) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' writes %u color targets; at most %u are allowed", name, (unsigned)shader->colorTargetCount, (unsigned)BTRC_GPU_MAX_COLOR_TARGETS);
     }
     missing = shader->requiredFeatures & ~device->info.features;
     if (missing != 0u) {
@@ -1785,9 +1787,21 @@ static bool front_check_stencil_face(const BtrcGpuStencilFace* face) {
     return front_in_range(face->compare, BTRC_GPU_COMPARE_NEVER, BTRC_GPU_COMPARE_ALWAYS) && front_in_range(face->fail, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_DECREMENT_WRAP) && front_in_range(face->depthFail, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_DECREMENT_WRAP) && front_in_range(face->pass, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_DECREMENT_WRAP);
 }
 
+static bool front_check_blend_state(const BtrcGpuBlendState* state) {
+    if ((state->colorWriteMask & ~(uint32_t)BTRC_GPU_COLOR_WRITE_ALL) != 0u) { return false; }
+    if (!state->blendEnable) { return true; }
+    return front_in_range(state->srcColor, BTRC_GPU_BLEND_FACTOR_ZERO, BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE)
+        && front_in_range(state->dstColor, BTRC_GPU_BLEND_FACTOR_ZERO, BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE)
+        && front_in_range(state->colorOp, BTRC_GPU_BLEND_OP_ADD, BTRC_GPU_BLEND_OP_MAX)
+        && front_in_range(state->srcAlpha, BTRC_GPU_BLEND_FACTOR_ZERO, BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE)
+        && front_in_range(state->dstAlpha, BTRC_GPU_BLEND_FACTOR_ZERO, BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE)
+        && front_in_range(state->alphaOp, BTRC_GPU_BLEND_OP_ADD, BTRC_GPU_BLEND_OP_MAX);
+}
+
 static BtrcGpuPipeline* front_render_variant(FrontPipeline* pipeline, const uint64_t* vertex, const uint64_t* pixel, BtrcGpuError* error) {
     FrontRenderVariant* variant;
     BtrcGpuRenderPipelineDescriptor descriptor = pipeline->descriptor;
+    if (pipeline->hasBlendStates) { descriptor.blendStates = pipeline->blendStates; }
     for (variant = pipeline->variants; variant != NULL; variant = variant->next) {
         if (front_same_specialization(variant->stages[0], vertex) && front_same_specialization(variant->stages[1], pixel)) { return variant->backend; }
     }
@@ -1795,8 +1809,10 @@ static BtrcGpuPipeline* front_render_variant(FrontPipeline* pipeline, const uint
     if (variant == NULL) { front_out_of_memory(error); return NULL; }
     variant->stages[0] = front_specialize(descriptor.vertex, vertex, error);
     if (descriptor.vertex->specializationCount != 0u && variant->stages[0] == NULL) { free(variant); return NULL; }
-    variant->stages[1] = front_specialize(descriptor.pixel, pixel, error);
-    if (descriptor.pixel->specializationCount != 0u && variant->stages[1] == NULL) { free(variant->stages[0]); free(variant); return NULL; }
+    if (descriptor.pixel != NULL) {
+        variant->stages[1] = front_specialize(descriptor.pixel, pixel, error);
+        if (descriptor.pixel->specializationCount != 0u && variant->stages[1] == NULL) { free(variant->stages[0]); free(variant); return NULL; }
+    }
     if (variant->stages[0] != NULL) { descriptor.vertex = &variant->stages[0]->descriptor; }
     if (variant->stages[1] != NULL) { descriptor.pixel = &variant->stages[1]->descriptor; }
     variant->backend = pipeline->device->driver->render_pipeline_create(pipeline->device->backend, &descriptor, error);
@@ -1820,19 +1836,40 @@ BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const Bt
         front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no vertex and pixel stages", front_backend_name(device->driver->backend), device->info.name);
         return NULL;
     }
-    if (!front_check_shader(device, descriptor->vertex, BTRC_GPU_STAGE_VERTEX, error) || !front_check_shader(device, descriptor->pixel, BTRC_GPU_STAGE_PIXEL, error)) { return NULL; }
+    if (!front_check_shader(device, descriptor->vertex, BTRC_GPU_STAGE_VERTEX, error)) { return NULL; }
+    if (descriptor->pixel != NULL) {
+        if (!front_check_shader(device, descriptor->pixel, BTRC_GPU_STAGE_PIXEL, error)) { return NULL; }
+    } else if (descriptor->colorTargetCount != 0u || descriptor->depthStencilFormat == BTRC_GPU_FORMAT_UNDEFINED) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pipeline without a pixel shader must be depth-only (colorTargetCount == 0 and a depth format)");
+        return NULL;
+    }
     vertexName = front_shader_name(descriptor->vertex);
     pixelName = front_shader_name(descriptor->pixel);
-    if (descriptor->vertex->interfaceHash != descriptor->pixel->interfaceHash) {
-        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' does not take the interface struct vertex shader '%.80s' returns", pixelName, vertexName);
+    if (descriptor->colorTargetCount > BTRC_GPU_MAX_COLOR_TARGETS || (descriptor->colorTargetCount == 0u && descriptor->depthStencilFormat == BTRC_GPU_FORMAT_UNDEFINED)) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s' needs at least one color target or a depth attachment (at most %u color targets)", vertexName, pixelName, (unsigned)BTRC_GPU_MAX_COLOR_TARGETS);
         return NULL;
     }
-    if (descriptor->colorTargetCount != descriptor->pixel->colorTargetCount) {
-        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' writes %u color targets; the pipeline state declares %u", pixelName, (unsigned)descriptor->pixel->colorTargetCount, (unsigned)descriptor->colorTargetCount);
-        return NULL;
+    if (descriptor->pixel != NULL) {
+        if (descriptor->vertex->interfaceHash != descriptor->pixel->interfaceHash) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' does not take the interface struct vertex shader '%.80s' returns", pixelName, vertexName);
+            return NULL;
+        }
+        if (descriptor->colorTargetCount != descriptor->pixel->colorTargetCount) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' writes %u color targets; the pipeline state declares %u", pixelName, (unsigned)descriptor->pixel->colorTargetCount, (unsigned)descriptor->colorTargetCount);
+            return NULL;
+        }
     }
     for (uint32_t index = 0u; index < descriptor->colorTargetCount; index++) {
-        if (!front_format_valid(descriptor->colorFormats[index]) || front_format_is_depth(descriptor->colorFormats[index]) || !front_in_range(descriptor->blend[index], BTRC_GPU_BLEND_NONE, BTRC_GPU_BLEND_ADDITIVE)) {
+        if (!front_format_valid(descriptor->colorFormats[index]) || front_format_is_depth(descriptor->colorFormats[index])) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': color target %u has format %u, which is not a color format", vertexName, pixelName, (unsigned)index, (unsigned)descriptor->colorFormats[index]);
+            return NULL;
+        }
+        if (descriptor->blendStates != NULL) {
+            if (!front_check_blend_state(&descriptor->blendStates[index])) {
+                front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': color target %u has an invalid general blend state or color write mask", vertexName, pixelName, (unsigned)index);
+                return NULL;
+            }
+        } else if (!front_in_range(descriptor->blend[index], BTRC_GPU_BLEND_NONE, BTRC_GPU_BLEND_ADDITIVE)) {
             front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': color target %u has format %u and blend %u, which are not a color format and a blend", vertexName, pixelName, (unsigned)index, (unsigned)descriptor->colorFormats[index], (unsigned)descriptor->blend[index]);
             return NULL;
         }
@@ -1859,12 +1896,21 @@ BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const Bt
     if (pipeline == NULL) { front_out_of_memory(error); return NULL; }
     pipeline->device = device;
     pipeline->descriptor = *descriptor;
+    if (descriptor->blendStates != NULL && descriptor->colorTargetCount > 0u) {
+        memcpy(pipeline->blendStates, descriptor->blendStates, descriptor->colorTargetCount * sizeof pipeline->blendStates[0]);
+        pipeline->hasBlendStates = true;
+        pipeline->descriptor.blendStates = pipeline->blendStates;
+    } else {
+        pipeline->hasBlendStates = false;
+        pipeline->descriptor.blendStates = NULL;
+    }
     if (labelSize != 0u) {
         memcpy(pipeline->label, descriptor->label, labelSize);
         pipeline->descriptor.label = pipeline->label;
     }
     /* The first draw supplies a specialized pipeline's actual constants. */
-    if (descriptor->vertex->specializationCount == 0u && descriptor->pixel->specializationCount == 0u
+    if (descriptor->vertex->specializationCount == 0u
+        && (descriptor->pixel == NULL || descriptor->pixel->specializationCount == 0u)
         && front_render_variant(pipeline, NULL, NULL, error) == NULL) {
         free(pipeline);
         return NULL;
@@ -2593,6 +2639,18 @@ void btrc_gpu_batch_set_stencil_reference(BtrcGpuBatch* handle, uint32_t referen
     batch->device->driver->batch_set_stencil_reference(batch->backend, reference);
 }
 
+void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* handle, float r, float g, float b, float a) {
+    FrontBatch* batch = front_batch(handle);
+    if (batch == NULL) { return; }
+    if (!batch->inPass) {
+        front_defer(batch, "blend constants were set outside a render pass");
+        return;
+    }
+    if (batch->device->driver->batch_set_blend_constants != NULL) {
+        batch->device->driver->batch_set_blend_constants(batch->backend, r, g, b, a);
+    }
+}
+
 void btrc_gpu_batch_set_vertex_buffer(BtrcGpuBatch* handle, uint32_t index, BtrcGpuBuffer* bufferHandle, uint64_t offset) {
     FrontBatch* batch = front_batch(handle);
     FrontBuffer* buffer = front_buffer(bufferHandle);
@@ -2643,7 +2701,7 @@ static bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline, const
     if (arguments->shaders[0] != pipeline->descriptor.vertex || arguments->shaders[1] != pipeline->descriptor.pixel) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw's arguments were packed for shaders '%.60s' and '%.60s'; its pipeline runs '%.60s' and '%.60s'", front_shader_name(arguments->shaders[0]), front_shader_name(arguments->shaders[1]), vertexName, pixelName);
     }
-    if (pipeline->descriptor.colorTargetCount != batch->passColorCount || pipeline->descriptor.depthStencilFormat != batch->passDepthStencilFormat || pipeline->descriptor.sampleCount != batch->passSampleCount || memcmp(pipeline->descriptor.colorFormats, batch->passColorFormats, pipeline->descriptor.colorTargetCount * sizeof pipeline->descriptor.colorFormats[0]) != 0) {
+    if (pipeline->descriptor.colorTargetCount != batch->passColorCount || pipeline->descriptor.depthStencilFormat != batch->passDepthStencilFormat || pipeline->descriptor.sampleCount != batch->passSampleCount || (pipeline->descriptor.colorTargetCount > 0u && memcmp(pipeline->descriptor.colorFormats, batch->passColorFormats, pipeline->descriptor.colorTargetCount * sizeof pipeline->descriptor.colorFormats[0]) != 0)) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the pipeline of '%.60s' and '%.60s' was created for %u color targets, depth format %u and %u samples; the render pass has %u, %u and %u, or other color formats", vertexName, pixelName, (unsigned)pipeline->descriptor.colorTargetCount, (unsigned)pipeline->descriptor.depthStencilFormat, (unsigned)pipeline->descriptor.sampleCount, (unsigned)batch->passColorCount, (unsigned)batch->passDepthStencilFormat, (unsigned)batch->passSampleCount);
     }
     needed = pipeline->descriptor.vertex->vertexBufferCount == 0u ? 0u : (1u << pipeline->descriptor.vertex->vertexBufferCount) - 1u;
@@ -2651,8 +2709,9 @@ static bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline, const
     if (indexed && !batch->indexBufferSet) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indexed draw of '%.80s' was recorded without an index buffer", vertexName); }
     call->batch = batch;
     call->arguments = arguments;
-    if (!front_check_specialization(arguments, 0u, error) || !front_check_specialization(arguments, 1u, error)) { return false; }
-    call->stageCount = 2u;
+    if (!front_check_specialization(arguments, 0u, error)) { return false; }
+    if (pipeline->descriptor.pixel != NULL && !front_check_specialization(arguments, 1u, error)) { return false; }
+    call->stageCount = pipeline->descriptor.pixel != NULL ? 2u : 1u;
     call->stages[0] = BTRC_GPU_STAGE_VERTEX;
     call->stages[1] = BTRC_GPU_STAGE_PIXEL;
     call->elementCount = 0u;

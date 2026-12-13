@@ -32,7 +32,7 @@
     X(batch_begin) X(batch_discard) X(batch_submit) X(batch_dispatch) X(batch_dispatch_indirect) \
     X(batch_copy_buffer) X(batch_copy_texture) X(batch_copy_buffer_to_texture) X(batch_copy_texture_to_buffer) \
     X(batch_generate_mipmaps) X(batch_render_begin) X(batch_render_end) X(batch_set_viewport) X(batch_set_scissor) \
-    X(batch_set_stencil_reference) X(batch_set_vertex_buffer) X(batch_set_index_buffer) \
+    X(batch_set_stencil_reference) X(batch_set_blend_constants) X(batch_set_vertex_buffer) X(batch_set_index_buffer) \
     X(batch_draw) X(batch_draw_indexed) X(batch_draw_indirect) X(batch_present) X(batch_present_damaged) \
     X(fence_state) X(fence_wait) X(fence_destroy) \
     X(surface_create) X(surface_configure) X(surface_acquire) X(surface_discard) X(surface_destroy) X(surface_capabilities) X(blas_gemm) \
@@ -782,6 +782,11 @@ static void fake_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t refer
     fake_note(FAKE_batch_set_stencil_reference, "reference=%u", (unsigned)reference);
 }
 
+static void fake_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
+    (void)batch;
+    fake_note(FAKE_batch_set_blend_constants, "r=%g g=%g b=%g a=%g", (double)r, (double)g, (double)b, (double)a);
+}
+
 static void fake_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset) {
     (void)batch;
     (void)buffer;
@@ -1045,6 +1050,7 @@ static const BtrcGpuDriver fake_driver = {
     fake_batch_present_damaged,
     NULL,
     NULL,
+    fake_batch_set_blend_constants,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};

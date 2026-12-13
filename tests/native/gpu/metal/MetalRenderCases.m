@@ -817,6 +817,112 @@ static void caseSharedTexture(void) {
 	harnessDriver->texture_destroy(sharedTex);
 }
 
+/* General per-target blend factors/ops, partial color write mask, dynamic
+ * blend constants, and depth-only (colorTargetCount == 0, pixel == NULL)
+ * render pass + pipeline on real Metal hardware. */
+static void caseGeneralBlendAndDepthOnly(void) {
+	Scene scene = sceneCreate();
+	BtrcGpuTexture* color = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, WIDTH, HEIGHT, 1u, 1u, 1u, TARGET_USAGE);
+	BtrcGpuTexture* depth = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT, WIDTH, HEIGHT, 1u, 1u, 1u,
+		BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_COPY_SOURCE);
+
+	/* 1. General blend with CONSTANT_COLOR / ONE_MINUS_CONSTANT_COLOR and B channel masked OFF. */
+	BtrcGpuBlendState blendStates[1] = {{
+		.blendEnable = true,
+		.srcColor = BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR,
+		.dstColor = BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
+		.colorOp = BTRC_GPU_BLEND_OP_ADD,
+		.srcAlpha = BTRC_GPU_BLEND_FACTOR_ONE,
+		.dstAlpha = BTRC_GPU_BLEND_FACTOR_ZERO,
+		.alphaOp = BTRC_GPU_BLEND_OP_ADD,
+		.colorWriteMask = BTRC_GPU_COLOR_WRITE_R | BTRC_GPU_COLOR_WRITE_G | BTRC_GPU_COLOR_WRITE_A,
+	}};
+	BtrcGpuRenderPipelineDescriptor blendDesc = colorPipeline(BTRC_GPU_FORMAT_RGBA8_UNORM);
+	blendDesc.blendStates = blendStates;
+	BtrcGpuPipeline* blendPipe = renderPipeline(&blendDesc);
+
+	/* Clear to (0.2, 0.4, 0.6, 1.0); instance 0 top-left samples red (1, 0, 0, 1).
+	 * With blend constants (0.5, 0.25, 1.0, 1.0) and B write disabled:
+	 *   R = 1.0 * 0.5  + 0.2 * 0.5  = 0.6  (~153)
+	 *   G = 0.0 * 0.25 + 0.4 * 0.75 = 0.3  (~77)
+	 *   B = unchanged clear 0.6            (~153)
+	 *   A = 1.0 * 1.0  + 1.0 * 0.0  = 1.0  (255) */
+	BtrcGpuBoundResource resources[1];
+	BtrcGpuArguments args = colorArguments(&scene, resources);
+	BtrcGpuRenderPassDescriptor pass = clearPass(color, 0.2f, 0.4f, 0.6f, 1.0f);
+	BtrcGpuBatch* batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_set_vertex_buffer(batch, 0u, scene.vertices, 0u);
+	harnessDriver->batch_set_vertex_buffer(batch, 1u, scene.instances, 0u);
+	harnessDriver->batch_set_blend_constants(batch, 0.5f, 0.25f, 1.0f, 1.0f);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, blendPipe, &args, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+
+	unsigned char* pixels = download(color, 0u, 0u, WIDTH, HEIGHT, 1u, 4u);
+	const unsigned char* p = pixels + (8u * WIDTH + 8u) * 4u;
+	HARNESS_CHECK(abs((int)p[0] - 153) <= 2 && abs((int)p[1] - 77) <= 2 && abs((int)p[2] - 153) <= 2 && p[3] == 255u,
+		"general blend + writeMask pixel is %u %u %u %u (expected ~153 ~77 ~153 255)", p[0], p[1], p[2], p[3]);
+	free(pixels);
+
+	/* 2. Depth-only pipeline (colorTargetCount == 0, pixel == NULL) into depth-only pass. */
+	BtrcGpuRenderPipelineDescriptor depthDesc = {
+		.vertex = &placeCorner__gpu,
+		.pixel = NULL,
+		.colorTargetCount = 0u,
+		.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT,
+		.depthCompare = BTRC_GPU_COMPARE_LESS,
+		.depthWrite = true,
+		.topology = BTRC_GPU_TOPOLOGY_TRIANGLE_LIST,
+		.cullMode = BTRC_GPU_CULL_BACK,
+		.frontFace = BTRC_GPU_FRONT_COUNTER_CLOCKWISE,
+		.sampleCount = 1u,
+		.label = "depth-only",
+	};
+	BtrcGpuPipeline* depthPipe = renderPipeline(&depthDesc);
+	sceneDepth(&scene, 0.25f);
+	BtrcGpuArguments depthArgs = {
+		.shaders = {&placeCorner__gpu, NULL},
+		.uniforms = {scene.place, NULL},
+		.resources = NULL,
+		.resourceCount = 0u,
+	};
+	BtrcGpuRenderPassDescriptor depthPass = {
+		.colorCount = 0u,
+		.depthStencil = {
+			.texture = depth,
+			.depthLoad = BTRC_GPU_LOAD_CLEAR,
+			.depthStore = BTRC_GPU_STORE_KEEP,
+			.stencilLoad = BTRC_GPU_LOAD_DISCARD,
+			.stencilStore = BTRC_GPU_STORE_DISCARD,
+			.clearDepth = 1.0f,
+		},
+	};
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &depthPass, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_set_vertex_buffer(batch, 0u, scene.vertices, 0u);
+	harnessDriver->batch_set_vertex_buffer(batch, 1u, scene.instances, 0u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, depthPipe, &depthArgs, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+
+	/* Left half covered by instance 0 should have depth 0.25; right half remains cleared to 1.0. */
+	unsigned char* depthBytes = download(depth, 0u, 0u, WIDTH, HEIGHT, 1u, 4u);
+	float leftDepth = 0.0f;
+	float rightDepth = 0.0f;
+	memcpy(&leftDepth, depthBytes + (16u * WIDTH + 16u) * 4u, sizeof leftDepth);
+	memcpy(&rightDepth, depthBytes + (16u * WIDTH + 48u) * 4u, sizeof rightDepth);
+	HARNESS_CHECK(fabsf(leftDepth - 0.25f) < 0.002f && fabsf(rightDepth - 1.0f) < 0.002f,
+		"depth-only pass left=%g right=%g (expected 0.25 and 1.0)", (double)leftDepth, (double)rightDepth);
+	free(depthBytes);
+
+	harnessDriver->pipeline_destroy(depthPipe);
+	harnessDriver->pipeline_destroy(blendPipe);
+	harnessDriver->texture_destroy(depth);
+	harnessDriver->texture_destroy(color);
+	sceneDestroy(&scene);
+}
+
 int main(int argc, char** argv) {
 	static const HarnessCase cases[] = {
 		{"instanced_draw", caseInstanced},
@@ -830,6 +936,7 @@ int main(int argc, char** argv) {
 		{"texture_copies", caseTextureCopies},
 		{"surface", caseSurface},
 		{"shared_texture", caseSharedTexture},
+		{"general_blend_and_depth_only", caseGeneralBlendAndDepthOnly},
 	};
 	@autoreleasepool {
 		return harnessMain(argc, argv, cases, sizeof cases / sizeof cases[0]);

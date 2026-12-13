@@ -63,6 +63,10 @@ extern "C" {
  * transfer API (BtrcGpuSharedTexture, btrc_gpu_texture_create_shared,
  * btrc_gpu_batch_texture_share). */
 #define BTRC_GPU_SHARED_TEXTURE_API 1u
+/* General per-target color blend state, channel write masks, dynamic blend
+ * constants, and depth-only render pipelines/passes (BtrcGpuBlendState,
+ * btrc_gpu_batch_set_blend_constants, colorTargetCount == 0). */
+#define BTRC_GPU_GENERAL_BLEND_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 16u
@@ -302,6 +306,40 @@ typedef enum BtrcGpuBlend {
     BTRC_GPU_BLEND_PREMULTIPLIED = 3, /* premultiplied alpha, source over */
     BTRC_GPU_BLEND_ADDITIVE = 4
 } BtrcGpuBlend;
+
+typedef enum BtrcGpuBlendFactor {
+    BTRC_GPU_BLEND_FACTOR_ZERO = 1,
+    BTRC_GPU_BLEND_FACTOR_ONE = 2,
+    BTRC_GPU_BLEND_FACTOR_SRC_COLOR = 3,
+    BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_COLOR = 4,
+    BTRC_GPU_BLEND_FACTOR_DST_COLOR = 5,
+    BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_COLOR = 6,
+    BTRC_GPU_BLEND_FACTOR_SRC_ALPHA = 7,
+    BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 8,
+    BTRC_GPU_BLEND_FACTOR_DST_ALPHA = 9,
+    BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA = 10,
+    BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR = 11,
+    BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR = 12,
+    BTRC_GPU_BLEND_FACTOR_CONSTANT_ALPHA = 13,
+    BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA = 14,
+    BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE = 15
+} BtrcGpuBlendFactor;
+
+typedef enum BtrcGpuBlendOp {
+    BTRC_GPU_BLEND_OP_ADD = 1,
+    BTRC_GPU_BLEND_OP_SUBTRACT = 2,
+    BTRC_GPU_BLEND_OP_REVERSE_SUBTRACT = 3,
+    BTRC_GPU_BLEND_OP_MIN = 4,
+    BTRC_GPU_BLEND_OP_MAX = 5
+} BtrcGpuBlendOp;
+
+typedef enum BtrcGpuColorWriteMask {
+    BTRC_GPU_COLOR_WRITE_R = 1u << 0,
+    BTRC_GPU_COLOR_WRITE_G = 1u << 1,
+    BTRC_GPU_COLOR_WRITE_B = 1u << 2,
+    BTRC_GPU_COLOR_WRITE_A = 1u << 3,
+    BTRC_GPU_COLOR_WRITE_ALL = 15u
+} BtrcGpuColorWriteMask;
 
 typedef enum BtrcGpuTopology {
     BTRC_GPU_TOPOLOGY_TRIANGLE_LIST = 1,
@@ -719,10 +757,24 @@ typedef struct BtrcGpuStencilFace {
     uint32_t pass;
 } BtrcGpuStencilFace;
 
+/* General per-target color blend state and channel write mask. Used when
+ * `BtrcGpuRenderPipelineDescriptor.blendStates != NULL`, superseding the
+ * preset `blend[]` array and allowing arbitrary write masks including 0. */
+typedef struct BtrcGpuBlendState {
+    bool blendEnable;
+    uint32_t srcColor;       /* BtrcGpuBlendFactor (ignored when !blendEnable) */
+    uint32_t dstColor;       /* BtrcGpuBlendFactor (ignored when !blendEnable) */
+    uint32_t colorOp;        /* BtrcGpuBlendOp (ignored when !blendEnable) */
+    uint32_t srcAlpha;       /* BtrcGpuBlendFactor (ignored when !blendEnable) */
+    uint32_t dstAlpha;       /* BtrcGpuBlendFactor (ignored when !blendEnable) */
+    uint32_t alphaOp;        /* BtrcGpuBlendOp (ignored when !blendEnable) */
+    uint32_t colorWriteMask; /* BtrcGpuColorWriteMask bitmask (0x0..0xF) */
+} BtrcGpuBlendState;
+
 typedef struct BtrcGpuRenderPipelineDescriptor {
     const BtrcGpuShaderDescriptor* vertex;
-    const BtrcGpuShaderDescriptor* pixel;
-    uint32_t colorTargetCount;
+    const BtrcGpuShaderDescriptor* pixel; /* may be NULL for depth-only pipelines */
+    uint32_t colorTargetCount;            /* 0 allowed when depthStencilFormat != UNDEFINED */
     uint32_t colorFormats[BTRC_GPU_MAX_COLOR_TARGETS]; /* BtrcGpuFormat */
     uint32_t blend[BTRC_GPU_MAX_COLOR_TARGETS];        /* BtrcGpuBlend */
     uint32_t depthStencilFormat; /* BtrcGpuFormat; UNDEFINED for none */
@@ -738,6 +790,11 @@ typedef struct BtrcGpuRenderPipelineDescriptor {
     uint32_t frontFace;   /* BtrcGpuFrontFace */
     uint32_t sampleCount; /* matches every attachment */
     const char* label;
+    /* Optional (BTRC_GPU_GENERAL_BLEND_API >= 1): when non-NULL, points to
+     * `colorTargetCount` entries defining per-target blend factors, ops and
+     * color write masks, superseding `blend[]`. When NULL, `blend[i]` selects
+     * a preset and all four color channels write. */
+    const BtrcGpuBlendState* blendStates;
 } BtrcGpuRenderPipelineDescriptor;
 
 typedef struct BtrcGpuColorAttachment {
@@ -1019,6 +1076,12 @@ typedef struct BtrcGpuDriver {
      * external consumer upon batch completion; `release == false` acquires it
      * back before GPU writes. NULL means no extra command is needed. */
     bool (*batch_texture_share)(BtrcGpuBatch* batch, BtrcGpuTexture* texture, bool release, BtrcGpuError* error);
+
+    /* Optional (ABI v5, BTRC_GPU_GENERAL_BLEND_API >= 1): sets the constant
+     * RGBA blend color used by BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR /
+     * CONSTANT_ALPHA inside an open render pass. Resets to (0, 0, 0, 0) at
+     * each `batch_render_begin`. */
+    void (*batch_set_blend_constants)(BtrcGpuBatch* batch, float r, float g, float b, float a);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1113,6 +1176,7 @@ void btrc_gpu_batch_render_end(BtrcGpuBatch* batch);
 void btrc_gpu_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth);
 void btrc_gpu_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 void btrc_gpu_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference);
+void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a);
 void btrc_gpu_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset);
 void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint32_t format, uint64_t offset);
 bool btrc_gpu_batch_draw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance, BtrcGpuError* error);
