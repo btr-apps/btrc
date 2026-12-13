@@ -16738,6 +16738,11 @@ doc = "Creates a native split layout of 2 or 3 panes filling `window`'s content,
 
 [[members]]
 type = "GUI"
+name = "createSwitch"
+doc = "Creates an application-owned native two-state on/off switch (`NSSwitch`, `UISwitch`, `GtkSwitch`, `ToggleSwitch`, `<input type=\"checkbox\" role=\"switch\">`)."
+
+[[members]]
+type = "GUI"
 name = "createTabView"
 doc = "Creates a native tab view, or an unavailable one."
 
@@ -27788,6 +27793,11 @@ doc = "The content of a slot: its one node, or a row of its nodes."
 
 [[members]]
 type = "PrefabCollection"
+name = "activeMaterializedCount"
+doc = "Number of currently materialized lazy `native = \"focus\"`/`\"hover\"` controls."
+
+[[members]]
+type = "PrefabCollection"
 name = "bind"
 doc = "Connects a named prop to its column before the first update. Use an integer packed as 0xRRGGBBAA for a colour. Strings and command arguments use ids from the template's text table."
 
@@ -27813,6 +27823,31 @@ doc = "Source indices needing repaint. Scrolling or resizing damages the viewpor
 
 [[members]]
 type = "PrefabCollection"
+name = "dematerializations"
+doc = "Total lazy `native = \"focus\"`/`\"hover\"` control dematerializations performed."
+
+[[members]]
+type = "PrefabCollection"
+name = "describeVisible"
+doc = "Emits virtual accessibility nodes into `tree` ONLY for currently visible rows (`window.visibleFirst .. window.visibleEnd`), reading the compiled template's accessibility program in O(visible) time with zero off-screen work."
+
+[[members]]
+type = "PrefabCollection"
+name = "dispose"
+doc = "Unsubscribes from `UIPrefabRegistry` and dematerializes any active lazy controls."
+
+[[members]]
+type = "PrefabCollection"
+name = "focusedRowKey"
+doc = "Stable key of the currently focused row, or -1 when unfocused. Preserved across hot-reloads."
+
+[[members]]
+type = "PrefabCollection"
+name = "followRegistry"
+doc = "Subscribes this collection to `UIPrefabRegistry` so redefining its template (or any inlined dependency) queues a frame-boundary hot-reload automatically. Call `dispose()` when the collection is torn down."
+
+[[members]]
+type = "PrefabCollection"
 name = "geometry"
 doc = "Shared cell layout."
 
@@ -27823,13 +27858,33 @@ doc = "Uses one horizontal row. Each strip takes the viewport height. The docume
 
 [[members]]
 type = "PrefabCollection"
+name = "hoveredRowKey"
+doc = "Stable key of the currently hovered row, or -1 when unhovered. Preserved across hot-reloads."
+
+[[members]]
+type = "PrefabCollection"
 name = "invalidateSlot"
 doc = "Replays the current native prop values to a replacement subtree. Call from place when the slot's controls change, or before update."
 
 [[members]]
 type = "PrefabCollection"
+name = "isNodeMaterialized"
+doc = "Reports whether control `node` in row `index` is currently materialized as a native control."
+
+[[members]]
+type = "PrefabCollection"
 name = "key"
 doc = "Reads the identity of a resident item."
+
+[[members]]
+type = "PrefabCollection"
+name = "materializations"
+doc = "Total lazy `native = \"focus\"`/`\"hover\"` control materializations performed."
+
+[[members]]
+type = "PrefabCollection"
+name = "materializeWith"
+doc = "Registers a materializer notified when `native = \"focus\"` or `native = \"hover\"` controls enter or leave focus/hover."
 
 [[members]]
 type = "PrefabCollection"
@@ -27843,13 +27898,58 @@ doc = "Supplies a placement host for a template containing a native slot."
 
 [[members]]
 type = "PrefabCollection"
+name = "prefabChanged"
+doc = "Receives a registry notification and queues the updated compiled template for the next frame boundary."
+
+[[members]]
+type = "PrefabCollection"
 name = "records"
 doc = "Draw records per operation, addressed by physical slot."
 
 [[members]]
 type = "PrefabCollection"
+name = "reloadTemplate"
+doc = "Queues `next` for frame-boundary hot-reload on the next `syncTemplate()` or `update()` call."
+
+[[members]]
+type = "PrefabCollection"
+name = "selectedRowKey"
+doc = "Stable key of the currently selected row, or -1 when unselected. Preserved across hot-reloads."
+
+[[members]]
+type = "PrefabCollection"
+name = "setFocusedRow"
+doc = "Sets the focused row key (`-1` clears focus) and reconciles `native = \"focus\"` controls."
+
+[[members]]
+type = "PrefabCollection"
+name = "setHoveredRow"
+doc = "Sets the hovered row key (`-1` clears hover) and reconciles `native = \"hover\"` controls."
+
+[[members]]
+type = "PrefabCollection"
+name = "setSelectedRow"
+doc = "Sets the selected row key (`-1` clears selection), preserved across hot-reloads and exposed in accessibility."
+
+[[members]]
+type = "PrefabCollection"
 name = "slot"
 doc = "Resolves a resident item to a physical slot."
+
+[[members]]
+type = "PrefabCollection"
+name = "structuralReloads"
+doc = "Structural hot-reloads that drained and rebuilt the slot pool while preserving scroll, focus and selection."
+
+[[members]]
+type = "PrefabCollection"
+name = "styleReloads"
+doc = "In-place style/constant hot-reloads completed without draining the slot pool."
+
+[[members]]
+type = "PrefabCollection"
+name = "syncTemplate"
+doc = "Applies any pending template hot-reload at the frame boundary."
 
 [[members]]
 type = "PrefabCollection"
@@ -27885,6 +27985,11 @@ doc = "Checks whether the collection can start."
 type = "PrefabColumnBinding"
 name = "invalidateSlot"
 doc = "Forces one native input to be set when a replacement control arrives."
+
+[[members]]
+type = "PrefabColumnBinding"
+name = "replayNode"
+doc = "Replays the cached scalar value for `slot` to a newly materialized control `node`."
 
 [[members]]
 type = "PrefabColumnBinding"
@@ -28219,7 +28324,7 @@ doc = "Registers every built-in prefab and `Label` under its name, replacing any
 [[members]]
 type = "PrefabLibrary"
 name = "all"
-doc = "The eleven built-in prefabs, in documentation order: `Button`, `Toggle` and `Slider` as their compiled templates, the rest as their hand-written renderers."
+doc = "The twelve built-in prefabs, in documentation order: `Button`, `Toggle`, `Switch` and `Slider` as their compiled templates, the rest as their hand-written renderers."
 
 [[members]]
 type = "PrefabLibrary"
@@ -28229,7 +28334,7 @@ doc = "Declares an app's prefab definition: checks and compiles it, and register
 [[members]]
 type = "PrefabLibrary"
 name = "definitions"
-doc = "The built-in prefabs that are definitions: `Button`, `Toggle`, `Slider` and `Label`, each one control part over its renderer."
+doc = "The built-in prefabs that are definitions: `Button`, `Toggle`, `Switch`, `Slider` and `Label`, each one control part over its renderer."
 
 [[members]]
 type = "PrefabLibrary"
@@ -29418,6 +29523,11 @@ doc = "How many steps a size class's whole program has."
 
 [[members]]
 type = "PrefabTemplate"
+name = "structureHash"
+doc = "Structural hash of the node table, draw op record layouts, native modes, and prop schema, excluding pure style constants (colours, gaps, padding, radii, fixed dimensions). Two templates with the same `structureHash()` can be hot-reloaded in place on a `PrefabCollection` without draining its slot pool."
+
+[[members]]
+type = "PrefabTemplate"
 name = "styleColumns"
 doc = "Each style's grid columns."
 
@@ -29540,6 +29650,56 @@ doc = "The text editing of the control that has focus."
 type = "PrefabText"
 name = "get"
 doc = "The prop's text, tracked inside a reactive scope."
+
+[[members]]
+type = "PrefabWatcher"
+name = "close"
+doc = "Closes all OS directory watchers and stops tracking watched files."
+
+[[members]]
+type = "PrefabWatcher"
+name = "dispose"
+doc = "Releases all underlying OS file watches."
+
+[[members]]
+type = "PrefabWatcher"
+name = "errorPath"
+doc = "File path associated with `lastError`, or empty when clean."
+
+[[members]]
+type = "PrefabWatcher"
+name = "failedReloads"
+doc = "Number of failed reload attempts where the previous valid template was preserved."
+
+[[members]]
+type = "PrefabWatcher"
+name = "lastError"
+doc = "Diagnostic from the most recent failed reload, or empty when the last reload succeeded."
+
+[[members]]
+type = "PrefabWatcher"
+name = "poll"
+doc = "Polls watched directories and files, recompiling any changed `.prefab.toml` definitions."
+
+[[members]]
+type = "PrefabWatcher"
+name = "reloads"
+doc = "Number of successful hot-reloads applied since creation."
+
+[[members]]
+type = "PrefabWatcher"
+name = "watch"
+doc = "Loads, parses, compiles and defines a `.prefab.toml` file, then tracks it for future edits."
+
+[[members]]
+type = "PrefabWatcher"
+name = "watchDirectory"
+doc = "Scans `directory` for `*.prefab.toml` files, defines each one, and attaches an OS `FileWatcher` (FSEvents/inotify/ReadDirectoryChangesW) when supported on this platform."
+
+[[members]]
+type = "PrefabWatcher"
+name = "watchedCount"
+doc = "Number of `.prefab.toml` files currently watched."
 
 [[members]]
 type = "PrefabWindow"
@@ -38392,6 +38552,26 @@ name = "touches"
 doc = "Processes the latest touch frame and reports whether the recognizer consumed it."
 
 [[members]]
+type = "SwitchPrefab"
+name = "audit"
+doc = "Reports an unregistered command name."
+
+[[members]]
+type = "SwitchPrefab"
+name = "mount"
+doc = "Mounts a native `ISwitch` (optionally beside `title`)."
+
+[[members]]
+type = "SwitchPrefab"
+name = "schema"
+doc = "`title`, `command` and `value`."
+
+[[members]]
+type = "SwitchPrefab"
+name = "themed"
+doc = "Returns the themed switch renderer."
+
+[[members]]
 type = "SymbolRasterizer"
 name = "badge"
 doc = "Rasterizes a circular or rounded-rectangle badge with a centered vector symbol."
@@ -42062,6 +42242,51 @@ name = "textInput"
 doc = "A split edits no text."
 
 [[members]]
+type = "ThemedSwitch"
+name = "describe"
+doc = "Publishes an `ACCESSIBLE_SWITCH` node reflecting the current state."
+
+[[members]]
+type = "ThemedSwitch"
+name = "emitCommands"
+doc = "Emits the pill track, knob, optional title and focus ring."
+
+[[members]]
+type = "ThemedSwitch"
+name = "flip"
+doc = "Runs the bound command or flips the `value` prop when no command is bound."
+
+[[members]]
+type = "ThemedSwitch"
+name = "key"
+doc = "Flips on Space or Return."
+
+[[members]]
+type = "ThemedSwitch"
+name = "measure"
+doc = "Lays out a 40 by 24 pill track beside an optional title."
+
+[[members]]
+type = "ThemedSwitch"
+name = "on"
+doc = "Reports whether the switch is currently on."
+
+[[members]]
+type = "ThemedSwitch"
+name = "perform"
+doc = "Flips on an assistive press."
+
+[[members]]
+type = "ThemedSwitch"
+name = "pointer"
+doc = "Flips when a press is released over the switch or its title."
+
+[[members]]
+type = "ThemedSwitch"
+name = "textInput"
+doc = "A switch edits no text."
+
+[[members]]
 type = "ThemedTabs"
 name = "choose"
 doc = "Selects a tab and runs the command with it."
@@ -43813,6 +44038,11 @@ doc = "Creates a full-bleed 3D / Video / VM stage canvas with safe-area floating
 
 [[members]]
 type = "UI"
+name = "switchControl"
+doc = "Creates a two-way bound native boolean switch (`ISwitch`)."
+
+[[members]]
+type = "UI"
 name = "text"
 doc = "Creates a label displaying static string `value`."
 
@@ -44285,6 +44515,11 @@ doc = "Creates a reactive enabled binding for a native selection control."
 type = "UIControlEnabledEffect"
 name = "forSlider"
 doc = "Creates a reactive enabled binding for a native slider."
+
+[[members]]
+type = "UIControlEnabledEffect"
+name = "forSwitch"
+doc = "Creates a reactive enabled binding for a native switch control."
 
 [[members]]
 type = "UIControlEnabledEffect"
@@ -49485,6 +49720,51 @@ doc = "Whether the view has been arranged at least once."
 type = "UISurfacePlacement"
 name = "visible"
 doc = "Whether the view was last shown."
+
+[[members]]
+type = "UISwitch"
+name = "disabled"
+doc = "Sets static disabled state."
+
+[[members]]
+type = "UISwitch"
+name = "enabled"
+doc = "Binds reactive enabled state evaluated inside `ReactiveScope`."
+
+[[members]]
+type = "UISwitch"
+name = "id"
+doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
+
+[[members]]
+type = "UISwitch"
+name = "mount"
+doc = "Mounts one native `ISwitch` (optionally beside its label in a row) with two-way `UISwitchBinding`."
+
+[[members]]
+type = "UISwitch"
+name = "onToggle"
+doc = "Registers a callback invoked after the switch changes state."
+
+[[members]]
+type = "UISwitch"
+name = "size"
+doc = "Sets an explicit logical size."
+
+[[members]]
+type = "UISwitchBinding"
+name = "dispose"
+doc = "Unsubscribes from the bound `StateCell<bool>` and releases references."
+
+[[members]]
+type = "UISwitchBinding"
+name = "onStateChanged"
+doc = "Updates the bound native switch when `@state` changes."
+
+[[members]]
+type = "UISwitchBinding"
+name = "switchChanged"
+doc = "Propagates a user switch flip into the bound cell and action callback."
 
 [[members]]
 type = "UITOMLDocument"

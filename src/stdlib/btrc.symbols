@@ -1,4 +1,4 @@
-btrc-symbols 1 26e6c443-7506955-484
+btrc-symbols 1 31263b5b-7550003-487
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1531,6 +1531,7 @@ IPopoverViewHandler	UI/Native/IPopoverView.btrc
 IPowerEventHandler	System/Power/Power.btrc
 IPrefabArguments	UI/Declarative/UIPrefab.btrc
 IPrefabColumn	UI/Declarative/PrefabColumns.btrc
+IPrefabMaterializer	UI/Declarative/PrefabCollection.btrc
 IPrefabOffsets	UI/Declarative/PrefabWindow.btrc
 IPrefabPainter	UI/Render/PrefabPainter.btrc
 IPrefabPlacement	UI/Declarative/PrefabCollection.btrc
@@ -1583,6 +1584,8 @@ IStack	UI/Native/IStack.btrc
 IStringHandler	UI/Declarative/UIBindings.btrc
 IStringProvider	UI/Declarative/UIBindings.btrc
 ISwipeGestureHandler	UI/Native/TouchGestures.btrc
+ISwitch	UI/Native/ISwitch.btrc
+ISwitchHandler	UI/Native/ISwitch.btrc
 ITLSByteStream	Net/TLS/TLSStream.btrc
 ITabView	UI/Native/ITabView.btrc
 ITabViewHandler	UI/Native/ITabView.btrc
@@ -2044,6 +2047,7 @@ NATIVE_CONTROL_BUTTON	UI/Native/NativeMetricsCache.btrc
 NATIVE_CONTROL_LABEL	UI/Native/NativeMetricsCache.btrc
 NATIVE_CONTROL_SELECT	UI/Native/NativeMetricsCache.btrc
 NATIVE_CONTROL_SLIDER	UI/Native/NativeMetricsCache.btrc
+NATIVE_CONTROL_SWITCH	UI/Native/NativeMetricsCache.btrc
 NATIVE_CONTROL_TEXT_FIELD	UI/Native/NativeMetricsCache.btrc
 NATIVE_CONTROL_TOGGLE	UI/Native/NativeMetricsCache.btrc
 NATIVE_WORKERS_JOINED	System/Concurrency/NativeWorker.btrc
@@ -2341,6 +2345,7 @@ PrefabTemplate	UI/Declarative/PrefabTemplate.btrc
 PrefabTemplateArguments	UI/Declarative/PrefabTemplate.btrc
 PrefabTemplateRenderer	UI/Declarative/PrefabTemplate.btrc
 PrefabText	UI/Prefabs/PrefabSupport.btrc
+PrefabWatcher	UI/Declarative/PrefabHotReload.btrc
 PrefabWindow	UI/Declarative/PrefabWindow.btrc
 PrivateDirectory	System/FileSystem/FileSystemHandles.btrc
 PrivateDirectoryOpen	System/FileSystem/FileSystemHandles.btrc
@@ -2874,6 +2879,7 @@ Surface	UI/Fonts/Raster.btrc
 SwipeDirection	UI/Native/TouchGestures.btrc
 SwipeGesture	UI/Native/TouchGestures.btrc
 SwipeGestureRecognizer	UI/Native/TouchGestures.btrc
+SwitchPrefab	UI/Prefabs/SwitchPrefab.btrc
 SymbolKind	UI/Native/SymbolRasterizer.btrc
 SymbolRasterizer	UI/Native/SymbolRasterizer.btrc
 Synchronized	System/Concurrency/ConcurrentQueue.btrc
@@ -3195,6 +3201,7 @@ ThemedPress	UI/Prefabs/PrefabSupport.btrc
 ThemedSearch	UI/Prefabs/SearchPrefab.btrc
 ThemedSlider	UI/Prefabs/SliderPrefab.btrc
 ThemedSplit	UI/Prefabs/SplitPrefab.btrc
+ThemedSwitch	UI/Prefabs/SwitchPrefab.btrc
 ThemedTabs	UI/Prefabs/TabsPrefab.btrc
 ThemedTextField	UI/Prefabs/TextFieldPrefab.btrc
 ThemedToggle	UI/Prefabs/TogglePrefab.btrc
@@ -3378,6 +3385,8 @@ UIStyleErrorCode	UI/Canvas/Element.btrc
 UIStyleSheet	UI/Canvas/Element.btrc
 UISurface	UI/Render/UISurface.btrc
 UISurfacePlacement	UI/Render/UISurface.btrc
+UISwitch	UI/Declarative/UINode.btrc
+UISwitchBinding	UI/Declarative/UIBindings.btrc
 UITOMLDocument	UI/Declarative/UITOMLTemplate.btrc
 UITOMLFieldSpec	UI/Declarative/UITOMLTemplate.btrc
 UITOMLModalSpec	UI/Declarative/UITOMLTemplate.btrc
@@ -3844,6 +3853,7 @@ WakeLock	System/Power/Power.btrc
 WakeLockKind	System/Power/Power.btrc
 WakeSignal	System/Concurrency/WakeSignal.btrc
 Watchdog	UI/Native/UIWatchdog.btrc
+WatchedPrefabFile	UI/Declarative/PrefabHotReload.btrc
 WebBundle	UI/Native/IWebView.btrc
 WebCanvasSurface	GPU/Web/WebCanvasSurface.btrc
 WebNavigationEvent	UI/Native/IWebView.btrc
