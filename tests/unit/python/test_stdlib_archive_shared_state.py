@@ -233,15 +233,14 @@ def test_worker_arc_state_finalizer_has_cross_tu_linkage():
     assert cleanup_name in archive_owned
     assert "void __btrc_arc_thread_state_finalize(void);" in declarations[cleanup_name]
     cleanup = next(helper for helper in module.helper_decls if helper.name == cleanup_name)
-    # The single-threaded batch runtime has no finalizer; every other build
-    # gives it external linkage so the archive's worker spawn can call it.
-    fast, separator, threaded = cleanup.c_source.partition("\n#else\n")
-    assert separator
-    assert fast.startswith("#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)\n")
-    assert "\nvoid __btrc_arc_thread_state_cleanup(void)" in fast
-    assert "__btrc_arc_thread_state_finalize" not in fast
-    assert threaded.startswith("void __btrc_arc_thread_state_finalize(void)")
-    assert "\nvoid __btrc_arc_thread_state_cleanup(void)" in threaded
+    # The threaded runtime gives the finalizer external linkage so the
+    # archive's worker spawn can call it; the single-threaded batch runtime
+    # has no finalizer.
+    assert cleanup.c_source.startswith("void __btrc_arc_thread_state_finalize(void)")
+    assert "\nvoid __btrc_arc_thread_state_cleanup(void)" in cleanup.c_source
+    batch = IRHelperDecl.runtime_source(RUNTIME_CATALOG.definition(cleanup_name), batch_runtime=True)
+    assert "void __btrc_arc_thread_state_cleanup(void)" in batch
+    assert "__btrc_arc_thread_state_finalize" not in batch
     spawn = next(helper for helper in module.helper_decls if helper.name == "__btrc_thread_spawn")
     assert "__btrc_arc_thread_state_cleanup();" in spawn.c_source
 

@@ -1289,6 +1289,7 @@ class CompilerPipeline {
 		lowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
 		IRModule module = lowerer.lower(program);
 		module.debug = options.debug;
+		module.batchRuntime = options.batchRuntime;
 		if (options.debug && !options.outputPath.isEmpty()) { module.debugCfile = FeCanonicalPath.absolute(options.outputPath); }
 		BtrccPhaseTimer.mark("lower");
 		if (options.irDump == "ir") {

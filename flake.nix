@@ -495,10 +495,10 @@
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
-            btrcpy --strict-imports --no-cache \
+            btrcpy --strict-imports --no-cache --batch-runtime \
               --target ${if isDarwin then "macos" else "linux"}-${if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "x64"} \
-              src/compiler/btrc/${if isDarwin then "cli/MacOSMain.btrc" else "cli/LinuxMain.btrc"} -o btrcc.c
-            $CC -std=c11 -Wall -Wextra -Werror -pedantic -DBTRC_SINGLE_THREADED=1 -DBTRC_BATCH_FAST_RUNTIME=1 -O2 \
+              src/compiler/btrc/${if isDarwin then "cli/MacOSMain.btrc" else "BtrccMain.btrc"} -o btrcc.c
+            $CC -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
               btrcc.c -o btrcc -lm -lpthread
             runHook postBuild
           '';
@@ -634,10 +634,9 @@
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
             mkdir -p -m 0700 "$BTRC_STATE_DIR" "$BTRC_CACHE_DIR"
-            btrcpy --strict-imports --no-cache --emit-link-plan btrc-format.plan.json \
+            btrcpy --strict-imports --no-cache --batch-runtime --emit-link-plan btrc-format.plan.json \
               src/devex/format/Main.btrc -o btrc-format.c
-            btrc-native-plan --compile-flag=-DBTRC_SINGLE_THREADED=1 --compile-flag=-DBTRC_BATCH_FAST_RUNTIME=1 \
-              --compile-flag=-O2 --plan btrc-format.plan.json --generated-c btrc-format.c --output btrc-format
+            btrc-native-plan --compile-flag=-O2 --plan btrc-format.plan.json --generated-c btrc-format.c --output btrc-format
             runHook postBuild
           '';
           installPhase = ''

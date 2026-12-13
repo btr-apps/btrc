@@ -58,6 +58,7 @@ class IRLowerer:
         debug: bool = False,
         source_file: str = "",
         freestanding: bool = False,
+        batch_runtime: bool = False,
         source_map: SourceMap | None = None,
         type_identity: TypeIdentity | None = None,
         runtime_catalog: RuntimeHelperCatalog | None = None,
@@ -80,6 +81,7 @@ class IRLowerer:
         catalog = runtime_catalog or RuntimeHelperCatalog()
         module = IRModule(
             freestanding=freestanding,
+            batch_runtime=batch_runtime,
             debug=debug,
             gpu_targets=gpu_payloads[0],
             gpu_runtime_targets=gpu_payloads[1],

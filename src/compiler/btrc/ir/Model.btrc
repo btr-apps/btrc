@@ -2147,6 +2147,9 @@ class IRModule {
 	public Vector<string> gpuTargets = [];
 	public Vector<string> gpuRuntimeTargets = [];
 	public bool gpuMetallib = false;
+	/* --batch-runtime: the program takes the single-threaded batch runtime,
+	 * so its runtime helpers carry that variant's source. Bookkeeping only. */
+	public bool batchRuntime = false;
 	/* The includes Stage 4 added for GPU declarations; Stage 5 removes them
 	 * with the last entry, descriptor and driver type. Bookkeeping only. */
 	public Vector<IRPreprocessorDecl> gpuIncludes = [];

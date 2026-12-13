@@ -530,8 +530,9 @@ class CEmitter:
             for declaration in module.preprocessor_decls
             for line in self._preprocessor_text(declaration).split("\n")
         ]
-        if lines:
+        if self._may_reach_windows_header(module):
             lines.extend(self.WINDOWS_NAME_MACROS)
+        if lines:
             lines.append("")
         return lines
 
@@ -1454,8 +1455,11 @@ class CEmitter:
 
     # windows.h defines these ordinary names as macros (minwindef.h), so a
     # btrc function, parameter or local named `near` would vanish from the C.
-    # Nothing is included after the prologue, so undefining them there is
-    # safe; FAR and NEAR, which MSVC defines as far and near, become empty.
+    # A unit whose includes are all C11 and POSIX headers (PORTABLE_HEADERS)
+    # never reaches windows.h, so it leaves the block out; a native header or
+    # any other system header gets it. Nothing is included after the
+    # prologue, so undefining the names there is safe; FAR and NEAR, which
+    # MSVC defines as far and near, become empty.
     WINDOWS_NAME_MACROS = (
         "#ifdef _WIN32",
         "#undef near",
@@ -1472,6 +1476,111 @@ class CEmitter:
         "#endif",
         "#endif",
     )
+
+    # The C11 and POSIX headers, plus sys/file.h and sys/ioctl.h. None of them
+    # reaches windows.h, with MinGW-w64 or through the windows-posix overlay.
+    # The self-hosted emitter keeps the same list.
+    PORTABLE_HEADERS = frozenset(
+        (
+            "assert.h",
+            "complex.h",
+            "ctype.h",
+            "errno.h",
+            "fenv.h",
+            "float.h",
+            "inttypes.h",
+            "iso646.h",
+            "limits.h",
+            "locale.h",
+            "math.h",
+            "setjmp.h",
+            "signal.h",
+            "stdalign.h",
+            "stdarg.h",
+            "stdatomic.h",
+            "stdbool.h",
+            "stddef.h",
+            "stdint.h",
+            "stdio.h",
+            "stdlib.h",
+            "stdnoreturn.h",
+            "string.h",
+            "tgmath.h",
+            "threads.h",
+            "time.h",
+            "uchar.h",
+            "wchar.h",
+            "wctype.h",
+            "aio.h",
+            "arpa/inet.h",
+            "cpio.h",
+            "dirent.h",
+            "dlfcn.h",
+            "fcntl.h",
+            "fmtmsg.h",
+            "fnmatch.h",
+            "ftw.h",
+            "glob.h",
+            "grp.h",
+            "iconv.h",
+            "langinfo.h",
+            "libgen.h",
+            "monetary.h",
+            "mqueue.h",
+            "ndbm.h",
+            "net/if.h",
+            "netdb.h",
+            "netinet/in.h",
+            "netinet/tcp.h",
+            "nl_types.h",
+            "poll.h",
+            "pthread.h",
+            "pwd.h",
+            "regex.h",
+            "sched.h",
+            "search.h",
+            "semaphore.h",
+            "spawn.h",
+            "strings.h",
+            "stropts.h",
+            "sys/file.h",
+            "sys/ioctl.h",
+            "sys/ipc.h",
+            "sys/mman.h",
+            "sys/msg.h",
+            "sys/resource.h",
+            "sys/select.h",
+            "sys/sem.h",
+            "sys/shm.h",
+            "sys/socket.h",
+            "sys/stat.h",
+            "sys/statvfs.h",
+            "sys/time.h",
+            "sys/times.h",
+            "sys/types.h",
+            "sys/uio.h",
+            "sys/un.h",
+            "sys/utsname.h",
+            "sys/wait.h",
+            "syslog.h",
+            "tar.h",
+            "termios.h",
+            "trace.h",
+            "ulimit.h",
+            "unistd.h",
+            "utime.h",
+            "utmpx.h",
+            "wordexp.h",
+        )
+    )
+
+    @classmethod
+    def _may_reach_windows_header(cls, module: IRModule) -> bool:
+        return any(
+            isinstance(declaration, IRInclude)
+            and (not declaration.is_system or declaration.header not in cls.PORTABLE_HEADERS)
+            for declaration in module.preprocessor_decls
+        )
 
     @staticmethod
     def _include_text(include: IRInclude) -> str:
@@ -1508,7 +1617,8 @@ class CEmitter:
     def _emit_preprocessor_declarations(self, module: IRModule) -> None:
         for declaration in module.preprocessor_decls:
             self._line(self._preprocessor_text(declaration))
-        if module.preprocessor_decls:
+        if self._may_reach_windows_header(module):
             for line in self.WINDOWS_NAME_MACROS:
                 self._line(line)
+        if module.preprocessor_decls:
             self._line("")

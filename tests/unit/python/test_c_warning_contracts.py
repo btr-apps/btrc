@@ -163,8 +163,8 @@ def test_find_with_a_constant_start_past_the_end_is_warning_clean(tmp_path: Path
         assert subprocess.run([str(executable)], timeout=RUN_TIMEOUT).returncode == 0, level
 
 
-# The batch runtime the native btrcc build uses (BTRC_SINGLE_THREADED with
-# BTRC_BATCH_FAST_RUNTIME), with a literal short enough that GCC inlines the
+# The batch runtime the native btrcc build uses (--batch-runtime), with a
+# literal short enough that GCC inlines the
 # string helpers into main and sees its size. GCC 16 at -O2 reported a false
 # -Warray-bounds for the tail read past 64 bytes in __btrc_string_length, and a
 # false -Wfree-nonheap-object for the large-string free in
@@ -183,7 +183,7 @@ def test_fast_string_runtime_on_a_literal_is_warning_clean(tmp_path: Path, c_com
     source = _FAST_RUNTIME_LITERAL_PROGRAMS[form]
     program = tmp_path / "FastLiteral.btrc"
     program.write_text(source)
-    result = Compiler().compile(source, str(program), CompilerOptions(use_cache=False))
+    result = Compiler().compile(source, str(program), CompilerOptions(use_cache=False, batch_runtime=True))
     assert result.successful, result.failure or result.diagnostics
     generated = tmp_path / "FastLiteral.c"
     generated.write_text(result.c_source)
@@ -197,8 +197,6 @@ def test_fast_string_runtime_on_a_literal_is_warning_clean(tmp_path: Path, c_com
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-DBTRC_SINGLE_THREADED=1",
-                "-DBTRC_BATCH_FAST_RUNTIME=1",
                 level,
                 str(generated),
                 "-o",

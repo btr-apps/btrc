@@ -105,6 +105,9 @@ class CompilerOptions:
     map_stdlib_positions: bool = False
     debug: bool = False
     freestanding: bool = False
+    # --batch-runtime: emit the single-threaded batch runtime, for a program
+    # that never starts a thread and exits when its work is done.
+    batch_runtime: bool = False
     dce: bool = True
     profile: bool = False
     refresh_packages: bool = False

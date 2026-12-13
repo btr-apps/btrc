@@ -90,8 +90,66 @@ def btrcc_dsp_binary(request: pytest.FixtureRequest) -> Path:
     """Use the same compiler as the rest of the shard unless testing an explicit DSP build."""
     prebuilt = os.environ.get("BTRCC_DSP_TEST_BIN")
     if prebuilt and Path(prebuilt).is_file():
-        return Path(prebuilt)
-    return request.getfixturevalue("immutable_btrcc")
+        yield Path(prebuilt)
+        return
+
+    TEMP_BTRCC.parent.mkdir(parents=True, exist_ok=True)
+    c_out = TEMP_BTRCC.with_name(f"{TEMP_BTRCC.name}.c")
+    plan_out = TEMP_BTRCC.with_name(f"{TEMP_BTRCC.name}.plan.json")
+    entry = REPO / "src" / "compiler" / "btrc" / "BtrccMain.btrc"
+    bootstrap = REPO / "bin" / "btrcc"
+    try:
+        if bootstrap.is_file():
+            transpile = subprocess.run(
+                [
+                    str(bootstrap),
+                    str(entry),
+                    "--emit-c",
+                    "-o",
+                    str(c_out),
+                    "--emit-link-plan",
+                    str(plan_out),
+                    "--no-cache",
+                ],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                # The whole compiler: the host's transpile budget, since a
+                # hosted macOS runner took longer than a fixed 180 s.
+                timeout=TRANSPILE_TIMEOUT,
+            )
+            assert transpile.returncode == 0, f"btrcc transpile failed:\n{transpile.stdout}\n{transpile.stderr}"
+        else:
+            source = entry.read_text(encoding="utf-8")
+            result = Compiler().compile(
+                source,
+                str(entry),
+                CompilerOptions(strict_imports=True, use_cache=False, use_ast_cache=False),
+            )
+            assert result.successful and result.c_source is not None and result.native_plan is not None, (
+                f"btrcpy transpile failed: {result.failure} {result.diagnostics}"
+            )
+            c_out.write_text(result.c_source, encoding="utf-8")
+            plan_out.write_text(_canonical_json(result.native_plan.as_dict()), encoding="utf-8")
+
+        cc_cmd = [
+            _host_cc(),
+            "-std=c11",
+            "-O0",
+            str(c_out),
+            "-o",
+            str(TEMP_BTRCC),
+            "-lm",
+            "-lpthread",
+        ]
+        compiled = subprocess.run(cc_cmd, cwd=REPO, capture_output=True, text=True, timeout=C_COMPILE_TIMEOUT)
+        assert compiled.returncode == 0, f"clang failed building btrcc-dsp-test:\n{compiled.stdout}\n{compiled.stderr}"
+        assert TEMP_BTRCC.is_file()
+        yield TEMP_BTRCC
+    finally:
+        for artifact in (TEMP_BTRCC, c_out, plan_out):
+            if artifact.exists():
+                artifact.unlink()
 
 
 def _compile_with(

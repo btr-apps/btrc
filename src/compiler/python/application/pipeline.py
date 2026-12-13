@@ -280,7 +280,7 @@ class StdlibArchiveAdapter:
             )
 
     def transform_module(self, module) -> tuple[list[str], dict[str, str]]:
-        module.helper_decls, archive_helpers = self.complete_helpers(module.helper_decls)
+        module.helper_decls, archive_helpers = self.complete_helpers(module.helper_decls, module.batch_runtime)
         for header in sorted({h for helper in module.helper_decls for h in helper.required_headers}):
             declaration = IRInclude(header=header)
             if declaration not in module.preprocessor_decls:
@@ -407,14 +407,15 @@ class StdlibArchiveAdapter:
             "shared_helpers": sorted(shared_helpers),
         }
 
-    def complete_helpers(self, helper_decls: list) -> tuple[list, frozenset[str]]:
+    def complete_helpers(self, helper_decls: list, batch_runtime: bool = False) -> tuple[list, frozenset[str]]:
         roots = {helper.name for helper in helper_decls}
         if not any(roots & group for group in self.HELPER_GROUPS.values()):
             return helper_decls, frozenset()
         completed = set(roots)
         while True:
             declarations = [
-                IRHelperDecl.from_runtime(definition) for definition in self.runtime_catalog.definitions_for(completed)
+                IRHelperDecl.from_runtime(definition, batch_runtime)
+                for definition in self.runtime_catalog.definitions_for(completed)
             ]
             reachable = {helper.name for helper in declarations}
             active = {name for name, group in self.HELPER_GROUPS.items() if reachable & group}
@@ -728,7 +729,9 @@ class PackageArchiveAdapter:
             raise StdlibArchiveError(
                 "package archive cannot define 'main'; exclude executable entrypoints from package.exports"
             )
-        module.helper_decls, archive_helpers = self.stdlib_adapter.complete_helpers(module.helper_decls)
+        module.helper_decls, archive_helpers = self.stdlib_adapter.complete_helpers(
+            module.helper_decls, module.batch_runtime
+        )
         IROptimizer.materialize_runtime_dependencies(module, self.freestanding_runtime)
         exports = {
             function.name
@@ -1001,6 +1004,7 @@ class CompilationPipeline:
             debug=options.debug,
             source_file=filename,
             freestanding=options.freestanding,
+            batch_runtime=options.batch_runtime,
             source_map=source_map,
             type_identity=self.type_identity,
             runtime_catalog=self.runtime_catalog,

@@ -31,7 +31,18 @@ from ..frontend.sources import CompilationGroups, ResolvedSource, SourceDependen
 from ..ir.lowering.classes import ClassLowerer
 from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
 from ..ir.lowering.types import CodegenError
-from ..ir.nodes import CType, IRCall, IRFunctionRef, IRInclude, IRMacroDef, IRMacroUndef, IRModule, IRNode, IRVar
+from ..ir.nodes import (
+    CType,
+    IRCall,
+    IRFunctionRef,
+    IRHelperDecl,
+    IRInclude,
+    IRMacroDef,
+    IRMacroUndef,
+    IRModule,
+    IRNode,
+    IRVar,
+)
 from ..ir.optimization.exceptions.effects import ErrorClause, ErrorEffectAnalysis, ErrorEffectSolution
 from ..ir.optimization.optimizer import IROptimizer
 from ..ir.verifier import IRVerifier
@@ -1250,6 +1261,7 @@ class SharedDeclarations:
                 declaration for declaration in unit.preprocessor_decls if not self._native_include(declaration)
             ],
             freestanding=unit.freestanding,
+            batch_runtime=unit.batch_runtime,
             needs_runtime=unit.needs_runtime,
             helper_decls=list(unit.helper_decls),
         )
@@ -1348,7 +1360,7 @@ class SharedDeclarations:
             # by sharing a local name. Custom helper source remains opaque.
             if self._runtime_catalog.contains(helper.name):
                 definition = self._runtime_catalog.definition(helper.name)
-                if helper.c_source == definition.c_source:
+                if helper.c_source == IRHelperDecl.runtime_source(definition, unit.batch_runtime):
                     continue
             roots.update(IROptimizer.identifier_tokens(helper.c_source))
         for declaration in (*self._preprocessor, *unit.preprocessor_decls):
@@ -1462,6 +1474,7 @@ class ModuleUnitCompiler:
             options.stdlib_strict,
             options.gpu_unchecked,
             options.gpu_metallib,
+            options.batch_runtime,
         ):
             cls._append_key_field(digest, "1" if flag else "0")
         for value in (

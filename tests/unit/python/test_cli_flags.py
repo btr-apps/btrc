@@ -1,4 +1,4 @@
-"""End-to-end tests for the --debug, --freestanding, and --no-dce CLI flags.
+"""End-to-end tests for the --debug, --freestanding, --no-dce and --batch-runtime CLI flags.
 
 These exercise the real frontend (stdlib composition, position mapping) via
 main(), then inspect the generated C — the same path a user hits — so the
@@ -288,6 +288,42 @@ def test_dce_prunes_unused_stdlib_structs(tmp_path, monkeypatch):
     # type would force <regex.h> in freestanding builds).
     c, _ = compile_btrc(tmp_path, monkeypatch, USES_VECTOR)
     assert "regex_t" not in c
+
+
+# --- the windows.h name #undefs: only where windows.h can be reached ---
+
+
+@pytest.mark.parametrize(
+    ("include", "expected"),
+    (("", False), ("#include <sys/types.h>\n", False), ("#include <winsock2.h>\n", True)),
+    ids=("none", "posix", "windows"),
+)
+def test_windows_name_undefs_follow_the_includes(tmp_path, monkeypatch, include, expected):
+    c, _ = compile_btrc(tmp_path, monkeypatch, include + PURE)
+    assert ("#undef near" in c) is expected
+
+
+# --- --batch-runtime: the runtime variant is chosen when the C is written ---
+
+USES_STRINGS = 'int main() { string s = "a" + Strings.fromInt(7); print(s); return s.length == 2 ? 0 : 1; }\n'
+
+
+def test_runtime_variant_is_chosen_at_transpile_time(tmp_path, monkeypatch):
+    threaded, _ = compile_btrc(tmp_path, monkeypatch, USES_STRINGS, name="threaded")
+    batch, _ = compile_btrc(tmp_path, monkeypatch, USES_STRINGS, "--batch-runtime", name="batch")
+    for text in (threaded, batch):
+        assert "BTRC_SINGLE_THREADED" not in text and "BTRC_BATCH_FAST_RUNTIME" not in text
+    assert "_Atomic uintptr_t __btrc_string_addr_bounds" in threaded
+    assert "__btrc_fast_str_hdr" in batch and "__btrc_string_addr_bounds" not in batch
+
+
+@pytest.mark.parametrize("archive", (("--stdlib", "lib"), ("--package-archive", "pkg"), ("--build-stdlib", "out")))
+def test_batch_runtime_rejects_archives(monkeypatch, capsys, archive):
+    with pytest.raises(SystemExit) as error:
+        run_main(monkeypatch, ["--batch-runtime", *archive, "Input.btrc"])
+
+    assert error.value.code == 2
+    assert "an archive holds the threaded runtime" in capsys.readouterr().err
 
 
 # --- the debug build is real: it compiles and runs ---

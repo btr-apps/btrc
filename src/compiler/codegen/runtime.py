@@ -88,6 +88,169 @@ class RuntimeSourceMarker:
             raise RuntimeManifestError(f"C behavior outside helper sections in {asset}")
 
 
+class RuntimeVariant:
+    """Resolve the runtime's build-variant conditionals for one variant.
+
+    The runtime sources hold two variants of the string and ARC runtime: the
+    threaded default, and the single-threaded batch runtime selected by
+    `BTRC_SINGLE_THREADED` with `BTRC_BATCH_FAST_RUNTIME`. A program takes
+    one of them at compile time (`--batch-runtime`), so the catalog stores each
+    helper with those conditionals already decided: the emitted C carries the
+    variant it runs and none of the other. Every other conditional is kept,
+    with the variant's terms folded out of a mixed condition.
+    """
+
+    MACROS = ("BTRC_SINGLE_THREADED", "BTRC_BATCH_FAST_RUNTIME")
+    _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)\Z")
+    _TOKEN = re.compile(r"\s*(defined|&&|\|\||!(?!=)|\(|\)|[A-Za-z_][A-Za-z0-9_]*|[^\s()!&|]+|.)")
+
+    def __init__(self, batch: bool) -> None:
+        self._defined = dict.fromkeys(self.MACROS, batch)
+
+    def resolve(self, source: str, context: str) -> str:
+        # Each frame: [kept, taking, taken]. A kept frame's directives stay in
+        # the output; a decided frame keeps the lines of its one taken branch.
+        frames: list[list[bool]] = []
+        out: list[str] = []
+        for line in source.split("\n"):
+            match = self._DIRECTIVE.match(line)
+            active = all(frame[1] for frame in frames)
+            if match is None:
+                if active:
+                    out.append(line)
+                continue
+            keyword, rest = match.group(1), match.group(2)
+            if keyword in ("if", "ifdef", "ifndef"):
+                condition = self._condition(keyword, rest, context)
+                if condition is None or not active:
+                    frames.append([True, True, True])
+                    if active:
+                        out.append(line)
+                elif isinstance(condition, bool):
+                    frames.append([False, condition, condition])
+                else:
+                    frames.append([True, True, True])
+                    out.append(f"#if {condition}")
+                continue
+            if not frames:
+                raise RuntimeManifestError(f"unbalanced #{keyword} in {context}")
+            frame = frames[-1]
+            outer = all(enclosing[1] for enclosing in frames[:-1])
+            if keyword == "endif":
+                frames.pop()
+                if frame[0] and outer:
+                    out.append(line)
+            elif keyword == "else":
+                if frame[0]:
+                    frame[1] = True
+                    if outer:
+                        out.append(line)
+                else:
+                    frame[1] = not frame[2]
+                    frame[2] = True
+            else:
+                condition = self._condition("if", rest, context)
+                if frame[0]:
+                    if condition is not None and not isinstance(condition, str):
+                        raise RuntimeManifestError(f"#elif on a build variant after a kept #if in {context}")
+                    if outer:
+                        out.append(line if condition is None else f"#elif {condition}")
+                elif frame[2]:
+                    frame[1] = False
+                elif condition is None or isinstance(condition, str):
+                    # The first branch that is still open becomes the #if.
+                    text = rest.strip() if condition is None else condition
+                    frame[0], frame[1], frame[2] = True, True, True
+                    if outer:
+                        out.append(f"#if {text}")
+                else:
+                    frame[1] = condition
+                    frame[2] = condition
+        if frames:
+            raise RuntimeManifestError(f"unterminated conditional in {context}")
+        return "\n".join(out)
+
+    def _condition(self, keyword: str, rest: str, context: str) -> bool | str | None:
+        """The condition decided for this variant: a bool, folded text, or None when it names no variant macro."""
+
+        text = rest.split("/*", 1)[0].split("//", 1)[0].strip()
+        if not any(re.search(rf"\b{macro}\b", text) for macro in self.MACROS):
+            return None
+        if keyword != "if":
+            if text not in self._defined:
+                raise RuntimeManifestError(f"malformed #{keyword} {text} in {context}")
+            return self._defined[text] if keyword == "ifdef" else not self._defined[text]
+        tokens = [token for token in self._TOKEN.findall(text) if token.strip()]
+        value, position = self._or(tokens, 0, context)
+        if position != len(tokens):
+            raise RuntimeManifestError(f"cannot fold the build-variant condition {text!r} in {context}")
+        return value
+
+    def _or(self, tokens: list[str], position: int, context: str) -> tuple[bool | str, int]:
+        terms: list[bool | str] = []
+        value, position = self._and(tokens, position, context)
+        terms.append(value)
+        while position < len(tokens) and tokens[position] == "||":
+            value, position = self._and(tokens, position + 1, context)
+            terms.append(value)
+        if any(term is True for term in terms):
+            return True, position
+        kept = [term for term in terms if term is not False]
+        if not kept:
+            return False, position
+        return (kept[0] if len(kept) == 1 else " || ".join(self._grouped(term, "||") for term in kept)), position
+
+    def _and(self, tokens: list[str], position: int, context: str) -> tuple[bool | str, int]:
+        terms: list[bool | str] = []
+        value, position = self._unary(tokens, position, context)
+        terms.append(value)
+        while position < len(tokens) and tokens[position] == "&&":
+            value, position = self._unary(tokens, position + 1, context)
+            terms.append(value)
+        if any(term is False for term in terms):
+            return False, position
+        kept = [term for term in terms if term is not True]
+        if not kept:
+            return True, position
+        return (kept[0] if len(kept) == 1 else " && ".join(self._grouped(term, "&&") for term in kept)), position
+
+    def _unary(self, tokens: list[str], position: int, context: str) -> tuple[bool | str, int]:
+        if position >= len(tokens):
+            raise RuntimeManifestError(f"truncated build-variant condition in {context}")
+        token = tokens[position]
+        if token == "!":
+            value, position = self._unary(tokens, position + 1, context)
+            return (not value if isinstance(value, bool) else f"!{self._grouped(value, '!')}"), position
+        if token == "(":
+            value, position = self._or(tokens, position + 1, context)
+            if position >= len(tokens) or tokens[position] != ")":
+                raise RuntimeManifestError(f"unbalanced build-variant condition in {context}")
+            return value, position + 1
+        if token == "defined":
+            if tokens[position + 1 : position + 2] == ["("] and tokens[position + 3 : position + 4] == [")"]:
+                name, position = tokens[position + 2], position + 4
+            else:
+                name, position = tokens[position + 1], position + 2
+            return self._defined.get(name, f"defined({name})"), position
+        if token in self.MACROS:
+            raise RuntimeManifestError(f"a build-variant macro is tested only with defined() in {context}")
+        if token in ("&&", "||", ")"):
+            raise RuntimeManifestError(f"malformed build-variant condition in {context}")
+        return token, position + 1
+
+    @staticmethod
+    def _grouped(term: bool | str, operator: str) -> str:
+        assert isinstance(term, str)
+        simple = re.fullmatch(r"!?defined\([A-Za-z_][A-Za-z0-9_]*\)|!?[A-Za-z0-9_]+", term)
+        if (
+            simple
+            or (operator == "||" and "||" not in term)
+            or (operator == "&&" and "||" not in term and "&&" in term)
+        ):
+            return term
+        return f"({term})"
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeCallFeatureSpec:
     prefix: str
@@ -129,6 +292,10 @@ class RuntimeHelperSpec:
     # None when the row does not spell the key: the helper reaches no raise.
     # An empty tuple reaches one and contains it.
     error_effect: tuple[str, ...] | None = None
+    # `source` with the build-variant conditionals decided: the threaded
+    # default and the single-threaded batch runtime (RuntimeVariant).
+    threaded_source: str = ""
+    batch_source: str = ""
 
     def order_for(self, catalog: str) -> int | None:
         if catalog == "python":
@@ -362,7 +529,12 @@ class RuntimeManifest:
                     f"helper {name} declares asset {asset}, but its marker is in {source_entry[0]}"
                 )
             order = cls._FIELDS.table(raw_helper, "order", context)
-            cls._FIELDS.require_keys(order, frozenset(cls._CATALOGS), f"{context}.order", required=frozenset())
+            cls._FIELDS.require_keys(
+                order,
+                frozenset(cls._CATALOGS),
+                f"{context}.order",
+                required=frozenset(),
+            )
             if not order:
                 raise RuntimeManifestError(f"{context}.order must name at least one compiler catalog")
             python_order = cls._optional_order(order, "python", context)
@@ -408,6 +580,8 @@ class RuntimeManifest:
                     btrc_order=btrc_order,
                     realtime_effect=realtime_effect,
                     error_effect=error_effect,
+                    threaded_source=RuntimeVariant(batch=False).resolve(source_entry[1], context),
+                    batch_source=RuntimeVariant(batch=True).resolve(source_entry[1], context),
                 )
             )
             expected_asset_order[asset].append(name)
@@ -445,7 +619,10 @@ class RuntimeManifest:
             if not isinstance(table, dict):
                 raise RuntimeManifestError(f"{context} must be a table")
             cls._FIELDS.require_keys(
-                table, cls._EXTERNAL_OBJECT_KEYS, context, required=cls._EXTERNAL_OBJECT_KEYS - {"dependencies"}
+                table,
+                cls._EXTERNAL_OBJECT_KEYS,
+                context,
+                required=cls._EXTERNAL_OBJECT_KEYS - {"dependencies"},
             )
             source = cls._FIELDS.string(table, "source", context)
             declarations = cls._FIELDS.string(table, "declarations", context)
@@ -602,8 +779,14 @@ class RuntimeManifest:
         self._unique(self.freestanding.objects, "freestanding objects")
         self._unique(self.freestanding.types, "freestanding types")
         self._unique(self.freestanding.literals, "freestanding literals")
-        self._unique(tuple(feature.prefix for feature in self.freestanding.call_features), "runtime call prefixes")
-        self._unique(tuple(feature.header for feature in self.freestanding.header_features), "runtime feature headers")
+        self._unique(
+            tuple(feature.prefix for feature in self.freestanding.call_features),
+            "runtime call prefixes",
+        )
+        self._unique(
+            tuple(feature.header for feature in self.freestanding.header_features),
+            "runtime feature headers",
+        )
 
     @classmethod
     def _validate_error_effects(cls, helpers_by_name: dict[str, RuntimeHelperSpec]) -> None:
@@ -763,7 +946,10 @@ class RuntimeCatalogGenerator:
     def artifacts(self) -> tuple[GeneratedArtifact, ...]:
         return (
             GeneratedArtifact(self._PYTHON_PATH, self._render_python().encode("utf-8")),
-            GeneratedArtifact(self._BTRC_PATH, GeneratedSourceStyle.format_btrc(self._render_btrc(), self._BTRC_PATH)),
+            GeneratedArtifact(
+                self._BTRC_PATH,
+                GeneratedSourceStyle.format_btrc(self._render_btrc(), self._BTRC_PATH),
+            ),
         )
 
     def _render_python(self) -> str:
@@ -784,6 +970,8 @@ class RuntimeCatalogGenerator:
             "    source_visible: bool",
             "    realtime_effect: str",
             "    error_effect: tuple[str, ...] = ()",
+            "    # The single-threaded batch runtime's source; None when it is c_source.",
+            "    batch_c_source: str | None = None",
             "",
             "",
             "class GeneratedIntrinsicEffectRow(NamedTuple):",
@@ -805,7 +993,7 @@ class RuntimeCatalogGenerator:
                     "        c_source=(",
                 ]
             )
-            lines.extend(self._python_string_lines(helper.source, 12))
+            lines.extend(self._python_string_lines(helper.threaded_source, 12))
             lines.extend(
                 [
                     "        ),",
@@ -816,6 +1004,15 @@ class RuntimeCatalogGenerator:
                     f"        source_visible={helper.source_visible!r},",
                     f"        realtime_effect={helper.realtime_effect!r},",
                     *([f"        error_effect={helper.error_effect!r},"] if helper.error_effect else []),
+                    *(
+                        [
+                            "        batch_c_source=(",
+                            *self._python_string_lines(helper.batch_source, 12),
+                            "        ),",
+                        ]
+                        if helper.batch_source != helper.threaded_source
+                        else []
+                    ),
                     "    ),",
                 ]
             )
@@ -869,6 +1066,7 @@ class RuntimeCatalogGenerator:
             "    public bool sourceVisible;",
             "    public string realtimeEffect;",
             "    public Vector<string>? errorEffect;",
+            "    public Vector<string>? batchSourceChunks;",
             "",
             "    public GeneratedRuntimeHelperRow(",
             "            string category,",
@@ -880,7 +1078,8 @@ class RuntimeCatalogGenerator:
             "            Vector<string>? providedObjects,",
             "            bool sourceVisible,",
             "            string realtimeEffect,",
-            "            Vector<string>? errorEffect) {",
+            "            Vector<string>? errorEffect,",
+            "            Vector<string>? batchSourceChunks) {",
             "        self.category = category;",
             "        self.name = name;",
             "        self.sourceChunks = sourceChunks;",
@@ -891,6 +1090,7 @@ class RuntimeCatalogGenerator:
             "        self.sourceVisible = sourceVisible;",
             "        self.realtimeEffect = realtimeEffect;",
             "        self.errorEffect = errorEffect;",
+            "        self.batchSourceChunks = batchSourceChunks;",
             "    }",
             "}",
             "",
@@ -931,7 +1131,7 @@ class RuntimeCatalogGenerator:
                 f"            {GeneratedSourceStyle.btrc_string(helper.name)},",
                 "            [",
             ]
-            for chunk in self._btrc_chunks(helper.source):
+            for chunk in self._btrc_chunks(helper.threaded_source):
                 block.append(f"                {GeneratedSourceStyle.btrc_string(chunk)},")
             block.extend(
                 [
@@ -942,9 +1142,16 @@ class RuntimeCatalogGenerator:
                     f"            {self._btrc_vector(helper.provided_objects)},",
                     f"            {'true' if helper.source_visible else 'false'},",
                     f"            {GeneratedSourceStyle.btrc_string(helper.realtime_effect)},",
-                    f"            {self._btrc_vector(helper.error_effect or ())}));",
+                    f"            {self._btrc_vector(helper.error_effect or ())},",
                 ]
             )
+            if helper.batch_source == helper.threaded_source:
+                block.append("            null));")
+            else:
+                block.append("            [")
+                for chunk in self._btrc_chunks(helper.batch_source):
+                    block.append(f"                {GeneratedSourceStyle.btrc_string(chunk)},")
+                block.append("            ]));")
             blocks.append(block)
         methods: list[str] = []
         for start in range(0, len(blocks), self.BTRC_ROWS_PER_METHOD):
