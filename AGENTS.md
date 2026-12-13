@@ -17,8 +17,8 @@ self-hosted compiler in `src/compiler/`, runtime, stdlib, and tools in `src/tool
   `guest`, `gui-capture`, `signing`, and the two-slot `btrcc-build` semaphore). Take one
   with `~/.cache/btrc/tools/withlock.sh <name> <cmd>`. The full suite and the
   bootstrap run alone; at most one agent build runs beside them.
-- Gates run from a clone of `~/.cache/btrc/hub.git`, never a Google Drive checkout. At
-  most 6 writer clones. Stop if free disk drops below 80 GB.
+- `origin` is GitHub. Gates run from a fresh clone under `~/.cache/btrc/`, never from a
+  Google Drive checkout. Stop if free disk drops below 80 GB.
 - CI jobs run locally through `.github/ci/btrci-job.sh` (jobs listed in
   `.github/ci/local.json`), each in a fresh clone of the commit.
 - GUI tests and `btrc-drive` run apps with `BTRC_GUI_BACKGROUND=1` so windows never take
