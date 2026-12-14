@@ -74,10 +74,13 @@ class CNativeLowerer {
 		Vector<IRNode> cleanup = [];
 		Map<int, bool> contexts = {};
 		for callback in contract.callbacks { contexts.put(callback.contextIndex, true); }
+		Map<int, bool> hidden = {};
+		for idx in contexts.keys() { hidden.put(idx, true); }
+		for sp in contract.spanParameters { hidden.put(sp.lengthIndex, true); }
 		Map<int, int> visible = {};
 		int argumentIndex = 0;
-		for index in range(arguments.length + contexts.length) {
-			if (!contexts.has(index)) { visible.put(index, argumentIndex); argumentIndex++; }
+		for index in range(arguments.length + hidden.length) {
+			if (!hidden.has(index)) { visible.put(index, argumentIndex); argumentIndex++; }
 		}
 		Map<int, bool> leases = {};
 		for index in range(contract.resourceParameters.length) {
@@ -110,11 +113,38 @@ class CNativeLowerer {
 				arguments.set(index, self.boundary.uniqueResource(resource) ? IRNode.ternary(IRNode.binary(owner, "==", IRNode.literal("NULL")), IRNode.literal("NULL"), IRNode.fieldAccess(owner, "value", true)) : IRNode.cast(self.boundary.nativeSpellings.get(resource), owner));
 			}
 		}
-		if (contract.callbacks.length > 0) {
+		if (contract.callbacks.length > 0 || contract.spanParameters.length > 0) {
 			Vector<IRNode> nativeArguments = [];
-			for index in range(arguments.length + contexts.length) {
-				if (contexts.has(index)) { nativeArguments.push(IRNode.literal("NULL")); }
+			for index in range(arguments.length + hidden.length) {
+				if (hidden.has(index)) { nativeArguments.push(IRNode.literal("NULL")); }
 				else { nativeArguments.push(arguments.get(visible.get(index))); }
+			}
+			Map<int, IRNode> boundLengths = {};
+			for sp in contract.spanParameters {
+				int visIdx = visible.get(sp.parameterIndex);
+				IRNode spanVar = arguments.get(visIdx);
+				string paramName = adapter.params.get(visIdx).name;
+				IRNode data = IRNode.fieldAccess(spanVar, "data", false);
+				IRNode length = IRNode.fieldAccess(spanVar, "length", false);
+				IRNode invalid = sp.nonnullData ? IRNode.binary(data, "==", IRNode.literal("NULL")) : IRNode.binary(IRNode.binary(data, "==", IRNode.literal("NULL")), "&&", IRNode.binary(length, "!=", IRNode.literal("0")));
+				IRNode validGuard = self.boundary.nativeNullGuard(IRNode.literal("NULL"), f"Native call {declaration.name}: invalid span argument {paramName}", contract.realtimeSafe);
+				((IRControlPayload)validGuard.payload).condition = invalid;
+				statements.push(validGuard);
+				if (boundLengths.has(sp.lengthIndex)) {
+					IRNode firstSpan = boundLengths.get(sp.lengthIndex);
+					IRNode mismatchGuard = self.boundary.nativeNullGuard(IRNode.literal("NULL"), f"Native call {declaration.name}: span length mismatch for {paramName}", contract.realtimeSafe);
+					((IRControlPayload)mismatchGuard.payload).condition = IRNode.binary(length, "!=", IRNode.fieldAccess(firstSpan, "length", false));
+					statements.push(mismatchGuard);
+				} else {
+					if (!sp.lengthMax.isEmpty()) {
+						IRNode rangeGuard = self.boundary.nativeNullGuard(IRNode.literal("NULL"), f"Native call {declaration.name}: span length out of range for {paramName}", contract.realtimeSafe);
+						((IRControlPayload)rangeGuard.payload).condition = IRNode.binary(length, ">", IRNode.cast("size_t", IRNode.literal(sp.lengthMax)));
+						statements.push(rangeGuard);
+					}
+					boundLengths.put(sp.lengthIndex, spanVar);
+					nativeArguments.set(sp.lengthIndex, sp.lengthCType == "size_t" ? length : IRNode.cast(sp.lengthCType, length));
+				}
+				nativeArguments.set(sp.parameterIndex, sp.isVoidPointer ? IRNode.cast(sp.isConst ? "const void*" : "void*", data) : data);
 			}
 			for callback in contract.callbacks {
 				IRNode receiver = nativeArguments.get(callback.parameterIndex);

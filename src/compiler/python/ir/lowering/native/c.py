@@ -126,7 +126,8 @@ class CNativeLowerer:
         releases = []
         cleanup = []
         contexts = {callback.context_index for callback in contract.callbacks}
-        visible = [index for index in range(len(arguments) + len(contexts)) if index not in contexts]
+        hidden = contexts | {span.length_index for span in contract.span_parameters}
+        visible = [index for index in range(len(arguments) + len(hidden)) if index not in hidden]
         leases = {index for index, resource in enumerate(contract.resource_parameters) if resource}
         leases.update(visible.index(callback.parameter_index) for callback in contract.callbacks)
         for index in sorted(leases):
@@ -174,8 +175,71 @@ class CNativeLowerer:
                         target_type=CType(text=self._boundary.native_spellings[resource]), expr=arguments[index]
                     )
                 )
-        if contract.callbacks:
+        if contract.callbacks or contract.span_parameters:
             native_arguments = dict(zip(visible, arguments, strict=True))
+            bound_lengths: dict[int, IRVar] = {}
+            for span_proj in contract.span_parameters:
+                vis_index = visible.index(span_proj.parameter_index)
+                span_var = arguments[vis_index]
+                param_name = parameters[vis_index].name
+                data = IRFieldAccess(obj=span_var, field="data", arrow=False)
+                length = IRFieldAccess(obj=span_var, field="length", arrow=False)
+                invalid = (
+                    IRBinOp(left=data, op="==", right=IRLiteral(text="NULL"))
+                    if span_proj.nonnull_data
+                    else IRBinOp(
+                        left=IRBinOp(left=data, op="==", right=IRLiteral(text="NULL")),
+                        op="&&",
+                        right=IRBinOp(left=length, op="!=", right=IRLiteral(text="0")),
+                    )
+                )
+                valid_guard = self._boundary.native_null_guard(
+                    IRLiteral(text="NULL"),
+                    f"Native call {declaration.name}: invalid span argument {param_name}",
+                    contract.realtime_safe,
+                )
+                valid_guard.condition = invalid
+                statements.append(valid_guard)
+                if span_proj.length_index in bound_lengths:
+                    first_span = bound_lengths[span_proj.length_index]
+                    mismatch_guard = self._boundary.native_null_guard(
+                        IRLiteral(text="NULL"),
+                        f"Native call {declaration.name}: span length mismatch for {param_name}",
+                        contract.realtime_safe,
+                    )
+                    mismatch_guard.condition = IRBinOp(
+                        left=length,
+                        op="!=",
+                        right=IRFieldAccess(obj=first_span, field="length", arrow=False),
+                    )
+                    statements.append(mismatch_guard)
+                else:
+                    if span_proj.length_max:
+                        range_guard = self._boundary.native_null_guard(
+                            IRLiteral(text="NULL"),
+                            f"Native call {declaration.name}: span length out of range for {param_name}",
+                            contract.realtime_safe,
+                        )
+                        range_guard.condition = IRBinOp(
+                            left=length,
+                            op=">",
+                            right=IRCast(target_type=CType(text="size_t"), expr=IRLiteral(text=span_proj.length_max)),
+                        )
+                        statements.append(range_guard)
+                    bound_lengths[span_proj.length_index] = span_var
+                    native_arguments[span_proj.length_index] = (
+                        length
+                        if span_proj.length_c_type == "size_t"
+                        else IRCast(target_type=CType(text=span_proj.length_c_type), expr=length)
+                    )
+                native_arguments[span_proj.parameter_index] = (
+                    IRCast(
+                        target_type=CType(text="const void*" if span_proj.is_const else "void*"),
+                        expr=data,
+                    )
+                    if span_proj.is_void_pointer
+                    else data
+                )
             for callback in contract.callbacks:
                 receiver = native_arguments[callback.parameter_index]
                 thunk, context = self._boundary.native_callback_context(

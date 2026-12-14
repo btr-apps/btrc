@@ -639,6 +639,10 @@ class NativeDeclarationImporter:
         fingerprint.update(f"sysroot\0{sysroot_identity}\0".encode())
         for binding, arguments, semantics in reads:
             self._state.borrows = set(binding.read_only_borrows)
+            self._state.spans = {}
+            for spec in binding.spans:
+                ptr_key, len_name = spec.split(":", 1)
+                self._state.spans[ptr_key] = len_name
             self._state.realtime = set(binding.realtime_safe)
             self._state.callbacks = {callback.parameter: callback for callback in binding.callbacks}
             self._state.error_outputs = set(binding.error_outputs)
@@ -720,6 +724,10 @@ class NativeDeclarationImporter:
                 if self._state.borrows:
                     raise NativeImportError(
                         f"read-only-borrows names unknown function parameter: {sorted(self._state.borrows)[0]}"
+                    )
+                if self._state.spans:
+                    raise NativeImportError(
+                        f"spans names unknown function or parameter: {sorted(self._state.spans)[0]}"
                     )
                 if self._state.realtime:
                     raise NativeImportError(

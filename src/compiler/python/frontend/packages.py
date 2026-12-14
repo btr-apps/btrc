@@ -620,6 +620,7 @@ class NativeBinding:
     operating_systems: tuple[str, ...] = ()
     architectures: tuple[str, ...] = ()
     read_only_borrows: tuple[str, ...] = ()
+    spans: tuple[str, ...] = ()
     realtime_safe: tuple[str, ...] = ()
     owned_records: tuple[str, ...] = ()
     record_inputs: tuple[str, ...] = ()
@@ -3556,6 +3557,7 @@ class PackageManifestValidator:
                         "arch",
                         "env",
                         "read-only-borrows",
+                        "spans",
                         "realtime-safe",
                         "owned-records",
                         "record-snapshots",
@@ -3632,6 +3634,30 @@ class PackageManifestValidator:
                 raise ValueError(f"{context}.read-only-borrows must be an array of selected function.parameter pairs")
             if len(set(borrows)) != len(borrows):
                 raise ValueError(f"{context}.read-only-borrows contains a duplicate value")
+            spans = entry.get("spans", [])
+            if not isinstance(spans, list):
+                raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
+            seen_span_ptrs: set[str] = set()
+            for value in spans:
+                if not isinstance(value, str) or value.count(".") != 1:
+                    raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
+                fn_name, rest = value.split(".", 1)
+                if rest.count(":") != 1:
+                    raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
+                ptr_name, len_name = rest.split(":", 1)
+                if (
+                    fn_name not in symbols
+                    or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ptr_name) is None
+                    or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", len_name) is None
+                    or ptr_name == len_name
+                ):
+                    raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
+                ptr_key = f"{fn_name}.{ptr_name}"
+                if ptr_key in seen_span_ptrs:
+                    raise ValueError(f"{context}.spans contains a duplicate pointer mapping")
+                seen_span_ptrs.add(ptr_key)
+            if spans and language != "c":
+                raise ValueError(f"{context}.spans currently requires a C binding")
             realtime = entry.get("realtime-safe", [])
             if not isinstance(realtime, list) or not all(
                 isinstance(value, str) and value in symbols for value in realtime
@@ -3778,6 +3804,7 @@ class PackageManifestValidator:
                 selector.operating_systems,
                 selector.architectures,
                 tuple(sorted(borrows)),
+                tuple(sorted(spans)),
                 tuple(sorted(realtime)),
                 tuple(sorted(records)),
                 tuple(sorted(inputs)),

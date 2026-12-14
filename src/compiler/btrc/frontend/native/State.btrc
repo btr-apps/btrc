@@ -21,6 +21,7 @@ class NativeBindingState {
 	public Map<string, Node> records;
 	public Map<string, bool> expandedRecords;
 	public Map<string, bool> borrows;
+	public Map<string, string> spans;
 	public Map<string, bool> realtime;
 	public Map<string, string> layoutIdentities;
 	public Map<string, NativeNode> nativeInterfaces;
@@ -97,6 +98,7 @@ class NativeBindingState {
 		self.records = {};
 		self.expandedRecords = {};
 		self.borrows = {};
+		self.spans = {};
 		self.realtime = {};
 		self.layoutIdentities = {};
 	}
