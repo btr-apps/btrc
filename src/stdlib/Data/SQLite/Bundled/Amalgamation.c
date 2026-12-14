@@ -11,11 +11,15 @@
  * -pedantic-errors -Wall -Wextra with zig cc for Linux, the Android NDK's
  * clang, Apple clang, and GCC 15 building for macOS. Emscripten turns memory
  * mapping off, which leaves ten parameters of the functions that would map a
- * file unused. */
+ * file unused, and GCC 16 flags `nIdx` in sqlite3Pragma under
+ * -Wunused-but-set-variable. */
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic push
 #if defined(__EMSCRIPTEN__)
 #pragma GCC diagnostic ignored "-Wunused-parameter"
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
 #endif
 #endif
 
