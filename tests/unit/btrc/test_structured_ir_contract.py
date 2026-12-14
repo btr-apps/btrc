@@ -318,7 +318,7 @@ def test_cycle_suspect_callable_is_split_from_thread_state() -> None:
     state = catalog.definition("__btrc_suspect_state")
     suspect = catalog.definition("__btrc_suspect")
 
-    assert "static inline void __btrc_suspect(" in suspect.c_source
+    assert "static inline __BTRC_ARC_BIAS_UNUSED void __btrc_suspect(" in suspect.c_source
     assert "static void __btrc_suspect(" not in suspect.c_source
     assert "__btrc_suspect_locked" in suspect.depends_on
     assert "__btrc_suspect_buf" not in state.c_source + suspect.c_source
