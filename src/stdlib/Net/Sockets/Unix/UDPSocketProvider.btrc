@@ -53,5 +53,31 @@ class UDPSocketProvider {
 		return -1;
 	}
 
+	class int trySendTo(int descriptor, char* data, int length, long long addressHostOrder, int port) {
+		if (descriptor < 0 || length < 0 || port <= 0 || port > 65535) { return -2; }
+		while (true) {
+			int err = 0;
+			int sent = btrcUnixUdpSocketSendTo(descriptor, data, length, addressHostOrder, port, &err);
+			if (sent >= 0) { return sent; }
+			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
+			if (btrcUnixSocketIsAgain(err) != 0) { return -1; }
+			return -2;
+		}
+		return -2;
+	}
+
+	class int tryRecvFrom(int descriptor, char* buffer, int capacity, long long* peerHostOrder, int* peerPort) {
+		if (descriptor < 0 || capacity <= 0) { return -2; }
+		while (true) {
+			int err = 0;
+			int count = btrcUnixUdpSocketRecvFrom(descriptor, buffer, capacity, peerHostOrder, peerPort, &err);
+			if (count >= 0) { return count; }
+			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
+			if (btrcUnixSocketIsAgain(err) != 0) { return -1; }
+			return -2;
+		}
+		return -2;
+	}
+
 	class void close(int descriptor) { btrcUnixSocketClose(descriptor); }
 }

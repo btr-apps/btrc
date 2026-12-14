@@ -1,7 +1,8 @@
-//! IPv4 addresses, TCP connections, and UDP datagram sockets over the system's sockets.
+//! IPv4 addresses, DNS resolution, TCP connections, and UDP datagram sockets over the system's sockets.
 //!
 //! `IPv4Address` and `IPv4Network` are values with no socket code, so they
-//! build and behave the same on every target. `TCPStream` is a connected
+//! build and behave the same on every target. `DNSResolver` resolves host names
+//! to IPv4 addresses through the system resolver. `TCPStream` is a connected
 //! stream that owns its socket, `TCPListener` a listening socket, `UDPSocket`
 //! a bound IPv4 datagram socket, and `PollSet` waits on several sockets at once. `SocketPrimitives` gives
 //! `Library.Net.HTTP` the same operations on raw socket handles.

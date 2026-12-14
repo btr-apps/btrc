@@ -1,14 +1,15 @@
 # `Library.Net.Sockets`
 
-IPv4 addresses, TCP connections, and UDP datagram sockets. `import Library.Net.Sockets;` brings in the
+IPv4 addresses, host DNS resolution, TCP connections, and UDP datagram sockets. `import Library.Net.Sockets;` brings in the
 whole group.
 
 | Module | Owns |
 |--------|------|
 | `Library.Net.Sockets.IPv4Address` | `IPv4Address` and `IPv4Network`: parsed from and printed as dotted text, compared by number. No socket code, so it builds on every target. |
+| `Library.Net.Sockets.DNSResolver` | Host IPv4 resolution via the system resolver: `resolveIPv4` and `resolveAllIPv4`, with a direct fast path for dotted IPv4 literals. |
 | `Library.Net.Sockets.TCPStream` | A connected stream that owns its socket: `connect`, `connectHost`, `resolve`, bounded `read`/`readExactly`/`write`, `finishWriting`, and `detach` to hand the socket on. |
 | `Library.Net.Sockets.TCPListener` | A listening socket: `listen` (port 0 lets the system choose), `port`, and `accept` with a timeout. |
-| `Library.Net.Sockets.UDPSocket` | A bound IPv4 UDP datagram socket: `bind`/`open`, `port`, `setBroadcast`, `sendTo`, `recvFrom`, `recvFromInto`, and `close`. |
+| `Library.Net.Sockets.UDPSocket` | A bound IPv4 UDP datagram socket: `bind`/`open`, `port`, `setBroadcast`, nonblocking `trySendTo`/`trySendSliceTo`/`tryRecvFromInto`, bounded `sendTo`/`recvFrom`/`recvFromInto`, and `close`. |
 
 Every wait takes a timeout in milliseconds and is bounded by one monotonic
 deadline, however many partial reads or writes it takes. Sockets are

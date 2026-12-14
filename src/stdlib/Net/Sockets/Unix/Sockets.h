@@ -158,14 +158,48 @@ static inline int btrcUnixSocketResolveIPv4(const char* host, long long* address
 	struct addrinfo* found = NULL;
 	if (getaddrinfo(host, NULL, &hints, &found) != 0 || found == NULL) { return -1; }
 	long long number = -1LL;
-	if ((int)found->ai_family == (int)AF_INET && found->ai_addr != NULL) {
-		struct sockaddr_in* address = (struct sockaddr_in*)found->ai_addr;
-		number = (long long)(uint32_t)ntohl(address->sin_addr.s_addr);
+	for (struct addrinfo* cur = found; cur != NULL; cur = cur->ai_next) {
+		if ((int)cur->ai_family == (int)AF_INET && cur->ai_addr != NULL) {
+			struct sockaddr_in address;
+			memcpy(&address, cur->ai_addr, sizeof(address));
+			number = (long long)(uint32_t)ntohl(address.sin_addr.s_addr);
+			break;
+		}
 	}
 	freeaddrinfo(found);
 	if (number < 0LL) { return -1; }
 	*addressHostOrder = number;
 	return 0;
+}
+
+static inline int btrcUnixSocketResolveAllIPv4(const char* host, long long* addressesHostOrder, int maxAddresses) {
+	if (host == NULL || host[0] == '\0' || addressesHostOrder == NULL || maxAddresses <= 0) { return -1; }
+	struct addrinfo hints;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	struct addrinfo* found = NULL;
+	if (getaddrinfo(host, NULL, &hints, &found) != 0 || found == NULL) { return -1; }
+	int count = 0;
+	for (struct addrinfo* cur = found; cur != NULL && count < maxAddresses; cur = cur->ai_next) {
+		if ((int)cur->ai_family != (int)AF_INET || cur->ai_addr == NULL) { continue; }
+		struct sockaddr_in address;
+		memcpy(&address, cur->ai_addr, sizeof(address));
+		long long number = (long long)(uint32_t)ntohl(address.sin_addr.s_addr);
+		int duplicate = 0;
+		for (int index = 0; index < count; index++) {
+			if (addressesHostOrder[index] == number) {
+				duplicate = 1;
+				break;
+			}
+		}
+		if (!duplicate) {
+			addressesHostOrder[count] = number;
+			count++;
+		}
+	}
+	freeaddrinfo(found);
+	return count;
 }
 
 static inline int btrcUnixSocketPair(int* firstDescriptor, int* secondDescriptor) {

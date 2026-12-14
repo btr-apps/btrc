@@ -1,0 +1,22 @@
+/* Winsock provider for DNSResolver. */
+
+import Library.Core.Collections.Vector;
+import Library.Net.Sockets.IPv4Address;
+
+class DNSResolverProvider {
+	class long long resolveIPv4(string host) {
+		long long address = -1LL;
+		if (btrcWinSocketResolveIPv4(btrcWinSocketDefaultRegistry(), host, &address) != 0) { return -1LL; }
+		return address;
+	}
+
+	class Vector<IPv4Address> resolveAllIPv4(string host) {
+		long long raw[64];
+		int count = 0;
+		int status = btrcWinSocketResolveAllIPv4(btrcWinSocketDefaultRegistry(), host, raw, 64, &count);
+		Vector<IPv4Address> results = [];
+		if (status != 0 || count <= 0) { return results; }
+		for (int index = 0; index < count; index++) { results.push(IPv4Address(raw[index])); }
+		return results;
+	}
+}

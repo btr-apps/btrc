@@ -13,6 +13,18 @@ import Library.Core.Bytes;
 import Library.Net.Sockets.IPv4Address;
 import Library.Net.Sockets.TCPStream;
 
+/// Negative results returned by nonblocking `UDPSocket` operations instead of
+/// a byte count.
+enum UDPSocketStatus {
+	/// The operation would block right now (no datagram is queued to receive,
+	/// or the kernel send buffer is full). Try again later or wait with
+	/// `PollSet`.
+	UDP_SOCKET_WOULD_BLOCK = -1,
+	/// The socket is closed, the arguments are invalid, or the system reported
+	/// an error.
+	UDP_SOCKET_FAILED = -2
+};
+
 /// One received UDP datagram and its sender's address and port.
 ///
 /// Pass a kept instance to `UDPSocket.recvFromInto` to reuse its `data`
@@ -125,6 +137,70 @@ class UDPSocket {
 		return UDPSocketProvider.sendTo(self.descriptor, data.rawPointer(), data.length, address.number(), port, deadline);
 	}
 
+	/// Sends one UDP datagram to `address:port` without waiting.
+	///
+	/// Unlike `sendTo`, this performs a single nonblocking `sendto` attempt
+	/// and never polls or blocks.
+	///
+	/// @param address the destination IPv4 address
+	/// @param port the destination UDP port, 1 to 65535
+	/// @param data the datagram payload bytes (may be empty)
+	/// @returns the number of bytes sent (`0` or more),
+	/// `UDP_SOCKET_WOULD_BLOCK` (-1) when the send buffer is full, or
+	/// `UDP_SOCKET_FAILED` (-2) when closed, invalid, or refused
+	public int trySendTo(IPv4Address address, int port, Bytes data) {
+		if (self.descriptor < 0 || address == null || data == null || port <= 0 || port > 65535) { return UDP_SOCKET_FAILED; }
+		return UDPSocketProvider.trySendTo(self.descriptor, data.rawPointer(), data.length, address.number(), port);
+	}
+
+	/// Sends a byte slice from `data` as one UDP datagram to `address:port`
+	/// without waiting or copying the slice into a temporary buffer.
+	///
+	/// @param address the destination IPv4 address
+	/// @param port the destination UDP port, 1 to 65535
+	/// @param data the buffer containing the payload slice
+	/// @param offset start byte offset inside `data`
+	/// @param length number of payload bytes to send (may be 0)
+	/// @returns the number of bytes sent (`0` or more),
+	/// `UDP_SOCKET_WOULD_BLOCK` (-1) when the send buffer is full, or
+	/// `UDP_SOCKET_FAILED` (-2) when closed, out of bounds, invalid, or refused
+	public int trySendSliceTo(IPv4Address address, int port, Bytes data, int offset, int length) {
+		if (self.descriptor < 0 || address == null || data == null || port <= 0 || port > 65535) { return UDP_SOCKET_FAILED; }
+		if (offset < 0 || length < 0 || offset > data.length - length) { return UDP_SOCKET_FAILED; }
+		char* payload = length > 0 ? data.rawPointer() + offset : null;
+		return UDPSocketProvider.trySendTo(self.descriptor, payload, length, address.number(), port);
+	}
+
+	/// Receives one queued UDP datagram into `into` without waiting, reusing
+	/// `into.data`'s capacity and avoiding `IPv4Address` reallocation when the
+	/// sender address has not changed.
+	///
+	/// Unlike `recvFromInto`, this never polls or blocks and distinguishes an
+	/// empty receive queue (`UDP_SOCKET_WOULD_BLOCK`) from a zero-byte
+	/// datagram (`0`) and a socket error (`UDP_SOCKET_FAILED`). When no
+	/// datagram is ready, `into` is left unchanged.
+	///
+	/// @param into the datagram object to populate when a packet arrives
+	/// @param maximumBytes maximum payload bytes to receive (clamped to
+	/// 1..65535)
+	/// @returns the received byte count (`0` or more),
+	/// `UDP_SOCKET_WOULD_BLOCK` (-1) when no datagram is queued, or
+	/// `UDP_SOCKET_FAILED` (-2) when closed, invalid, or failed
+	public int tryRecvFromInto(UDPDatagram into, int maximumBytes = 65507) {
+		if (self.descriptor < 0 || into == null || into.data == null || maximumBytes <= 0) { return UDP_SOCKET_FAILED; }
+		int capacity = maximumBytes > 65535 ? 65535 : maximumBytes;
+		into.data.reserve(capacity);
+		long long peerHostOrder = 0LL;
+		int peerPort = 0;
+		int received = UDPSocketProvider.tryRecvFrom(self.descriptor, into.data.rawPointer(), capacity, &peerHostOrder, &peerPort);
+		if (received < 0) { return received; }
+		into.data.clear();
+		if (received > 0) { into.data.appendRaw(into.data.rawPointer(), received); }
+		if (into.address == null || into.address.number() != peerHostOrder) { into.address = IPv4Address(peerHostOrder); }
+		into.port = peerPort;
+		return received;
+	}
+
 	/// Receives one UDP datagram into `into`, reusing `into.data`'s capacity.
 	///
 	/// @param into the datagram object to overwrite
@@ -136,10 +212,10 @@ class UDPSocket {
 	/// closed socket
 	@blocking(io)
 	public bool recvFromInto(UDPDatagram into, int maximumBytes = 65507, int timeoutMilliseconds = 0) {
-		if (self.descriptor < 0 || into == null || maximumBytes <= 0) { return false; }
+		if (self.descriptor < 0 || into == null || into.data == null || maximumBytes <= 0) { return false; }
 		int capacity = maximumBytes > 65535 ? 65535 : maximumBytes;
 		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		if (into.data.length < capacity) { into.data.resize(capacity); }
+		into.data.reserve(capacity);
 		long long peerHostOrder = 0LL;
 		int peerPort = 0;
 		int received = UDPSocketProvider.recvFrom(self.descriptor, into.data.rawPointer(), capacity, deadline, &peerHostOrder, &peerPort);
@@ -147,8 +223,9 @@ class UDPSocket {
 			into.data.clear();
 			return false;
 		}
-		into.data.resize(received);
-		into.address = IPv4Address(peerHostOrder);
+		into.data.clear();
+		if (received > 0) { into.data.appendRaw(into.data.rawPointer(), received); }
+		if (into.address == null || into.address.number() != peerHostOrder) { into.address = IPv4Address(peerHostOrder); }
 		into.port = peerPort;
 		return true;
 	}

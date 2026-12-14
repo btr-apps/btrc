@@ -618,9 +618,15 @@ int btrcWinSocketResolveIPv4(void** root, const char* host, long long* addressHo
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo* found = NULL;
     int resolved = getaddrinfo(host, NULL, &hints, &found);
-    if (resolved == 0 && found != NULL && found->ai_family == AF_INET && found->ai_addr != NULL) {
-        struct sockaddr_in* addr = (struct sockaddr_in*)found->ai_addr;
-        *addressHostOrder = (long long)(uint32_t)ntohl(addr->sin_addr.s_addr);
+    if (resolved == 0 && found != NULL) {
+        for (struct addrinfo* cur = found; cur != NULL; cur = cur->ai_next) {
+            if (cur->ai_family == AF_INET && cur->ai_addr != NULL && cur->ai_addrlen >= sizeof(struct sockaddr_in)) {
+                struct sockaddr_in addr;
+                memcpy(&addr, cur->ai_addr, sizeof(addr));
+                *addressHostOrder = (long long)(uint32_t)ntohl(addr.sin_addr.s_addr);
+                break;
+            }
+        }
     }
     if (found != NULL) { freeaddrinfo(found); }
 
@@ -628,6 +634,60 @@ int btrcWinSocketResolveIPv4(void** root, const char* host, long long* addressHo
     btrcWinSocketEnd(registry);
     ReleaseSRWLockExclusive(&registry->lock);
     if (resolved != 0 || *addressHostOrder < 0LL) {
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    return BTRC_WIN_SOCKET_DONE;
+}
+
+int btrcWinSocketResolveAllIPv4(void** root, const char* host, long long* addressesHostOrder, int maxAddresses, int* countOut) {
+    if (countOut != NULL) { *countOut = 0; }
+    if (host == NULL || host[0] == '\0' || addressesHostOrder == NULL || maxAddresses <= 0 || countOut == NULL) {
+        errno = EINVAL;
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
+    if (registry == NULL) {
+        errno = ENOMEM;
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    AcquireSRWLockExclusive(&registry->lock);
+    int status = btrcWinSocketBegin(registry);
+    ReleaseSRWLockExclusive(&registry->lock);
+    if (status != 0) { return btrcWinSocketFail(status); }
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* found = NULL;
+    int resolved = getaddrinfo(host, NULL, &hints, &found);
+    int count = 0;
+    if (resolved == 0 && found != NULL) {
+        for (struct addrinfo* cur = found; cur != NULL && count < maxAddresses; cur = cur->ai_next) {
+            if (cur->ai_family != AF_INET || cur->ai_addr == NULL || cur->ai_addrlen < sizeof(struct sockaddr_in)) { continue; }
+            struct sockaddr_in addr;
+            memcpy(&addr, cur->ai_addr, sizeof(addr));
+            long long number = (long long)(uint32_t)ntohl(addr.sin_addr.s_addr);
+            int duplicate = 0;
+            for (int index = 0; index < count; index++) {
+                if (addressesHostOrder[index] == number) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                addressesHostOrder[count] = number;
+                count++;
+            }
+        }
+    }
+    if (found != NULL) { freeaddrinfo(found); }
+
+    AcquireSRWLockExclusive(&registry->lock);
+    btrcWinSocketEnd(registry);
+    ReleaseSRWLockExclusive(&registry->lock);
+    *countOut = count;
+    if (resolved != 0 || count <= 0) {
         return BTRC_WIN_SOCKET_FAILED;
     }
     return BTRC_WIN_SOCKET_DONE;

@@ -1,0 +1,69 @@
+//! Host name resolution through the system resolver.
+//!
+//! Dotted IPv4 literals such as `"127.0.0.1"` are parsed directly without
+//! touching the system resolver. Host names query the operating system's
+//! `getaddrinfo` resolver on Linux, macOS, iOS, Android, and Windows.
+//!
+//! @platform web unsupported Browsers cannot perform raw system DNS lookups.
+
+import Library.Core.Collections.Vector;
+import Library.Net.Sockets.IPv4Address;
+
+/// Host name resolution through the system IPv4 resolver.
+///
+/// Both lookups parse dotted IPv4 literals directly and otherwise call the
+/// operating system resolver (`getaddrinfo`). Because system lookups can wait
+/// on network I/O with no fixed timeout, callers on `@ui` or `@realtime`
+/// threads must dispatch resolution to a background worker.
+///
+/// @example Resolving localhost and a dotted IPv4 literal
+///     import Library.Core.Collections.Vector;
+///     import Library.Net.Sockets;
+///
+///     IPv4Address? local = DNSResolver.resolveIPv4("localhost");
+///     IPv4Address? literal = DNSResolver.resolveIPv4("127.0.0.1");
+///     Vector<IPv4Address> all = DNSResolver.resolveAllIPv4("localhost");
+///     if (local == null || !local.isLoopback()) { return 1; }
+///     if (literal == null || !literal.equals(IPv4Address.loopback())) { return 1; }
+///     if (all.length == 0) { return 1; }
+class DNSResolver {
+	/// Resolves a host name or dotted IPv4 literal to its first IPv4 address.
+	///
+	/// Dotted IPv4 text such as `"127.0.0.1"` is parsed without calling the
+	/// system resolver. Host names ask the system resolver, which can block
+	/// for as long as the lookup takes.
+	///
+	/// @param host a host name (up to 255 bytes) or dotted IPv4 literal
+	/// @returns the first resolved IPv4 address, or null when `host` is null,
+	/// empty, longer than 255 bytes, or has no IPv4 address
+	@blocking(io)
+	class IPv4Address? resolveIPv4(string host) {
+		if (host == null || host.isEmpty() || host.length > 255) { return null; }
+		IPv4Address? literal = IPv4Address.parse(host);
+		if (literal != null) { return literal; }
+		long long number = DNSResolverProvider.resolveIPv4(host);
+		if (number < 0LL) { return null; }
+		return IPv4Address(number);
+	}
+
+	/// Resolves a host name or dotted IPv4 literal to every unique IPv4
+	/// address returned by the system resolver, preserving resolver order.
+	///
+	/// Dotted IPv4 text returns a one-element vector without calling the
+	/// system resolver. At most 64 unique IPv4 addresses are returned.
+	///
+	/// @param host a host name (up to 255 bytes) or dotted IPv4 literal
+	/// @returns resolved IPv4 addresses; empty when `host` is null, empty,
+	/// longer than 255 bytes, or has no IPv4 address
+	@blocking(io)
+	class Vector<IPv4Address> resolveAllIPv4(string host) {
+		Vector<IPv4Address> empty = [];
+		if (host == null || host.isEmpty() || host.length > 255) { return empty; }
+		IPv4Address? literal = IPv4Address.parse(host);
+		if (literal != null) {
+			empty.push(literal);
+			return empty;
+		}
+		return DNSResolverProvider.resolveAllIPv4(host);
+	}
+}

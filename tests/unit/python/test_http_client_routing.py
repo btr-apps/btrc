@@ -293,7 +293,10 @@ def test_android_http_client_never_references_curl(compiler, request, tmp_path, 
         )
         (inc / "stdint.h").write_text("typedef unsigned int uint32_t;\n", encoding="utf-8")
         (inc / "string.h").write_text(
-            "#include <stddef.h>\nvoid *memset(void *s, int c, size_t n);\nconst char *strerror(int errnum);\n",
+            "#include <stddef.h>\n"
+            "void *memcpy(void *dst, const void *src, size_t n);\n"
+            "void *memset(void *s, int c, size_t n);\n"
+            "const char *strerror(int errnum);\n",
             encoding="utf-8",
         )
         (inc / "time.h").write_text(

@@ -7,6 +7,7 @@ int btrcWinSocketListenAddress(void** registry, long long addressHostOrder, int 
 int btrcWinSocketAccept(void** registry, int listener, int* token);
 int btrcWinSocketAcceptAddress(void** registry, int listener, int* token, long long* peerHostOrder);
 int btrcWinSocketResolveIPv4(void** registry, const char* host, long long* addressHostOrder);
+int btrcWinSocketResolveAllIPv4(void** registry, const char* host, long long* addressesHostOrder, int maxAddresses, int* countOut);
 int btrcWinSocketConnect(void** registry, long long addressHostOrder, int port, int milliseconds, int* token);
 int btrcWinSocketPair(void** registry, int* firstToken, int* secondToken);
 int btrcWinSocketWait(void** registry, int token, int events, int milliseconds);

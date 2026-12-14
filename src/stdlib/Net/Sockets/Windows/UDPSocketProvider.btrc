@@ -45,6 +45,22 @@ class UDPSocketProvider {
 		return -1;
 	}
 
+	class int trySendTo(int descriptor, char* data, int length, long long addressHostOrder, int port) {
+		if (descriptor < 0 || length < 0 || port <= 0 || port > 65535) { return -2; }
+		int sent = 0;
+		int status = btrcWinSocketSendTo(btrcWinSocketDefaultRegistry(), descriptor, data, length, addressHostOrder, port, &sent);
+		if (status == 0) { return sent; }
+		return status > 0 ? -1 : -2;
+	}
+
+	class int tryRecvFrom(int descriptor, char* buffer, int capacity, long long* peerHostOrder, int* peerPort) {
+		if (descriptor < 0 || capacity <= 0) { return -2; }
+		int received = 0;
+		int status = btrcWinSocketRecvFrom(btrcWinSocketDefaultRegistry(), descriptor, buffer, capacity, &received, peerHostOrder, peerPort);
+		if (status == 0) { return received; }
+		return status > 0 ? -1 : -2;
+	}
+
 	class void close(int descriptor) {
 		if (descriptor >= 0) { btrcWinSocketClose(btrcWinSocketDefaultRegistry(), descriptor); }
 	}

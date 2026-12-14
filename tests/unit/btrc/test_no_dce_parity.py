@@ -242,7 +242,12 @@ ANDROID_POSIX_STUBS = {
         "int setenv(const char *name, const char *value, int overwrite);\n"
         "int unsetenv(const char *name);\n"
     ),
-    "string.h": "#include <stddef.h>\nvoid *memset(void *s, int c, size_t n);\nconst char *strerror(int errnum);\n",
+    "string.h": (
+        "#include <stddef.h>\n"
+        "void *memcpy(void *dst, const void *src, size_t n);\n"
+        "void *memset(void *s, int c, size_t n);\n"
+        "const char *strerror(int errnum);\n"
+    ),
     "sys/file.h": "#define LOCK_EX 2\n",
     "sys/ioctl.h": (
         "#define TIOCGWINSZ 0x5413\n"

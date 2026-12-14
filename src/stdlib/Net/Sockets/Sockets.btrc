@@ -1,9 +1,9 @@
-//! IPv4 addresses, TCP connections, and UDP datagram sockets, imported as one group.
+//! IPv4 addresses, DNS resolution, TCP connections, and UDP datagram sockets, imported as one group.
 //!
-//! `import Library.Net.Sockets;` brings in `IPv4Address`, `TCPListener`,
-//! `TCPStream` and `UDPSocket`. A program that only handles addresses imports
-//! `Library.Net.Sockets.IPv4Address`, which has no socket code and builds on
-//! every target.
+//! `import Library.Net.Sockets;` brings in `DNSResolver`, `IPv4Address`,
+//! `TCPListener`, `TCPStream` and `UDPSocket`. A program that only handles
+//! addresses imports `Library.Net.Sockets.IPv4Address`, which has no socket
+//! code and builds on every target.
 //!
 //! @example A request and a reply over loopback
 //!     import Library.Core.Bytes;
@@ -24,6 +24,7 @@
 //!     listener.close();
 
 import Library.Core.Bytes;
+import Library.Net.Sockets.DNSResolver;
 import Library.Net.Sockets.IPv4Address;
 import Library.Net.Sockets.TCPListener;
 import Library.Net.Sockets.TCPStream;

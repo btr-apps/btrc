@@ -1,4 +1,4 @@
-"""Library.Net.Sockets.UDPSocket runtime, broadcast, and cross-target contracts (btrc#285)."""
+"""Library.Net.Sockets.UDPSocket and DNSResolver runtime, nonblocking, and cross-target contracts (btrc#285, #346)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ RUN_TIMEOUT = 60
 
 UDP_CONFORMANCE = """\
 import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
 import Library.Net.Sockets;
 
 int main() {
@@ -90,6 +91,56 @@ int main() {
     /* Invalid port rejected cleanly without crashing. */
     if (sender.sendTo(IPv4Address.loopback(), 0, second, 100) != -1) { return 27; }
 
+    /* Nonblocking trySendTo / trySendSliceTo / tryRecvFromInto (btrc#346). */
+    UDPDatagram nb = UDPDatagram(Bytes.fromString("keep"), IPv4Address.any(), 77);
+    if (receiver.tryRecvFromInto(nb, 256) != UDP_SOCKET_WOULD_BLOCK) { return 32; }
+    if (nb.data.toString() != "keep" || nb.port != 77) { return 33; }
+
+    Bytes frame = Bytes.fromString("HDR:hello-nat:TRL");
+    if (sender.trySendSliceTo(IPv4Address.loopback(), receiver.port(), frame, 4, 9) != 9) { return 34; }
+    int gotNb = UDP_SOCKET_WOULD_BLOCK;
+    for (int attempt = 0; attempt < 1000 && gotNb == UDP_SOCKET_WOULD_BLOCK; attempt++) {
+        gotNb = receiver.tryRecvFromInto(nb, 256);
+    }
+    if (gotNb != 9 || nb.data.toString() != "hello-nat" || !nb.address.equals(IPv4Address.loopback()) || nb.port != sender.port()) { return 35; }
+
+    /* Zero-byte datagram returns 0, distinct from UDP_SOCKET_WOULD_BLOCK (-1). */
+    if (sender.trySendSliceTo(IPv4Address.loopback(), receiver.port(), frame, 4, 0) != 0) { return 36; }
+    int gotZero = UDP_SOCKET_WOULD_BLOCK;
+    for (int attempt = 0; attempt < 1000 && gotZero == UDP_SOCKET_WOULD_BLOCK; attempt++) {
+        gotZero = receiver.tryRecvFromInto(nb, 256);
+    }
+    if (gotZero != 0 || nb.data.length != 0 || !nb.address.equals(IPv4Address.loopback()) || nb.port != sender.port()) { return 37; }
+
+    /* Out-of-bounds slice and invalid port return UDP_SOCKET_FAILED (-2). */
+    if (sender.trySendSliceTo(IPv4Address.loopback(), receiver.port(), frame, -1, 4) != UDP_SOCKET_FAILED) { return 38; }
+    if (sender.trySendSliceTo(IPv4Address.loopback(), receiver.port(), frame, 15, 5) != UDP_SOCKET_FAILED) { return 39; }
+    if (sender.trySendTo(IPv4Address.loopback(), 0, second) != UDP_SOCKET_FAILED) { return 40; }
+
+    /* Host DNS resolution: dotted literal fast path, localhost lookup, and negative cases (btrc#346). */
+    IPv4Address? literal = DNSResolver.resolveIPv4("127.0.0.2");
+    if (literal == null || literal.toString() != "127.0.0.2") { return 41; }
+    Vector<IPv4Address> literalAll = DNSResolver.resolveAllIPv4("10.0.2.3");
+    if (literalAll.length != 1 || literalAll.get(0).toString() != "10.0.2.3") { return 42; }
+
+    IPv4Address? local = DNSResolver.resolveIPv4("localhost");
+    if (local == null || !local.isLoopback()) { return 43; }
+    Vector<IPv4Address> localAll = DNSResolver.resolveAllIPv4("localhost");
+    if (localAll.length == 0) { return 44; }
+    bool sawLoopback = false;
+    for (int i = 0; i < localAll.length; i++) {
+        if (localAll.get(i).isLoopback()) { sawLoopback = true; }
+        for (int j = i + 1; j < localAll.length; j++) {
+            if (localAll.get(i).equals(localAll.get(j))) { return 45; }
+        }
+    }
+    if (!sawLoopback) { return 46; }
+
+    if (DNSResolver.resolveIPv4("") != null) { return 47; }
+    if (DNSResolver.resolveAllIPv4("").length != 0) { return 48; }
+    if (DNSResolver.resolveIPv4("no such host.invalid") != null) { return 49; }
+    if (DNSResolver.resolveAllIPv4("no such host.invalid").length != 0) { return 50; }
+
     /* Close idempotency and post-close behavior. */
     sender.close();
     sender.close();
@@ -97,6 +148,8 @@ int main() {
     if (sender.setBroadcast(true)) { return 29; }
     if (sender.sendTo(IPv4Address.loopback(), receiver.port(), second, 100) != -1) { return 30; }
     if (sender.recvFrom(64, 0) != null) { return 31; }
+    if (sender.trySendTo(IPv4Address.loopback(), receiver.port(), second) != UDP_SOCKET_FAILED) { return 51; }
+    if (sender.tryRecvFromInto(nb, 64) != UDP_SOCKET_FAILED) { return 52; }
 
     receiver.close();
     print("PASS: udp socket conformance");
@@ -199,6 +252,7 @@ def test_udp_socket_windows_provider_builds_strict_c11(tmp_path: Path) -> None:
     source.write_text(
         """\
 import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
 import Library.Net.Sockets;
 
 int main() {
@@ -206,9 +260,15 @@ int main() {
     bool ok = sock.setBroadcast(true);
     Bytes packet = Bytes.fromString("wol");
     int sent = sock.sendTo(IPv4Address.broadcast(), 9, packet, 100);
+    int nbSent = sock.trySendTo(IPv4Address.loopback(), 9, packet);
+    int sliceSent = sock.trySendSliceTo(IPv4Address.loopback(), 9, packet, 1, 2);
+    UDPDatagram reusable = UDPDatagram.empty();
+    int nbRecv = sock.tryRecvFromInto(reusable, 64);
     UDPDatagram? got = sock.recvFrom(64, 0);
+    IPv4Address? resolved = DNSResolver.resolveIPv4("localhost");
+    Vector<IPv4Address> allResolved = DNSResolver.resolveAllIPv4("localhost");
     sock.close();
-    return ok && sent >= -1 && got == null ? 0 : 1;
+    return ok && sent >= -1 && nbSent >= UDP_SOCKET_FAILED && sliceSent >= UDP_SOCKET_FAILED && nbRecv >= UDP_SOCKET_FAILED && got == null && resolved != null && allResolved.length >= 0 ? 0 : 1;
 }
 """,
         encoding="utf-8",
@@ -277,3 +337,51 @@ int main() { return 0; }
     res, _plan = _transpile(source, tmp_path / "UiUdpBad.c", f"{target.operating_system}-{target.architecture}")
     assert res.returncode != 0
     assert "blocking_io" in res.stderr or "io" in res.stderr, res.stderr
+
+
+def test_dns_resolver_rejects_ui_blocking_call(tmp_path: Path) -> None:
+    source = tmp_path / "UiDnsBad.btrc"
+    source.write_text(
+        """\
+import Library.Net.Sockets;
+
+@ui
+void resolveOnUiThread() {
+    IPv4Address? ignored = DNSResolver.resolveIPv4("localhost");
+    if (ignored == null) { return; }
+}
+
+int main() { return 0; }
+""",
+        encoding="utf-8",
+    )
+    target = PackageTarget.parse(None)
+    res, _plan = _transpile(source, tmp_path / "UiDnsBad.c", f"{target.operating_system}-{target.architecture}")
+    assert res.returncode != 0
+    assert "blocking_io" in res.stderr or "io" in res.stderr, res.stderr
+
+
+def test_udp_nonblocking_methods_compile_on_ui(tmp_path: Path) -> None:
+    source = tmp_path / "UiUdpNonBlockingOk.btrc"
+    source.write_text(
+        """\
+import Library.Core.Bytes;
+import Library.Net.Sockets;
+
+@ui
+int pollNonBlocking(UDPSocket sock, UDPDatagram reusable, Bytes payload) {
+    int sent = sock.trySendTo(IPv4Address.loopback(), 5353, payload);
+    int sliceSent = sock.trySendSliceTo(IPv4Address.loopback(), 5353, payload, 0, payload.length);
+    int recvd = sock.tryRecvFromInto(reusable, 2048);
+    return sent + sliceSent + recvd;
+}
+
+int main() { return 0; }
+""",
+        encoding="utf-8",
+    )
+    target = PackageTarget.parse(None)
+    res, _plan = _transpile(
+        source, tmp_path / "UiUdpNonBlockingOk.c", f"{target.operating_system}-{target.architecture}"
+    )
+    assert res.returncode == 0, res.stderr
