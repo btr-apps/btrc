@@ -22,6 +22,9 @@
 /* ModalProbe selects a dialog on a helper thread. It must never change
  * which window the main thread addresses. */
 static _Thread_local HWND selected;
+/* Last control focused or clicked in this thread's selected window, used when
+ * the process is not active and GetGUIThreadInfo leaves hwndFocus NULL. */
+static _Thread_local HWND focusFallback;
 
 static DWORD processOf(HWND window) {
     DWORD process = 0;
@@ -31,6 +34,27 @@ static DWORD processOf(HWND window) {
 
 static bool belongs(HWND root, HWND window) {
     return processOf(root) == GetCurrentProcessId() && processOf(window) == GetCurrentProcessId() && GetAncestor(window, GA_ROOT) == root;
+}
+
+static bool hasClass(HWND window, const wchar_t *wanted) {
+    wchar_t name[96];
+    return window != NULL && GetClassNameW(window, name, 96) != 0 && wcscmp(name, wanted) == 0;
+}
+
+static bool pointInWindow(HWND window, POINT screenAt) {
+    RECT bounds;
+    if (!window || !IsWindowVisible(window) || !GetWindowRect(window, &bounds) || !PtInRect(&bounds, screenAt)) { return false; }
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    if (region == NULL) { return true; }
+    int kind = GetWindowRgn(window, region);
+    bool inside = true;
+    if (kind == NULLREGION) {
+        inside = false;
+    } else if (kind != ERROR) {
+        inside = PtInRegion(region, screenAt.x - bounds.left, screenAt.y - bounds.top) != 0;
+    }
+    DeleteObject(region);
+    return inside;
 }
 
 static HWND titled(const char *title) {
@@ -62,6 +86,7 @@ typedef struct Press {
     LONG cancelled;
     HWND root;
     HWND target;
+    HWND focused;
     POINT at;
     HRESULT result;
     /* What was done, for BTRC_CONFORMANCE_TRACE. */
@@ -74,7 +99,7 @@ static void releasePress(Press *press) {
 
 static bool canPress(Press *press) {
     return !InterlockedCompareExchange(&press->cancelled, 0, 0) && belongs(press->root, press->target) &&
-        WindowFromPoint(press->at) == press->target;
+        pointInWindow(press->root, press->at) && pointInWindow(press->target, press->at);
 }
 
 /* XAML elements often have no HWND. Check the process on the path to
@@ -142,7 +167,15 @@ static HRESULT act(IUIAutomation *automation, IUIAutomationElement *element, Pre
                 snprintf(press->done, sizeof press->done, "nothing: control type %d is disabled", (int)kind);
                 result = S_OK;
             } else {
-                if (focusable) { result = IUIAutomationElement_SetFocus(element); }
+                if (focusable) {
+                    UIA_HWND native = NULL;
+                    if (SUCCEEDED(IUIAutomationElement_get_CurrentNativeWindowHandle(element, &native)) && native != NULL) {
+                        press->focused = (HWND)native;
+                    } else {
+                        press->focused = press->target;
+                    }
+                    result = IUIAutomationElement_SetFocus(element);
+                }
                 if (!canPress(press)) { result = E_ACCESSDENIED; }
                 else if (invoke) { result = IUIAutomationInvokePattern_Invoke((IUIAutomationInvokePattern *)pattern); }
                 else if (toggle) { result = IUIAutomationTogglePattern_Toggle((IUIAutomationTogglePattern *)pattern); }
@@ -171,6 +204,39 @@ static HRESULT act(IUIAutomation *automation, IUIAutomationElement *element, Pre
     return FAILED(result) ? result : S_FALSE;
 }
 
+static IUIAutomationElement *elementAtInSubtree(IUIAutomation *automation, IUIAutomationElement *root, POINT at) {
+    IUIAutomationTreeWalker *walker = NULL;
+    if (FAILED(IUIAutomation_get_ControlViewWalker(automation, &walker)) || walker == NULL) {
+        IUIAutomationElement_AddRef(root);
+        return root;
+    }
+    IUIAutomationElement *current = root;
+    IUIAutomationElement_AddRef(current);
+    for (int depth = 0; depth < 6; depth++) {
+        IUIAutomationElement *child = NULL;
+        if (FAILED(IUIAutomationTreeWalker_GetFirstChildElement(walker, current, &child)) || child == NULL) { break; }
+        IUIAutomationElement *match = NULL;
+        while (child != NULL) {
+            RECT bounds = {0, 0, 0, 0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(child, &bounds)) &&
+                at.x >= bounds.left && at.x < bounds.right && at.y >= bounds.top && at.y < bounds.bottom) {
+                match = child;
+                break;
+            }
+            IUIAutomationElement *next = NULL;
+            HRESULT hr = IUIAutomationTreeWalker_GetNextSiblingElement(walker, child, &next);
+            IUIAutomationElement_Release(child);
+            if (FAILED(hr)) { child = NULL; break; }
+            child = next;
+        }
+        if (match == NULL) { break; }
+        IUIAutomationElement_Release(current);
+        current = match;
+    }
+    IUIAutomationTreeWalker_Release(walker);
+    return current;
+}
+
 /* UI Automation is a client of this thread's windows, so it runs on a
  * thread of its own while this one answers it. */
 static DWORD WINAPI pressing(void *context) {
@@ -180,7 +246,20 @@ static DWORD WINAPI pressing(void *context) {
     IUIAutomationElement *element = NULL;
     HRESULT result = FAILED(started) ? started : CoCreateInstance(&automationClass, NULL, CLSCTX_INPROC_SERVER, &automationInterface, (void **)&automation);
     if (SUCCEEDED(result) && !canPress(press)) { result = E_ACCESSDENIED; }
-    if (SUCCEEDED(result)) { result = IUIAutomation_ElementFromPoint(automation, press->at, &element); }
+    if (SUCCEEDED(result)) {
+        if (WindowFromPoint(press->at) == press->target) {
+            result = IUIAutomation_ElementFromPoint(automation, press->at, &element);
+        }
+        if (FAILED(result) || element == NULL || !localElement(automation, element, press)) {
+            if (element != NULL) { IUIAutomationElement_Release(element); element = NULL; }
+            IUIAutomationElement *fromHandle = NULL;
+            result = IUIAutomation_ElementFromHandle(automation, press->target, &fromHandle);
+            if (SUCCEEDED(result) && fromHandle != NULL) {
+                element = elementAtInSubtree(automation, fromHandle, press->at);
+                IUIAutomationElement_Release(fromHandle);
+            }
+        }
+    }
     if (SUCCEEDED(result) && element == NULL) { result = E_FAIL; }
     if (SUCCEEDED(result)) { result = act(automation, element, press); }
     if (element != NULL) { IUIAutomationElement_Release(element); }
@@ -191,7 +270,7 @@ static DWORD WINAPI pressing(void *context) {
     return 0;
 }
 
-static HRESULT automate(HWND target, POINT at) {
+static HRESULT automate(HWND target, POINT at, HWND *focusedOut) {
     /* A timed-out COM call may outlive the message pump's deadline. */
     Press *press = calloc(1, sizeof *press);
     if (!press) { return E_OUTOFMEMORY; }
@@ -220,7 +299,11 @@ static HRESULT automate(HWND target, POINT at) {
     bool finished = WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
     CloseHandle(thread);
     if (!finished) { InterlockedExchange(&press->cancelled, 1); }
-    if (finished && traced()) { fprintf(stderr, "probe: automation at %ld,%ld: %s\n", at.x, at.y, press->done); }
+    if (finished && traced()) {
+        fprintf(stderr, "probe: automation at %ld,%ld: %s\n", at.x, at.y, press->done);
+        fflush(stderr);
+    }
+    if (focusedOut != NULL) { *focusedOut = finished ? press->focused : NULL; }
     HRESULT result = finished ? press->result : HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     releasePress(press);
     return result;
@@ -234,11 +317,6 @@ static struct {
     POINT at;
     POINT press;
 } pointer;
-
-static bool hasClass(HWND window, const wchar_t *wanted) {
-    wchar_t name[96];
-    return GetClassNameW(window, name, 96) != 0 && wcscmp(name, wanted) == 0;
-}
 
 /* Only the selected window's own WebView2 may cross a process boundary.
  * Its host records the browser PID obtained from the control's COM object. */
@@ -255,13 +333,40 @@ static bool webTarget(HWND target) {
     return false;
 }
 
-static HWND targetAt(POINT at) {
-    HWND hit = WindowFromPoint(at);
+/* Walk the selected window's own child hierarchy in Z-order when another
+ * desktop window covers it so WindowFromPoint would name a foreign window. */
+static HWND childAt(HWND parent, POINT screenAt, int depth) {
+    if (depth > 32 || !pointInWindow(parent, screenAt)) { return NULL; }
+    for (HWND child = GetWindow(parent, GW_CHILD); child != NULL; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!pointInWindow(child, screenAt)) { continue; }
+        if ((GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) { continue; }
+        if (processOf(child) == GetCurrentProcessId()) {
+            if (SendMessageW(child, WM_NCHITTEST, 0, MAKELPARAM(screenAt.x, screenAt.y)) == HTTRANSPARENT) { continue; }
+            HWND deeper = childAt(child, screenAt, depth + 1);
+            return deeper != NULL ? deeper : child;
+        }
+        if (webTarget(child)) {
+            HWND deeper = childAt(child, screenAt, depth + 1);
+            return deeper != NULL ? deeper : child;
+        }
+    }
+    return parent;
+}
+
+static HWND resolveHit(HWND hit) {
+    if (!hit) { return NULL; }
     if (!belongs(selected, hit)) { return webTarget(hit) ? hit : NULL; }
     for (HWND parent = hit; parent != NULL && parent != selected; parent = GetAncestor(parent, GA_PARENT)) {
         if (hasClass(parent, L"BtrcShimContent")) { return selected; }
     }
     return hit;
+}
+
+static HWND targetAt(POINT at) {
+    if (!belongs(selected, selected)) { return NULL; }
+    HWND hit = resolveHit(WindowFromPoint(at));
+    if (hit != NULL) { return hit; }
+    return resolveHit(childAt(selected, at, 0));
 }
 
 static bool mouse(HWND target, UINT message, POINT at, WPARAM flags) {
@@ -278,6 +383,7 @@ static bool win32Move(double x, double y) {
     if (pointer.pending) {
         if (at.x == pointer.press.x && at.y == pointer.press.y) { return true; }
         if (!mouse(target, WM_LBUTTONDOWN, pointer.press, MK_LBUTTON)) { return false; }
+        focusFallback = target != selected && !hasClass(target, L"BtrcShimHost") ? target : NULL;
         pointer.pending = false;
     }
     pointer.at = at;
@@ -298,7 +404,10 @@ static bool win32Button(bool down) {
         /* BtrcShimHost is a noninteractive view container; mouse messages posted
          * to it flow directly into btrcWinObserve without a cross-thread UIA probe. */
         pointer.pending = target != selected && !webTarget(target) && !hasClass(target, L"BtrcShimHost");
-        if (!pointer.pending && !mouse(target, WM_LBUTTONDOWN, pointer.at, MK_LBUTTON)) { return false; }
+        if (!pointer.pending) {
+            if (!mouse(target, WM_LBUTTONDOWN, pointer.at, MK_LBUTTON)) { return false; }
+            focusFallback = target != selected && !hasClass(target, L"BtrcShimHost") ? target : NULL;
+        }
         pointer.held = target;
         pointer.press = pointer.at;
         return true;
@@ -308,13 +417,18 @@ static bool win32Button(bool down) {
     if (!target) { return false; }
     if (pointer.pending) {
         pointer.pending = false;
-        HRESULT result = automate(target, pointer.press);
-        if (result != S_FALSE) { return SUCCEEDED(result); }
+        HWND focused = NULL;
+        HRESULT result = automate(target, pointer.press, &focused);
+        if (result != S_FALSE) {
+            if (SUCCEEDED(result) && focused != NULL) { focusFallback = focused; }
+            return SUCCEEDED(result);
+        }
         /* A noninteractive XAML panel leaves pointer events to its host. */
         for (HWND parent = target; parent != NULL && parent != selected; parent = GetAncestor(parent, GA_PARENT)) {
             if (hasClass(parent, L"BtrcXamlHost")) { target = parent; break; }
         }
         if (!mouse(target, WM_LBUTTONDOWN, pointer.press, MK_LBUTTON)) { return false; }
+        focusFallback = target != selected && !hasClass(target, L"BtrcShimHost") ? target : NULL;
     }
     return mouse(target, WM_LBUTTONUP, pointer.at, 0);
 }
@@ -332,9 +446,30 @@ static bool win32Wheel(double deltaX, double deltaY) {
 static bool localFocus(HWND target) {
     if (belongs(selected, target)) { return true; }
     HWND popup = target ? GetAncestor(target, GA_ROOT) : NULL;
-    if (!popup || !belongs(popup, target) || !belongs(selected, GetWindow(popup, GW_OWNER))) { return false; }
+    if (!popup || !belongs(popup, target)) { return false; }
     DWORD thread = GetWindowThreadProcessId(selected, NULL);
-    return thread && GetWindowThreadProcessId(popup, NULL) == thread && GetWindowThreadProcessId(target, NULL) == thread;
+    if (!thread || GetWindowThreadProcessId(popup, NULL) != thread || GetWindowThreadProcessId(target, NULL) != thread) { return false; }
+    if (belongs(selected, GetWindow(popup, GW_OWNER))) { return true; }
+    if (hasClass(popup, L"ComboLBox") && focusFallback != NULL && belongs(selected, focusFallback) && hasClass(focusFallback, L"ComboBox")) {
+        COMBOBOXINFO combo = {.cbSize = sizeof combo};
+        if (GetComboBoxInfo(focusFallback, &combo) && combo.hwndList == popup) { return true; }
+    }
+    return false;
+}
+
+typedef struct OwnedSearch {
+    HWND owner;
+    HWND found;
+} OwnedSearch;
+
+static BOOL CALLBACK ownedFrameCallback(HWND window, LPARAM data) {
+    OwnedSearch *search = (OwnedSearch *)data;
+    if (window == search->owner || !IsWindowVisible(window) || !IsWindowEnabled(window)) { return TRUE; }
+    if (GetWindow(window, GW_OWNER) == search->owner && hasClass(window, L"BtrcShimFrame")) {
+        search->found = window;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static HWND keyboardTarget(void) {
@@ -346,6 +481,14 @@ static HWND keyboardTarget(void) {
         if (!localFocus(info.hwndFocus)) { return NULL; }
         HWND root = GetAncestor(info.hwndFocus, GA_ROOT);
         return root && IsWindowEnabled(root) && IsWindowVisible(root) ? info.hwndFocus : NULL;
+    }
+    OwnedSearch popup = {selected, NULL};
+    EnumThreadWindows(thread, ownedFrameCallback, (LPARAM)&popup);
+    if (popup.found != NULL) { return popup.found; }
+    if (focusFallback != NULL && IsWindow(focusFallback) && localFocus(focusFallback) &&
+        IsWindowVisible(focusFallback) && IsWindowEnabled(focusFallback)) {
+        HWND root = GetAncestor(focusFallback, GA_ROOT);
+        if (root && IsWindowEnabled(root) && IsWindowVisible(root)) { return focusFallback; }
     }
     return IsWindowEnabled(selected) ? selected : NULL;
 }
@@ -374,7 +517,9 @@ static bool win32Text(const char *text, void (*typed)(void)) {
 }
 
 static bool win32Activate(const char *title) {
-    selected = titled(title);
+    HWND found = titled(title);
+    if (found != selected) { focusFallback = NULL; }
+    selected = found;
     return selected != NULL;
 }
 
@@ -426,6 +571,7 @@ static bool win32Key(int key) {
 static bool win32Front(void) {
     HWND modal = NULL;
     EnumWindows(owning, (LPARAM)&modal);
+    if (modal != selected) { focusFallback = NULL; }
     selected = modal;
     return selected != NULL;
 }

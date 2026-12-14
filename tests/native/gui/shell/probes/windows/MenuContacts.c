@@ -107,7 +107,11 @@ static void controlMovement(BtrcShimWindow *window) {
     assert(SetWindowSubclass(panel, observePlacement, 1, (DWORD_PTR)&panelMessages));
     assert(SetWindowSubclass(list, observePlacement, 1, (DWORD_PTR)&listMessages));
     place(window, fill, combo, 12, false, false);
+    double scale = btrcWinScale(window->handle);
     assert(GetWindow(panel, GW_HWNDPREV) == list && listMessages.metrics > 0);
+    RECT comboRect;
+    assert(GetWindowRect(list, &comboRect));
+    assert(comboRect.bottom - comboRect.top >= (LONG)(32 * scale + 0.5) - 2);
     panelMessages = listMessages = (PlacementMessages){0};
     place(window, fill, combo, 12, false, false);
     assert(panelMessages.positions == 0 && listMessages.positions == 0 && listMessages.metrics == 0);
@@ -117,7 +121,6 @@ static void controlMovement(BtrcShimWindow *window) {
     RECT actual;
     assert(GetWindowRect(panel, &actual));
     MapWindowPoints(NULL, window->handle, (POINT *)&actual, 2);
-    double scale = btrcWinScale(window->handle);
     assert(actual.left == (LONG)(48 * scale + 0.5));
     place(window, fill, combo, 48, true, false);
     assert(listMessages.positions == 0 && listMessages.metrics == 0);
@@ -172,6 +175,14 @@ static void moveNestedView(BtrcShimWindow *window) {
     assert(GetWindowRgn(btrcWinControlHandle(outer), region) == SIMPLEREGION);
     assert(GetWindowRgn(btrcWinControlHandle(inner), region) == COMPLEXREGION);
     DeleteObject(region);
+    bool outerHostExposed = false;
+    BtrcShimEvent event;
+    while (btrcShimPollEvent(&event)) {
+        if (event.type == BTRC_SHIM_EVENT_HOST_RESIZED && event.control == 31u && event.data1 == 1 && event.data2 == 1 && event.wheelY > 0.0f && event.x > 0.0f && event.y > 0.0f) {
+            outerHostExposed = true;
+        }
+    }
+    assert(outerHostExposed);
     btrcShimControlDestroy(inner);
     btrcShimControlDestroy(outer);
 }
