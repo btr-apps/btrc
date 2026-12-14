@@ -23,7 +23,7 @@ import pytest
 
 from src.compiler.python.abi.generated import TARGET_ROWS
 from src.compiler.python.abi.hosted import TargetRepository
-from src.runtime.link_plan.native_plan import TargetToolchain
+from src.runtime.link_plan.native_plan import NativePlanError, TargetToolchain
 from tests.harness.runner import (
     BUNDLE_SCHEMA,
     REPORT_SCHEMA,
@@ -41,6 +41,7 @@ from tests.harness.runner import (
     SourceRevision,
     TargetBundle,
     TargetCorpusRunner,
+    TargetEnvironment,
     TargetRows,
     TargetRunnerCommand,
 )
@@ -962,3 +963,82 @@ def test_bundle_companion_inventory_round_trips_and_rejects_other_targets(tmp_pa
     TargetBundle(directory, document).write()
     with pytest.raises(ValueError, match="invalid Windows companion"):
         TargetBundle.load(directory)
+
+
+CROSS_LINUX_LABELS = tuple(label for label in ("linux-x86_64", "linux-aarch64") if HOST is None or HOST.label != label)
+
+
+@pytest.mark.parametrize("label", CROSS_LINUX_LABELS)
+def test_target_environment_linux_cross_uses_zig_glibc_and_never_leaks_host_sysroot(tmp_path, monkeypatch, label):
+    row = TargetRows.row(label)
+    fake_host_sysroot = str(tmp_path / "host-MacOSX.sdk")
+    monkeypatch.setenv("BTRC_NATIVE_TARGET", "arm64-apple-macosx14.0.0")
+    monkeypatch.setenv("BTRC_NATIVE_SYSROOT", fake_host_sysroot)
+
+    toolchain = TargetToolchain(row)
+    assert toolchain.zig_libc() is not None, "zig must be available in the test toolchain"
+
+    scratch = tmp_path / f"env-{label}"
+    environment = TargetEnvironment(row, toolchain, scratch)
+    with environment.applied():
+        assert os.environ["BTRC_NATIVE_TARGET"] == row.triple
+        cross_sysroot = Path(os.environ["BTRC_NATIVE_SYSROOT"])
+        assert str(cross_sysroot) != fake_host_sysroot
+        usr_include = cross_sysroot / "usr" / "include"
+        assert (usr_include / "pthread.h").is_file()
+        assert (usr_include / "errno.h").is_file()
+        assert (usr_include / "sys" / "inotify.h").is_file()
+        assert (usr_include / "linux" / "types.h").is_file()
+        expected_stubs = "gnu/stubs-64.h" if row.architecture == "x86_64" else "gnu/stubs-lp64.h"
+        assert (usr_include / expected_stubs).is_file()
+
+        reader = os.environ.get("BTRC_NATIVE_HEADER_READER")
+        if reader and Path(reader).is_file():
+            completed = subprocess.run(
+                [
+                    reader,
+                    "--symbol=pthread_create",
+                    str(REPO / "src/stdlib/System/Concurrency/NativeThreads.h"),
+                    "--",
+                    "-x",
+                    "c",
+                    "-std=c11",
+                    f"--target={row.triple}",
+                    "-isysroot",
+                    str(cross_sysroot),
+                    "-isystem",
+                    str(usr_include),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=TOOL_TIMEOUT,
+                check=False,
+            )
+            assert completed.returncode == 0, completed.stderr
+
+    assert os.environ["BTRC_NATIVE_TARGET"] == "arm64-apple-macosx14.0.0"
+    assert os.environ["BTRC_NATIVE_SYSROOT"] == fake_host_sysroot
+    environment.discard()
+    assert not (scratch / "linux-sysroot").exists()
+
+
+def test_target_environment_clears_host_sysroot_when_cross_sysroot_is_unavailable(tmp_path, monkeypatch):
+    class MissingSysrootToolchain:
+        def sysroot(self) -> Path:
+            raise NativePlanError("no sysroot")
+
+        def zig_libc(self) -> Path | None:
+            return None
+
+    row = TargetRows.row(CROSS_LINUX_LABELS[0])
+    fake_host_sysroot = str(tmp_path / "host-MacOSX.sdk")
+    monkeypatch.setenv("BTRC_NATIVE_TARGET", "arm64-apple-macosx14.0.0")
+    monkeypatch.setenv("BTRC_NATIVE_SYSROOT", fake_host_sysroot)
+
+    environment = TargetEnvironment(row, MissingSysrootToolchain(), tmp_path / "env")  # type: ignore[arg-type]
+    with environment.applied():
+        assert os.environ["BTRC_NATIVE_TARGET"] == row.triple
+        assert "BTRC_NATIVE_SYSROOT" not in os.environ
+
+    assert os.environ["BTRC_NATIVE_TARGET"] == "arm64-apple-macosx14.0.0"
+    assert os.environ["BTRC_NATIVE_SYSROOT"] == fake_host_sysroot

@@ -1574,6 +1574,11 @@ class TargetToolchain:
             raise self._missing(f"the NDK at {ndk} has no clang for this build host")
         return prebuilt
 
+    def zig_libc(self) -> Path | None:
+        """zig's bundled libc tree (`<lib_dir>/libc`), or None when zig is unavailable."""
+        path = self._zig_libc()
+        return Path(path) if path and Path(path).is_dir() else None
+
     def _zig_libc(self) -> str | None:
         """zig's MinGW sysroot: the `.lib_dir` of `zig env` (ZON in 0.16) joined with libc."""
         zig = shutil.which("zig", path=self._environment.get("PATH"))

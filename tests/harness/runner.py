@@ -1972,7 +1972,11 @@ class TargetEnvironment:
     native reader as the ABI fixture does.
     """
 
-    PRIVATE = ("cache", "state", "zig")
+    PRIVATE = ("cache", "state", "zig", "linux-sysroot")
+    ZIG_LINUX_INCLUDE_DIRS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "x86_64": ("x86-linux-gnu", "generic-glibc", "x86-linux-any", "any-linux-any"),
+        "aarch64": ("aarch64-linux-gnu", "generic-glibc", "aarch64-linux-any", "any-linux-any"),
+    }
 
     def __init__(self, row: GeneratedTargetRow, toolchain: TargetToolchain, scratch: Path) -> None:
         self.row = row
@@ -1984,6 +1988,55 @@ class TargetEnvironment:
 
         for name in self.PRIVATE:
             shutil.rmtree(self.scratch / name, ignore_errors=True)
+
+    def _zig_linux_sysroot(self) -> Path | None:
+        """Assemble a Linux glibc usr/include sysroot from zig's bundled headers for a cross Linux row."""
+
+        directories = self.ZIG_LINUX_INCLUDE_DIRS.get(self.row.architecture)
+        if directories is None:
+            return None
+        zig_libc = self.toolchain.zig_libc() if hasattr(self.toolchain, "zig_libc") else None
+        if zig_libc is None:
+            return None
+        include_root = zig_libc / "include"
+        sources = [include_root / name for name in directories if (include_root / name).is_dir()]
+        if not sources:
+            return None
+        sysroot = self.scratch / "linux-sysroot"
+        usr_include = sysroot / "usr" / "include"
+        marker = sysroot / ".ready"
+        if marker.is_file() and usr_include.is_dir():
+            return sysroot
+        if sysroot.exists():
+            shutil.rmtree(sysroot)
+        usr_include.mkdir(parents=True, exist_ok=True)
+        for source_root in sources:
+            for dirpath, _dirnames, filenames in os.walk(source_root):
+                if not filenames:
+                    continue
+                relative_dir = os.path.relpath(dirpath, source_root)
+                target_dir = usr_include if relative_dir == "." else usr_include / relative_dir
+                target_dir.mkdir(parents=True, exist_ok=True)
+                for filename in filenames:
+                    destination = target_dir / filename
+                    if destination.exists() or destination.is_symlink():
+                        continue
+                    source_file = os.path.join(dirpath, filename)
+                    try:
+                        os.symlink(source_file, destination)
+                    except OSError:
+                        shutil.copy2(source_file, destination)
+        marker.write_text(f"{zig_libc}\n", encoding="utf-8")
+        return sysroot
+
+    def _cross_sysroot(self) -> Path | None:
+        try:
+            return self.toolchain.sysroot()
+        except NativePlanError:
+            pass
+        if self.row.operating_system == "linux" and self.row.sysroot_kind == "none":
+            return self._zig_linux_sysroot()
+        return None
 
     def variables(self) -> dict[str, str]:
         state = self.scratch / "state"
@@ -1997,14 +2050,20 @@ class TargetEnvironment:
         }
         if not TargetRows.is_host(self.row):
             variables["BTRC_NATIVE_TARGET"] = self.row.triple
-            with contextlib.suppress(NativePlanError):
-                variables["BTRC_NATIVE_SYSROOT"] = str(self.toolchain.sysroot())
+            sysroot = self._cross_sysroot()
+            if sysroot is not None:
+                variables["BTRC_NATIVE_SYSROOT"] = str(sysroot)
         return variables
 
     @contextlib.contextmanager
     def applied(self) -> Iterator[None]:
         variables = self.variables()
-        saved = {name: os.environ.get(name) for name in variables}
+        managed = set(variables)
+        if not TargetRows.is_host(self.row):
+            managed.add("BTRC_NATIVE_SYSROOT")
+        saved = {name: os.environ.get(name) for name in managed}
+        if not TargetRows.is_host(self.row) and "BTRC_NATIVE_SYSROOT" not in variables:
+            os.environ.pop("BTRC_NATIVE_SYSROOT", None)
         os.environ.update(variables)
         try:
             yield
