@@ -740,10 +740,12 @@ def tree_nodes(node):
 
 
 def assert_shell_tree(tree):
-    """The window's control view holds the fixture's controls, read with no live COM claim.
+    """The window's control view holds the fixture's placed controls, read with no live COM claim.
 
     UI Automation's control types: Window 50032, Edit 50004, Button 50000, Text 50020.
-    The dump runs before the draft is typed, so the edit's Value is still empty.
+    The dump runs before the draft is typed and before scrolling, so the edit's
+    Value is empty and only the 10 labels inside the 240 pt scroll viewport
+    (Row 0..Row 9) are mounted in the window while clipped rows stay in the nursery.
     """
     assert isinstance(tree, dict), f"UI Automation tree unavailable: {tree}"
     assert tree["client"] == "uia-com" and tree["claims"] == 0, tree.get("claims")
@@ -755,7 +757,7 @@ def assert_shell_tree(tree):
     labels = {node["name"] for node in nodes if node["control_type"] == 50020 and node["class"] == "Static"}
     assert len(edits) == 1 and edits[0]["class"] == "Edit" and edits[0].get("value") == "", edits
     assert len(buttons) == 1 and buttons[0]["class"] == "Button" and buttons[0]["enabled"], buttons
-    assert labels == {f"Row {row}" for row in range(50)}, sorted(labels)
+    assert labels == {f"Row {row}" for row in range(10)}, sorted(labels)
 
 
 def uia_summary(trees):

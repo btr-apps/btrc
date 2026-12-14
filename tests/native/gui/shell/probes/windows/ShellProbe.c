@@ -235,9 +235,10 @@ static HWND window(void) {
 }
 static double scale(HWND target) { return GetDpiForWindow(target) / 96.0; }
 
-/* Every control is a child of the top-level window, above the content
- * window the GPU surface is presented on: the field, the button, the
- * fifty labels the scroll view clips, and the scroll view's bar. */
+/* Every placed control is a child of the top-level window, above the content
+ * window the GPU surface is presented on: the field, the button, the visible
+ * labels inside the scroll view's clip (off-screen labels stay detached in
+ * the toolkit's hidden nursery), and the scroll view's bar. */
 typedef struct Controls { HWND field, button, scroll, gpu; int labels; } Controls;
 static Controls controls(void) {
     Controls found = {0};
@@ -253,9 +254,31 @@ static Controls controls(void) {
     return found;
 }
 
+static BOOL CALLBACK findNursery(HWND candidate, LPARAM data) {
+    if (isClass(candidate, L"BtrcShimNursery")) {
+        HWND *found = (HWND *)data;
+        assert(*found == NULL && "two nursery windows");
+        *found = candidate;
+    }
+    return TRUE;
+}
+static int nurseryLabels(void) {
+    HWND found = NULL;
+    EnumThreadWindows(GetCurrentThreadId(), findNursery, (LPARAM)&found);
+    assert(found && "nursery window missing");
+    int labels = 0;
+    for (HWND child = GetWindow(found, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (isClass(child, L"Static")) labels++;
+    }
+    return labels;
+}
+
 void shellProbeObserve(void) {
     resourcePhase("observe", drains + 1);
-    assert(controls().labels == 50);
+    int visibleLabels = controls().labels;
+    int hiddenLabels = nurseryLabels();
+    assert(visibleLabels >= 10 && visibleLabels <= 11);
+    assert(visibleLabels + hiddenLabels == 50);
 }
 
 /* Whether a child shows at a point of its parent: inside its frame and its
