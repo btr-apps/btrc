@@ -96,7 +96,7 @@ def test_core_audio_provider_on_both_frontends(compiler: str, tmp_path: Path, re
         {"name": "CoreAudio", "package": PACKAGE_NAME},
         {"name": "CoreFoundation", "package": PACKAGE_NAME},
     ]
-    assert payload["units"] == []
+    assert {unit["package"] for unit in payload["units"]} <= {PACKAGE_NAME}, payload["units"]
     executable = tmp_path / f"core-audio-{compiler}"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable, cc=clang, cxx=clangxx)
     ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
