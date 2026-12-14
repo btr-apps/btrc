@@ -31,6 +31,8 @@ class RealtimeEffect:
     source_file: str | None
     # The annotation a dispatched call's declaration lacks, as a diagnostic suffix.
     hint: str = ""
+    # Witness tail recorded by an imported group's summary file.
+    external_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +128,7 @@ class RealtimeAnalyzer:
         self._jump_root: ast.Block | None = None
         self._jump_indexes: dict[int, JumpScopeIndex] = {}
         self._external_blocking_effects: Mapping[str, str] = {}
+        self._last_recursive: set[str] = set()
         self.witnesses: dict[str, RealtimeWitness] = {}
 
     def analyze(
@@ -158,6 +161,8 @@ class RealtimeAnalyzer:
             self.session.realtime_bounded_loop_ids.update(bounded)
             return frozenset()
         for callable_ in self.callables.values():
+            if self.session.is_elided_body(callable_.body):
+                continue
             if not (
                 getattr(callable_.declaration, "is_realtime", False)
                 or getattr(callable_.declaration, "dsp_mode", "") == "elementwise"
@@ -166,7 +171,11 @@ class RealtimeAnalyzer:
             witness = summaries.get(callable_.key)
             if witness is not None:
                 self._report(callable_, witness)
-        return frozenset(key for key in self.callables if key not in summaries)
+        return frozenset(
+            key
+            for key, callable_ in self.callables.items()
+            if key not in summaries and not self.session.is_elided_body(callable_.body)
+        )
 
     @staticmethod
     def summary_composition_mismatches(
@@ -238,6 +247,8 @@ class RealtimeAnalyzer:
         result = {}
         for key, witness in self.witnesses.items():
             callable_ = self.callables[key]
+            if self.session.is_elided_body(callable_.body):
+                continue
             path = tuple(
                 self.callables[edge.target].label if edge.target in self.callables else edge.target
                 for edge in witness.path
@@ -245,15 +256,18 @@ class RealtimeAnalyzer:
             result[callable_.label] = (witness.effect.category, witness.effect.operation, path)
         return result
 
-    @staticmethod
-    def _has_realtime_root(program: ast.Program) -> bool:
+    def _has_realtime_root(self, program: ast.Program) -> bool:
         for declaration in program.declarations:
-            if isinstance(declaration, ast.FunctionDecl) and (
-                declaration.is_realtime or declaration.dsp_mode == "elementwise"
+            if (
+                isinstance(declaration, ast.FunctionDecl)
+                and not self.session.is_elided_body(declaration.body)
+                and (declaration.is_realtime or declaration.dsp_mode == "elementwise")
             ):
                 return True
             if isinstance(declaration, ast.ClassDecl) and any(
-                isinstance(member, ast.MethodDecl) and (member.is_realtime or member.dsp_mode == "elementwise")
+                isinstance(member, ast.MethodDecl)
+                and not self.session.is_elided_body(member.body)
+                and (member.is_realtime or member.dsp_mode == "elementwise")
                 for member in declaration.members
             ):
                 return True
@@ -263,7 +277,7 @@ class RealtimeAnalyzer:
         for declaration in program.declarations:
             source_file = getattr(declaration, "source_file", None)
             if isinstance(declaration, ast.FunctionDecl):
-                if id(declaration.body) in self.session.unreached_stdlib_bodies:
+                if not self.session.body_available(declaration.body):
                     continue
                 self._add_callable(
                     f"function:{declaration.name}",
@@ -277,16 +291,16 @@ class RealtimeAnalyzer:
                     continue
                 for member in declaration.members:
                     if isinstance(member, ast.MethodDecl):
-                        if id(member.body) in self.session.unreached_stdlib_bodies:
+                        if not self.session.body_available(member.body):
                             continue
                         label = f"{declaration.name}.{member.name}"
                         self._add_callable(f"method:{label}", label, member, member.body, source_file)
                     elif isinstance(member, ast.PropertyDecl):
-                        if member.has_getter and id(member.getter_body) not in self.session.unreached_stdlib_bodies:
+                        if member.has_getter and self.session.body_available(member.getter_body):
                             self._add_property_callable(
                                 declaration.name, member, "get", member.getter_body, source_file
                             )
-                        if member.has_setter and id(member.setter_body) not in self.session.unreached_stdlib_bodies:
+                        if member.has_setter and self.session.body_available(member.setter_body):
                             self._add_property_callable(
                                 declaration.name, member, "set", member.setter_body, source_file
                             )
@@ -311,7 +325,7 @@ class RealtimeAnalyzer:
         address_taken_names: set[str] = set()
         if property_accessor and key.endswith(":set"):
             local_names.add("value")
-        if body is not None:
+        if body is not None and not self.session.is_elided_body(body):
             for node in self._walk(body):
                 if isinstance(node, ast.VarDeclStmt):
                     local_names.add(node.name)
@@ -331,6 +345,22 @@ class RealtimeAnalyzer:
 
     def _scan_callable(self, callable_: RealtimeCallable) -> None:
         declaration = callable_.declaration
+        if self.session.is_elided_body(callable_.body):
+            witness_row = self.session.external_realtime_witnesses.get(callable_.label)
+            if witness_row is not None:
+                category, operation, path = witness_row
+                callable_.settled = True
+                callable_.events.append(
+                    RealtimeEffect(
+                        category,
+                        operation,
+                        getattr(declaration, "line", 0),
+                        getattr(declaration, "col", 0),
+                        callable_.source_file,
+                        external_path=path,
+                    )
+                )
+            return
         if isinstance(declaration, ast.PropertyDecl) and self._managed_type(declaration.type):
             kind = "setter" if callable_.key.endswith(":set") else "getter"
             self._effect(callable_, "ARC", f"managed property {kind}", declaration)
@@ -364,13 +394,14 @@ class RealtimeAnalyzer:
         return_type = getattr(declaration, "return_type", None)
         if return_type is not None and self._managed_type(return_type):
             self._effect(callable_, "ARC", "managed return type", return_type)
-        if callable_.body is not None:
-            self._jump_root = callable_.body
-            self._visit(callable_, callable_.body)
-            self._jump_root = None
+        if callable_.settled or callable_.body is None:
+            return
+        self._jump_root = callable_.body
+        self._visit(callable_, callable_.body)
+        self._jump_root = None
 
     def _visit(self, callable_: RealtimeCallable, node, *, callee=False, assignment_target=False) -> None:
-        if node is None or isinstance(node, (str, int, float, bool)):
+        if node is None or callable_.settled or isinstance(node, (str, int, float, bool)):
             return
         if isinstance(node, (list, tuple)):
             for item in node:
@@ -1148,7 +1179,9 @@ class RealtimeAnalyzer:
         )
 
     def _fixed_point(self) -> dict[str, RealtimeWitness]:
-        unsafe = self._recursive_callables() | {
+        recursive = self._recursive_callables()
+        self._last_recursive = recursive
+        unsafe = set(recursive) | {
             key
             for key, callable_ in self.callables.items()
             if any(isinstance(event, RealtimeEffect) for event in callable_.events)
@@ -1163,9 +1196,12 @@ class RealtimeAnalyzer:
                     unsafe.add(key)
                     changed = True
         summaries = {}
+        memo: dict[str, RealtimeWitness] = {}
+        visiting: set[str] = set()
         for key in self.callables:
             if key in unsafe:
-                witness = self._first_witness(key, unsafe, frozenset())
+                visiting.clear()
+                witness = self._first_witness(key, unsafe, visiting, memo)
                 if witness is None:
                     raise RuntimeError(f"realtime fixed-point lost witness for {key}")
                 summaries[key] = witness
@@ -1226,14 +1262,28 @@ class RealtimeAnalyzer:
                 recursive.update(members)
         return recursive
 
-    def _first_witness(self, key, unsafe, visiting) -> RealtimeWitness | None:
+    def _first_witness(
+        self,
+        key: str,
+        unsafe: set[str],
+        visiting: set[str],
+        memo: dict[str, RealtimeWitness],
+    ) -> RealtimeWitness | None:
+        cached = memo.get(key)
+        if cached is not None:
+            return cached
         if key in visiting:
             return None
-        visiting = visiting | {key}
+        visiting.add(key)
         callable_ = self.callables[key]
         for event in callable_.events:
             if isinstance(event, RealtimeEffect):
-                return RealtimeWitness(event)
+                tail = tuple(RealtimeEdge(step, event.line, event.col) for step in event.external_path)
+                witness = RealtimeWitness(event, tail)
+                visiting.remove(key)
+                if key not in self._last_recursive:
+                    memo[key] = witness
+                return witness
             if event.target not in unsafe:
                 continue
             if event.target in visiting:
@@ -1244,10 +1294,16 @@ class RealtimeAnalyzer:
                     event.col,
                     callable_.source_file,
                 )
+                visiting.remove(key)
                 return RealtimeWitness(effect, (event,))
-            downstream = self._first_witness(event.target, unsafe, visiting)
+            downstream = self._first_witness(event.target, unsafe, visiting, memo)
             if downstream is not None:
-                return RealtimeWitness(downstream.effect, (event, *downstream.path))
+                witness = RealtimeWitness(downstream.effect, (event, *downstream.path))
+                visiting.remove(key)
+                if key not in self._last_recursive:
+                    memo[key] = witness
+                return witness
+        visiting.remove(key)
         return None
 
     def _report(self, root: RealtimeCallable, witness: RealtimeWitness) -> None:
@@ -1447,7 +1503,7 @@ class UiEffectAnalyzer:
         inferred: dict[str, str] = {}
         if collect_blocking_effects or check_unmarked:
             for key, callable_ in self.callables.items():
-                if key not in unsafe:
+                if key not in unsafe or self.session.is_elided_body(callable_.body):
                     continue
                 if not summarize and isinstance(callable_.declaration, ast.PropertyDecl):
                     continue
@@ -1466,6 +1522,7 @@ class UiEffectAnalyzer:
         if (
             not callable_.key.startswith("method:")
             or callable_.body is None
+            or self.session.is_elided_body(callable_.body)
             or not isinstance(declaration, ast.MethodDecl)
             or declaration.is_constructor
             or declaration.access == "class"
@@ -1499,7 +1556,7 @@ class UiEffectAnalyzer:
         cover one of the override's categories.
         """
         for key, callable_ in self.callables.items():
-            if key not in unsafe or key in self._ui_roots:
+            if key not in unsafe or key in self._ui_roots or self.session.is_elided_body(callable_.body):
                 continue
             bases = self._base_declarations(callable_)
             if not bases:
@@ -1542,21 +1599,20 @@ class UiEffectAnalyzer:
         """All blocking categories reachable from ``key``, in deterministic DFS order."""
         categories: list[str] = []
         seen: set[str] = set()
-        visiting: set[str] = set()
+        visited: set[str] = set()
 
         def visit(current: str) -> None:
-            if current in visiting or current not in self.callables:
+            if current in visited or current not in self.callables:
                 return
-            visiting.add(current)
+            visited.add(current)
             callable_ = self.callables[current]
             for event in callable_.events:
                 if isinstance(event, RealtimeEffect):
                     if event.category not in seen:
                         seen.add(event.category)
                         categories.append(event.category)
-                elif event.target in unsafe and event.target not in visiting:
+                elif event.target in unsafe and event.target not in visited:
                     visit(event.target)
-            visiting.remove(current)
 
         visit(key)
         return categories
@@ -1654,6 +1710,8 @@ class UiEffectAnalyzer:
 
         # 1. Transitive `forbids` rules.
         for key, callable_ in self.callables.items():
+            if self.session.is_elided_body(callable_.body):
+                continue
             tags = callable_tags[key]
             for tag in sorted(tags):
                 ann = self.index.annotation_table.get(tag)
@@ -1661,7 +1719,7 @@ class UiEffectAnalyzer:
                     continue
                 for forbidden in ann.forbids:
                     if forbidden == "blocking":
-                        witness = self._first_witness(key, unsafe, frozenset()) if key in unsafe else None
+                        witness = self._first_witness(key, unsafe, set()) if key in unsafe else None
                         if witness is not None:
                             labels = [self.callables[k].label for k in witness.path if k in self.callables]
                             with self.session.source(callable_.source_file):
@@ -1701,6 +1759,8 @@ class UiEffectAnalyzer:
 
         # 2. Direct-caller `requiresCaller` rules.
         for caller_key, caller in self.callables.items():
+            if self.session.is_elided_body(caller.body):
+                continue
             caller_tags = callable_tags[caller_key]
             for event in caller.events:
                 if not isinstance(event, RealtimeEdge):
@@ -1882,32 +1942,38 @@ class UiEffectAnalyzer:
         for declaration in program.declarations:
             source_file = getattr(declaration, "source_file", None)
             if isinstance(declaration, ast.FunctionDecl):
-                if id(declaration.body) in self.session.unreached_stdlib_bodies:
+                if not self.session.body_available(declaration.body):
                     continue
                 key = f"function:{declaration.name}"
                 self._add_callable(key, declaration.name, declaration, declaration.body, source_file)
-                if getattr(declaration, "is_ui", False) and not getattr(declaration, "ui_blocking", False):
+                if (
+                    not self.session.is_elided_body(declaration.body)
+                    and getattr(declaration, "is_ui", False)
+                    and not getattr(declaration, "ui_blocking", False)
+                ):
                     self._ui_roots.add(key)
             elif isinstance(declaration, ast.ClassDecl):
                 if declaration.is_aspect:
                     continue
                 for member in declaration.members:
                     if isinstance(member, ast.MethodDecl):
-                        if id(member.body) in self.session.unreached_stdlib_bodies:
+                        if not self.session.body_available(member.body):
                             continue
                         label = f"{declaration.name}.{member.name}"
                         key = f"method:{label}"
                         self._add_callable(key, label, member, member.body, source_file)
-                        if self._class_method_is_ui_root(declaration.name, member):
+                        if not self.session.is_elided_body(member.body) and self._class_method_is_ui_root(
+                            declaration.name, member
+                        ):
                             self._ui_roots.add(key)
                     elif isinstance(member, ast.PropertyDecl):
-                        if member.has_getter and id(member.getter_body) not in self.session.unreached_stdlib_bodies:
+                        if member.has_getter and self.session.body_available(member.getter_body):
                             gkey = f"property:{declaration.name}.{member.name}:get"
                             self._property_keys[(declaration.name, member.name, "get")] = gkey
                             self._add_callable(
                                 gkey, f"{declaration.name}.{member.name}.get", member, member.getter_body, source_file
                             )
-                        if member.has_setter and id(member.setter_body) not in self.session.unreached_stdlib_bodies:
+                        if member.has_setter and self.session.body_available(member.setter_body):
                             skey = f"property:{declaration.name}.{member.name}:set"
                             self._property_keys[(declaration.name, member.name, "set")] = skey
                             self._add_callable(
@@ -1923,7 +1989,7 @@ class UiEffectAnalyzer:
         local_names = {parameter.name for parameter in getattr(declaration, "params", ())}
         if is_setter:
             local_names.add("value")
-        if body is not None:
+        if body is not None and not self.session.is_elided_body(body):
             for node in RealtimeAnalyzer._walk(body):
                 if isinstance(node, ast.VarDeclStmt):
                     local_names.add(node.name)
@@ -1950,7 +2016,7 @@ class UiEffectAnalyzer:
         if declared_effect:
             self._declared_effects(callable_, declared_effect, f"{callable_.label}()", declaration)
             return
-        if callable_.body is None:
+        if callable_.body is None or self.session.is_elided_body(callable_.body):
             return
         if callable_.key.startswith("method:") or callable_.key.startswith("property:"):
             self._current_owner = callable_.label.split(".", 1)[0]
@@ -2209,7 +2275,7 @@ class UiEffectAnalyzer:
         summaries = {}
         for key in self.callables:
             if key in unsafe and key in self._ui_roots:
-                witness = self._first_witness(key, unsafe, frozenset())
+                witness = self._first_witness(key, unsafe, set())
                 if witness is not None:
                     summaries[key] = witness
         return unsafe, summaries
@@ -2222,7 +2288,7 @@ class UiEffectAnalyzer:
         as_error: bool,
     ) -> None:
         for key, callable_ in self.callables.items():
-            if key not in unsafe:
+            if key not in unsafe or self.session.is_elided_body(callable_.body):
                 continue
             source_file = callable_.source_file
             if CompilerStdlibSource.authenticated(source_file) or isinstance(source_file, NativeHeaderSource):
@@ -2244,7 +2310,7 @@ class UiEffectAnalyzer:
                     continue
                 if declaration.access == "private" or getattr(declaration, "is_private_static", False):
                     continue
-            witness = self._first_witness(key, unsafe, frozenset())
+            witness = self._first_witness(key, unsafe, set())
             if witness is None:
                 continue
             is_direct_syscall = len(witness.path) == 0
@@ -2269,19 +2335,22 @@ class UiEffectAnalyzer:
                 else:
                     self.session.warning(message, declaration.line, declaration.col)
 
-    def _first_witness(self, key: str, unsafe: set[str], visiting: frozenset[str]) -> RealtimeWitness | None:
+    def _first_witness(self, key: str, unsafe: set[str], visiting: set[str]) -> RealtimeWitness | None:
         if key in visiting:
             return None
-        visiting = visiting | {key}
+        visiting.add(key)
         callable_ = self.callables[key]
         for event in callable_.events:
             if isinstance(event, RealtimeEffect):
+                visiting.remove(key)
                 return RealtimeWitness(event)
             if event.target not in unsafe or event.target in visiting:
                 continue
             downstream = self._first_witness(event.target, unsafe, visiting)
             if downstream is not None:
+                visiting.remove(key)
                 return RealtimeWitness(downstream.effect, (event, *downstream.path))
+        visiting.remove(key)
         return None
 
     def _report(self, root: RealtimeCallable, witness: RealtimeWitness) -> None:
@@ -2628,24 +2697,27 @@ class VerifiabilityAnalyzer:
         summaries: dict[str, RealtimeWitness] = {}
         for key in self.callables:
             if key in unsafe and key in roots:
-                witness = self._first_witness(key, unsafe, frozenset())
+                witness = self._first_witness(key, unsafe, set())
                 if witness is not None:
                     summaries[key] = witness
         return summaries
 
-    def _first_witness(self, key: str, unsafe: set[str], visiting: frozenset[str]) -> RealtimeWitness | None:
+    def _first_witness(self, key: str, unsafe: set[str], visiting: set[str]) -> RealtimeWitness | None:
         if key in visiting:
             return None
-        visiting = visiting | {key}
+        visiting.add(key)
         callable_ = self.callables[key]
         for ev in callable_.events:
             if isinstance(ev, RealtimeEffect):
+                visiting.remove(key)
                 return RealtimeWitness(ev)
             if ev.target not in unsafe or ev.target in visiting:
                 continue
             downstream = self._first_witness(ev.target, unsafe, visiting)
             if downstream is not None:
+                visiting.remove(key)
                 return RealtimeWitness(downstream.effect, (ev, *downstream.path))
+        visiting.remove(key)
         return None
 
     def _witness_path(self, root: RealtimeCallable, witness: RealtimeWitness) -> str:

@@ -632,6 +632,16 @@ class FeImportVisibilityChecker {
 	/* Set by check(): a program file wrote a name that nothing declares and
 	 * that has the shape of a qualified type name. */
 	private bool qualifiedSpellingSeen = false;
+	/* Optional program-wide symbol/type owners and active file filter for modular analysis (M2). */
+	private Map<string, Vector<string>>? extraSymbols = null;
+	private Map<string, Vector<string>>? extraTypes = null;
+	private Map<string, bool>? activeFiles = null;
+
+	public void configureModularScope(Map<string, Vector<string>>? extraSymbols, Map<string, Vector<string>>? extraTypes, Map<string, bool>? activeFiles) {
+		self.extraSymbols = extraSymbols;
+		self.extraTypes = extraTypes;
+		self.activeFiles = activeFiles;
+	}
 
 	public FeImportVisibilityChecker(Node program, FeResolvedSource resolved, FeStdlibRepository stdlib, FeStdlibSymbolIndex stdlibSymbols, GrammarInfo grammar, Map<string, bool> compilerImplicitSymbols, Vector<FeConditionalEnvironment>? environments = null) {
 		self.environments = environments;
@@ -860,8 +870,20 @@ class FeImportVisibilityChecker {
 			return FeVisibilityCheckResult(false, indexed.diagnostic, emptyDiagnostics);
 		}
 		self.stdlibSymbols.mergeInto(symbols);
+		Map<string, Vector<string>>? externalSyms = self.extraSymbols;
+		if (externalSyms != null) {
+			for symName in externalSyms.keys() {
+				for owner in externalSyms.get(symName) { self.addSymbolOwner(symbols, symName, owner); }
+			}
+		}
 		Vector<FeVisibilityDiagnostic> diagnostics = [];
 		Map<string, Vector<string>> types = self.localTypeFiles();
+		Map<string, Vector<string>>? externalTyps = self.extraTypes;
+		if (externalTyps != null) {
+			for typName in externalTyps.keys() {
+				for owner in externalTyps.get(typName) { self.addSymbolOwner(types, typName, owner); }
+			}
+		}
 		Map<string, bool> knownTypes = {};
 		for typeKey in types.keys() { knownTypes.put(typeKey, true); }
 		GeneratedHostedAbiData hostedTables = GeneratedHostedAbiData();
@@ -905,6 +927,8 @@ class FeImportVisibilityChecker {
 			Map<string, bool> reachable = self.visibilityReachable(sourceFile);
 			string sourceIdentity = self.sourcePaths.identity(sourceFile);
 			self.recordVisibleTypeParameters(declaration, symbols, sourceIdentity, reachable, visibleTypeParameters);
+			Map<string, bool>? filterFiles = self.activeFiles;
+			if (filterFiles != null && !filterFiles.has(sourceIdentity)) { continue; }
 			FeImportReferenceCollector collector = FeImportReferenceCollector(declaration.genericParams(), knownTypes, topLevelValues);
 			collector.visit(declaration);
 			Map<string, bool> seen = {};
@@ -1378,7 +1402,7 @@ class FeConditionalTestChecker {
 		return separator < 0 ? path : path.substring(separator + 1, path.length - separator - 1);
 	}
 
-	public FeConditionalFailure? verify(Node program, FeResolvedSource resolved, FeNativeLinkPlan plan) {
+	public FeConditionalFailure? verify(Node program, FeResolvedSource resolved, FeNativeLinkPlan plan, Vector<string>? extraIdentities = null, Vector<string>? extraTexts = null, Map<string, bool>? activeFiles = null) {
 		if (resolved.conditionalTests.length == 0) { return null; }
 		Map<string, bool> nativeNames = {};
 		for imported in resolved.nativeDeclarations {
@@ -1391,7 +1415,15 @@ class FeConditionalTestChecker {
 			self.directiveIdentities.push(self.sourcePaths.identity(line.sourceFile));
 			self.directiveTexts.push(declaration.text);
 		}
+		if (extraIdentities != null && extraTexts != null) {
+			int count = extraIdentities.length < extraTexts.length ? extraIdentities.length : extraTexts.length;
+			for (int i = 0; i < count; i++) {
+				self.directiveIdentities.push(extraIdentities.get(i));
+				self.directiveTexts.push(extraTexts.get(i));
+			}
+		}
 		for test in resolved.conditionalTests {
+			if (activeFiles != null && !activeFiles.has(self.sourcePaths.identity(test.path))) { continue; }
 			string message = self.failure(test, nativeNames, resolved, plan);
 			if (!message.isEmpty()) { return FeConditionalFailure(message, test.path, test.line, test.col, test.lineText); }
 		}

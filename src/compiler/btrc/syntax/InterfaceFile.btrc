@@ -53,14 +53,17 @@ class InterfaceFile {
 	class int version() { return 1; }
 
 	/// The interface file of `declarations`, with bodies summarized by `summary`.
-	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary summary, IAstLineMap? lines = null) {
-		AstBinaryWriter writer = AstBinaryWriter(summary, lines);
+	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary summary, IAstLineMap? lines = null, bool modularBodies = false) {
+		AstBinaryWriter writer = AstBinaryWriter(summary, lines, modularBodies);
 		Vector<InterfaceFileEntry> entries = [];
 		Map<string, int> ordinals = {};
 		for declaration in declarations {
 			int nodeOffset = writer.nodes.length;
 			int positionOffset = writer.positions.length;
+			bool keepWhole = modularBodies && declaration.kind == NK_CLASS_DECL && (declaration.isAspect || declaration.genericValueParams().length > 0);
+			if (keepWhole) { writer.enterTemplate(); }
 			AstBinaryCodec.encode(writer, declaration);
+			if (keepWhole) { writer.leaveTemplate(); }
 			string name = AstBinaryCodec.declarationName(declaration);
 			string ordinalKey = f"{(int)declaration.kind}:{name}";
 			int ordinal = ordinals.has(ordinalKey) ? ordinals.get(ordinalKey) : 0;
@@ -207,12 +210,66 @@ class InterfaceIndex {
 			else { high = middle; }
 		}
 		if (low == self.entries.length || key.precedes(self.entries.get(low))) { return null; }
-		var entry = self.entries.get(low);
+		return self.decodeEntry(self.entries.get(low));
+	}
+
+	private Node decodeEntry(InterfaceFileEntry entry) {
 		self.reader.select(self.nodes, entry.nodeOffset, entry.nodeOffset + entry.nodeLength, self.positions, entry.positionOffset, entry.positionEnd);
 		Node? node = AstBinaryCodec.decode(self.reader);
-		if (node == null || !self.reader.atEnd(true) || (int)node.kind != kind || AstBinaryCodec.declarationName(node) != name) {
+		if (node == null || !self.reader.atEnd(true) || (int)node.kind != entry.kind || AstBinaryCodec.declarationName(node) != entry.name) {
 			throw "interface file: declaration disagrees with index";
 		}
 		return node;
+	}
+
+	/// Decodes every declaration in source order, recording elided blocks and their consumed parameters.
+	public Vector<Node> decodeAll(Map<Node, string>? elidedMarkers = null) {
+		Vector<InterfaceFileEntry> ordered = [];
+		for entry in self.entries { ordered.push(entry); }
+		ordered.sortBy((InterfaceFileEntry left, InterfaceFileEntry right) => left.nodeOffset < right.nodeOffset);
+		Map<Node, string>? previous = self.reader.elidedMarkers;
+		self.reader.elidedMarkers = elidedMarkers;
+		Vector<Node> result = [];
+		for entry in ordered {
+			Node node = self.decodeEntry(entry);
+			if (elidedMarkers != null) { InterfaceIndex.hydrateElidedTransfers(node, elidedMarkers); }
+			result.push(node);
+		}
+		self.reader.elidedMarkers = previous;
+		return result;
+	}
+
+	private class void hydrateElidedTransfers(Node declaration, Map<Node, string> elidedMarkers) {
+		if (declaration.kind == NK_FUNCTION_DECL) {
+			InterfaceIndex.hydrateCallable(declaration, elidedMarkers);
+		} else if (declaration.kind == NK_CLASS_DECL) {
+			for member in declaration.members() {
+				if (member.kind == NK_METHOD_DECL) { InterfaceIndex.hydrateCallable(member, elidedMarkers); }
+			}
+		}
+	}
+
+	private class void hydrateCallable(Node callable, Map<Node, string> elidedMarkers) {
+		Node? body = callable.bodyNode;
+		if (body == null || !elidedMarkers.has(body)) { return; }
+		string marker = elidedMarkers.get(body);
+		int at = marker.indexOf("consumed=");
+		if (at < 0) { return; }
+		string tail = marker.substring(at + 9, marker.length - at - 9);
+		if (tail.isEmpty()) { return; }
+		Vector<Node> params = callable.params();
+		for part in Strings.split(tail, ",") {
+			string trimmed = part.trim();
+			if (trimmed.isEmpty()) { continue; }
+			int index = Strings.toInt(trimmed);
+			if (index < 0 || index >= params.length) { continue; }
+			Node ident = Node();
+			ident.kind = NK_IDENTIFIER;
+			ident.name = params.get(index).name;
+			Node releaseStmt = Node();
+			releaseStmt.kind = NK_RELEASE_STMT;
+			releaseStmt.expr = ident;
+			body.statementsMut().push(releaseStmt);
+		}
 	}
 }

@@ -580,6 +580,9 @@ class AnalyzedProgram:
     generic_instances: dict[str, list[tuple[TypeExpr, ...]]]
     class_table: dict[str, ClassInfo]
     unreached_stdlib_bodies: frozenset[int] = frozenset()
+    unreached_stdlib_declarations: frozenset[int] = frozenset()
+    callable_owner_demands: frozenset[str] = frozenset()
+    external_lexical_type_names: set[str] = field(default_factory=set)
     generic_class_callable_instances: dict[ClassCallableIdentity, list[tuple[TypeExpr, ...]]] = field(
         default_factory=dict
     )
@@ -675,6 +678,13 @@ class AnalysisSession(AnalysisContext):
         # Only stdlib callable roots are excluded. Nested lambdas follow their enclosing body.
         self.unreached_stdlib_bodies: frozenset[int] = frozenset()
         self.unreached_stdlib_declarations: frozenset[int] = frozenset()
+        # Foreign callable bodies decoded from another group's interface file,
+        # mapped to their elision marker, plus imported groups' summary facts.
+        self.elided_bodies: dict[int, str] = {}
+        self.external_realtime_witnesses: Mapping[str, tuple[str, str, tuple[str, ...]]] = {}
+        self.external_diverges: frozenset[str] = frozenset()
+        self.external_borrow_only: Mapping[str, frozenset[int]] = {}
+        self.external_lexical_type_names: set[str] = set()
         self.callable_owner_demands: set[str] = set()
         self.generic_instances: dict[str, list[tuple[TypeExpr, ...]]] = {}
         self.generic_class_callable_instances: dict[ClassCallableIdentity, list[tuple[TypeExpr, ...]]] = {}
@@ -742,6 +752,14 @@ class AnalysisSession(AnalysisContext):
         self.unmodeled_include_files: set[object] = set()
         self.weak_target_bases: set[str] = set()
 
+    def is_elided_body(self, body) -> bool:
+        """Whether ``body`` is a foreign callable body elided in an interface file."""
+        return body is not None and id(body) in self.elided_bodies
+
+    def body_available(self, body) -> bool:
+        """Whether ``body`` is reachable (possibly as an elided foreign summary stub)."""
+        return body is None or id(body) not in self.unreached_stdlib_bodies or id(body) in self.elided_bodies
+
     def declaration_reached(self, declaration) -> bool:
         """Whether a top-level declaration or class is reached by stdlib pruning."""
         return id(declaration) not in self.unreached_stdlib_declarations
@@ -755,6 +773,11 @@ class AnalysisSession(AnalysisContext):
         self.warn_nullable = False
         self.unreached_stdlib_bodies = frozenset()
         self.unreached_stdlib_declarations = frozenset()
+        self.elided_bodies = {}
+        self.external_realtime_witnesses = {}
+        self.external_diverges = frozenset()
+        self.external_borrow_only = {}
+        self.external_lexical_type_names = set()
         self.callable_owner_demands = set()
         self._hosted_call_ids = set()
         self._gpu_value_call_ids = set()

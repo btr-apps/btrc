@@ -28,26 +28,29 @@ class PostAnalysisCheckTask implements IParallelCheckTask {
 	private Map<string, bool> exportedPackageFiles;
 	private Map<string, string> externalBlockingEffects;
 	private int mustCloseSlices;
+	private bool includeUi;
 
-	public PostAnalysisCheckTask(UiEffectAnalyzer uiEffects, VerifiabilityAnalyzer verifiability, Map<string, bool> exportedPackageFiles, Map<string, string> externalBlockingEffects, int mustCloseSlices) {
+	public PostAnalysisCheckTask(UiEffectAnalyzer uiEffects, VerifiabilityAnalyzer verifiability, Map<string, bool> exportedPackageFiles, Map<string, string> externalBlockingEffects, int mustCloseSlices, bool includeUi = true) {
 		self.uiEffects = uiEffects;
 		self.verifiability = verifiability;
 		self.exportedPackageFiles = exportedPackageFiles;
 		self.externalBlockingEffects = externalBlockingEffects;
 		self.mustCloseSlices = mustCloseSlices;
+		self.includeUi = includeUi;
 	}
 
 	public void runCheck(int index) {
-		if (index == 0) {
+		int adjusted = self.includeUi ? index : index + 1;
+		if (adjusted == 0) {
 			self.uiEffects.validate(false, false, false, self.exportedPackageFiles, false, self.externalBlockingEffects);
-		} else if (index == 1) {
+		} else if (adjusted == 1) {
 			self.verifiability.checkNothrowOnly();
-		} else if (index == 2) {
+		} else if (adjusted == 2) {
 			self.verifiability.checkNoallocOnly();
-		} else if (index == 3) {
+		} else if (adjusted == 3) {
 			self.verifiability.checkAllocArenaOnly();
 		} else {
-			self.verifiability.checkMustCloseSlice(index - 4, self.mustCloseSlices);
+			self.verifiability.checkMustCloseSlice(adjusted - 4, self.mustCloseSlices);
 		}
 	}
 }
@@ -153,20 +156,28 @@ class SemanticAnalyzer {
 		UiEffectAnalyzer uiEffects = UiEffectAnalyzer(program, self.analysis, self.expressions);
 		VerifiabilityAnalyzer verifiability = VerifiabilityAnalyzer(program, self.analysis, self.expressions);
 		IParallelBodyRunner? checkRunner = self.parallelBodyRunner;
-		bool canParallelChecks = checkRunner != null && !self.reportUiEscapes && !self.warnUnmarkedBlocking && !self.errorUnmarkedBlocking && !self.collectBlockingEffects;
+		bool uiInParent = self.reportUiEscapes || self.warnUnmarkedBlocking || self.errorUnmarkedBlocking || self.collectBlockingEffects;
+		if (uiInParent) {
+			uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize);
+			BtrccPhaseTimer.mark("a-ui");
+		}
 		bool ranParallelChecks = false;
-		if (canParallelChecks && checkRunner != null) {
+		if (checkRunner != null) {
 			verifiability.prepare();
 			int mcSlices = 4;
-			PostAnalysisCheckTask checkTask = PostAnalysisCheckTask(uiEffects, verifiability, self.exportedPackageFiles, self.externalBlockingEffects, mcSlices);
-			ranParallelChecks = checkRunner.runChecks(4 + mcSlices, checkTask);
+			bool includeUi = !uiInParent;
+			PostAnalysisCheckTask checkTask = PostAnalysisCheckTask(uiEffects, verifiability, self.exportedPackageFiles, self.externalBlockingEffects, mcSlices, includeUi);
+			ranParallelChecks = checkRunner.runChecks((includeUi ? 4 : 3) + mcSlices, checkTask);
 		}
 		if (!ranParallelChecks) {
-			uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize);
+			if (!uiInParent) {
+				uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize);
+			}
 			verifiability.validate();
 		}
 		validator.validateCompletedGeneratedSymbols();
 		if (self.summarize) {
+			BtrccPhaseTimer.mark("a-verif");
 			int reused = validator.summarizeBorrows(self.summaryBorrows);
 			if (BtrccPhaseTimer.enabled && self.summaryBorrows != null) { BtrccPhaseTimer.note(f"borrow-proofs:{reused}"); }
 		}
@@ -214,6 +225,15 @@ class SemanticAnalyzer {
 		self.summarize = summarize;
 		self.summaryBorrows = summaryBorrows;
 		if (summarize) { self.collectBlockingEffects = true; }
+	}
+
+	/// Configures elided foreign bodies and summary facts for per-group modular analysis (M2).
+	public void configureModularSummaries(Map<Node, string> elidedBodies, Map<string, string> blockingEffects, Map<string, Vector<string>> realtimeWitnesses, Map<string, bool> diverges, Map<string, Vector<int>> borrowOnly) {
+		self.analysis.elidedBodies = elidedBodies;
+		for label in blockingEffects.keys() { self.externalBlockingEffects.put(label, blockingEffects.get(label)); }
+		self.analysis.externalRealtimeWitnesses = realtimeWitnesses;
+		self.analysis.externalDiverges = diverges;
+		self.analysis.externalBorrowOnly = borrowOnly;
 	}
 
 	public void configureDspAnalysis(Map<string, string> dspOnlyRoots, int stdlibLineCount, Vector<FeLine> userLines) {

@@ -1514,8 +1514,12 @@ class CacheWorkspace:
         }
         texts = [(output / "program.c").read_text()]
         texts.extend(path.read_text() for path in sorted(output.glob("program.unit-*.c")))
-        records = re.search(r"a-records-stored\(replayed=(\d+),journaled=(\d+)\)", result.stderr)
-        replay = {"replayed": int(records.group(1)), "journaled": int(records.group(2))} if records else {}
+        modular = re.search(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)", result.stderr)
+        replay = (
+            {"analyzed": int(modular.group(1)), "reused": int(modular.group(2)), "early_cutoff": int(modular.group(3))}
+            if modular
+            else {}
+        )
         return counters, "\n".join(texts), replay
 
 
@@ -1568,13 +1572,13 @@ def test_selfhost_caches_follow_conditioned_text(immutable_btrcc: Path, tmp_path
     workspace.edit("A.btrc", "#define TAG 2", "#define TAG 3")
     assert workspace.selfhost(immutable_btrcc, "linux-x86_64")[0] == {"lowered": 3, "reused": 0}
     # A dead-group edit misses the artifact (raw content) but reuses every
-    # unit and replays every validation record; the C is byte-identical.
+    # group and unit via M2 modular cache; the C is byte-identical.
     _counters, before, _replay = workspace.selfhost(immutable_btrcc, "linux-x86_64")
     workspace.edit("A.btrc", "return 5;", "return 9;")
     counters, after, replay = workspace.selfhost(immutable_btrcc, "linux-x86_64")
     assert counters == {"lowered": 0, "reused": 3}
     assert after == before
-    assert replay.get("journaled") == 0 and replay.get("replayed", 0) > 0
+    assert replay.get("analyzed") == 0 and replay.get("reused") == 3
     # With a live edit in another group, exactly that group re-lowers.
     workspace.edit("A.btrc", "return 9;", "return 11;")
     workspace.edit("B.btrc", "return 3;", "return 4;")

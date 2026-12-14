@@ -65,9 +65,8 @@ class Compiler {
 			summaryIdentity = BtrccFastDigest.digest("summary-files-v1:" + identity);
 		}
 		BtrccPhaseTimer.mark("h-identity");
-		/* Verifying validation records needs a real compile, so it never takes
-		 * a stored generation. */
-		var cached = getenv("BTRC_VERIFY_VALIDATION_RECORDS") == null ? cache.load(identity) : null;
+		/* Forced modular analysis runs the modular DAG path instead of taking a stored generation. */
+		var cached = getenv("BTRC_MODULAR_ANALYSIS_ALWAYS") == null ? cache.load(identity) : null;
 		BtrccPhaseTimer.mark("h-load");
 		if (cached != null && cached.success) {
 			var restored = input.packages.linkPlan.withCachedArtifacts(cached.linkPlan, cached.units.length, options.unitsPrefix, cached.units, cached.unitDigests);

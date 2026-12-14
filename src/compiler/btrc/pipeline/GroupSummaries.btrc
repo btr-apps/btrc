@@ -307,7 +307,7 @@ class GroupSummaries {
 		return files;
 	}
 
-	private class void add(Analyzed analyzed, Vector<CallableSummary> entries, Map<string, bool> labels, string label, Node? callable = null) {
+	class void add(Analyzed analyzed, Vector<CallableSummary> entries, Map<string, bool> labels, string label, Node? callable = null) {
 		if (labels.has(label)) { return; }
 		if (callable != null && (callable.bodyNode == null || !analyzed.bodyReached(callable.bodyNode))) { return; }
 		labels.put(label, true);

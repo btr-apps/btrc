@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from src.compiler.python.syntax.ast.generated import PreprocessorDirective, Program
@@ -261,7 +261,14 @@ class FrontendStage:
             return None
         return SourceDependencyGraph.canonical_file(source_file)
 
-    def verify_tests(self, program: Program, source: ResolvedSource) -> None:
+    def verify_tests(
+        self,
+        program: Program,
+        source: ResolvedSource,
+        *,
+        extra_directives: Iterable[tuple[str, str]] | None = None,
+        active_files: frozenset[str] | None = None,
+    ) -> None:
         """Refuse a ``#if`` test whose answer C could see differently (P1, P4, P2, P3).
 
         Each record of an absent or this-file name is checked in resolution
@@ -290,8 +297,16 @@ class FrontendStage:
             if directive is None:
                 continue
             (defines if directive.operation == "define" else undefines).setdefault(directive.name, path)
+        if extra_directives:
+            for path, text in extra_directives:
+                directives.append((path, text))
+                directive = SourceSymbolDirective.parse(text)
+                if directive is not None:
+                    (defines if directive.operation == "define" else undefines).setdefault(directive.name, path)
         for test in tests:
             path = SourceDependencyGraph.canonical_file(test.path)
+            if active_files is not None and path not in active_files:
+                continue
             message = self._test_failure(test, path, defines, undefines, native_names, directives, source)
             if message is not None:
                 raise PreprocessorConditionalError(message, test.path, test.line, test.col)

@@ -45,6 +45,8 @@ class AstBinaryWriter:
         self,
         callable_body: Callable[[Any], str] | None = None,
         line_map: Callable[[int], int] | None = None,
+        *,
+        keep_modular_bodies: bool = False,
     ) -> None:
         self.nodes = bytearray()
         self.positions = bytearray()
@@ -52,7 +54,26 @@ class AstBinaryWriter:
         self._index: dict[str, int] = {}
         self._callable_body = callable_body
         self._line_map = line_map
+        self._keep_modular_bodies = keep_modular_bodies
         self._template_depth = 0
+
+    def enter_template(self) -> None:
+        self._template_depth += 1
+
+    def leave_template(self) -> None:
+        self._template_depth -= 1
+
+    def _elides(self, node: Any, name: str) -> bool:
+        if self._callable_body is None or self._template_depth > 0:
+            return False
+        if self._keep_modular_bodies:
+            if getattr(node, "generic_value_params", None):
+                return False
+            if name == "MethodDecl" and getattr(node, "name", "") == "__del__":
+                return False
+            if getattr(node, "gpu", None) is not None or bool(getattr(node, "dsp_mode", "")):
+                return False
+        return True
 
     def string_index(self, value: str) -> int:
         """The string table index of ``value``, adding it when new."""
@@ -89,12 +110,7 @@ class AstBinaryWriter:
                 continue
             value = getattr(node, field)
             if kind == "node":
-                if (
-                    value is not None
-                    and (name, field) in ELIDABLE_BODIES
-                    and self._callable_body is not None
-                    and self._template_depth == 0
-                ):
+                if value is not None and (name, field) in ELIDABLE_BODIES and self._elides(node, name):
                     self.write_varint(nodes, ELIDED_TAG)
                     self.write_varint(nodes, self._intern(self._callable_body(node)))
                 else:
@@ -151,8 +167,10 @@ class AstBinaryReader:
         *,
         strict_text: bool = False,
         line_map: Callable[[int], int] | None = None,
+        elided_markers: dict[int, str] | None = None,
     ) -> None:
         self._line_map = line_map
+        self.elided_markers = elided_markers
         self.select(nodes, positions)
         view = memoryview(table)
         at = [0]
@@ -228,8 +246,11 @@ class AstBinaryReader:
         if tag == 0:
             return None
         if tag == ELIDED_TAG:
-            self.string()
-            return generated_ast.Block(statements=[])
+            marker = self.string()
+            block = generated_ast.Block(statements=[])
+            if self.elided_markers is not None:
+                self.elided_markers[id(block)] = marker
+            return block
         entry = _BY_TAG.get(tag)
         if entry is None:
             raise ValueError("binary AST: unknown node kind")

@@ -159,6 +159,10 @@ class SemanticAnalyzer:
         summarize: bool = False,
         summary_group_of=None,
         summary_borrow=None,
+        elided_bodies: Mapping[int, str] | None = None,
+        external_realtime_witnesses: Mapping[str, tuple[str, str, tuple[str, ...]]] | None = None,
+        external_diverges: frozenset[str] | None = None,
+        external_borrow_only: Mapping[str, frozenset[int]] | None = None,
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
 
@@ -171,6 +175,15 @@ class SemanticAnalyzer:
         state = self.session
         state.begin(program)
         state.warn_nullable = warn_nullable
+        if elided_bodies:
+            state.elided_bodies = dict(elided_bodies)
+            state.unreached_stdlib_bodies = frozenset(state.elided_bodies)
+        if external_realtime_witnesses:
+            state.external_realtime_witnesses = external_realtime_witnesses
+        if external_diverges:
+            state.external_diverges = external_diverges
+        if external_borrow_only:
+            state.external_borrow_only = external_borrow_only
         self.ownership.begin()
         self.statements.begin()
         self.declarations.register(program)
@@ -250,7 +263,10 @@ class SemanticAnalyzer:
         return AnalyzedProgram(
             program=program,
             gpu_program=gpu_program,
-            unreached_stdlib_bodies=state.unreached_stdlib_bodies,
+            unreached_stdlib_bodies=state.unreached_stdlib_bodies - frozenset(state.elided_bodies),
+            unreached_stdlib_declarations=state.unreached_stdlib_declarations,
+            callable_owner_demands=frozenset(state.callable_owner_demands),
+            external_lexical_type_names=set(state.external_lexical_type_names),
             generic_instances=state.generic_instances,
             class_table=self.index.class_table,
             generic_class_callable_instances=state.generic_class_callable_instances,
@@ -343,13 +359,14 @@ class SemanticAnalyzer:
     def _update_stdlib_reachability(self, program: Program, *, initial: bool = False) -> tuple[bool, frozenset[int]]:
         state = self.session
         plan = self._stdlib_reachability_plan(program)
-        proposed_bodies = plan.unreached_bodies(program.declarations)
+        elided = frozenset(state.elided_bodies)
+        proposed_bodies = plan.unreached_bodies(program.declarations) | elided
         proposed_decls = plan.unreached_declarations(program.declarations)
         if initial:
             state.unreached_stdlib_bodies = proposed_bodies
             state.unreached_stdlib_declarations = proposed_decls
             return True, frozenset()
-        selected_bodies = state.unreached_stdlib_bodies & proposed_bodies
+        selected_bodies = (state.unreached_stdlib_bodies & proposed_bodies) | elided
         selected_decls = state.unreached_stdlib_declarations & proposed_decls
         newly_reached = state.unreached_stdlib_declarations - selected_decls
         changed = (

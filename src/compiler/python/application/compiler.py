@@ -364,7 +364,7 @@ class Compiler:
             cache_inputs = cache_inputs[0], "summary-generation-v1:" + cache_inputs[1]
             summary_identity = ProgramInterface.cache_key(cache_inputs[1], source_path, cache_inputs[0])
 
-        if cache_inputs is not None:
+        if cache_inputs is not None and not os.environ.get("BTRC_MODULAR_ANALYSIS_ALWAYS"):
             start = time.perf_counter()
             cached = self.cache.load_artifacts(
                 cache_inputs[0],

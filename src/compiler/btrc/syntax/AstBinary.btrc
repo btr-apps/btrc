@@ -28,12 +28,14 @@ class AstBinaryWriter {
 	private Map<string, int> stringIndexes = {};
 	private IAstInterfaceSummary? elision = null;
 	private IAstLineMap? lines = null;
+	public bool keepModularBodies = false;
 	private int templateDepth = 0;
 
 	/// Creates a writer; with `elision`, non-template callable bodies are left out.
-	public AstBinaryWriter(IAstInterfaceSummary? elision = null, IAstLineMap? lines = null) {
+	public AstBinaryWriter(IAstInterfaceSummary? elision = null, IAstLineMap? lines = null, bool keepModularBodies = false) {
 		self.elision = elision;
 		self.lines = lines;
+		self.keepModularBodies = keepModularBodies;
 	}
 
 	/// Appends `value` as an unsigned LEB128 varint to the node bytes.
@@ -104,7 +106,15 @@ class AstBinaryWriter {
 	public void leaveTemplate() { self.templateDepth--; }
 
 	/// Whether `callable`'s body is left out: an elision is set and no template encloses it.
-	public bool elides(Node callable) { return self.elision != null && self.templateDepth == 0; }
+	public bool elides(Node callable) {
+		if (self.elision == null || self.templateDepth > 0) { return false; }
+		if (self.keepModularBodies) {
+			if (callable.genericValueParams().length > 0) { return false; }
+			if (callable.kind == NK_METHOD_DECL && callable.name == "__del__") { return false; }
+			if (callable.gpu != null || !callable.dspMode.isEmpty()) { return false; }
+		}
+		return true;
+	}
 
 	/// Appends the elided-body `tag` and `callable`'s marker.
 	public void elided(Node callable, int tag) {
@@ -129,6 +139,7 @@ class AstBinaryWriter {
 /// Reads one binary AST stream written by AstBinaryWriter (or btrcpy's writer).
 class AstBinaryReader {
 	public IAstLineMap? lines = null;
+	public Map<Node, string>? elidedMarkers = null;
 	private Bytes nodes;
 	private int offset;
 	private int end;
@@ -277,9 +288,11 @@ class AstBinaryReader {
 
 	/// An elided body: its marker is read, and the body decodes as an empty block.
 	public Node elidedBody() {
-		self.str();
+		string marker = self.str();
 		Node block = Node();
 		block.kind = NK_BLOCK;
+		Map<Node, string>? markers = self.elidedMarkers;
+		if (markers != null) { markers.put(block, marker); }
 		return block;
 	}
 }

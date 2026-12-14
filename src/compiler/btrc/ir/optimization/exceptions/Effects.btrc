@@ -170,6 +170,13 @@ class ErrorEffectSolution {
 		result.sort();
 		return result;
 	}
+
+	/// Returns every true atom in this solution, sorted bytewise.
+	public Vector<string> allAtoms() {
+		Vector<string> result = self.atoms.keys();
+		result.sort();
+		return result;
+	}
 }
 
 /* Build the clauses of one module and its native units, and solve them. */

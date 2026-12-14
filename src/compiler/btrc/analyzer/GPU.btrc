@@ -855,6 +855,7 @@ class GpuAnalyzer {
 				entry.valid = false;
 				continue;
 			}
+			if (self.analyzed.isElidedBody(entry.declaration.bodyNode)) { continue; }
 			GpuBodyTyper(self, entry, null).typeEntry();
 			self.finishEntry(entry);
 		}

@@ -1507,6 +1507,7 @@ class NullableFlow {
 	/* The class whose member is being validated, or "". */
 	public string ownerClass = "";
 	private Map<Node, bool> nonreturning = {};
+	private Map<Node, bool> externalDiverging = {};
 	/* The set a divergence question reads: the solved one, or one a fixed
 	 * point is building. */
 	private Map<Node, bool> diverging = {};
@@ -2331,21 +2332,31 @@ class NullableFlow {
 	public void computeNonreturning(Node program) {
 		self.functionDefinitions = {};
 		self.noreturnFunctions = {};
+		self.externalDiverging = {};
 		self.divergenceCallables = [];
 		self.divergenceOwners = [];
 		for declaration in program.declarations() {
 			if (declaration.kind == NK_FUNCTION_DECL) {
 				if (declaration.isNoreturn) { self.noreturnFunctions.put(declaration.name, true); }
 				if (declaration.bodyNode != null) {
-					self.divergenceCallables.push(declaration);
-					self.divergenceOwners.push("");
 					self.functionDefinitions.put(declaration.name, declaration);
+					if (self.state.analyzed.isElidedBody(declaration.bodyNode)) {
+						if (self.state.analyzed.externalDiverges.has(declaration.name)) { self.externalDiverging.put(declaration, true); }
+					} else {
+						self.divergenceCallables.push(declaration);
+						self.divergenceOwners.push("");
+					}
 				}
 			} else if (declaration.kind == NK_CLASS_DECL) {
 				for member in declaration.members() {
 					if (member.kind == NK_METHOD_DECL && member.bodyNode != null && !member.isConstructor && member.name != "__del__") {
-						self.divergenceCallables.push(member);
-						self.divergenceOwners.push(declaration.name);
+						if (self.state.analyzed.isElidedBody(member.bodyNode)) {
+							string label = declaration.name + "." + member.name;
+							if (self.state.analyzed.externalDiverges.has(label)) { self.externalDiverging.put(member, true); }
+						} else {
+							self.divergenceCallables.push(member);
+							self.divergenceOwners.push(declaration.name);
+						}
 					}
 				}
 			}
@@ -2366,6 +2377,7 @@ class NullableFlow {
 		bool previousPotential = self.potential;
 		bool previousJournal = self.journalBody;
 		Map<Node, bool> solved = {};
+		solved.merge(self.externalDiverging);
 		self.diverging = solved;
 		self.potential = potential;
 		self.journalBody = false;

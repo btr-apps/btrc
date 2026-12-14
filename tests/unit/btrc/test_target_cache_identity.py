@@ -297,14 +297,14 @@ class SelfhostFrontend:
         texts.extend(f"{path.name.removeprefix(prefix.name)}\n{path.read_text(encoding='utf-8')}" for path in units)
         texts.append(Path(f"{prefix}.json").read_text(encoding="utf-8"))
         counters = re.search(r"\bmodule-units=lowered:(\d+),reused:(\d+)", result.stderr)
-        records = re.search(r"a-records-stored\(replayed=(\d+),journaled=(\d+)\)", result.stderr)
+        modular = re.search(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)", result.stderr)
         return Observation(
             normalized(texts, prefix.parent),
             "artifact-hit=" in result.stderr,
             int(counters.group(1)) if counters else None,
             int(counters.group(2)) if counters else None,
-            int(records.group(1)) if records else None,
-            int(records.group(2)) if records else None,
+            int(modular.group(2)) if modular else None,
+            int(modular.group(1)) if modular else None,
         )
 
 

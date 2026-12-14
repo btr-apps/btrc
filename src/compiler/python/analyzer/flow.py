@@ -244,6 +244,7 @@ class ControlFlowAnalyzer:
         self.index = index
         # Identities of the function and method declarations no call to which returns.
         self._nonreturning_callables: set[int] = set()
+        self._external_diverging_ids: set[int] = set()
         # The set a divergence question reads: the solved one, or one a fixed point is building.
         self._diverging: set[int] = self._nonreturning_callables
         # Whether a dispatched call diverges when its method's body would, as if declared @noreturn.
@@ -419,13 +420,18 @@ class ControlFlowAnalyzer:
         answer. A local binding of the same name shadows the callee.
         """
         self._noreturn_function_names = set()
+        self._external_diverging_ids = set()
         candidates = []
         for declaration in program.declarations:
             if isinstance(declaration, FunctionDecl):
                 if declaration.is_noreturn:
                     self._noreturn_function_names.add(declaration.name)
                 if declaration.body is not None:
-                    candidates.append((declaration, None))
+                    if self.session.is_elided_body(declaration.body):
+                        if declaration.name in self.session.external_diverges:
+                            self._external_diverging_ids.add(id(declaration))
+                    else:
+                        candidates.append((declaration, None))
             elif isinstance(declaration, ClassDecl):
                 for member in declaration.members:
                     if (
@@ -434,7 +440,11 @@ class ControlFlowAnalyzer:
                         and (not member.is_constructor)
                         and member.name != "__del__"
                     ):
-                        candidates.append((member, declaration.name))
+                        if self.session.is_elided_body(member.body):
+                            if f"{declaration.name}.{member.name}" in self.session.external_diverges:
+                                self._external_diverging_ids.add(id(member))
+                        else:
+                            candidates.append((member, declaration.name))
         self._divergence_bodies = [
             (callable_, owner, frozenset(self._callable_local_names(callable_))) for callable_, owner in candidates
         ]
@@ -479,7 +489,11 @@ class ControlFlowAnalyzer:
         others already known to diverge.
         """
         previous = (self._diverging, self._potential, self._noreturn_walk)
-        self._diverging, self._potential, self._noreturn_walk = set(seed), potential, False
+        self._diverging, self._potential, self._noreturn_walk = (
+            set(seed) | self._external_diverging_ids,
+            potential,
+            False,
+        )
         try:
             changed = True
             while changed:

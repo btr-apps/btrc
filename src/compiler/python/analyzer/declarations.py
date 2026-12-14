@@ -2678,7 +2678,7 @@ class AspectWeaver:
             self._validate_decorator_list(decl.decorators, allow_aspect=False)
 
     def _weave_callable(self, target: FunctionDecl | MethodDecl, owner: ClassDecl | None) -> None:
-        if target.body is None or target.gpu is not None:
+        if target.body is None or target.gpu is not None or self.session.is_elided_body(target.body):
             return
         skipped: set[str] = set()
         for dec in target.decorators:

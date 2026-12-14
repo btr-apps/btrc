@@ -669,41 +669,6 @@ class GenericSpecializer implements IParallelBodyTask {
 		}
 	}
 
-	private string instanceSection(string context) { return (self.validated ? "after" : "before") + "\t" + context; }
-
-	/* An instance's recorded scan, replayed under its specialization context;
-	 * false when it must be scanned live. */
-	private bool replayInstance(Node? template, string context) {
-		IValidationRecords? records = self.records;
-		if (records == null || template == null) { return false; }
-		Vector<ValidationFact>? facts = records.recordedInstance(template, self.instanceSection(context));
-		if (facts == null) { return false; }
-		string previous = self.analyzed.beginInstance(context);
-		string previousReplayOwner = self.replayScopeOwner;
-		self.replayScopeOwner = template.name;
-		self.replayDemand(facts);
-		self.replayScopeOwner = previousReplayOwner;
-		self.analyzed.endInstance(previous);
-		return true;
-	}
-
-	private ValidationJournal? beginInstanceJournal(Node? template) {
-		IValidationRecords? records = self.records;
-		if (records == null || template == null || !records.journalsInstance(template)) { return null; }
-		ValidationJournal journal = ValidationJournal();
-		self.analyzed.journal = journal;
-		return journal;
-	}
-
-	private void endInstanceJournal(Node? template, string context, ValidationJournal? journal) {
-		if (template == null || journal == null) { return; }
-		self.analyzed.journal = null;
-		IValidationRecords? records = self.records;
-		if (records != null && !records.finishInstance(template, self.instanceSection(context), journal)) {
-			throw f"error: generic instance record disagrees with live analysis for {context}";
-		}
-	}
-
 	private ValidationJournal? beginJournal(int phase, Node declaration) {
 		IValidationRecords? records = self.records;
 		if (records == null || (declaration.kind != NK_FUNCTION_DECL && declaration.kind != NK_CLASS_DECL) || !records.journals(phase, declaration)) { return null; }

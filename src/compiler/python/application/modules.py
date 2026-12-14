@@ -408,6 +408,47 @@ class ModuleUnitRecord:
             return None
 
 
+@dataclass
+class ModularGenUnitRow:
+    """Compact per-unit summary captured at the end of a module-unit compile for M2 incremental reuse."""
+
+    state_name: str
+    base_group: str
+    unit_name: str
+    unit_key: str
+    text_digest: str
+    kept: bool
+    scoped_program_identity: str
+    has_raise: bool = False
+    clauses_digest: str = ""
+    releases_cyclable: bool = False
+    defines_entry: bool = False
+    realtime_digest: str = ""
+    instance_refs: tuple[str, ...] = ()
+    helpers: tuple[str, ...] = ()
+    consulted_sources: tuple[str, ...] = ()
+
+
+@dataclass
+class ModularUnitSnapshot:
+    """Whole-program lowering snapshot exported by ModuleUnitCompiler.compile() for M2 generation persistence."""
+
+    shared_preprocessor: tuple = ()
+    unit_preprocessor: tuple = ()
+    global_error_atoms: tuple[str, ...] = ()
+    owned_entries: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    program_releases_cyclable: bool = False
+    releases_cyclable_count: int = 0
+    kept_instances: tuple[str, ...] = ()
+    helper_counts: dict[str, int] = field(default_factory=dict)
+    group_shards: dict[str, int] = field(default_factory=dict)
+    unstored_unit_texts: dict[str, str] = field(default_factory=dict)
+    program_native_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    unit_rows: tuple[ModularGenUnitRow, ...] = ()
+    runtime_unit_text: str = ""
+    program_declaration_table: str = ""
+
+
 @dataclass(frozen=True)
 class ModuleUnitBuild:
     """The finished units of one module-unit compile and how they were made."""
@@ -421,6 +462,7 @@ class ModuleUnitBuild:
     # Under profiling, each forked worker's timing report, in worker order;
     # empty when the owner was the only worker.
     worker_profiles: tuple[str, ...] = ()
+    generation_snapshot: ModularUnitSnapshot | None = None
 
 
 @dataclass
@@ -760,6 +802,7 @@ class _GroupState:
 
     name: str
     key: str
+    scoped_identity: str = ""
     base_group: str = ""
     shard_index: int = 0
     shard_count: int = 1
@@ -1579,6 +1622,17 @@ class SharedDeclarations:
                     names.add(value)
             names.update(value.name for value in getattr(declaration, "values", None) or () if value.name)
             names.update(set(IROptimizer.identifier_tokens(source.type_spelling or "")) - _C_TYPE_WORDS)
+
+    def export_native_headers(self) -> dict[str, tuple[str, ...]]:
+        """Export the native-header-to-symbol table for M2 generation snapshots."""
+        return {header: tuple(sorted(names)) for header, names in sorted(self._native_header_names.items())}
+
+    def seed_native_headers(self, headers: Mapping[str, Sequence[str]]) -> None:
+        """Seed native-header symbol mappings from a persisted M2 generation snapshot."""
+        self._table_digest = ""
+        for header, syms in headers.items():
+            names = self._native_header_names.setdefault(header, set())
+            names.update(syms)
 
     def _native_include(self, declaration: object) -> bool:
         return (
@@ -2610,6 +2664,7 @@ class ModuleUnitCompiler:
             facts,
             unit_facts=program_facts,
         )
+        base_unit_preprocessor = tuple(program_unit.preprocessor_decls)
         program_unit.native_units.update(declarations.native_units)
         if stdlib_archive is not None:
             stdlib_archive.partition(program_unit)
@@ -2648,6 +2703,7 @@ class ModuleUnitCompiler:
                 state = _GroupState(
                     state_name,
                     identity,
+                    scoped_identity=program_identity,
                     base_group=name,
                     shard_index=shard,
                     shard_count=shards,
@@ -2915,17 +2971,81 @@ class ModuleUnitCompiler:
 
         start = time.perf_counter()
         emitted = [(self.unit_name(state.name), state.record.text) for state in states if state.record.kept]
+        emitted_runtime_text = ""
         if program_unit.helper_decls:
             runtime_mod = shared.runtime_module(program_unit)
             if stdlib_archive is not None:
                 archive_inc = IRInclude(header=stdlib_archive.header_name, is_system=False)
                 if archive_inc not in runtime_mod.preprocessor_decls:
                     runtime_mod.preprocessor_decls = [archive_inc, *runtime_mod.preprocessor_decls]
-            emitted.insert(0, (RUNTIME_UNIT_NAME, CEmitter().emit_runtime_unit(runtime_mod)))
+            emitted_runtime_text = CEmitter().emit_runtime_unit(runtime_mod)
+            emitted.insert(0, (RUNTIME_UNIT_NAME, emitted_runtime_text))
         if options.debug and options.generated_c_path:
             program_unit.debug_cfile = os.path.abspath(options.generated_c_path)
         primary = CEmitter().emit_module_unit(program_unit)
         timed(profile, "emit", start)
+        generation_snapshot = None
+        if not isinstance(store, DisabledModuleUnitStore) and not hosted:
+            all_kept_inst = frozenset(
+                inst for state in states if state.record is not None for inst in state.record.kept_instances
+            )
+            helper_counts: dict[str, int] = {}
+            releases_count = 1 if program_releases else 0
+            for state in states:
+                rec = state.record
+                if rec is None:
+                    continue
+                if rec.releases_cyclable:
+                    releases_count += 1
+                for h in rec.helpers:
+                    helper_counts[h] = helper_counts.get(h, 0) + 1
+            for h in program_unit.runtime_roots:
+                if stdlib_archive is None or h not in stdlib_archive.archive_helpers:
+                    helper_counts[h] = helper_counts.get(h, 0) + 1
+            unit_rows = []
+            unstored_unit_texts: dict[str, str] = {}
+            for state in states:
+                rec = state.record
+                if rec is None:
+                    continue
+                row_key = state.key if (rec.to_text() or not state.stale) else ""
+                unit_rows.append(
+                    ModularGenUnitRow(
+                        state_name=state.name,
+                        base_group=state.base_group or state.name,
+                        unit_name=self.unit_name(state.name),
+                        unit_key=row_key,
+                        text_digest=hashlib.sha256(rec.text.encode("utf-8")).hexdigest(),
+                        kept=rec.kept,
+                        scoped_program_identity=state.scoped_identity,
+                        has_raise=rec.has_raise,
+                        clauses_digest=self.clauses_digest(rec.effect_clauses),
+                        releases_cyclable=rec.releases_cyclable,
+                        defines_entry=rec.defines_entry,
+                        realtime_digest=self.realtime_digest(rec.realtime_roots, rec.realtime_proofs),
+                        instance_refs=self.external_instance_refs(rec.graph, all_kept_inst),
+                        helpers=tuple(rec.helpers),
+                        consulted_sources=tuple(sorted(rec.consulted_sources)),
+                    )
+                )
+                if rec.kept and not row_key:
+                    unstored_unit_texts[state.name] = rec.text
+            generation_snapshot = ModularUnitSnapshot(
+                shared_preprocessor=tuple(shared._preprocessor),
+                unit_preprocessor=base_unit_preprocessor,
+                global_error_atoms=error_solution.all_atoms(),
+                owned_entries={k: tuple(sorted(v)) for k, v in owned_entries.items()},
+                program_releases_cyclable=releases,
+                releases_cyclable_count=releases_count,
+                kept_instances=tuple(sorted(all_kept_inst)),
+                helper_counts=helper_counts,
+                group_shards=dict(group_shards),
+                unstored_unit_texts=unstored_unit_texts,
+                program_native_headers=shared.export_native_headers(),
+                unit_rows=tuple(unit_rows),
+                runtime_unit_text=emitted_runtime_text,
+                program_declaration_table=shared.table_digest(),
+            )
         lowered_bases = {state.base_group or state.name for state in states if state.name in lowered}
         all_bases = {state.base_group or state.name for state in states}
         return ModuleUnitBuild(
@@ -2936,7 +3056,35 @@ class ModuleUnitCompiler:
             lowered=tuple(sorted(lowered_bases)),
             reused=tuple(sorted(all_bases - lowered_bases)),
             worker_profiles=worker_profiles,
+            generation_snapshot=generation_snapshot,
         )
+
+    @staticmethod
+    def clauses_digest(clauses: Sequence[ErrorClause]) -> str:
+        rows = sorted({clause.row() for clause in clauses})
+        return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def realtime_digest(roots: Sequence[str], proofs: Mapping[str, Sequence[str]]) -> str:
+        ordered_roots = sorted(roots)
+        proof_lines = []
+        for name in sorted(proofs):
+            callees = sorted(proofs[name])
+            proof_lines.append("\t".join([name, *callees]))
+        text = ",".join(ordered_roots) + "\n---\n" + "\n".join(proof_lines)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def external_instance_refs(graph: ModuleUnitGraph, program_instances: frozenset[str]) -> tuple[str, ...]:
+        refs: set[str] = set()
+        for root in graph.roots:
+            if root in program_instances and root not in graph.edges:
+                refs.add(root)
+        for targets in graph.edges.values():
+            for target in targets:
+                if target in program_instances and target not in graph.edges:
+                    refs.add(target)
+        return tuple(sorted(refs))
 
     def _pool(self, local: ModuleUnitWorker, lowering: tuple, shared: SharedDeclarations, options, stale: int):
         """Workers start on first need and serve the rest of the compile."""

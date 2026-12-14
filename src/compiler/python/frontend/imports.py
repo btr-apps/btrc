@@ -973,6 +973,7 @@ class ImportVisibilityChecker:
         graph: SourceDependencyGraph,
         *,
         external_symbol_files: Mapping[str, Iterable[str]] | None = None,
+        external_type_files: Mapping[str, Iterable[str]] | None = None,
         tag_owner_files: Iterable[str] | None = None,
         disabled_prelude_files: Iterable[str] = (),
     ) -> None:
@@ -980,6 +981,7 @@ class ImportVisibilityChecker:
         self.provenance = provenance
         self.graph = graph
         self.external_symbol_files = external_symbol_files or {}
+        self.external_type_files = external_type_files or {}
         # The prelude modules --no-stdlib left out, for the failure message.
         self.disabled_prelude_files = frozenset(
             SourceDependencyGraph.canonical_file(path) for path in disabled_prelude_files
@@ -1024,7 +1026,10 @@ class ImportVisibilityChecker:
         that is not in the program, and a header's own `struct Timer` is not
         the stdlib's Timer. A generic class or interface owns no C tag (its C
         names are mangled per instance), so it is never a tag's owner."""
-        types: dict[str, set[str]] = {}
+        types: dict[str, set[str]] = {
+            name: {SourceDependencyGraph.canonical_file(path) for path in paths}
+            for name, paths in self.external_type_files.items()
+        }
         symbols = {
             name: {SourceDependencyGraph.canonical_file(path) for path in paths}
             for name, paths in self.external_symbol_files.items()
@@ -1130,6 +1135,7 @@ class ImportVisibilityChecker:
         self,
         *,
         active_file: str | None = None,
+        active_files: Iterable[str] | None = None,
     ) -> list[ImportVisibilityFailure]:
         """Return structured references hidden by missing imports."""
 
@@ -1139,6 +1145,11 @@ class ImportVisibilityChecker:
         reachable_cache: dict[str, set[str]] = {}
         failures: list[ImportVisibilityFailure] = []
         canonical_active = SourceDependencyGraph.canonical_file(active_file) if active_file is not None else None
+        canonical_actives = (
+            frozenset(SourceDependencyGraph.canonical_file(path) for path in active_files)
+            if active_files is not None
+            else None
+        )
 
         for declaration in self.program.declarations:
             if not isinstance(declaration, _REFERENCE_DECLS):
@@ -1160,6 +1171,8 @@ class ImportVisibilityChecker:
                 declaration, symbol_files, lambda file=canonical_file: self._reachable(file, reachable_cache)
             )
             if canonical_active is not None and canonical_file != canonical_active:
+                continue
+            if canonical_actives is not None and canonical_file not in canonical_actives:
                 continue
             reachable = self._reachable(canonical_file, reachable_cache)
 
@@ -1224,10 +1237,14 @@ class ImportVisibilityChecker:
             named = [name for name in owner.generic_params or () if name in symbol_files]
             owner.visible_type_parameters = frozenset(name for name in named if symbol_files[name] & reachable_from())
 
-    def check(self, *, active_file: str | None = None) -> list[tuple[str, int, int]]:
+    def check(
+        self, *, active_file: str | None = None, active_files: Iterable[str] | None = None
+    ) -> list[tuple[str, int, int]]:
         """Return visibility failures as ``(message, line, col)`` tuples."""
 
-        return [failure.as_diagnostic() for failure in self.failures(active_file=active_file)]
+        return [
+            failure.as_diagnostic() for failure in self.failures(active_file=active_file, active_files=active_files)
+        ]
 
 
 @dataclass(slots=True)

@@ -1603,8 +1603,12 @@ class OwnershipAnalyzer:
                 borrows = contract.read_only_borrows
                 return 0 <= index < len(borrows) and borrows[index]
         params = getattr(declaration, "params", ()) or ()
-        if getattr(declaration, "body", None) is None or not 0 <= index < len(params):
+        body = getattr(declaration, "body", None)
+        if body is None or not 0 <= index < len(params):
             return False
+        if self.session.is_elided_body(body):
+            label = f"{owner.name}.{declaration.name}" if owner is not None else getattr(declaration, "name", "")
+            return index in self.session.external_borrow_only.get(label, ())
         return self._raw_borrow_effect_cache.get(self._raw_borrow_key(declaration, index))
 
     def _raw_parameter_is_borrow_only(self, declaration, index) -> bool:

@@ -15,6 +15,7 @@ import ../parser/SourceMacros.btrc;
 import ../ir/gpu/Shaders.btrc;
 import ../ir/Stage.btrc;
 import ./Models.btrc;
+import ./ModularAnalysis.btrc;
 import ./ModuleUnits.btrc;
 import ./GroupSummaries.btrc;
 import ./ParsedImports.btrc;
@@ -1086,11 +1087,7 @@ class CompilerPipeline {
 	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "") {
 		var resolved = input.source;
 		FeNativeDeclarationImporter? natives = self.pendingNatives;
-		if (natives != null) {
-			self.pendingNatives = null;
-			resolved.nativeDeclarations = natives.complete();
-			resolved.nativeModuleDigests = natives.moduleNativeDigests();
-		}
+		self.pendingNatives = null;
 		var packages = input.packages;
 		string sourcePath = input.sourcePath;
 		BtrccPackageBuild? packageBuild = self.pendingPackage;
@@ -1107,6 +1104,34 @@ class CompilerPipeline {
 		/* Every later stage reports at combined positions; the diagnostic
 		 * owner maps them back to their own files. */
 		FeDiagnosticSources.configure(resolved, sourcePath);
+
+		/* Select GPU shader payloads early so M2 modular incremental compiles can run before lex/parse/native-import. */
+		Vector<string> noTargets = [];
+		Vector<string> noRuntimeTargets = [];
+		GpuTargetSelection gpuPayloads = GpuTargetSelection(noTargets, noRuntimeTargets);
+		string gpuFailure = "";
+		try {
+			gpuPayloads = GpuShaderEmitters.selection(options.gpuTarget, packages.linkPlan.target.operatingSystem, options.gpuMetallib);
+		} catch (string error) {
+			gpuFailure = error;
+		}
+		if (!gpuFailure.isEmpty()) { return self.failure("error: " + gpuFailure); }
+
+		IBtrccArtifactCache? store = self.moduleUnitStore;
+		ModularCompiler? modular = null;
+		string modularContext = "";
+		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
+			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler);
+			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "");
+			ModularCompileAttempt attempt = modular.tryIncremental(store, modularContext, input, options, natives, null, gpuPayloads);
+			if (attempt.handled && attempt.result != null) {
+				return attempt.result;
+			}
+		}
+		if (natives != null && (modular == null || !modular.completedNatives())) {
+			resolved.nativeDeclarations = natives.complete();
+			resolved.nativeModuleDigests = natives.moduleNativeDigests();
+		}
 		IRModule? loweredModule = null;
 		RuntimeHelperCatalog? loweredHelpers = null;
 		string loweredWarnings = "";
@@ -1196,23 +1221,13 @@ class CompilerPipeline {
 			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);
 			BtrccPhaseTimer.mark("catalog");
-			/* Stage B: with module units and a store, unchanged groups replay
-		 * their body-validation records instead of validating again. */
-			ValidationRecords? records = null;
-			IBtrccArtifactCache? store = self.moduleUnitStore;
 			ModuleUnitInterfaces? interfaces = null;
 			if (moduleUnitsActive && resolved.strictImports) {
 				interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty());
 			}
-			/* A summary miss needs fresh proof tables for every reachable body. */
-			if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && options.summariesDir.isEmpty()) {
-				records = ValidationRecords(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), interfaces);
-				analyzer.configureValidationRecords(records);
-				BtrccPhaseTimer.mark("a-records");
-			}
 			IWorkerPoolFactory? bodyPools = self.workerPools;
 			if (bodyPools != null && options.moduleJobs != 1) {
-				analyzer.configureParallelBodies(ParallelBodyRunner(bodyPools, options.moduleJobs, records, interfaces));
+				analyzer.configureParallelBodies(ParallelBodyRunner(bodyPools, options.moduleJobs, interfaces));
 			}
 			if (options.runDce && !options.stdlibStrict && !usesArchive) { analyzer.configureStdlibBodies(StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders)); }
 			analyzer.configureReportUiEscapes(options.reportUiEscapes);
@@ -1229,30 +1244,12 @@ class CompilerPipeline {
 					hints = summaries.prepareBorrows(program, resolved, interfaces, store);
 				}
 			}
-			analyzer.configureSummaries(!options.summariesDir.isEmpty(), hints);
+			analyzer.configureSummaries(!options.summariesDir.isEmpty() || modular != null, hints);
 			analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 			analyzer.configureWarnNullable(options.warnNullable);
 			Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
 			BtrccPhaseTimer.mark("analyze");
 			packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
-			/* The shader payloads --gpu-target and --gpu-metallib select for the
-		 * compile target's platform (section 4.2); the driver already refused
-		 * an invalid selection before reading any input. */
-			Vector<string> noTargets = [];
-			Vector<string> noRuntimeTargets = [];
-			GpuTargetSelection gpuPayloads = GpuTargetSelection(noTargets, noRuntimeTargets);
-			string gpuFailure = "";
-			try {
-				gpuPayloads = GpuShaderEmitters.selection(options.gpuTarget, packages.linkPlan.target.operatingSystem, options.gpuMetallib);
-			} catch (string error) {
-				gpuFailure = error;
-			}
-			if (!gpuFailure.isEmpty()) { return self.failure("error: " + gpuFailure); }
-			if (records != null) {
-				records.persist();
-				BtrccPhaseTimer.mark(f"a-records-stored(replayed={records.replayed},journaled={records.journaled})");
-				BtrccPhaseTimer.mark(f"a-instances(replayed={records.instancesReplayed})");
-			}
 			if (moduleUnitsActive) {
 				if (!resolved.strictImports) { return self.failure("error: module units require strict imports"); }
 				StdlibArchivePartition? stdlibPartition = null;
@@ -1327,6 +1324,9 @@ class CompilerPipeline {
 					if (!summaryIdentity.isEmpty() && store != null && interfaces != null) {
 						summaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces, parsedImports);
 					}
+				}
+				if (modular != null && store != null && interfaces != null) {
+					modular.publishWholeProgram(store, modularContext, resolved, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces);
 				}
 				BtrccPhaseTimer.print();
 				return moduleResult;

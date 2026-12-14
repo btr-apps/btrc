@@ -395,11 +395,11 @@ def _btrcc_build_logged(
     return counters, units, (output / "program.c").read_text(), result.stderr
 
 
-def _validation_records(stderr: str) -> dict[str, int]:
-    """Replayed and journaled declaration counts from the timing report."""
-    match = re.search(r"a-records-stored\(replayed=(\d+),journaled=(\d+)\)", stderr)
+def _modular_analysis(stderr: str) -> dict[str, int]:
+    """Analyzed, reused, and early-cutoff group counts from the timing report."""
+    match = re.search(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)", stderr)
     assert match, stderr
-    return {"replayed": int(match.group(1)), "journaled": int(match.group(2))}
+    return {"analyzed": int(match.group(1)), "reused": int(match.group(2)), "early_cutoff": int(match.group(3))}
 
 
 def test_selfhost_private_body_edit_relowers_only_its_group(tmp_path, immutable_btrcc):
@@ -533,46 +533,43 @@ def test_module_cache_distinguishes_output_destinations(
 
 
 def test_selfhost_unchanged_groups_replay_validation_records(tmp_path, immutable_btrcc):
-    """Stage B: a body edit validates only its group; the others replay their
-    records, and the build matches a fresh one byte for byte. Verify mode then
-    validates everything live and requires every record to agree."""
+    """Stage M2: a body edit analyzes and lowers only its group; unchanged groups
+    reuse their cached interfaces and summaries, matching a fresh build byte for byte."""
     if not os.environ.get("BTRC_NATIVE_HEADER_READER"):
         pytest.skip("self-hosted artifact reuse needs the native header reader identity")
     workspace = _Workspace(tmp_path.resolve())
-    _, clean_units, _, clean_log = _btrcc_build_logged(
+    clean, clean_units, _, clean_log = _btrcc_build_logged(
         immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "clean"
     )
-    clean = _validation_records(clean_log)
-    assert clean["replayed"] == 0 and clean["journaled"] > 0
+    assert clean == {"lowered": 19, "reused": 0}
+    assert "m2-publish=" in clean_log
 
     workspace.edit(
         "Catalog/Catalog.btrc",
         'print(f"catalog skipped {error}");',
         'print(f"catalog skip: {error}");',
     )
-    _, edited_units, edited_primary, edited_log = _btrcc_build_logged(
+    edited_counts, edited_units, edited_primary, edited_log = _btrcc_build_logged(
         immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "edit"
     )
-    edited = _validation_records(edited_log)
-    assert edited["replayed"] > 0 and edited["journaled"] > 0
-    assert edited["replayed"] + edited["journaled"] == clean["journaled"]
+    edited = _modular_analysis(edited_log)
+    assert edited["analyzed"] == 1 and edited["reused"] == 18
+    assert edited_counts == {"lowered": 1, "reused": 18}
 
     workspace.edit(
         "Catalog/Catalog.btrc",
         'print(f"catalog skip: {error}");',
         'print(f"catalog skip - {error}");',
     )
-    _, _, _, verified_log = _btrcc_build_logged(
+    _, _, _, forced_log = _btrcc_build_logged(
         immutable_btrcc,
         workspace,
         "CatalogMain.btrc",
         workspace.root / "verify",
-        {"BTRC_VERIFY_VALIDATION_RECORDS": "1"},
+        {"BTRC_MODULAR_ANALYSIS_ALWAYS": "1"},
     )
-    assert _validation_records(verified_log) == {
-        "replayed": 0,
-        "journaled": clean["journaled"],
-    }
+    forced = _modular_analysis(forced_log)
+    assert forced["analyzed"] == 1 and forced["reused"] == 18
 
     workspace.edit(
         "Catalog/Catalog.btrc",
@@ -1317,7 +1314,7 @@ def test_forked_workers_report_timing_through_the_owner(compiler: str, tmp_path,
             "analyze=",
             "u-plan=",
             "module-units=",
-            "a-records-stored(",
+            "modular-analysis=",
             "artifact-hit=",
         ):
             assert token not in line
@@ -2584,8 +2581,8 @@ def test_selfhost_strict_stdlib_validation_has_separate_records(tmp_path, immuta
         stdlib_strict=True,
     )
     assert normal == strict == {"lowered": 19, "reused": 0}
-    assert _validation_records(strict_log) == _validation_records(normal_log)
-    assert _validation_records(strict_log)["replayed"] == 0
+    assert "m2-publish=" in normal_log and "m2-publish=" in strict_log
+    assert "modular-analysis=" not in strict_log
     repeated, repeated_units, _, repeated_log = _btrcc_build_logged(
         immutable_btrcc,
         workspace,
@@ -2594,7 +2591,7 @@ def test_selfhost_strict_stdlib_validation_has_separate_records(tmp_path, immuta
         stdlib_strict=True,
     )
     assert repeated == {"lowered": 0, "reused": 19}
-    assert _validation_records(repeated_log)["replayed"] > 0
+    assert _modular_analysis(repeated_log) == {"analyzed": 0, "reused": 19, "early_cutoff": 0}
     assert strict_units == repeated_units
     assert set(normal_units) <= set(strict_units)
     for group in ("Catalog-", "CatalogMain-", "Gallery-", "Shapes-"):
@@ -3856,11 +3853,12 @@ class Box<T> implements IValue {
             workspace,
             "Main.btrc",
             output,
-            {"BTRC_VERIFY_VALIDATION_RECORDS": "1"} if phase == "verify" else None,
+            {"BTRC_MODULAR_ANALYSIS_ALWAYS": "1"} if phase == "verify" else None,
             jobs=1,
         )
         if phase == "edit":
-            assert _validation_records(log)["replayed"] > 0
+            modular = _modular_analysis(log)
+            assert modular["analyzed"] == 1 and modular["reused"] > 0
         if phase in {"verify", "fresh"}:
             assert (units, primary) == previous
         executable = output / "program"
@@ -6128,7 +6126,7 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
         "BTRC_TIMING": "1",
         "PYTHONPATH": str(ROOT),
     }
-    for key in ("BTRC_CHECK_SUMMARIES", "BTRC_VERIFY_VALIDATION_RECORDS"):
+    for key in ("BTRC_CHECK_SUMMARIES", "BTRC_MODULAR_ANALYSIS_ALWAYS"):
         environment.pop(key, None)
 
     def snapshot():

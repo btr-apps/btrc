@@ -382,7 +382,7 @@ def test_probe_names_are_unique() -> None:
 
 
 def test_a_replayed_validation_record_reports_the_same_warnings(immutable_btrcc: Path, tmp_path: Path) -> None:
-    """Module units replay unchanged groups' validation records instead of validating; warnings ride the record."""
+    """Module units reuse unchanged groups via M2 modular records; warnings ride the record."""
     source = tmp_path / "Recorded.btrc"
     source.write_text(PROBES[0].source)
     environment = {**os.environ, "BTRC_CACHE_DIR": str(tmp_path / "cache"), "BTRC_TIMING": "1"}
@@ -403,8 +403,8 @@ def test_a_replayed_validation_record_reports_the_same_warnings(immutable_btrcc:
     first, second = build("first"), build("second")
 
     assert (first.returncode, second.returncode) == (0, 0), first.stderr + second.stderr
-    replayed = re.search(r"a-records-stored\(replayed=(\d+),journaled=\d+\)", second.stderr)
-    assert replayed is not None and int(replayed.group(1)) > 0, second.stderr
+    reused = re.search(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:\d+", second.stderr)
+    assert reused is not None and int(reused.group(1)) == 0 and int(reused.group(2)) > 0, second.stderr
 
     def blocks(stderr: str) -> tuple[str, ...]:
         timing = re.compile(r"^btrcc (worker )?timing:.*\n?", re.MULTILINE)

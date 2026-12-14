@@ -18,6 +18,8 @@ class CycleSemantics {
 	private Map<string, bool> runtimeTypeReachesCycleValues = {};
 	private Map<string, bool> classVisitorCache = {};
 	private Map<string, bool> genericVisitorCache = {};
+	private Map<string, Vector<string>> refKeysCache = {};
+	private Map<string, bool> cyclableCache = {};
 
 	public CycleSemantics(Analyzed analyzed, ManagedValueSemantics values) {
 		self.analyzed = analyzed;
@@ -251,16 +253,41 @@ class CycleSemantics {
 		}
 	}
 
-	private bool reaches(Node initial, string targetKey) {
-		Vector<Node> stack = [initial];
+	private void ensureRefGraph(Node root) {
+		Vector<Node> pending = [root];
+		while (pending.length > 0) {
+			Node node = pending.pop();
+			string key = self.typeKey(node);
+			if (self.refKeysCache.has(key)) { continue; }
+			Vector<Node> raw = [];
+			self.appendRefs(node, raw);
+			Map<string, bool> seen = {};
+			Vector<string> keys = [];
+			for child in raw {
+				string ck = self.typeKey(child);
+				if (!seen.has(ck)) {
+					seen.put(ck, true);
+					keys.push(ck);
+					if (!self.refKeysCache.has(ck)) { pending.push(child); }
+				}
+			}
+			self.refKeysCache.put(key, keys);
+		}
+	}
+
+	private bool reachesKey(string initialKey, string targetKey) {
+		Vector<string> stack = [initialKey];
 		Map<string, bool> visited = {};
 		while (stack.length > 0) {
-			Node current = stack.pop();
-			string currentKey = self.typeKey(current);
+			string currentKey = stack.pop();
 			if (currentKey == targetKey) { return true; }
 			if (!visited.has(currentKey)) {
 				visited.put(currentKey, true);
-				self.appendRefs(current, stack);
+				if (self.refKeysCache.has(currentKey)) {
+					for nextKey in self.refKeysCache.get(currentKey) {
+						if (!visited.has(nextKey)) { stack.push(nextKey); }
+					}
+				}
 			}
 		}
 		return false;
@@ -268,16 +295,39 @@ class CycleSemantics {
 
 	private bool typeIsCyclable(Node root) {
 		string rootKey = self.typeKey(root);
-		Vector<Node> references = [];
-		self.appendRefs(root, references);
-		int index = 0;
-		while (index < references.length) {
-			if (self.reaches(references.get(index), rootKey)) {
-				return true;
+		if (self.cyclableCache.has(rootKey)) { return self.cyclableCache.get(rootKey); }
+		self.ensureRefGraph(root);
+		bool result = false;
+		if (self.refKeysCache.has(rootKey)) {
+			for childKey in self.refKeysCache.get(rootKey) {
+				if (self.reachesKey(childKey, rootKey)) {
+					result = true;
+					break;
+				}
 			}
-			index = index + 1;
 		}
-		return false;
+		self.cyclableCache.put(rootKey, result);
+		return result;
+	}
+
+	/// Seeds whole-program cyclability facts for scoped incremental lowering when the global type graph is unchanged.
+	public void seedExternalCycleFacts(Map<string, bool> cyclableRuntimeTypes) {
+		for cname in self.analyzed.classTable.keys() {
+			bool cyc = cyclableRuntimeTypes.has(cname);
+			self.runtimeTypeKnown.put(cname, true);
+			self.runtimeTypeMayCycleValues.put(cname, cyc);
+		}
+		for iname in self.analyzed.interfaceTable.keys() {
+			bool cyc = cyclableRuntimeTypes.has(iname);
+			self.runtimeTypeKnown.put(iname, true);
+			self.runtimeTypeMayCycleValues.put(iname, cyc);
+		}
+		for inst in self.analyzed.genericInstances {
+			bool cyc = cyclableRuntimeTypes.has(inst.mangled);
+			self.runtimeTypeKnown.put(inst.mangled, true);
+			self.runtimeTypeMayCycleValues.put(inst.mangled, cyc);
+			self.cyclableCache.put(self.typeKey(self.rootType(inst)), cyc);
+		}
 	}
 
 	public bool genericInstanceIsCyclable(GenInstance instance) { return self.typeIsCyclable(self.rootType(instance)); }

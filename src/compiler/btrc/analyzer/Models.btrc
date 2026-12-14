@@ -277,12 +277,23 @@ class Analyzed {
 	 * field initializers remain part of semantic analysis. */
 	public Map<Node, bool> unreachedStdlibBodies = {};
 	public Map<Node, bool> unreachedStdlibDeclarations = {};
+	/* Foreign callable bodies decoded from another group's interface file,
+	 * mapped to their elision marker, plus the foreign groups' summary facts. */
+	public Map<Node, string> elidedBodies = {};
+	public Map<string, Vector<string>> externalRealtimeWitnesses = {};
+	public Map<string, bool> externalDiverges = {};
+	public Map<string, Vector<int>> externalBorrowOnly = {};
+	public Map<string, bool> externalLexicalTypeNames = {};
 	public Map<string, bool> callableOwnerDemands = {};
 	/* Names each node mentions, shared by every stdlib reachability closure of
 	 * the compile; the AST they describe does not change after parsing. */
 	public Map<Node, Vector<string>> stdlibMentions = {};
 
-	public bool bodyReached(Node? body) { return body == null || !self.unreachedStdlibBodies.has(body); }
+	public bool bodyReached(Node? body) { return body == null || (!self.unreachedStdlibBodies.has(body) && !self.elidedBodies.has(body)); }
+
+	public bool isElidedBody(Node? body) { return body != null && self.elidedBodies.has(body); }
+
+	public bool bodyAvailable(Node? body) { return body == null || !self.unreachedStdlibBodies.has(body); }
 
 	public bool declarationReached(Node declaration) { return !self.unreachedStdlibDeclarations.has(declaration); }
 
@@ -796,7 +807,7 @@ class Analyzed {
 	 * class table grows: the binding-name conflict check below runs once per
 	 * lexical binding during lowering, so scanning every declaration per call is
 	 * quadratic in program size. */
-	private Map<string, bool> lexicalTypeParameterNameSet() {
+	public Map<string, bool> lexicalTypeParameterNameSet() {
 		int tableSize = self.classTable.length + self.genericClassTable.length;
 		Map<string, bool>? cached = self.lexicalTypeParameterNames;
 		if (cached != null && self.lexicalTypeParameterTableSize == tableSize) { return cached; }
@@ -834,7 +845,7 @@ class Analyzed {
 	}
 
 	public bool lexicalBindingConflictsType(string name) {
-		if (self.isClass(name) || self.isGenericClass(name) || self.isEnum(name) || self.isRichEnum(name) || self.structTable.has(name) || self.typedefTable.has(name)) {
+		if (self.isClass(name) || self.isGenericClass(name) || self.isEnum(name) || self.isRichEnum(name) || self.structTable.has(name) || self.typedefTable.has(name) || self.externalLexicalTypeNames.has(name)) {
 			return true;
 		}
 		return self.lexicalTypeParameterNameSet().has(name);

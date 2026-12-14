@@ -260,6 +260,7 @@ class CompilerCommand:
                 diagnostic.col,
                 severity=diagnostic.severity,
                 diag_file=diagnostic.file,
+                local=diagnostic.local,
             )
             has_errors = has_errors or diagnostic.severity == "error"
         return has_errors

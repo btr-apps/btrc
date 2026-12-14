@@ -414,6 +414,7 @@ class ResolvedSource:
     native_plan: NativeLinkPlan = field(default_factory=NativeLinkPlan.empty)
     native_declarations: tuple = ()
     native_cache_identity: str | None = None
+    module_native_digests: tuple[tuple[str, str], ...] = ()
     input_identities: tuple[SourceReadIdentity, ...] = ()
     conditional_tests: tuple[ConditionalTest, ...] = ()
     exported_package_files: frozenset[str] = frozenset()
@@ -2905,9 +2906,11 @@ class SourceResolver:
             native_plan = native_plan.with_sysroot_identity(native.sysroot_identity)
             native_declarations = native.declarations
             native_cache_identity = native.cache_identity
+            module_native_digests = native.module_native_digests
         else:
             native_declarations = ()
             native_cache_identity = None
+            module_native_digests = ()
         return ResolvedSource(
             user_source=user_source,
             source=full_source,
@@ -2921,6 +2924,7 @@ class SourceResolver:
             native_plan=native_plan,
             native_declarations=native_declarations,
             native_cache_identity=native_cache_identity,
+            module_native_digests=module_native_digests,
             input_identities=graph.read_identities() + stdlib_identities,
             conditional_tests=graph.conditional_tests(),
             exported_package_files=packages.exported_module_files(),

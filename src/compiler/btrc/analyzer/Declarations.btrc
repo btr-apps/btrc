@@ -1424,7 +1424,7 @@ class AspectWeaver {
 	}
 
 	private void weaveCallable(Node target, Node? owner) {
-		if (target.bodyNode == null || target.gpu != null) { return; }
+		if (target.bodyNode == null || target.gpu != null || self.analyzed.isElidedBody(target.bodyNode)) { return; }
 		Map<string, bool> skipped = {};
 		for dec in target.decorators() {
 			if (dec.name == "skip") {

@@ -877,7 +877,7 @@ class CallableSignatureLowerer:
             self._analyzed.enum_table,
             self._analyzed.rich_enum_table,
         )
-        if any(name in table for table in tables):
+        if any(name in table for table in tables) or name in self._analyzed.external_lexical_type_names:
             return True
         return name in self._generic_parameters()
 

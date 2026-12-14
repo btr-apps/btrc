@@ -62,13 +62,13 @@ class ModuleKeyProbe {
 		var program = Node();
 		program.kind = NK_PROGRAM;
 		Vector<Node> declarations = [];
-		var validation = ValidationRecords(program, declarations, resolved, options, EmptyModuleCache(), "native", target);
+		var interfaces = ModuleUnitInterfaces(program, declarations, resolved, options, EmptyModuleCache(), "native", target);
 		var output = JSONValue.makeObject();
 		output.set("context", JSONValue.makeString(context));
 		output.set("source", JSONValue.makeString(source));
 		output.set("key", JSONValue.makeString(ModuleUnitCompiler.cacheKey(context, group, source, data.get("program").asString())));
 		var reused = JSONValue.makeObject();
-		for name in validation.groupSourceDigests.keys() { reused.set(name, JSONValue.makeString(validation.groupSourceDigests.get(name))); }
+		for name in interfaces.groupSourceDigests.keys() { reused.set(name, JSONValue.makeString(interfaces.groupSourceDigests.get(name))); }
 		output.set("validation", reused);
 		return output.stringify();
 	}
@@ -156,10 +156,9 @@ class GroupedInterfaceProbe {
 		string nativeIdentity = data.get("native_identity").asString();
 		string target = data.get("target").asString();
 		var interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, nativeIdentity, target);
-		var validation = ValidationRecords(program, sourceDeclarations, resolved, options, store, nativeIdentity, target, interfaces);
 		var result = JSONValue.makeObject();
 		result.set("digest", JSONValue.makeString(interfaces.digest));
-		result.set("validation_digest", JSONValue.makeString(validation.interfaceDigest));
+		result.set("validation_digest", JSONValue.makeString(interfaces.digest));
 		result.set("context", JSONValue.makeString(interfaces.contextValue));
 		var records = JSONValue.makeObject();
 		for key in store.records.keys() {

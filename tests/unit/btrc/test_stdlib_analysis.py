@@ -194,7 +194,7 @@ def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, sem
                 "BTRC_HOME": str(stdlib_project),
                 "BTRC_CACHE_DIR": str(cache),
                 "BTRC_TIMING": "1",
-                **({"BTRC_VERIFY_VALIDATION_RECORDS": "1"} if verify else {}),
+                **({"BTRC_MODULAR_ANALYSIS_ALWAYS": "1"} if verify else {}),
             },
             capture_output=True,
             text=True,
@@ -203,7 +203,7 @@ def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, sem
 
     first = build("first", source)
     assert first.returncode == 0, first.stderr
-    assert "a-records-stored(replayed=0,journaled=" in first.stderr
+    assert "m2-publish=" in first.stderr
     alternate = source.replace("p.answer()", "p.alternate()")
     expanded = build("expanded", alternate)
     assert expanded.returncode == 0, expanded.stderr

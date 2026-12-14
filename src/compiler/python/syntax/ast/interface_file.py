@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from . import generated as generated_ast
 from .binary import AstBinaryReader, AstBinaryWriter
 from .binary_schema import CONSTRUCTORS, ELIDED_TAG
 
@@ -29,14 +30,24 @@ class InterfaceFile:
         callable_body: Callable[[Any], str],
         *,
         line_map: Callable[[int], int] | None = None,
+        modular_bodies: bool = False,
     ) -> bytes:
-        writer = AstBinaryWriter(callable_body=callable_body, line_map=line_map)
+        writer = AstBinaryWriter(callable_body=callable_body, line_map=line_map, keep_modular_bodies=modular_bodies)
         entries: list[tuple[int, bytes, int, str, int, int, int]] = []
         ordinals: dict[tuple[int, str], int] = {}
         for declaration in declarations:
             node_offset = len(writer.nodes)
             position_offset = len(writer.positions)
+            keep_whole = (
+                modular_bodies
+                and isinstance(declaration, generated_ast.ClassDecl)
+                and (declaration.is_aspect or bool(declaration.generic_value_params))
+            )
+            if keep_whole:
+                writer.enter_template()
             writer.encode(declaration)
+            if keep_whole:
+                writer.leave_template()
             kind_name = type(declaration).__name__
             kind = _TAGS[kind_name]
             name = declaration.name if kind_name in _NAMED else ""
@@ -166,7 +177,10 @@ class InterfaceIndex:
         index = bisect_left(self._entries, key, key=lambda item: item.key)
         if index == len(self._entries) or self._entries[index].key != key:
             return None
-        entry = self._entries[index]
+        return self._decode_entry(self._entries[index])
+
+    def _decode_entry(self, entry: _InterfaceEntry) -> Any:
+        kind, name, _ordinal = entry.key
         self._reader.select(
             self._nodes[entry.offset : entry.offset + entry.length],
             self._positions[entry.position : entry.position_end],
@@ -180,3 +194,50 @@ class InterfaceIndex:
         ):
             raise ValueError("interface file: declaration disagrees with index")
         return node
+
+    def decode_all(self, elided_markers: dict[int, str] | None = None) -> list[Any]:
+        """Decode every declaration in source order, recording elided blocks and their consumed parameters."""
+        previous = self._reader.elided_markers
+        self._reader.elided_markers = elided_markers
+        result: list[Any] = []
+        try:
+            for entry in sorted(self._entries, key=lambda item: item.offset):
+                node = self._decode_entry(entry)
+                if elided_markers is not None:
+                    self._hydrate_elided_transfers(node, elided_markers)
+                result.append(node)
+        finally:
+            self._reader.elided_markers = previous
+        return result
+
+    @classmethod
+    def _hydrate_elided_transfers(cls, declaration: Any, elided_markers: dict[int, str]) -> None:
+        if isinstance(declaration, generated_ast.FunctionDecl):
+            cls._hydrate_callable(declaration, elided_markers)
+        elif isinstance(declaration, generated_ast.ClassDecl):
+            for member in declaration.members:
+                if isinstance(member, generated_ast.MethodDecl):
+                    cls._hydrate_callable(member, elided_markers)
+
+    @staticmethod
+    def _hydrate_callable(callable_: Any, elided_markers: dict[int, str]) -> None:
+        body = callable_.body
+        if body is None or id(body) not in elided_markers:
+            return
+        marker = elided_markers[id(body)]
+        pos = marker.find("consumed=")
+        if pos < 0:
+            return
+        tail = marker[pos + 9 :]
+        if not tail:
+            return
+        params = callable_.params
+        for part in tail.split(","):
+            trimmed = part.strip()
+            if not trimmed:
+                continue
+            index = int(trimmed)
+            if 0 <= index < len(params):
+                body.statements.append(
+                    generated_ast.ReleaseStmt(expr=generated_ast.Identifier(name=params[index].name))
+                )

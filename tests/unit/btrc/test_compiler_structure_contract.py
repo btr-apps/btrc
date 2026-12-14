@@ -141,6 +141,7 @@ EXPECTED_BTRC_FILES = frozenset(
     parser/Stage.btrc
     pipeline/GroupSummaries.btrc
     pipeline/Models.btrc
+    pipeline/ModularAnalysis.btrc
     pipeline/ModuleUnits.btrc
     pipeline/ParsedImports.btrc
     pipeline/Pipeline.btrc
@@ -201,9 +202,10 @@ INTENTIONAL_DEFINITION_ONLY_METHODS = frozenset(
         # whole-program facts digest; btrcc itself keys each group by
         # btrc-module-group-program-v3 since acc6bf36c.
         ("ModuleUnitCompiler", "programFactsDigest"),
+        # Exercised by fixtures/DesignatorFactsDriver.btrc and JumpValidationDriver.btrc.
+        ("SemanticAnalyzer", "configureValidationRecords"),
         # Public reachability and M0/M1/M2 modular-compilation helpers.
         ("StdlibReachability", "isStdlibDeclaration"),
-        ("GroupLineNumbers", "merged"),
         ("AstBinaryReader", "optStrEmpty"),
         ("AstBinaryWriter", "optStrEmpty"),
         ("InterfaceIndex", "lookup"),
@@ -216,6 +218,7 @@ REQUIRED_OWNER_BY_PATH = {
     "cli/Output.btrc": "BtrccOutput",
     "artifacts/PackageArchive.btrc": "PackageArtifactRepository",
     "pipeline/Pipeline.btrc": "CompilerPipeline",
+    "pipeline/ModularAnalysis.btrc": "ModularCompiler",
     "pipeline/ModuleUnits.btrc": "ModuleUnitCompiler",
     "lexer/Lexer.btrc": "Lexer",
     "parser/Parser.btrc": "Parser",
@@ -588,7 +591,7 @@ def test_selfhost_tree_is_the_exact_ownership_namespace() -> None:
     actual = {path.relative_to(SELFHOST).as_posix() for path in SELFHOST.rglob("*.btrc")}
 
     assert actual == EXPECTED_BTRC_FILES
-    assert len(actual) == 136
+    assert len(actual) == 137
     assert {path.name for path in SELFHOST.glob("*.btrc")} == {"BtrccMain.btrc", "Compiler.btrc"}
 
 
@@ -1155,6 +1158,7 @@ def test_hosted_abi_is_pipeline_owned_and_injected_only_into_query_owners() -> N
         "ir/lowering/Types.btrc",
         # Callee classification asks whether a hosted function is callback-capable.
         "ir/optimization/exceptions/Effects.btrc",
+        "pipeline/ModularAnalysis.btrc",
         "pipeline/Pipeline.btrc",
     }
     actual_owners = {

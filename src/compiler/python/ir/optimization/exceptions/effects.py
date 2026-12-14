@@ -164,6 +164,10 @@ class ErrorEffectSolution:
     def project(self, mentions: Iterable[str]) -> frozenset[str]:
         return self._atoms.intersection(mentions)
 
+    def all_atoms(self) -> tuple[str, ...]:
+        """Return every true atom in this solution, sorted bytewise."""
+        return tuple(sorted(self._atoms))
+
     def holds(self, atom: str) -> bool:
         if atom in {"0", "1"}:
             return atom == "1"

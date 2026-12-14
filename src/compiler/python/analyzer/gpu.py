@@ -608,6 +608,8 @@ class GpuAnalyzer:
             if not entry.valid or entry.declaration.body is None:
                 entry.valid = False
                 continue
+            if self.session.is_elided_body(entry.declaration.body):
+                continue
             with self.session.source(source_file):
                 GpuBodyTyper(self, entry, None).type_entry()
                 self._finish_entry(entry)

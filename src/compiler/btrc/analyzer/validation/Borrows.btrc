@@ -346,24 +346,23 @@ class BorrowValidator {
 		TypeValidator.fail(subject + " cannot persist a managed value as a raw representation; use it " + "only in a non-persisting expression or a proven borrow-only FFI call", value);
 	}
 
+	private Map<string, string>? borrowOwnerCache = null;
+
 	public string rawBorrowOwner(Node declaration) {
-		string declarationKey = AstIdentity.key(declaration);
-		Vector<string> classes = self.state.analyzed.classTable.keys();
-		int classIndex = 0;
-		while (classIndex < classes.length) {
-			string className = classes.get(classIndex);
-			Node classDeclaration = self.state.analyzed.classTable.get(className);
-			int memberIndex = 0;
-			while (memberIndex < classDeclaration.members().length) {
-				Node member = classDeclaration.members().get(memberIndex);
-				if (member.kind == NK_METHOD_DECL && AstIdentity.key(member) == declarationKey) {
-					return className;
+		Map<string, string>? cache = self.borrowOwnerCache;
+		if (cache == null) {
+			Map<string, string> built = {};
+			for className in self.state.analyzed.classTable.keys() {
+				Node classDeclaration = self.state.analyzed.classTable.get(className);
+				for member in classDeclaration.members() {
+					if (member.kind == NK_METHOD_DECL) { built.put(AstIdentity.key(member), className); }
 				}
-				memberIndex = memberIndex + 1;
 			}
-			classIndex = classIndex + 1;
+			self.borrowOwnerCache = built;
+			cache = built;
 		}
-		return "";
+		string declarationKey = AstIdentity.key(declaration);
+		return cache.has(declarationKey) ? cache.get(declarationKey) : "";
 	}
 
 	/* Every variable a body declares, at any depth (a for-loop initializer,
@@ -546,6 +545,12 @@ class BorrowValidator {
 		var nativeContract = self.state.analyzed.nativeCallContract(declaration);
 		if (nativeContract != null) { return parameterIndex >= 0 && parameterIndex < nativeContract.readOnlyBorrows.length && nativeContract.readOnlyBorrows.get(parameterIndex) ? 1 : 0; }
 		if (declaration.bodyNode == null || parameterIndex < 0 || parameterIndex >= declaration.params().length) { return 0; }
+		if (self.state.analyzed.isElidedBody(declaration.bodyNode)) {
+			string owner = declaration.kind == NK_FUNCTION_DECL ? "" : self.rawBorrowOwner(declaration);
+			string label = owner.isEmpty() ? declaration.name : owner + "." + declaration.name;
+			if (!self.state.analyzed.externalBorrowOnly.has(label)) { return 0; }
+			return self.state.analyzed.externalBorrowOnly.get(label).contains(parameterIndex) ? 1 : 0;
+		}
 		string key = self.rawBorrowKey(declaration, parameterIndex);
 		if (self.state.rawBorrowEffectKnown.has(key)) { return self.state.rawBorrowEffects.has(key) ? 1 : 0; }
 		return -1;

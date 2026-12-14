@@ -22,6 +22,8 @@ class RealtimeEvent {
 	public int col;
 	/* The annotation a dispatched call's declaration lacks, as a diagnostic suffix. */
 	public string hint;
+	/* Witness tail recorded by an imported group's summary file. */
+	public Vector<string> externalPath;
 
 	public RealtimeEvent() {
 		self.isEffect = false;
@@ -31,6 +33,7 @@ class RealtimeEvent {
 		self.line = 0;
 		self.col = 0;
 		self.hint = "";
+		self.externalPath = [];
 	}
 }
 
@@ -313,6 +316,7 @@ class RealtimeAnalyzer {
 	private Map<string, Node> ownerOfCallable = {};
 	private Map<string, Vector<ValidationFact>> replays = {};
 	private Map<string, string> externalBlockingEffects = {};
+	private Map<string, bool> lastRecursive = {};
 	private bool summarize = false;
 
 	public RealtimeAnalyzer(Node program, Analyzed analyzed, HostedAbiRepository hostedAbi, SourceRuntimeSymbols runtimeSymbols, ExpressionTypeResolver expressionTypes) {
@@ -344,13 +348,13 @@ class RealtimeAnalyzer {
 		int index = 0;
 		while (index < self.program.declarations().length) {
 			Node declaration = self.program.declarations().get(index);
-			if (declaration.kind == NK_FUNCTION_DECL && (declaration.isRealtime || declaration.dspMode == "elementwise")) {
+			if (declaration.kind == NK_FUNCTION_DECL && !self.analyzed.isElidedBody(declaration.bodyNode) && (declaration.isRealtime || declaration.dspMode == "elementwise")) {
 				hasRealtimeRoot = true;
 			} else if (declaration.kind == NK_CLASS_DECL) {
 				int member = 0;
 				while (member < declaration.members().length) {
 					Node item = declaration.members().get(member);
-					if (item.kind == NK_METHOD_DECL && (item.isRealtime || item.dspMode == "elementwise")) {
+					if (item.kind == NK_METHOD_DECL && !self.analyzed.isElidedBody(item.bodyNode) && (item.isRealtime || item.dspMode == "elementwise")) {
 						hasRealtimeRoot = true;
 					}
 					member = member + 1;
@@ -371,8 +375,9 @@ class RealtimeAnalyzer {
 		index = 0;
 		while (index < self.order.length) {
 			string key = self.order.get(index);
-			Node rootDecl = self.callables.get(key).declaration;
-			if ((rootDecl.isRealtime || rootDecl.dspMode == "elementwise") && !queued.has(key)) {
+			RealtimeCallable candidate = self.callables.get(key);
+			Node rootDecl = candidate.declaration;
+			if (!self.analyzed.isElidedBody(candidate.body) && (rootDecl.isRealtime || rootDecl.dspMode == "elementwise") && !queued.has(key)) {
 				queued.put(key, true);
 				worklist.push(key);
 			}
@@ -386,7 +391,6 @@ class RealtimeAnalyzer {
 			Node declaration = self.ownerOfCallable.get(key);
 			string identity = AstIdentity.key(declaration);
 			if (!self.replays.has(identity)) {
-				self.prepareLocals(callable);
 				self.scanCallable(callable, sharedGlobals);
 			}
 			for ev in callable.events {
@@ -400,12 +404,14 @@ class RealtimeAnalyzer {
 		Map<string, bool> unsafe = self.unsafeFixedPoint(worklist);
 		self.analyzed.hasRealtimeSafeCallable = worklist.length > unsafe.length;
 		BtrccPhaseTimer.mark("r-fixed-point");
+		Map<string, RealtimeWitness> witnessMemo = {};
+		Map<string, bool> visiting = {};
 		index = 0;
 		while (index < worklist.length) {
 			RealtimeCallable callable = self.callables.get(worklist.get(index));
-			if ((callable.declaration.isRealtime || callable.declaration.dspMode == "elementwise") && unsafe.has(callable.key)) {
-				Map<string, bool> visiting = {};
-				RealtimeWitness? witness = self.firstWitness(callable.key, unsafe, visiting);
+			if (!self.analyzed.isElidedBody(callable.body) && (callable.declaration.isRealtime || callable.declaration.dspMode == "elementwise") && unsafe.has(callable.key)) {
+				visiting.clear();
+				RealtimeWitness? witness = self.firstWitness(callable.key, unsafe, visiting, witnessMemo);
 				if (witness == null) {
 					throw f"internal compiler error: realtime fixed-point lost witness for {callable.label}";
 				}
@@ -413,7 +419,10 @@ class RealtimeAnalyzer {
 			}
 			index = index + 1;
 		}
-		if (self.summarize) { self.summarizeAll(queued, sharedGlobals); }
+		if (self.summarize) {
+			self.summarizeAll(queued, sharedGlobals);
+			BtrccPhaseTimer.mark("r-summarize");
+		}
 	}
 
 	/* Prove the callables no root reached, then record the first witness
@@ -425,18 +434,19 @@ class RealtimeAnalyzer {
 			if (scanned.has(key)) { continue; }
 			RealtimeCallable callable = self.callables.get(key);
 			if (!self.replays.has(AstIdentity.key(self.ownerOfCallable.get(key)))) {
-				self.prepareLocals(callable);
 				self.scanCallable(callable, sharedGlobals);
 			}
 		}
 		self.analyzed.realtimeBoundedLoopKeys.clear();
 		self.analyzed.realtimeBoundedLoopKeys.merge(bounded);
 		Map<string, bool> unsafe = self.unsafeFixedPoint(self.order);
+		Map<string, RealtimeWitness> witnessMemo = {};
+		Map<string, bool> visiting = {};
 		for key in self.order {
 			RealtimeCallable callable = self.callables.get(key);
-			if (!unsafe.has(key)) { continue; }
-			Map<string, bool> visiting = {};
-			RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
+			if (!unsafe.has(key) || self.analyzed.isElidedBody(callable.body)) { continue; }
+			visiting.clear();
+			RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting, witnessMemo);
 			if (witness == null) { throw f"internal compiler error: realtime fixed-point lost witness for {callable.label}"; }
 			Vector<string> row = [witness.category, witness.operation];
 			for label in witness.path { row.push(label); }
@@ -501,7 +511,7 @@ class RealtimeAnalyzer {
 	}
 
 	private void addCallable(string key, string label, Node declaration, Node? body, string owner) {
-		if (!self.analyzed.bodyReached(body)) { return; }
+		if (!self.analyzed.bodyAvailable(body)) { return; }
 		RealtimeCallable callable = RealtimeCallable(key, label, declaration);
 		callable.owner = owner;
 		callable.body = body;
@@ -527,6 +537,23 @@ class RealtimeAnalyzer {
 
 	private void scanCallable(RealtimeCallable callable, Map<string, Node> sharedGlobals) {
 		Node declaration = callable.declaration;
+		if (self.analyzed.isElidedBody(callable.body)) {
+			if (self.analyzed.externalRealtimeWitnesses.has(callable.label)) {
+				Vector<string> row = self.analyzed.externalRealtimeWitnesses.get(callable.label);
+				if (row.length >= 2) {
+					RealtimeEvent event = RealtimeEvent();
+					event.isEffect = true;
+					event.category = row.get(0);
+					event.operation = row.get(1);
+					event.line = declaration.line;
+					event.col = declaration.col;
+					for (int i = 2; i < row.length; i++) { event.externalPath.push(row.get(i)); }
+					callable.settled = true;
+					callable.events.push(event);
+				}
+			}
+			return;
+		}
 		if (declaration.kind == NK_PROPERTY_DECL && self.managedType(declaration.type, {})) {
 			string kind = callable.key.endsWith(":set") ? "setter" : "getter";
 			self.effect(callable, "ARC", "managed property " + kind, declaration);
@@ -565,15 +592,19 @@ class RealtimeAnalyzer {
 		if (declaration.kind != NK_PROPERTY_DECL && declaration.returnType != null && self.managedType(declaration.returnType, {})) {
 			self.effect(callable, "ARC", "managed return type", declaration.returnType);
 		}
+		if (callable.settled || callable.body == null) { return; }
+		self.prepareLocals(callable);
+		bool ownsMemo = self.expressionTypes.beginScopedMemo();
 		callable.enterScope(sharedGlobals, self.analyzed);
 		self.jumpRoot = callable.body;
 		self.visit(callable.body, callable);
 		self.jumpRoot = null;
 		callable.leaveScope();
+		self.expressionTypes.endScopedMemo(ownsMemo);
 	}
 
 	private void visit(Node? node, RealtimeCallable callable) {
-		if (node == null || node.kind == NK_TYPE_EXPR) { return; }
+		if (node == null || callable.settled || node.kind == NK_TYPE_EXPR) { return; }
 		if (node.kind == NK_GOTO_STMT) {
 			Node? root = self.jumpRoot;
 			if (root != null) {
@@ -1554,7 +1585,10 @@ class RealtimeAnalyzer {
 	private void replayMismatch(Node declaration) { throw f"internal compiler error: realtime record does not match its declaration at {declaration.line}:{declaration.col}"; }
 
 	private Map<string, bool> unsafeFixedPoint(Vector<string> keys) {
-		Map<string, bool> unsafe = self.recursiveCallables(keys);
+		Map<string, bool> recursive = self.recursiveCallables(keys);
+		self.lastRecursive = recursive;
+		Map<string, bool> unsafe = {};
+		unsafe.merge(recursive);
 		int index = 0;
 		while (index < keys.length) {
 			string key = keys.get(index);
@@ -1606,16 +1640,10 @@ class RealtimeAnalyzer {
 		return components.recursive;
 	}
 
-	private RealtimeWitness? firstWitness(string key, Map<string, bool> unsafe, Map<string, bool> visiting) {
+	private RealtimeWitness? firstWitness(string key, Map<string, bool> unsafe, Map<string, bool> visiting, Map<string, RealtimeWitness> memo) {
+		if (memo.has(key)) { return memo.get(key); }
 		if (visiting.has(key)) { return null; }
-		Map<string, bool> nextVisiting = {};
-		Vector<string> visited = visiting.keys();
-		int visitedIndex = 0;
-		while (visitedIndex < visited.length) {
-			nextVisiting.put(visited.get(visitedIndex), true);
-			visitedIndex = visitedIndex + 1;
-		}
-		nextVisiting.put(key, true);
+		visiting.put(key, true);
 		Vector<RealtimeEvent> events = self.callables.get(key).events;
 		int index = 0;
 		while (index < events.length) {
@@ -1626,19 +1654,23 @@ class RealtimeAnalyzer {
 				witness.operation = event.operation;
 				witness.line = event.line;
 				witness.col = event.col;
+				for step in event.externalPath { witness.path.push(step); }
+				visiting.remove(key);
+				if (!self.lastRecursive.has(key)) { memo.put(key, witness); }
 				return witness;
 			}
 			if (unsafe.has(event.target)) {
-				if (nextVisiting.has(event.target)) {
+				if (visiting.has(event.target)) {
 					RealtimeWitness cycle = RealtimeWitness();
 					cycle.category = "blocking";
 					cycle.operation = "recursive call cycle";
 					cycle.line = event.line;
 					cycle.col = event.col;
 					cycle.path.push(self.callables.get(event.target).label);
+					visiting.remove(key);
 					return cycle;
 				}
-				RealtimeWitness? downstream = self.firstWitness(event.target, unsafe, nextVisiting);
+				RealtimeWitness? downstream = self.firstWitness(event.target, unsafe, visiting, memo);
 				if (downstream != null) {
 					RealtimeWitness witness = RealtimeWitness();
 					witness.category = downstream.category;
@@ -1651,11 +1683,14 @@ class RealtimeAnalyzer {
 						witness.path.push(downstream.path.get(pathIndex));
 						pathIndex = pathIndex + 1;
 					}
+					visiting.remove(key);
+					if (!self.lastRecursive.has(key)) { memo.put(key, witness); }
 					return witness;
 				}
 			}
 			index = index + 1;
 		}
+		visiting.remove(key);
 		return null;
 	}
 
@@ -1799,7 +1834,7 @@ class UiEffectAnalyzer {
 				string key = self.order.get(index);
 				if (unsafe.has(key)) {
 					RealtimeCallable callable = self.callables.get(key);
-					if (summarize || callable.declaration.kind != NK_PROPERTY_DECL) {
+					if (!self.analyzed.isElidedBody(callable.body) && (summarize || callable.declaration.kind != NK_PROPERTY_DECL)) {
 						if (!callable.declaration.uiEffect.isEmpty()) {
 							self.analyzed.inferredBlockingEffects.put(callable.label, callable.declaration.uiEffect);
 						} else {
@@ -1952,7 +1987,7 @@ class UiEffectAnalyzer {
 			if (declaration.kind == NK_FUNCTION_DECL) {
 				string key = "function:" + declaration.name;
 				self.addCallable(key, declaration.name, declaration, declaration.bodyNode, "");
-				if (self.callables.has(key) && declaration.isUi && !declaration.uiBlocking) {
+				if (self.callables.has(key) && !self.analyzed.isElidedBody(declaration.bodyNode) && declaration.isUi && !declaration.uiBlocking) {
 					self.uiRoots.put(key, true);
 				}
 			} else if (declaration.kind == NK_CLASS_DECL) {
@@ -1964,16 +1999,16 @@ class UiEffectAnalyzer {
 						string label = declaration.name + "." + item.name;
 						string key = "method:" + label;
 						self.addCallable(key, label, item, item.bodyNode, declaration.name);
-						if (self.callables.has(key) && self.classMethodIsUiRoot(declaration.name, item)) {
+						if (self.callables.has(key) && !self.analyzed.isElidedBody(item.bodyNode) && self.classMethodIsUiRoot(declaration.name, item)) {
 							self.uiRoots.put(key, true);
 						}
 					} else if (item.kind == NK_PROPERTY_DECL) {
-						if (item.hasGetter && self.analyzed.bodyReached(item.getterBody)) {
+						if (item.hasGetter && self.analyzed.bodyAvailable(item.getterBody)) {
 							string gkey = "property:" + declaration.name + "." + item.name + ":get";
 							self.propertyKeys.put(AstIdentity.key(item) + ":get", gkey);
 							self.addCallable(gkey, declaration.name + "." + item.name + ".get", item, item.getterBody, declaration.name);
 						}
-						if (item.hasSetter && self.analyzed.bodyReached(item.setterBody)) {
+						if (item.hasSetter && self.analyzed.bodyAvailable(item.setterBody)) {
 							string skey = "property:" + declaration.name + "." + item.name + ":set";
 							self.propertyKeys.put(AstIdentity.key(item) + ":set", skey);
 							self.addCallable(skey, declaration.name + "." + item.name + ".set", item, item.setterBody, declaration.name);
@@ -1987,6 +2022,7 @@ class UiEffectAnalyzer {
 	}
 
 	private void prepareLocals(RealtimeCallable callable) {
+		if (self.analyzed.isElidedBody(callable.body)) { return; }
 		int index = 0;
 		while (index < callable.declaration.params().length) {
 			Node parameter = callable.declaration.params().get(index);
@@ -2000,7 +2036,7 @@ class UiEffectAnalyzer {
 	}
 
 	private void addCallable(string key, string label, Node declaration, Node? body, string owner) {
-		if (!self.analyzed.bodyReached(body)) { return; }
+		if (!self.analyzed.bodyAvailable(body)) { return; }
 		RealtimeCallable callable = RealtimeCallable(key, label, declaration);
 		callable.owner = owner;
 		callable.body = body;
@@ -2024,7 +2060,7 @@ class UiEffectAnalyzer {
 			self.declaredEffects(callable, declaredEffect, callable.label + "()", declaration);
 			return;
 		}
-		if (callable.body == null) { return; }
+		if (callable.body == null || self.analyzed.isElidedBody(callable.body)) { return; }
 		if (callable.key.startsWith("method:") || callable.key.startsWith("property:")) {
 			int dot = callable.label.indexOf(".");
 			self.currentOwner = dot > 0 ? callable.label.substring(0, dot) : "";
@@ -2285,7 +2321,7 @@ class UiEffectAnalyzer {
 	/* The base class method and interface signatures a method body overrides or implements. */
 	private void baseDeclarations(RealtimeCallable callable, Vector<string> labels, Vector<Node> bases) {
 		Node declaration = callable.declaration;
-		if (!callable.key.startsWith("method:") || callable.body == null || declaration.kind != NK_METHOD_DECL || declaration.isConstructor || declaration.access == "class") { return; }
+		if (!callable.key.startsWith("method:") || callable.body == null || self.analyzed.isElidedBody(callable.body) || declaration.kind != NK_METHOD_DECL || declaration.isConstructor || declaration.access == "class") { return; }
 		Node? classDeclaration = self.analyzed.classDecl(callable.owner);
 		if (classDeclaration == null) { return; }
 		string parent = classDeclaration.parent ?? "";
@@ -2327,6 +2363,7 @@ class UiEffectAnalyzer {
 		for key in self.order {
 			if (!unsafe.has(key) || self.uiRoots.has(key)) { continue; }
 			RealtimeCallable callable = self.callables.get(key);
+			if (self.analyzed.isElidedBody(callable.body)) { continue; }
 			Vector<string> labels = [];
 			Vector<Node> bases = [];
 			self.baseDeclarations(callable, labels, bases);
@@ -2357,14 +2394,14 @@ class UiEffectAnalyzer {
 	private Vector<string> reachedCategories(string key, Map<string, bool> unsafe) {
 		Vector<string> categories = [];
 		Map<string, bool> seen = {};
-		Map<string, bool> visiting = {};
-		self.collectReachedCategories(key, unsafe, visiting, seen, categories);
+		Map<string, bool> visited = {};
+		self.collectReachedCategories(key, unsafe, visited, seen, categories);
 		return categories;
 	}
 
-	private void collectReachedCategories(string key, Map<string, bool> unsafe, Map<string, bool> visiting, Map<string, bool> seen, Vector<string> categories) {
-		if (visiting.has(key) || !self.callables.has(key)) { return; }
-		visiting.put(key, true);
+	private void collectReachedCategories(string key, Map<string, bool> unsafe, Map<string, bool> visited, Map<string, bool> seen, Vector<string> categories) {
+		if (visited.has(key) || !self.callables.has(key)) { return; }
+		visited.put(key, true);
 		RealtimeCallable callable = self.callables.get(key);
 		for event in callable.events {
 			if (event.isEffect) {
@@ -2372,11 +2409,10 @@ class UiEffectAnalyzer {
 					seen.put(event.category, true);
 					categories.push(event.category);
 				}
-			} else if (unsafe.has(event.target) && !visiting.has(event.target)) {
-				self.collectReachedCategories(event.target, unsafe, visiting, seen, categories);
+			} else if (unsafe.has(event.target) && !visited.has(event.target)) {
+				self.collectReachedCategories(event.target, unsafe, visited, seen, categories);
 			}
 		}
-		visiting.remove(key);
 	}
 
 	/* Whether a base declaration lets its overrides block in `category`. */
@@ -2605,14 +2641,7 @@ class UiEffectAnalyzer {
 
 	private RealtimeWitness? firstWitness(string key, Map<string, bool> unsafe, Map<string, bool> visiting) {
 		if (visiting.has(key)) { return null; }
-		Map<string, bool> nextVisiting = {};
-		Vector<string> visited = visiting.keys();
-		int v = 0;
-		while (v < visited.length) {
-			nextVisiting.put(visited.get(v), true);
-			v = v + 1;
-		}
-		nextVisiting.put(key, true);
+		visiting.put(key, true);
 		Vector<RealtimeEvent> events = self.callables.get(key).events;
 		int e = 0;
 		while (e < events.length) {
@@ -2623,10 +2652,11 @@ class UiEffectAnalyzer {
 				w.operation = ev.operation;
 				w.line = ev.line;
 				w.col = ev.col;
+				visiting.remove(key);
 				return w;
 			}
-			if (unsafe.has(ev.target) && !nextVisiting.has(ev.target)) {
-				RealtimeWitness? downstream = self.firstWitness(ev.target, unsafe, nextVisiting);
+			if (unsafe.has(ev.target) && !visiting.has(ev.target)) {
+				RealtimeWitness? downstream = self.firstWitness(ev.target, unsafe, visiting);
 				if (downstream != null) {
 					RealtimeWitness w = RealtimeWitness();
 					w.category = downstream.category;
@@ -2639,11 +2669,13 @@ class UiEffectAnalyzer {
 						w.path.push(downstream.path.get(p));
 						p = p + 1;
 					}
+					visiting.remove(key);
 					return w;
 				}
 			}
 			e = e + 1;
 		}
+		visiting.remove(key);
 		return null;
 	}
 
@@ -2742,6 +2774,7 @@ class UiEffectAnalyzer {
 
 		for key in self.order {
 			RealtimeCallable callable = self.callables.get(key);
+			if (self.analyzed.isElidedBody(callable.body)) { continue; }
 			Map<string, bool> tags = callableTags.get(key);
 			for tag in tags.keys() {
 				if (!self.analyzed.annotationTable.has(tag)) { continue; }
@@ -2777,6 +2810,7 @@ class UiEffectAnalyzer {
 
 		for callerKey in self.order {
 			RealtimeCallable caller = self.callables.get(callerKey);
+			if (self.analyzed.isElidedBody(caller.body)) { continue; }
 			Map<string, bool> callerTags = callableTags.get(callerKey);
 			for ev in caller.events {
 				if (ev.isEffect) { continue; }
@@ -2881,6 +2915,7 @@ class UiEffectAnalyzer {
 			index = index + 1;
 			if (!unsafe.has(key)) { continue; }
 			RealtimeCallable callable = self.callables.get(key);
+			if (self.analyzed.isElidedBody(callable.body)) { continue; }
 			Node declaration = callable.declaration;
 			if (declaration.kind == NK_PROPERTY_DECL) { continue; }
 			if (!self.isUserSourceNode(declaration)) { continue; }
@@ -3351,14 +3386,7 @@ class VerifiabilityAnalyzer {
 
 	private RealtimeWitness? firstWitness(string key, Map<string, bool> unsafe, Map<string, bool> visiting) {
 		if (visiting.has(key)) { return null; }
-		Map<string, bool> nextVisiting = {};
-		Vector<string> visited = visiting.keys();
-		int v = 0;
-		while (v < visited.length) {
-			nextVisiting.put(visited.get(v), true);
-			v = v + 1;
-		}
-		nextVisiting.put(key, true);
+		visiting.put(key, true);
 		Vector<RealtimeEvent> events = self.callables.get(key).events;
 		int e = 0;
 		while (e < events.length) {
@@ -3370,10 +3398,11 @@ class VerifiabilityAnalyzer {
 				w.line = ev.line;
 				w.col = ev.col;
 				w.hint = ev.hint;
+				visiting.remove(key);
 				return w;
 			}
-			if (unsafe.has(ev.target) && !nextVisiting.has(ev.target)) {
-				RealtimeWitness? downstream = self.firstWitness(ev.target, unsafe, nextVisiting);
+			if (unsafe.has(ev.target) && !visiting.has(ev.target)) {
+				RealtimeWitness? downstream = self.firstWitness(ev.target, unsafe, visiting);
 				if (downstream != null) {
 					RealtimeWitness w = RealtimeWitness();
 					w.category = downstream.category;
@@ -3387,11 +3416,13 @@ class VerifiabilityAnalyzer {
 						w.path.push(downstream.path.get(p));
 						p = p + 1;
 					}
+					visiting.remove(key);
 					return w;
 				}
 			}
 			e = e + 1;
 		}
+		visiting.remove(key);
 		return null;
 	}
 

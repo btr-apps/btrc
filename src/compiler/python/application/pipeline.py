@@ -25,7 +25,7 @@ from ..analyzer.analyzer import SemanticAnalyzer
 from ..analyzer.exports import ExportAnalyzer
 from ..backend.c_emitter import CEmitter
 from ..frontend.imports import FrontendVisibilityError
-from ..frontend.native.models import NativeHeaderSource
+from ..frontend.native.models import NativeGeneratedSource, NativeHeaderSource
 from ..frontend.packages import (
     IncludeResolutionError,
     NativeGeneratedUnit,
@@ -50,6 +50,7 @@ from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.generated import Program
+from .modular import ModularCompiler
 from .modules import (
     ForkedFunctionMap,
     ModuleUnitCompiler,
@@ -974,6 +975,10 @@ class CompilationPipeline:
         summarize: bool = False,
         summary_group_of=None,
         summary_borrow=None,
+        elided_bodies=None,
+        external_realtime_witnesses=None,
+        external_diverges=None,
+        external_borrow_only=None,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -991,6 +996,10 @@ class CompilationPipeline:
             summarize=summarize,
             summary_group_of=summary_group_of,
             summary_borrow=summary_borrow,
+            elided_bodies=elided_bodies,
+            external_realtime_witnesses=external_realtime_witnesses,
+            external_diverges=external_diverges,
+            external_borrow_only=external_borrow_only,
         )
         self._timed(profile, "analyze", start)
         return analyzed
@@ -1221,6 +1230,54 @@ class CompilationPipeline:
             debug=options.debug,
             parse=options.parses_program,
         )
+        uses_package_archive = bool(options.package_archives)
+        uses_archive = options.stdlib_archive is not None or uses_package_archive
+        module_units_active = (
+            options.module_units
+            and options.units_prefix is not None
+            and options.output is CompilerOutput.C
+            and not uses_package_archive
+        )
+        modular: ModularCompiler | None = None
+        modular_context = ""
+        if (
+            module_units_active
+            and options.use_cache
+            and module_store is not None
+            and source.strict_imports
+            and not uses_archive
+            and not source.stdlib_source
+        ):
+            modular = ModularCompiler(
+                self.frontend,
+                self.type_identity,
+                self.runtime_catalog,
+                self.analyze,
+                self._lowerer,
+                self._finalize_module_unit_ir,
+                self._result,
+                self.failure_for,
+                self.gpu_payloads,
+            )
+            modular_context = ModularCompiler.context_digest(
+                options,
+                source.native_plan.target.label,
+                source.native_plan.preprocessor_definitions(),
+                source.dsp_only_roots,
+                "",
+            )
+            attempt = modular.try_incremental(
+                module_store,
+                modular_context,
+                source,
+                filename,
+                options,
+                input_path,
+                profile,
+            )
+            if attempt.handled and attempt.result is not None:
+                return attempt.result
+
         parsed_imports = None
         if (
             summary_identity
@@ -1260,13 +1317,13 @@ class CompilationPipeline:
         if options.output is CompilerOutput.AST:
             return self._result(source, options, profile, tokens=parsed.tokens, program=program)
 
-        uses_package_archive = bool(options.package_archives)
-        uses_archive = options.stdlib_archive is not None or uses_package_archive
-        module_units_active = (
-            options.module_units
-            and options.units_prefix is not None
-            and options.output is CompilerOutput.C
-            and not uses_package_archive
+        source_declarations = [
+            decl
+            for decl in program.declarations
+            if not isinstance(getattr(decl, "source_file", None), (NativeHeaderSource, NativeGeneratedSource))
+        ]
+        prepared_modular_interfaces = (
+            ModularCompiler.prepare_whole_program_interfaces(source, source_declarations) if modular is not None else {}
         )
         interface_digest = None
         interfaces = ProgramInterface()
@@ -1305,7 +1362,7 @@ class CompilationPipeline:
                 dsp_only_roots=source.dsp_only_roots,
                 external_blocking_effects=archive_blocking_effects,
                 warn_nullable=options.warn_nullable,
-                summarize=options.summaries_dir is not None,
+                summarize=options.summaries_dir is not None or modular is not None,
                 summary_borrow=summaries.replay_borrow if summaries is not None and summaries.borrow_hints else None,
                 # A verification tool for modular compilation (stage M1): each
                 # group's facts composed from its bodies and the others'
@@ -1388,7 +1445,7 @@ class CompilationPipeline:
                     summaries.publish(
                         module_store, summary_identity, groups, summary_files, interfaces, input_path, parsed_imports
                     )
-            return self._result(
+            result = self._result(
                 source,
                 options,
                 profile,
@@ -1402,6 +1459,20 @@ class CompilationPipeline:
                 summary_files=summary_files,
                 **common,
             )
+            if modular is not None and module_store is not None:
+                modular.publish_whole_program(
+                    module_store,
+                    modular_context,
+                    source,
+                    source_declarations,
+                    analyzed,
+                    build,
+                    options,
+                    input_path,
+                    result.native_plan,
+                    prepared_interfaces=prepared_modular_interfaces,
+                )
+            return result
 
         try:
             module = self.lower(

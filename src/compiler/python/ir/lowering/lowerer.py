@@ -120,6 +120,7 @@ class IRLowerer:
         index_protocols = IndexedProtocolResolver(identity, analyzed.class_table)
         values = ManagedValueSemantics(analyzed, identity, types)
         cycles = CycleMetadata(analyzed, values, identity)
+        self.cycles = cycles
         slot_adapters = TypedSlotAdapters(session)
         cleanup_scope = CleanupScopeState(
             session,

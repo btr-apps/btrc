@@ -855,6 +855,31 @@ class ModuleUnitDeclarations {
 		}
 	}
 
+	/// Exports the native-header-to-symbol table for M2 generation snapshots.
+	public Map<string, Vector<string>> exportNativeHeaders() {
+		Map<string, Vector<string>> out = {};
+		for header in self.nativeHeaderNames.keys() {
+			Vector<string> names = self.nativeHeaderNames.get(header).keys();
+			names.sort();
+			out.put(header, names);
+		}
+		return out;
+	}
+
+	/// Seeds native-header symbol mappings from a persisted M2 generation snapshot.
+	public void seedNativeHeaders(Map<string, Vector<string>> headers) {
+		self.preprocDigestPrepared = false;
+		self.tableDigestCache = "";
+		for header in headers.keys() {
+			if (!self.nativeHeaderNames.has(header)) { self.nativeHeaderNames.put(header, {}); }
+			Map<string, bool> names = self.nativeHeaderNames.get(header);
+			for sym in headers.get(header) {
+				names.put(sym, true);
+				self.allNativeNames.put(sym, true);
+			}
+		}
+	}
+
 	/// Reports whether `word` is a C built-in type keyword or qualifier.
 	class bool builtinWord(string word) { return word == "struct" || word == "union" || word == "enum" || word == "const" || word == "volatile" || word == "restrict" || word == "signed" || word == "unsigned" || word == "char" || word == "short" || word == "int" || word == "long" || word == "float" || word == "double" || word == "void" || word == "bool" || word == "_Bool"; }
 
@@ -1314,6 +1339,7 @@ class ModuleUnitGroupState {
 	public int shardIndex = 0;
 	public int shardCount = 1;
 	public string key;
+	public string scopedIdentity = "";
 	public int lines = 0;
 	public string errorGroup = "";
 	public bool isFragment = false;
@@ -1351,6 +1377,60 @@ class ModuleUnitGroupState {
 	}
 }
 
+/// Compact per-unit summary captured at the end of a module-unit compile for M2 incremental reuse.
+class ModularGenUnitRow {
+	public string stateName;
+	public string baseGroup;
+	public string unitName;
+	public string unitKey;
+	public string textDigest;
+	public bool kept;
+	public string scopedProgramIdentity;
+	public bool hasRaise;
+	public string clausesDigest;
+	public bool releasesCyclable;
+	public bool definesEntry;
+	public string realtimeDigest;
+	public Vector<string> instanceRefs = [];
+	public Vector<string> helpers = [];
+	public Vector<string> consultedSources = [];
+
+	public ModularGenUnitRow(string stateName, string baseGroup, string unitName, string unitKey, string textDigest, bool kept, string scopedProgramIdentity) {
+		self.stateName = stateName;
+		self.baseGroup = baseGroup;
+		self.unitName = unitName;
+		self.unitKey = unitKey;
+		self.textDigest = textDigest;
+		self.kept = kept;
+		self.scopedProgramIdentity = scopedProgramIdentity;
+		self.hasRaise = false;
+		self.clausesDigest = "";
+		self.releasesCyclable = false;
+		self.definesEntry = false;
+		self.realtimeDigest = "";
+	}
+}
+
+/// Whole-program lowering snapshot exported by `ModuleUnitCompiler.compile()` for M2 generation persistence.
+class ModularUnitSnapshot {
+	public Vector<IRPreprocessorDecl> sharedPreprocessor = [];
+	public Vector<IRPreprocessorDecl> unitPreprocessor = [];
+	public Vector<string> globalErrorAtoms = [];
+	public Map<string, Vector<string>> ownedEntries = {};
+	public bool programReleasesCyclable = false;
+	public int releasesCyclableCount = 0;
+	public Vector<string> keptInstances = [];
+	public Map<string, int> helperCounts = {};
+	public Map<string, int> groupShards = {};
+	public Map<string, string> unstoredUnitTexts = {};
+	public Map<string, Vector<string>> programNativeHeaders = {};
+	public Vector<ModularGenUnitRow> unitRows = [];
+	public string runtimeUnitText = "";
+	public string programDeclarationTable = "";
+
+	public ModularUnitSnapshot() {}
+}
+
 /* The finished units of one module-unit compile and how they were made. */
 /// Holds the final emitted primary unit, secondary units, paths, and reuse diagnostics.
 class ModuleUnitBuild {
@@ -1366,6 +1446,7 @@ class ModuleUnitBuild {
 	public Vector<string> lowered = [];
 	public Vector<string> reused = [];
 	public IRModule? program = null;
+	public ModularUnitSnapshot? generationSnapshot = null;
 	/* The compile's refusal, without its "error: " prefix; empty on success. */
 	public string failure = "";
 
@@ -1825,6 +1906,7 @@ class ModuleUnitCompiler {
 	private Map<string, bool> lastInstances = {};
 	private Map<string, bool> lastConsulted = {};
 	public Vector<string> lastDeclarationRoots = [];
+	private Vector<IRPreprocessorDecl> lastUnitPreprocessor = [];
 
 	/* The generic-instance members the last lowered group defines. */
 	/// Returns the generic-instance member names defined by the most recently lowered group.
@@ -1882,6 +1964,9 @@ class ModuleUnitCompiler {
 		self.lastConsulted = lowerer.consultedSources();
 		unit.debug = self.options.debug;
 		unit.batchRuntime = self.options.batchRuntime;
+		Vector<IRPreprocessorDecl> preMerge = [];
+		for decl in unit.preprocessorDecls { preMerge.push(decl); }
+		self.lastUnitPreprocessor = preMerge;
 		self.lastDeclarationRoots = shared.mergeInto(unit);
 		self.addNativeRealtimeExternals(unit);
 		BtrccPhaseTimer.mark("u-merge");
@@ -3412,6 +3497,39 @@ class ModuleUnitCompiler {
 		return assembled;
 	}
 
+	/// Canonical digest of one unit's error clauses for M2 scoped-lowering verification.
+	class string clausesDigest(Vector<ErrorClause> clauses) {
+		Map<string, bool> unique = {};
+		for clause in clauses { unique.put(clause.row(), true); }
+		Vector<string> rows = unique.keys();
+		rows.sort();
+		return BtrccFastDigest.digest(Strings.join(rows, "\n"));
+	}
+
+	/// Canonical digest of one unit's realtime roots and proofs for M2 scoped-lowering verification.
+	class string realtimeDigest(Vector<string> roots, Map<string, Vector<string>> proofs) {
+		Vector<string> orderedRoots = [];
+		for r in roots { orderedRoots.push(r); }
+		orderedRoots.sort();
+		return BtrccFastDigest.digest(Strings.join(orderedRoots, ",") + "\n---\n" + ModuleUnitRecord.encodeProofs(proofs));
+	}
+
+	/// External generic-instance symbols referenced by `graph`.
+	class Vector<string> externalInstanceRefs(ModuleUnitGraph graph, Map<string, bool> programInstances) {
+		Map<string, bool> refs = {};
+		for root in graph.roots {
+			if (programInstances.has(root) && !graph.edges.has(root)) { refs.put(root, true); }
+		}
+		for fn in graph.edges.keys() {
+			for target in graph.edges.get(fn) {
+				if (programInstances.has(target) && !graph.edges.has(target)) { refs.put(target, true); }
+			}
+		}
+		Vector<string> ordered = refs.keys();
+		ordered.sort();
+		return ordered;
+	}
+
 	/// Compiles all groups with incremental reuse, cross-unit effect solving, and C emission.
 	public ModuleUnitBuild compile() {
 		ModuleUnitProgram input = self.input;
@@ -3431,6 +3549,7 @@ class ModuleUnitCompiler {
 		/* The program unit is always lowered here: it owns native adapters and
 		 * gathers every helper any unit uses, which the runtime unit defines. */
 		IRModule programUnit = self.lowerGroup("", shared);
+		Vector<IRPreprocessorDecl> baseUnitPreprocessor = self.lastUnitPreprocessor;
 		for nativeUnitName in declarations.nativeUnits.keys() {
 			programUnit.nativeUnits.put(nativeUnitName, declarations.nativeUnits.get(nativeUnitName));
 		}
@@ -3467,6 +3586,7 @@ class ModuleUnitCompiler {
 				string scopedIdentity = ModuleUnitCompiler.scopedProgramIdentity(input.scopedInterfaces.get(name), shardFacts.shardProgramDigests.get(shardKey));
 				string identity = ModuleUnitCompiler.cacheKey(context, keyGroup, source, scopedIdentity);
 				ModuleUnitGroupState state = ModuleUnitGroupState(stateName, identity, name, shard, shards);
+				state.scopedIdentity = scopedIdentity;
 				state.lines = shardWeight;
 				state.hasFragments = (shardFacts.shardClassPlans.has(shardKey) && shardFacts.shardClassPlans.get(shardKey).length > 0) || (shardFacts.shardMethodPlans.has(shardKey) && shardFacts.shardMethodPlans.get(shardKey).length > 0);
 				IBtrccArtifactCache? store = self.store;
@@ -3692,6 +3812,23 @@ class ModuleUnitCompiler {
 			bool storedInWorker = header.get("stored").isBool() && header.get("stored").asBool();
 			if (storedInWorker) {
 				state.stored = true;
+				record.hasRaise = state.errorInputs.hasRaise;
+				record.effectClauses = state.errorInputs.clauses;
+				record.releasesCyclable = state.isFragment ? state.releasesCyclable : (header.get("releases").isBool() ? header.get("releases").asBool() : state.releasesCyclable);
+				record.definesEntry = header.get("entry").isBool() && header.get("entry").asBool();
+				record.programRelease = releases;
+				record.realtimeRoots = state.realtimeRoots;
+				record.realtimeProofs = state.realtimeProofs;
+				record.graph = state.graph;
+				record.keptInstances = state.keptInstances.keys();
+				record.keptInstances.sort();
+				Vector<string> workerConsulted = [];
+				if (ModuleUnitRecord.stringsFrom(header.get("sources"), workerConsulted)) {
+					for file in workerConsulted {
+						string group = self.groupOfFile.has(file) ? self.groupOfFile.get(file) : "";
+						if (!group.isEmpty() && group != state.baseGroup && sources.has(group)) { record.consultedSources.put(group, sources.get(group)); }
+					}
+				}
 			} else {
 				Vector<string> consultedFiles = [];
 				if (!header.get("releases").isBool() || !header.get("entry").isBool() || !ModuleUnitRecord.stringsFrom(header.get("exports"), record.exports) || !ModuleUnitRecord.stringsFrom(header.get("sources"), consultedFiles)) {
@@ -3793,6 +3930,7 @@ class ModuleUnitCompiler {
 		}
 		input.runtimeHelpers.materializeInto(programUnit, helperNames, references.requiredHeaders());
 		if (archive != null) { archive.partition(programUnit); }
+		string emittedRuntimeText = "";
 		if (programUnit.helpers.length > 0) {
 			IRModule runtimeMod = shared.runtimeModule(programUnit);
 			if (archive != null && !runtimeMod.hasInclude(archive.headerName, false)) {
@@ -3800,11 +3938,58 @@ class ModuleUnitCompiler {
 				for decl in runtimeMod.preprocessorDecls { prep.push(decl); }
 				runtimeMod.preprocessorDecls = prep;
 			}
-			build.units.push(CEmitter().emitRuntimeUnit(runtimeMod));
+			emittedRuntimeText = CEmitter().emitRuntimeUnit(runtimeMod);
+			build.units.push(emittedRuntimeText);
 			build.unitNames.push(ModuleUnitCompiler.runtimeUnitName());
 			build.unitDigests.push("");
 			build.unitKeys.push("");
 			build.unitDeferred.push(false);
+		}
+		if (self.store != null && build.failure.isEmpty()) {
+			ModularUnitSnapshot snap = ModularUnitSnapshot();
+			for decl in declarations.preprocessorDecls { snap.sharedPreprocessor.push(decl); }
+			for decl in baseUnitPreprocessor { snap.unitPreprocessor.push(decl); }
+			snap.programNativeHeaders = shared.exportNativeHeaders();
+			snap.programDeclarationTable = shared.tableDigest();
+			snap.globalErrorAtoms = globalEffects.allAtoms();
+			for ownerKey in ownedEntries.keys() { snap.ownedEntries.put(ownerKey, ownedEntries.get(ownerKey)); }
+			snap.programReleasesCyclable = releases;
+			snap.releasesCyclableCount = programReleases ? 1 : 0;
+			snap.runtimeUnitText = emittedRuntimeText;
+			Map<string, bool> allKeptInst = {};
+			for state in states {
+				ModuleUnitRecord? rec = state.record;
+				if (rec != null) {
+					if (rec.releasesCyclable) { snap.releasesCyclableCount++; }
+					for instName in rec.keptInstances { allKeptInst.put(instName, true); }
+					for h in rec.helpers { snap.helperCounts.put(h, (snap.helperCounts.has(h) ? snap.helperCounts.get(h) : 0) + 1); }
+				}
+			}
+			for h in references.requiredBy(programUnit).keys() {
+				if (archive == null || !archive.archiveHelpers.has(h)) {
+					snap.helperCounts.put(h, (snap.helperCounts.has(h) ? snap.helperCounts.get(h) : 0) + 1);
+				}
+			}
+			snap.keptInstances = allKeptInst.keys();
+			snap.keptInstances.sort();
+			for gname in self.groupShards.keys() { snap.groupShards.put(gname, self.groupShards.get(gname)); }
+			for state in states {
+				ModuleUnitRecord? rec = state.record;
+				if (rec == null) { continue; }
+				ModularGenUnitRow row = ModularGenUnitRow(state.name, state.baseGroup, ModuleUnitCompiler.unitName(state.name), state.stored ? state.key : "", rec.textDigest, rec.kept, state.scopedIdentity);
+				row.hasRaise = rec.hasRaise;
+				row.clausesDigest = ModuleUnitCompiler.clausesDigest(rec.effectClauses);
+				row.releasesCyclable = rec.releasesCyclable;
+				row.definesEntry = rec.definesEntry;
+				row.realtimeDigest = ModuleUnitCompiler.realtimeDigest(rec.realtimeRoots, rec.realtimeProofs);
+				row.instanceRefs = ModuleUnitCompiler.externalInstanceRefs(rec.graph, allKeptInst);
+				for h in rec.helpers { row.helpers.push(h); }
+				row.consultedSources = rec.consultedSources.keys();
+				row.consultedSources.sort();
+				snap.unitRows.push(row);
+				if (rec.kept && !state.stored) { snap.unstoredUnitTexts.put(state.name, rec.text); }
+			}
+			build.generationSnapshot = snap;
 		}
 		Map<string, bool> loweredGroups = {};
 		Vector<string> seenBaseGroups = [];
@@ -4140,14 +4325,14 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		header.set("dropped", invalid);
 		header.set("hosted", ModuleUnitRecord.stringsJson(hosted));
 		header.set("textDigest", JSONValue.makeString(textDigest));
+		header.set("releases", JSONValue.makeBool(releasesCyclable));
+		header.set("entry", JSONValue.makeBool(definesEntry));
+		header.set("sources", ModuleUnitRecord.stringsJson(sources));
 		if (!storedInWorker) {
 			JSONValue reads = JSONValue.makeObject();
 			for atom in effectReads.keys() { reads.set(atom, JSONValue.makeBool(effectReads.get(atom))); }
 			header.set("effect-reads", reads);
 			header.set("exports", ModuleUnitRecord.stringsJson(exports));
-			header.set("releases", JSONValue.makeBool(releasesCyclable));
-			header.set("entry", JSONValue.makeBool(definesEntry));
-			header.set("sources", ModuleUnitRecord.stringsJson(sources));
 			header.set("declarationRoots", ModuleUnitRecord.stringsJson(declRoots));
 			header.set("declarationDigest", JSONValue.makeString(declDigest));
 			header.set("linkPlanFragment", JSONValue.makeString(linkPlanFragment));
@@ -5135,413 +5320,6 @@ class ModuleUnitInterfaces {
 	}
 }
 
-/* Stage B validation records: one per compilation group, keyed by the
- * group's source, the whole program's interface and the options that shape
- * validation. The inline standard library is one durable group; native
- * declarations are bodyless and never recorded. A record is written only
- * when every function and class of its group was validated live. With
- * BTRC_VERIFY_VALIDATION_RECORDS set, every declaration is validated live
- * and compared with its group's record. */
-/// Replays and persists per-group semantic validation records across incremental builds.
-class ValidationRecords implements IValidationRecords {
-	private ValidationRecordCodec codec;
-	private IBtrccArtifactCache store;
-	private bool verify;
-	private Map<string, string> fileOfDeclaration = {};
-	private Map<string, string> groupOfFile = {};
-	private Map<string, string> keys = {};
-	private Map<string, Map<string, string>> loaded = {};
-	private Map<string, Map<string, string>> writing = {};
-	private Map<string, string> loadedDependencies = {};
-	private Map<Node, bool> unreachedBodies = {};
-	private Map<Node, string> bodyCoverage = {};
-	private Map<string, Map<string, bool>> foreign = {};
-	private Map<string, bool> unwritable = {};
-	private Map<string, bool> abandoned = {};
-	public int replayed = 0;
-	public int journaled = 0;
-	public string interfaceDigest = "";
-	/* Each group's source digest, by module-unit group name. */
-	public Map<string, string> groupSourceDigests = {};
-	/* Generic instance scans: one rewritable record per template group, loaded
-	 * on first use; sections journaled this build are merged in on persist.
-	 * Each section names the groups outside its template's that its facts
-	 * came from, so an edit discards only the instances that read the edited
-	 * group: a Vector<AlbumCell> scan, not every Vector scan in the program. */
-	private Map<string, Map<string, string>> instancesLoaded = {};
-	/* Per template group, each valid section's text as persisted: its
-	 * dependency lines, then its facts. */
-	private Map<string, Map<string, string>> instanceSections = {};
-	private Map<string, Map<string, string>> instancesWritten = {};
-	private Map<string, bool> instancesUnwritable = {};
-	public int instancesReplayed = 0;
-
-	/* A prepared snapshot lets the pipeline share pre-analysis provenance and
-	 * digests with lowering, including when persistent caching is disabled. */
-	/// Initializes validation record loading and journaling for `program`.
-	public ValidationRecords(Node program, Vector<Node> sourceDeclarations, FeResolvedSource resolved, BtrccOptions options, IBtrccArtifactCache store, string nativeIdentity, string target, ModuleUnitInterfaces? prepared = null) {
-		self.store = store;
-		self.verify = getenv("BTRC_VERIFY_VALIDATION_RECORDS") != null;
-		ModuleUnitInterfaces interfaces = prepared != null ? prepared : ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, nativeIdentity, target);
-		self.fileOfDeclaration = interfaces.fileOfDeclaration;
-		self.groupOfFile = interfaces.groupOfFile;
-		self.codec = ValidationRecordCodec(program.declarations(), self.fileOfDeclaration);
-		self.interfaceDigest = interfaces.digest;
-		self.groupSourceDigests = interfaces.groupSourceDigests;
-		for group in interfaces.sourceDigests.keys() {
-			string scopeDigest = interfaces.digest;
-			if (group == "<stdlib>") { scopeDigest = interfaces.stdlibScopedDigest; }
-			else if (group.startsWith("group:")) {
-				string bare = group.substring(6, group.length - 6);
-				if (interfaces.scopedDigests.has(bare)) { scopeDigest = interfaces.scopedDigests.get(bare); }
-			}
-			self.keys.put(group, BtrccFastDigest.digest(interfaces.contextValue + "\n" + group + "\n" + interfaces.sourceDigests.get(group) + "\n" + scopeDigest));
-		}
-		for group in self.keys.keys() { self.load(group); }
-	}
-
-	/* The group a declaration's record belongs to, or "" when none can. */
-	private string groupOf(Node declaration) {
-		string key = AstIdentity.key(declaration);
-		if (!self.fileOfDeclaration.has(key)) { return ""; }
-		string file = self.fileOfDeclaration.get(key);
-		if (!self.groupOfFile.has(file)) { return ""; }
-		string group = self.groupOfFile.get(file);
-		return self.keys.has(group) ? group : "";
-	}
-
-	private void load(string group) {
-		BtrccModuleUnitPayload? payload = self.store.loadModuleUnit(self.keys.get(group));
-		if (payload == null || payload.record != "validation-record-v7") { return; }
-		Map<string, string> declarations = {};
-		StringBuilder dependencies = StringBuilder();
-		string slot = "";
-		StringBuilder facts = StringBuilder();
-		bool open = false;
-		for line in Strings.split(payload.text, "\n") {
-			if (line.startsWith("dep\t")) {
-				Vector<string> fields = Strings.split(line, "\t");
-				if (fields.length != 3 || !self.keys.has(fields.get(1)) || self.keys.get(fields.get(1)) != fields.get(2)) { return; }
-				dependencies.append(line + "\n");
-			} else if (line.startsWith("d\t")) {
-				if (open) { declarations.put(slot, facts.toString()); }
-				slot = line.substring(2, line.length - 2);
-				facts = StringBuilder();
-				open = true;
-			} else if (!line.isEmpty() && open) {
-				facts.append(line);
-				facts.append("\n");
-			}
-		}
-		if (open) { declarations.put(slot, facts.toString()); }
-		self.loaded.put(group, declarations);
-		self.loadedDependencies.put(group, dependencies.toString());
-	}
-
-	/// Records which bodies are unreached so replay matches the exact body coverage.
-	public void selectBodies(Map<Node, bool> unreached) {
-		self.unreachedBodies = unreached;
-		self.bodyCoverage = {};
-	}
-
-	/* Source order is stable under a group's source key. Pointer identities
-	 * only answer membership here; no pointer enters the persisted mask. */
-	private string coverage(Node declaration) {
-		if (self.bodyCoverage.has(declaration)) { return self.bodyCoverage.get(declaration); }
-		StringBuilder mask = StringBuilder();
-		Vector<Node> callables = declaration.kind == NK_CLASS_DECL ? declaration.members() : [declaration];
-		for callable in callables {
-			if (callable.kind == NK_FUNCTION_DECL || callable.kind == NK_METHOD_DECL) {
-				if (callable.bodyNode != null) { mask.append(self.unreachedBodies.has(callable.bodyNode) ? "0" : "1"); }
-			} else if (callable.kind == NK_PROPERTY_DECL) {
-				if (callable.getterBody != null) { mask.append(self.unreachedBodies.has(callable.getterBody) ? "0" : "1"); }
-				if (callable.setterBody != null) { mask.append(self.unreachedBodies.has(callable.setterBody) ? "0" : "1"); }
-			}
-		}
-		string value = mask.toString();
-		self.bodyCoverage.put(declaration, value);
-		return value;
-	}
-
-	/* Phase, structural declaration slot, then the selected body mask. */
-	private string section(int phase, Node declaration) { return Strings.fromInt(phase) + "\t" + self.codec.slot(declaration) + "\t" + self.coverage(declaration); }
-
-	/// Returns cached validation facts for `(phase, declaration)`, or null on miss.
-	public Vector<ValidationFact>? recorded(int phase, Node declaration) {
-		if (self.verify) { return null; }
-		string group = self.groupOf(declaration);
-		if (group.isEmpty() || !self.loaded.has(group)) { return null; }
-		/* The closure scan reads validation's facts, so it follows a group
-		 * whose validation replay was abandoned back to live analysis. */
-		if (phase == RECORD_PHASE_CLOSE && self.abandoned.has(group)) { return null; }
-		Map<string, string> declarations = self.loaded.get(group);
-		string slot = self.section(phase, declaration);
-		if (!declarations.has(slot)) { return null; }
-		Vector<ValidationFact>? facts = self.codec.decode(declarations.get(slot));
-		if (facts != null && phase == RECORD_PHASE_VALIDATE) { self.replayed = self.replayed + 1; }
-		return facts;
-	}
-
-	/// Reports whether `(phase, declaration)` should record a fresh validation journal.
-	public bool journals(int phase, Node declaration) {
-		string group = self.groupOf(declaration);
-		if (phase == RECORD_PHASE_VALIDATE && getenv("BTRC_DEBUG_RECORDS") != null) {
-			fprintf(stderr, "records: live %s (group %s, loaded %d)\n", self.codec.slot(declaration), group, self.loaded.has(group) ? 1 : 0);
-		}
-		if (group.isEmpty() || self.unwritable.has(group)) { return false; }
-		return self.verify || !self.loaded.has(group) || !self.loaded.get(group).has(self.section(phase, declaration));
-	}
-
-	/// Encodes and buffers `journal` after live validation of `(phase, declaration)`.
-	public bool finish(int phase, Node declaration, ValidationJournal journal) {
-		string group = self.groupOf(declaration);
-		if (!self.foreign.has(group)) { self.foreign.put(group, {}); }
-		string? text = self.codec.encode(declaration, journal, self.foreign.get(group));
-		if (phase == RECORD_PHASE_VALIDATE) { self.journaled = self.journaled + 1; }
-		string slot = self.section(phase, declaration);
-		if (self.loaded.has(group) && self.loaded.get(group).has(slot)) {
-			/* Verifying: the record must equal the live journal, and must
-			 * resolve to nodes that encode back to the same text. */
-			Map<string, string> declarations = self.loaded.get(group);
-			/* A record whose "never returns" answers moved is one a replay
-			 * rejects, so it is not a disagreement. */
-			if (text == null || !declarations.has(slot) || declarations.get(slot) != text) { return declarations.has(slot) && self.divergenceMoved(declarations.get(slot), journal); }
-			Vector<ValidationFact>? decoded = self.codec.decode(text);
-			if (decoded == null) { return false; }
-			ValidationJournal replayed = ValidationJournal();
-			replayed.facts = decoded;
-			Map<string, bool> files = {};
-			string? again = self.codec.encode(declaration, replayed, files);
-			return again != null && again == text;
-		}
-		if (text == null) {
-			self.unwritable.put(group, true);
-			return true;
-		}
-		if (!self.writing.has(group)) { self.writing.put(group, {}); }
-		self.writing.get(group).put(slot, text);
-		return true;
-	}
-
-	/// Fast path storing already-encoded journal text from a parallel worker.
-	public bool finishEncoded(int phase, Node declaration, string encoded, Vector<string> foreignFiles) {
-		if (self.verify) { return false; }
-		string group = self.groupOf(declaration);
-		if (group.isEmpty() || self.unwritable.has(group)) { return true; }
-		string slot = self.section(phase, declaration);
-		if (self.loaded.has(group) && self.loaded.get(group).has(slot)) { return false; }
-		if (phase == RECORD_PHASE_VALIDATE) { self.journaled = self.journaled + 1; }
-		if (!self.foreign.has(group)) { self.foreign.put(group, {}); }
-		Map<string, bool> targetForeign = self.foreign.get(group);
-		for file in foreignFiles { targetForeign.put(file, true); }
-		if (!self.writing.has(group)) { self.writing.put(group, {}); }
-		self.writing.get(group).put(slot, encoded);
-		return true;
-	}
-
-	/* Whether a stored record answers a "never returns" question otherwise
-	 * than the live journal does. */
-	private bool divergenceMoved(string stored, ValidationJournal journal) {
-		Vector<ValidationFact>? recorded = self.codec.decode(stored);
-		if (recorded == null) { return false; }
-		Map<string, int> live = {};
-		for fact in journal.facts {
-			if (fact.kind == VALIDATION_DIVERGENCE) { live.put(fact.detail + "\t" + fact.name + "\t" + fact.member, fact.parameter); }
-		}
-		for fact in recorded {
-			string question = fact.detail + "\t" + fact.name + "\t" + fact.member;
-			if (fact.kind == VALIDATION_DIVERGENCE && live.has(question) && live.get(question) != fact.parameter) { return true; }
-		}
-		return false;
-	}
-
-	/// Reports whether `declaration`'s group has a verified reusable validation record.
-	public bool reusable(Node declaration) {
-		if (self.verify) { return false; }
-		string group = self.groupOf(declaration);
-		return !group.isEmpty() && self.loaded.has(group) && !self.abandoned.has(group) && self.loaded.get(group).has(self.section(RECORD_PHASE_VALIDATE, declaration));
-	}
-
-	private string instanceKey(string group) { return BtrccFastDigest.digest("validation-instances-v2\n" + self.keys.get(group)); }
-
-	/* A group's instance sections, loaded on first use, without any section
-	 * whose dependency changed. */
-	private Map<string, string> instances(string group) {
-		if (self.instancesLoaded.has(group)) { return self.instancesLoaded.get(group); }
-		Map<string, string> sections = {};
-		Map<string, string> texts = {};
-		self.instancesLoaded.put(group, sections);
-		self.instanceSections.put(group, texts);
-		BtrccModuleUnitPayload? payload = self.store.loadModuleUnit(self.instanceKey(group));
-		if (payload == null || payload.record != "validation-instances-v2") { return sections; }
-		string section = "";
-		StringBuilder facts = StringBuilder();
-		StringBuilder text = StringBuilder();
-		bool open = false;
-		bool current = true;
-		for line in Strings.split(payload.text, "\n") {
-			if (line.startsWith("i\t")) {
-				if (open && current) { sections.put(section, facts.toString()); texts.put(section, text.toString()); }
-				section = line.substring(2, line.length - 2);
-				facts = StringBuilder();
-				text = StringBuilder();
-				open = true;
-				current = true;
-			} else if (open && line.startsWith("dep\t")) {
-				Vector<string> fields = Strings.split(line, "\t");
-				if (fields.length != 3 || !self.keys.has(fields.get(1)) || self.keys.get(fields.get(1)) != fields.get(2)) { current = false; }
-				text.append(line);
-				text.append("\n");
-			} else if (!line.isEmpty() && open) {
-				facts.append(line);
-				facts.append("\n");
-				text.append(line);
-				text.append("\n");
-			}
-		}
-		if (open && current) { sections.put(section, facts.toString()); texts.put(section, text.toString()); }
-		return sections;
-	}
-
-	/// Returns cached validation facts for generic instance `section` of `template`, or null.
-	public Vector<ValidationFact>? recordedInstance(Node template, string section) {
-		string coveredSection = section + "\t" + self.coverage(template);
-		if (self.verify) { return null; }
-		string group = self.groupOf(template);
-		/* After validation, an instance scan reads validation's facts. */
-		if (group.isEmpty() || (section.startsWith("after\t") && self.abandoned.has(group))) { return null; }
-		Map<string, string> sections = self.instances(group);
-		if (!sections.has(coveredSection)) { return null; }
-		Vector<ValidationFact>? facts = self.codec.decode(sections.get(coveredSection));
-		if (facts != null) { self.instancesReplayed = self.instancesReplayed + 1; }
-		return facts;
-	}
-
-	/// Reports whether generic instances of `template` should be journaled.
-	public bool journalsInstance(Node template) {
-		string group = self.groupOf(template);
-		return !group.isEmpty() && !self.instancesUnwritable.has(group);
-	}
-
-	/// Encodes and buffers `journal` for generic instance `section` of `template`.
-	public bool finishInstance(Node template, string section, ValidationJournal journal) {
-		string coveredSection = section + "\t" + self.coverage(template);
-		string group = self.groupOf(template);
-		Map<string, bool> files = {};
-		string? text = self.codec.encode(template, journal, files);
-		if (self.verify) {
-			Map<string, string> sections = self.instances(group);
-			if (sections.has(coveredSection)) { return text != null && sections.get(coveredSection) == text; }
-		}
-		if (text == null) {
-			self.instancesUnwritable.put(group, true);
-			return true;
-		}
-		/* A section whose facts name a file without a key cannot be checked
-		 * later, so it is not written; the others still are. */
-		string? dependencies = self.dependencyLines(group, files);
-		if (dependencies == null) { return true; }
-		if (!self.instancesWritten.has(group)) { self.instancesWritten.put(group, {}); }
-		self.instancesWritten.get(group).put(coveredSection, dependencies + text);
-		return true;
-	}
-
-	/// Fast path storing already-encoded generic instance journal text from a worker.
-	public bool finishInstanceEncoded(Node template, string section, string encoded, Vector<string> foreignFiles) {
-		if (self.verify) { return false; }
-		string group = self.groupOf(template);
-		if (group.isEmpty() || self.instancesUnwritable.has(group)) { return true; }
-		string coveredSection = section + "\t" + self.coverage(template);
-		Map<string, bool> files = {};
-		for file in foreignFiles { files.put(file, true); }
-		string? dependencies = self.dependencyLines(group, files);
-		if (dependencies == null) { return true; }
-		if (!self.instancesWritten.has(group)) { self.instancesWritten.put(group, {}); }
-		self.instancesWritten.get(group).put(coveredSection, dependencies + encoded);
-		return true;
-	}
-
-	/* The dependency lines for the files one section names outside its
-	 * template's group, or null when one of them has no key. */
-	private string? dependencyLines(string group, Map<string, bool> files) {
-		Vector<string> lines = [];
-		Map<string, bool> seen = {};
-		for file in files.keys() {
-			if (file == "<native>") { continue; }
-			string other = self.groupOfFile.has(file) ? self.groupOfFile.get(file) : "";
-			if (!self.keys.has(other)) { return null; }
-			if (other != group && !seen.has(other)) {
-				seen.put(other, true);
-				lines.push("dep\t" + other + "\t" + self.keys.get(other) + "\n");
-			}
-		}
-		/* Sorted, so a section's text does not depend on map order. */
-		lines.sort();
-		return Strings.join(lines, "");
-	}
-
-	/// Marks `declaration`'s group record abandoned so it is voided on persist.
-	public void abandon(Node declaration) {
-		string group = self.groupOf(declaration);
-		if (!group.isEmpty()) { self.abandoned.put(group, true); }
-	}
-
-	/* After analysis succeeded: stores every complete new record, and voids
-	 * any record a replay had to abandon. */
-	/// Writes completed validation records and voids abandoned ones after analysis succeeds.
-	public void persist() {
-		for group in self.abandoned.keys() { self.store.storeModuleUnit(self.keys.get(group), BtrccModuleUnitPayload("validation-record-void", "")); }
-		for group in self.writing.keys() {
-			if (self.unwritable.has(group) || self.abandoned.has(group) || self.verify) { continue; }
-			StringBuilder text = StringBuilder();
-			if (self.loadedDependencies.has(group)) { text.append(self.loadedDependencies.get(group)); }
-			bool complete = true;
-			Map<string, bool> files = {};
-			if (self.foreign.has(group)) { files = self.foreign.get(group); }
-			for file in files.keys() {
-				if (file == "<native>" || file == "<other>") {
-					/* Native declarations are bodyless: the interface digest in
-					 * every key already covers their positions. */
-					if (file == "<other>") { complete = false; }
-					continue;
-				}
-				string other = self.groupOfFile.has(file) ? self.groupOfFile.get(file) : "";
-				if (!self.keys.has(other)) {
-					complete = false;
-				} else if (other != group) {
-					text.append("dep\t" + other + "\t" + self.keys.get(other) + "\n");
-				}
-			}
-			if (!complete) { continue; }
-			Map<string, string> written = self.writing.get(group);
-			if (self.loaded.has(group)) {
-				Map<string, string> previous = self.loaded.get(group);
-				for slot in previous.keys() {
-					if (!written.has(slot)) { text.append("d\t" + slot + "\n" + previous.get(slot)); }
-				}
-			}
-			for slot in written.keys() { text.append("d\t" + slot + "\n" + written.get(slot)); }
-			self.store.storeModuleUnit(self.keys.get(group), BtrccModuleUnitPayload("validation-record-v7", text.toString()));
-		}
-		for group in self.instancesWritten.keys() {
-			if (self.instancesUnwritable.has(group) || self.verify) { continue; }
-			StringBuilder text = StringBuilder();
-			/* Earlier builds' sections stay valid under their own dependencies. */
-			self.instances(group);
-			Map<string, string> previous = self.instanceSections.get(group);
-			Map<string, string> written = self.instancesWritten.get(group);
-			for section in previous.keys() {
-				if (!written.has(section)) { text.append("i\t" + section + "\n" + previous.get(section)); }
-			}
-			for section in written.keys() { text.append("i\t" + section + "\n" + written.get(section)); }
-			self.store.storeModuleUnit(self.instanceKey(group), BtrccModuleUnitPayload("validation-instances-v2", text.toString()));
-		}
-	}
-
-	/// Exposes the declaration-position codec for parallel body-validation workers.
-	public ValidationRecordCodec sharedCodec() { return self.codec; }
-}
-
 /* Forked worker handler for parallel semantic body validation. */
 class ParallelBodyWorker implements IWorkerRequestHandler {
 	private Node program;
@@ -5595,21 +5373,18 @@ class ParallelBodyWorker implements IWorkerRequestHandler {
 class ParallelBodyRunner implements IParallelBodyRunner {
 	private IWorkerPoolFactory pools;
 	private int jobs;
-	private ValidationRecords? records;
 	private ModuleUnitInterfaces? interfaces;
 	private ValidationRecordCodec? cachedCodec = null;
 	private Node? cachedProgram = null;
 	private int cachedDeclCount = -1;
 
-	public ParallelBodyRunner(IWorkerPoolFactory pools, int jobs, ValidationRecords? records, ModuleUnitInterfaces? interfaces) {
+	public ParallelBodyRunner(IWorkerPoolFactory pools, int jobs, ModuleUnitInterfaces? interfaces) {
 		self.pools = pools;
 		self.jobs = jobs;
-		self.records = records;
 		self.interfaces = interfaces;
 	}
 
 	public void releaseCodec() {
-		if (self.records != null) { return; }
 		self.cachedCodec = null;
 		self.cachedProgram = null;
 		self.cachedDeclCount = -1;
@@ -5619,7 +5394,6 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		self.cachedCodec = null;
 		self.cachedProgram = null;
 		self.cachedDeclCount = -1;
-		self.records = null;
 		self.interfaces = null;
 	}
 
@@ -5638,9 +5412,7 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 				return existing;
 			}
 		}
-		ValidationRecords? records = self.records;
-		ValidationRecordCodec built = records != null ? records.sharedCodec() : ValidationRecordCodec(program.declarations(), files);
-		if (records != null) { built.appendDeclarations(program.declarations(), files); }
+		ValidationRecordCodec built = ValidationRecordCodec(program.declarations(), files);
 		built.prewarm();
 		self.cachedCodec = built;
 		self.cachedProgram = program;
@@ -5708,7 +5480,6 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		}
 		BtrccPhaseTimer.mark("v-bodies-workers");
 		Vector<ParallelBodyOutcome> outcomes = [];
-		bool keepEncoded = self.records != null;
 		for (int i = 0; i < replies.length; i++) {
 			string raw = replies.get(i);
 			replies.set(i, "");
@@ -5724,7 +5495,6 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 				if (decoded != null) {
 					ParallelBodyOutcome ok = ParallelBodyOutcome(0);
 					ok.facts = decoded;
-					if (keepEncoded) { ok.encodedText = encodedBody; }
 					if (!foreignLine.isEmpty()) { ok.foreignFiles = Strings.split(foreignLine, "\t"); }
 					outcomes.push(ok);
 				} else {
