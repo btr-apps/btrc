@@ -180,6 +180,14 @@ class GPURenderPass {
 		btrc_gpu_batch_set_stencil_reference(self.open(), (uint32_t)reference);
 	}
 
+	/// Sets distinct front- and back-face reference values for subsequent stencil comparisons.
+	/// @param frontReference stencil reference value applied to front-facing primitives
+	/// @param backReference stencil reference value applied to back-facing primitives
+	public void setStencilReferenceSeparate(int frontReference, int backReference) {
+		if (frontReference < 0 || backReference < 0) { throw "GPU stencil reference must not be negative"; }
+		btrc_gpu_batch_set_stencil_reference_separate(self.open(), (uint32_t)frontReference, (uint32_t)backReference);
+	}
+
 	/// The buffer feeds the `index`th `@vertexInput` parameter.
 	public void setVertexBuffer(int index, IGPUBuffer buffer, long byteOffset = 0) {
 		if (index < 0 || index >= 8 || byteOffset < 0L) { throw "GPU vertex buffer index must be 0 to 7 and its offset non-negative"; }

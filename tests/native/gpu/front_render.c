@@ -250,6 +250,8 @@ static void test_draws(BtrcGpuDevice* device) {
     btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f);
     btrc_gpu_batch_set_scissor(batch, 8u, 8u, 16u, 16u);
     btrc_gpu_batch_set_stencil_reference(batch, 3u);
+    btrc_gpu_batch_set_stencil_reference_separate(batch, 5u, 9u);
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_set_stencil_reference_separate front=5 back=9") != NULL);
     ACCEPTED(btrc_gpu_batch_draw(batch, pipeline, &arguments, 6u, 10u, 0u, 0u, &error_));
     /* The vertex stage's length word is written like a compute stage's, and
      * a draw has no dispatch header. */
@@ -305,6 +307,12 @@ static void test_draws(BtrcGpuDevice* device) {
     memset(&error, 0, sizeof error);
     CHECK(btrc_gpu_batch_submit(batch, &error) == NULL);
     CHECK(error.status == BTRC_GPU_INVALID_ARGUMENT && strstr(error.message, "viewport") != NULL);
+
+    /* Calling separate stencil reference outside a render pass defers an error. */
+    batch = front_new_batch(device);
+    btrc_gpu_batch_set_stencil_reference_separate(batch, 1u, 2u);
+    memset(&error, 0, sizeof error);
+    CHECK(btrc_gpu_batch_submit(batch, &error) == NULL && strstr(error.message, "outside a render pass") != NULL);
 
     batch = front_new_batch(device);
     btrc_gpu_batch_set_scissor(batch, 0u, 0u, 1u, 1u);

@@ -1400,8 +1400,10 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 		if (descriptor->stencilEnabled && btrcMetalHasStencil(descriptor->depthStencilFormat)) {
 			MTLStencilDescriptor* front = [[MTLStencilDescriptor alloc] init];
 			MTLStencilDescriptor* back = [[MTLStencilDescriptor alloc] init];
+			uint32_t backRead = descriptor->separateStencilMasks ? descriptor->stencilBackReadMask : descriptor->stencilReadMask;
+			uint32_t backWrite = descriptor->separateStencilMasks ? descriptor->stencilBackWriteMask : descriptor->stencilWriteMask;
 			btrcMetalStencilFace(front, &descriptor->stencilFront, descriptor->stencilReadMask, descriptor->stencilWriteMask);
-			btrcMetalStencilFace(back, &descriptor->stencilBack, descriptor->stencilReadMask, descriptor->stencilWriteMask);
+			btrcMetalStencilFace(back, &descriptor->stencilBack, backRead, backWrite);
 			depth.frontFaceStencil = front;
 			depth.backFaceStencil = back;
 			BTRC_METAL_DROP(front);
@@ -2147,6 +2149,10 @@ static void btrcMetalBatchSetScissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y
 
 static void btrcMetalBatchSetStencilReference(BtrcGpuBatch* batch, uint32_t reference) {
 	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setStencilReferenceValue:reference];
+}
+
+static void btrcMetalBatchSetStencilReferenceSeparate(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference) {
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setStencilFrontReferenceValue:frontReference backReferenceValue:backReference];
 }
 
 static void btrcMetalBatchSetBlendConstants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
@@ -2971,6 +2977,7 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.texture_create_shared = btrcMetalTextureCreateShared,
 		.batch_texture_share = btrcMetalBatchTextureShare,
 		.batch_set_blend_constants = btrcMetalBatchSetBlendConstants,
+		.batch_set_stencil_reference_separate = btrcMetalBatchSetStencilReferenceSeparate,
 	};
 	return &driver;
 }

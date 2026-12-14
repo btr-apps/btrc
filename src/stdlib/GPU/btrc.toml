@@ -171,7 +171,7 @@ symbols = [
 	"btrc_gpu_batch_begin", "btrc_gpu_batch_discard", "btrc_gpu_batch_submit",
 	"btrc_gpu_batch_dispatch_elements", "btrc_gpu_batch_dispatch_pixels", "btrc_gpu_batch_dispatch_groups", "btrc_gpu_batch_dispatch_indirect",
 	"btrc_gpu_batch_copy_buffer", "btrc_gpu_batch_copy_texture", "btrc_gpu_batch_copy_buffer_to_texture", "btrc_gpu_batch_copy_texture_to_buffer", "btrc_gpu_batch_generate_mipmaps",
-	"btrc_gpu_batch_render_begin", "btrc_gpu_batch_render_end", "btrc_gpu_batch_set_viewport", "btrc_gpu_batch_set_scissor", "btrc_gpu_batch_set_stencil_reference",
+	"btrc_gpu_batch_render_begin", "btrc_gpu_batch_render_end", "btrc_gpu_batch_set_viewport", "btrc_gpu_batch_set_scissor", "btrc_gpu_batch_set_stencil_reference", "btrc_gpu_batch_set_stencil_reference_separate",
 	"btrc_gpu_batch_set_vertex_buffer", "btrc_gpu_batch_set_index_buffer", "btrc_gpu_batch_draw", "btrc_gpu_batch_draw_indexed", "btrc_gpu_batch_draw_indirect", "btrc_gpu_batch_present", "btrc_gpu_batch_present_damaged",
 	"btrc_gpu_fence_state", "btrc_gpu_fence_gpu_time", "btrc_gpu_fence_wait", "btrc_gpu_fence_destroy",
 	"BtrcGpuUploadSpan", "BtrcGpuUploadStatistics", "btrc_gpu_upload_reserve", "btrc_gpu_upload_reserve_texture", "btrc_gpu_upload_commit_buffer", "btrc_gpu_upload_commit_texture",

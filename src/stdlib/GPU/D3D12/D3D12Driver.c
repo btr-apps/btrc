@@ -1961,6 +1961,9 @@ static const BtrcGpuDriver bdx_driver = {
     .texture_create_shared = NULL,
     .batch_texture_share = NULL,
     .batch_set_blend_constants = bdx_batch_set_blend_constants,
+    /* Hardware Direct3D 12 exposes one shared stencil reference/mask; the front
+     * falls back to frontReference via batch_set_stencil_reference. */
+    .batch_set_stencil_reference_separate = NULL,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

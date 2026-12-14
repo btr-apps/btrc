@@ -2971,6 +2971,20 @@ void btrc_gpu_batch_set_stencil_reference(BtrcGpuBatch* handle, uint32_t referen
     batch->device->driver->batch_set_stencil_reference(batch->backend, reference);
 }
 
+void btrc_gpu_batch_set_stencil_reference_separate(BtrcGpuBatch* handle, uint32_t frontReference, uint32_t backReference) {
+    FrontBatch* batch = front_batch(handle);
+    if (batch == NULL) { return; }
+    if (!batch->inPass) {
+        front_defer(batch, "a stencil reference was set outside a render pass");
+        return;
+    }
+    if (batch->device->driver->batch_set_stencil_reference_separate != NULL) {
+        batch->device->driver->batch_set_stencil_reference_separate(batch->backend, frontReference, backReference);
+    } else {
+        batch->device->driver->batch_set_stencil_reference(batch->backend, frontReference);
+    }
+}
+
 void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* handle, float r, float g, float b, float a) {
     FrontBatch* batch = front_batch(handle);
     if (batch == NULL) { return; }

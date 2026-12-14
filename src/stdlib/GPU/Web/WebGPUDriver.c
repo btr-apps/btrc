@@ -1874,6 +1874,12 @@ static void wg_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, ui
 
 static void wg_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference) { btrcWgSetStencilReference(batch->id, (double)reference); }
 
+static void wg_batch_set_stencil_reference_separate(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference) {
+    /* WebGPU defines one shared stencil reference value across both faces. */
+    (void)backReference;
+    btrcWgSetStencilReference(batch->id, (double)frontReference);
+}
+
 static void wg_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
     btrcWgSetBlendConstants(batch->id, (double)r, (double)g, (double)b, (double)a);
 }
@@ -2067,6 +2073,7 @@ static const BtrcGpuDriver wg_driver = {
     .texture_create_shared = NULL,
     .batch_texture_share = NULL,
     .batch_set_blend_constants = wg_batch_set_blend_constants,
+    .batch_set_stencil_reference_separate = wg_batch_set_stencil_reference_separate,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

@@ -2104,6 +2104,98 @@ static void case_viewport_and_scissor(void) {
     vk->texture_destroy(color);
 }
 
+/* Separate front/back stencil read/write masks and dynamic reference values (#350). */
+static void case_separate_stencil(void) {
+    enum { SIDE = 8 };
+    BtrcGpuTexture* color = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1, 1, 1, TARGET);
+    BtrcGpuTexture* depth = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8, SIDE, SIDE, 1, 1, 1, TARGET);
+
+    const BtrcGpuStencilFace replaceFace = {BTRC_GPU_COMPARE_ALWAYS, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_REPLACE};
+    const BtrcGpuStencilFace equalFace = {BTRC_GPU_COMPARE_EQUAL, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_KEEP, BTRC_GPU_STENCIL_KEEP};
+
+    BtrcGpuRenderPipelineDescriptor desc = render_descriptor(&tintQuad__gpu);
+    desc.colorFormats[0] = BTRC_GPU_FORMAT_RGBA8_UNORM;
+    desc.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8;
+    desc.depthCompare = BTRC_GPU_COMPARE_ALWAYS;
+    desc.cullMode = BTRC_GPU_CULL_NONE;
+    /* Make the CCW quad back-facing so back masks/refs govern it. */
+    desc.frontFace = BTRC_GPU_FRONT_CLOCKWISE;
+    desc.stencilEnabled = true;
+    desc.stencilFront = replaceFace;
+    desc.stencilBack = replaceFace;
+    desc.stencilReadMask = 0x0Fu;
+    desc.stencilWriteMask = 0x0Fu;
+    desc.separateStencilMasks = true;
+    desc.stencilBackReadMask = 0xF0u;
+    desc.stencilBackWriteMask = 0xF0u;
+    BtrcGpuPipeline* writer = render_pipeline(&desc);
+
+    desc.stencilFront = equalFace;
+    desc.stencilBack = equalFace;
+    BtrcGpuPipeline* tester = render_pipeline(&desc);
+
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    const float green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    const float blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    Corner redQuad[6], greenQuad[6], blueQuad[6];
+    square(redQuad, -1.0f, -1.0f, 1.0f, 1.0f, red);
+    square(greenQuad, -1.0f, -1.0f, 1.0f, 1.0f, green);
+    square(blueQuad, -1.0f, -1.0f, 1.0f, 1.0f, blue);
+    const Placement one[1] = {{{0.0f, 0.0f}, 0, 0}};
+    BtrcGpuBuffer* redBuf = vertex_buffer(redQuad, sizeof redQuad, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* greenBuf = vertex_buffer(greenQuad, sizeof greenQuad, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* blueBuf = vertex_buffer(blueQuad, sizeof blueQuad, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* placeBuf = vertex_buffer(one, sizeof one, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* biasBuf = vertex_buffer(zero, sizeof zero, BTRC_GPU_BUFFER_STORAGE);
+
+    BtrcGpuRenderPassDescriptor pass;
+    memset(&pass, 0, sizeof pass);
+    pass.colorCount = 1;
+    pass.colors[0] = (BtrcGpuColorAttachment){.texture = color, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP, .clear = {0.0f, 0.0f, 0.0f, 1.0f}};
+    pass.depthStencil = (BtrcGpuDepthStencilAttachment){
+        .texture = depth, .depthLoad = BTRC_GPU_LOAD_CLEAR, .depthStore = BTRC_GPU_STORE_DISCARD,
+        .stencilLoad = BTRC_GPU_LOAD_CLEAR, .stencilStore = BTRC_GPU_STORE_DISCARD, .clearDepth = 1.0f, .clearStencil = 0u,
+    };
+    BtrcGpuError error = {0};
+    BtrcGpuBatch* batch = begin();
+    succeeded(vk->batch_render_begin(batch, &pass, &error), &error, "batch_render_begin");
+    Draw draw;
+    draw_init(&draw, &tintQuad__gpu, biasBuf, 1.0f);
+    vk->batch_set_vertex_buffer(batch, 1, placeBuf, 0);
+    /* Write back stencil = 0xA7 & 0xF0 = 0xA0, paint red. */
+    vk->batch_set_vertex_buffer(batch, 0, redBuf, 0);
+    vk->batch_set_stencil_reference_separate(batch, 0x35u, 0xA7u);
+    succeeded(vk->batch_draw(batch, writer, &draw.arguments, 6, 1, 0, 0, &error), &error, "write back stencil");
+    /* Mismatched backRef (0x50) must reject blue despite matching frontRef (0xA0). */
+    vk->batch_set_vertex_buffer(batch, 0, blueBuf, 0);
+    vk->batch_set_stencil_reference_separate(batch, 0xA0u, 0x50u);
+    succeeded(vk->batch_draw(batch, tester, &draw.arguments, 6, 1, 0, 0, &error), &error, "reject mismatched backRef");
+    /* Matching backRef (0xA3 & 0xF0 == 0xA0) must pass green despite frontRef == 0x00. */
+    vk->batch_set_vertex_buffer(batch, 0, greenBuf, 0);
+    vk->batch_set_stencil_reference_separate(batch, 0x00u, 0xA3u);
+    succeeded(vk->batch_draw(batch, tester, &draw.arguments, 6, 1, 0, 0, &error), &error, "accept matching backRef");
+    vk->batch_render_end(batch);
+    BtrcGpuBuffer* readback = record_texel_readback(batch, color, SIDE, SIDE, 4u);
+    submit_and_wait(batch);
+
+    const uint8_t* px = vk->buffer_contents(readback);
+    if (px[0] != 0u || px[1] != 255u || px[2] != 0u || px[3] != 255u) {
+        fail("separate stencil expected green (0,255,0,255), got (%u,%u,%u,%u)", px[0], px[1], px[2], px[3]);
+    }
+
+    vk->buffer_destroy(readback);
+    vk->buffer_destroy(biasBuf);
+    vk->buffer_destroy(placeBuf);
+    vk->buffer_destroy(blueBuf);
+    vk->buffer_destroy(greenBuf);
+    vk->buffer_destroy(redBuf);
+    vk->pipeline_destroy(tester);
+    vk->pipeline_destroy(writer);
+    vk->texture_destroy(depth);
+    vk->texture_destroy(color);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -2160,6 +2252,8 @@ int main(int argc, char** argv) {
         case_storage_mips();
     } else if (strcmp(current, "viewport_and_scissor") == 0) {
         case_viewport_and_scissor();
+    } else if (strcmp(current, "separate_stencil") == 0) {
+        case_separate_stencil();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {

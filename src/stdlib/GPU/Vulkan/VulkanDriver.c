@@ -3099,14 +3099,14 @@ static VkStencilOp bvk_stencil_operation(uint32_t operation) {
     }
 }
 
-static VkStencilOpState bvk_stencil_face(const BtrcGpuStencilFace* face, const BtrcGpuRenderPipelineDescriptor* descriptor) {
+static VkStencilOpState bvk_stencil_face(const BtrcGpuStencilFace* face, uint32_t readMask, uint32_t writeMask) {
     return (VkStencilOpState){
         .failOp = bvk_stencil_operation(face->fail),
         .passOp = bvk_stencil_operation(face->pass),
         .depthFailOp = bvk_stencil_operation(face->depthFail),
         .compareOp = bvk_compare(face->compare),
-        .compareMask = descriptor->stencilReadMask,
-        .writeMask = descriptor->stencilWriteMask,
+        .compareMask = readMask,
+        .writeMask = writeMask,
     };
 }
 
@@ -3271,14 +3271,16 @@ static bool bvk_render_pipeline_build(BtrcGpuDevice* device, BtrcGpuPipeline* pi
         .rasterizationSamples = bvk_samples(descriptor->sampleCount),
     };
     bool depth = key.depth != VK_FORMAT_UNDEFINED;
+    uint32_t backStencilRead = descriptor->separateStencilMasks ? descriptor->stencilBackReadMask : descriptor->stencilReadMask;
+    uint32_t backStencilWrite = descriptor->separateStencilMasks ? descriptor->stencilBackWriteMask : descriptor->stencilWriteMask;
     VkPipelineDepthStencilStateCreateInfo depthStencil = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = depth && (descriptor->depthWrite || descriptor->depthCompare != BTRC_GPU_COMPARE_ALWAYS) ? VK_TRUE : VK_FALSE,
         .depthWriteEnable = depth && descriptor->depthWrite ? VK_TRUE : VK_FALSE,
         .depthCompareOp = bvk_compare(descriptor->depthCompare),
         .stencilTestEnable = depth && descriptor->stencilEnabled ? VK_TRUE : VK_FALSE,
-        .front = bvk_stencil_face(&descriptor->stencilFront, descriptor),
-        .back = bvk_stencil_face(&descriptor->stencilBack, descriptor),
+        .front = bvk_stencil_face(&descriptor->stencilFront, descriptor->stencilReadMask, descriptor->stencilWriteMask),
+        .back = bvk_stencil_face(&descriptor->stencilBack, backStencilRead, backStencilWrite),
         .maxDepthBounds = 1.0f,
     };
     VkPipelineColorBlendAttachmentState blends[BTRC_GPU_MAX_COLOR_TARGETS];
@@ -3458,6 +3460,7 @@ static const BtrcGpuDriver bvk_driver = {
     .batch_texture_share = NULL,
 #endif
     .batch_set_blend_constants = bvk_batch_set_blend_constants,
+    .batch_set_stencil_reference_separate = bvk_batch_set_stencil_reference_separate,
 };
 
 

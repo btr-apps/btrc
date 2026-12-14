@@ -530,6 +530,69 @@ static void caseStencil(void) {
 	expectPixel(pixels, WIDTH, 40u, 8u, 0, 0, 0, 255);
 	expectPixel(pixels, WIDTH, 56u, 24u, 0, 0, 0, 255);
 	free(pixels);
+
+	/* Separate front/back stencil masks and dynamic reference values (#350).
+	 * Flip frontFace to CLOCKWISE so the CCW quad is back-facing during write
+	 * (writes backRef & backWriteMask = 0xA7 & 0xF0 = 0xA0), then verify front
+	 * and back tests read their distinct masks and reference values. */
+	BtrcGpuRenderPipelineDescriptor sepDesc = colorPipeline(BTRC_GPU_FORMAT_RGBA8_UNORM);
+	sepDesc.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8;
+	sepDesc.depthCompare = BTRC_GPU_COMPARE_ALWAYS;
+	sepDesc.cullMode = BTRC_GPU_CULL_NONE;
+	sepDesc.frontFace = BTRC_GPU_FRONT_CLOCKWISE;
+	sepDesc.stencilEnabled = true;
+	sepDesc.stencilFront = write;
+	sepDesc.stencilBack = write;
+	sepDesc.stencilReadMask = 0xFFu;
+	sepDesc.stencilWriteMask = 0x0Fu;
+	sepDesc.separateStencilMasks = true;
+	sepDesc.stencilBackReadMask = 0xF0u;
+	sepDesc.stencilBackWriteMask = 0xF0u;
+	BtrcGpuPipeline* backWriter = renderPipeline(&sepDesc);
+
+	sepDesc.stencilFront = test;
+	sepDesc.stencilBack = test;
+	sepDesc.stencilReadMask = 0x0Fu;
+	sepDesc.stencilBackReadMask = 0xF0u;
+	BtrcGpuPipeline* backTester = renderPipeline(&sepDesc);
+
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass, &harnessError), "%s", harnessError.message);
+	bindQuad(batch, &scene);
+	/* Back-facing draw writes 0xA7 & 0xF0 = 0xA0 into left half stencil. */
+	harnessDriver->batch_set_stencil_reference_separate(batch, 0x35u, 0xA7u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, backWriter, &arguments, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	/* Mismatched backRef (0x50) vs matching frontRef (0xA0): back-facing quad must fail and NOT paint white. */
+	harnessDriver->batch_set_stencil_reference_separate(batch, 0xA0u, 0x50u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, backTester, &translucent, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+	pixels = download(target, 0u, 0u, WIDTH, HEIGHT, 1u, 4u);
+	/* Left top-left texel remains pure red (not overwritten by translucent white), right remains black. */
+	expectPixel(pixels, WIDTH, 8u, 8u, 255, 0, 0, 255);
+	expectPixel(pixels, WIDTH, 40u, 8u, 0, 0, 0, 255);
+	free(pixels);
+
+	/* Now test matching backRef (0xA3 & 0xF0 == 0xA0) with mismatched frontRef (0x00): must pass and paint right-ish blend. */
+	sepDesc.blend[0] = BTRC_GPU_BLEND_NONE;
+	BtrcGpuPipeline* backReplaceColor = renderPipeline(&sepDesc);
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass, &harnessError), "%s", harnessError.message);
+	bindQuad(batch, &scene);
+	harnessDriver->batch_set_stencil_reference_separate(batch, 0x35u, 0xA7u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, backWriter, &arguments, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_set_stencil_reference_separate(batch, 0x00u, 0xA3u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, backReplaceColor, &translucent, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+	pixels = download(target, 0u, 0u, WIDTH, HEIGHT, 1u, 4u);
+	/* Translucent white (alpha 0.5) drawn with BLEND_NONE writes (255, 0, 0, 128) at top-left texel (red * 0.5 alpha). */
+	expectPixel(pixels, WIDTH, 8u, 8u, 255, 0, 0, 128);
+	free(pixels);
+
+	harnessDriver->pipeline_destroy(backReplaceColor);
+	harnessDriver->pipeline_destroy(backTester);
+	harnessDriver->pipeline_destroy(backWriter);
 	harnessDriver->pipeline_destroy(writer);
 	harnessDriver->pipeline_destroy(tester);
 	harnessDriver->texture_destroy(target);

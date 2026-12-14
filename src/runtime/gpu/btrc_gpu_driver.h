@@ -66,7 +66,8 @@ extern "C" {
 /* General per-target color blend state, channel write masks, dynamic blend
  * constants, and depth-only render pipelines/passes (BtrcGpuBlendState,
  * btrc_gpu_batch_set_blend_constants, colorTargetCount == 0). */
-#define BTRC_GPU_GENERAL_BLEND_API 1u
+#define BTRC_GPU_GENERAL_BLEND_API 1
+#define BTRC_GPU_SEPARATE_STENCIL_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 16u
@@ -795,6 +796,12 @@ typedef struct BtrcGpuRenderPipelineDescriptor {
      * color write masks, superseding `blend[]`. When NULL, `blend[i]` selects
      * a preset and all four color channels write. */
     const BtrcGpuBlendState* blendStates;
+    /* Optional (BTRC_GPU_SEPARATE_STENCIL_API >= 1): when true, back-facing
+     * primitives use `stencilBackReadMask` and `stencilBackWriteMask` instead
+     * of sharing `stencilReadMask` and `stencilWriteMask`. */
+    bool separateStencilMasks;
+    uint32_t stencilBackReadMask;
+    uint32_t stencilBackWriteMask;
 } BtrcGpuRenderPipelineDescriptor;
 
 typedef struct BtrcGpuColorAttachment {
@@ -1082,6 +1089,12 @@ typedef struct BtrcGpuDriver {
      * CONSTANT_ALPHA inside an open render pass. Resets to (0, 0, 0, 0) at
      * each `batch_render_begin`. */
     void (*batch_set_blend_constants)(BtrcGpuBatch* batch, float r, float g, float b, float a);
+
+    /* Optional (ABI v5, BTRC_GPU_SEPARATE_STENCIL_API >= 1): sets distinct
+     * front- and back-face stencil reference values inside an open render
+     * pass. Resets to (0, 0) at each `batch_render_begin`. When NULL, the
+     * front falls back to `batch_set_stencil_reference(batch, frontReference)`. */
+    void (*batch_set_stencil_reference_separate)(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1192,6 +1205,7 @@ void btrc_gpu_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float wi
  * render pass dimensions. */
 void btrc_gpu_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 void btrc_gpu_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference);
+void btrc_gpu_batch_set_stencil_reference_separate(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference);
 void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a);
 void btrc_gpu_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset);
 void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint32_t format, uint64_t offset);

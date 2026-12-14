@@ -93,7 +93,7 @@ typedef struct BvkCommand {
             uint32_t width;
             uint32_t height;
         } scissor;
-        uint32_t stencilReference;
+        struct { uint32_t front; uint32_t back; } stencilReference;
         float blendConstants[4];
         struct {
             BtrcGpuTexture* texture;
@@ -616,7 +616,18 @@ static void bvk_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, u
 
 static void bvk_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference) {
     BvkCommand* command = bvk_batch_push(batch, BVK_SET_STENCIL_REFERENCE);
-    if (command != NULL) { command->u.stencilReference = reference; }
+    if (command != NULL) {
+        command->u.stencilReference.front = reference;
+        command->u.stencilReference.back = reference;
+    }
+}
+
+static void bvk_batch_set_stencil_reference_separate(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference) {
+    BvkCommand* command = bvk_batch_push(batch, BVK_SET_STENCIL_REFERENCE);
+    if (command != NULL) {
+        command->u.stencilReference.front = frontReference;
+        command->u.stencilReference.back = backReference;
+    }
 }
 
 static void bvk_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
@@ -1759,7 +1770,12 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
             return true;
         }
         case BVK_SET_STENCIL_REFERENCE:
-            device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_FRONT_AND_BACK, command->u.stencilReference);
+            if (command->u.stencilReference.front == command->u.stencilReference.back) {
+                device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_FRONT_AND_BACK, command->u.stencilReference.front);
+            } else {
+                device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_FRONT_BIT, command->u.stencilReference.front);
+                device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_BACK_BIT, command->u.stencilReference.back);
+            }
             return true;
         case BVK_SET_BLEND_CONSTANTS:
             device->vk.CmdSetBlendConstants(encoder->commands, command->u.blendConstants);
