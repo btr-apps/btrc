@@ -20,3 +20,9 @@
 //! analysis, SEDREAMS + LP-residual GCI epoch detection, 2-period pitch-synchronous
 //! harmonic/aperiodic decomposition, Röbel iterative True Envelope formant
 //! estimation, and residual-delta phase-locked resynthesis.
+//!
+//! For Melodyne-DNA-style polyphonic chord and stacked-harmony editing,
+//! `PartialAssigner`, `PolyphonicAnalysis`, and `PolyphonicResynthesizer`
+//! add Klapuri multi-F0 iterative harmonic tracking, spectral-envelope
+//! shared-partial energy allocation across colliding octaves and fifths,
+//! and per-note McAulay-Quatieri residual-delta sinusoidal resynthesis.

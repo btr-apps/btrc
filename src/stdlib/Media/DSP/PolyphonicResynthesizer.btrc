@@ -1,0 +1,454 @@
+//! Polyphonic Residual-Delta Sinusoidal Resynthesizer (Melodyne DNA synthesis).
+//!
+//! Renders per-note pitch shifts, independent formant shifts (+/- 12 semitones),
+//! gain edits, and mutes over a `PolyphonicAnalysisResult` using residual-delta
+//! composition (`out = dry - sum_edited h_orig + sum_edited h_target`):
+//!
+//! - Unedited notes are skipped completely so untouched chord voices, room
+//!   ambiance, pick attacks, and breaths remain bit-exact in `dry`.
+//! - Original partials of edited notes (`h_orig`) are subtracted via exact
+//!   McAulay-Quatieri cubic-phase sinusoidal interpolation matching measured
+//!   frequencies and center phases at both hop endpoints, canceling isolated
+//!   harmonics cleanly while leaving shared-overtone shares of unedited notes
+//!   intact in `dry`.
+//! - Target partials (`h_target`) are synthesized with continuous running
+//!   harmonic phase, smooth spectral-envelope formant preservation/warping,
+//!   and sqrt-density loudness stabilization.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.PartialAssigner;
+import Library.Media.DSP.PolyphonicAnalysis;
+
+/// Non-destructive per-note pitch, formant, gain, and mute edit specification.
+class PolyphonicNoteEdit {
+	/// Identifier of the target `PolyphonicNote` inside `PolyphonicAnalysisResult`.
+	public int noteId;
+	/// Pitch shift in semitones (for example `-1.0` to shift a major third to minor).
+	public float pitchShiftSemitones;
+	/// Independent formant shift in semitones (`[-12.0, +12.0]`).
+	public float formantShiftSemitones;
+	/// Linear note amplitude gain (`1.0` = unity, `0.0` = silent).
+	public float gain;
+	/// When true, subtracts this note from the mix without resynthesizing it.
+	public bool muted;
+
+	/// Creates a per-note edit record (defaults to unity / no-op).
+	///
+	/// @param noteId target note identifier
+	/// @param pitchShiftSemitones pitch shift in semitones (default `0.0`)
+	/// @param formantShiftSemitones independent formant shift in semitones (default `0.0`)
+	/// @param gain linear amplitude multiplier (default `1.0`)
+	/// @param muted true to mute/remove this note from the chord (default `false`)
+	public PolyphonicNoteEdit(int noteId = 0, float pitchShiftSemitones = 0.0f, float formantShiftSemitones = 0.0f, float gain = 1.0f, bool muted = false) {
+		self.noteId = noteId;
+		self.pitchShiftSemitones = Math.fclamp(pitchShiftSemitones, -24.0f, 24.0f);
+		self.formantShiftSemitones = Math.fclamp(formantShiftSemitones, -12.0f, 12.0f);
+		self.gain = Math.fclamp(gain, 0.0f, 4.0f);
+		self.muted = muted;
+	}
+
+	/// Returns true when this edit leaves the note completely unchanged (`0 st`, `0 fmt`, unity gain, unmuted).
+	public bool isIdentity() { return !self.muted && Math.fabs(self.pitchShiftSemitones) < 1e-4f && Math.fabs(self.formantShiftSemitones) < 1e-4f && Math.fabs(self.gain - 1.0f) < 1e-4f; }
+}
+
+/// Collection of per-note edits defining one non-destructive polyphonic render pass.
+class PolyphonicRenderPlan {
+	/// Per-note edit records keyed by `PolyphonicNoteEdit.noteId`.
+	public Vector<PolyphonicNoteEdit> edits;
+
+	/// Creates an empty (identity pass-through) polyphonic render plan.
+	public PolyphonicRenderPlan() { self.edits = []; }
+
+	/* Finds existing edit index for `noteId`, or creates a new unity entry and returns its index. */
+	private int ensureEditIndex(int noteId) {
+		for (int i = 0; i < self.edits.length; i++) {
+			if (self.edits.get(i).noteId == noteId) { return i; }
+		}
+		self.edits.push(PolyphonicNoteEdit(noteId));
+		return self.edits.length - 1;
+	}
+
+	/// Sets the pitch shift in semitones for `noteId`.
+	///
+	/// @param noteId target note identifier
+	/// @param semitones pitch shift in semitones
+	public void setPitchShift(int noteId, float semitones) {
+		int idx = self.ensureEditIndex(noteId);
+		self.edits.get(idx).pitchShiftSemitones = Math.fclamp(semitones, -24.0f, 24.0f);
+	}
+
+	/// Sets the independent formant shift in semitones for `noteId`.
+	///
+	/// @param noteId target note identifier
+	/// @param semitones formant shift in semitones (`[-12, +12]`)
+	public void setFormantShift(int noteId, float semitones) {
+		int idx = self.ensureEditIndex(noteId);
+		self.edits.get(idx).formantShiftSemitones = Math.fclamp(semitones, -12.0f, 12.0f);
+	}
+
+	/// Sets the linear amplitude gain for `noteId`.
+	///
+	/// @param noteId target note identifier
+	/// @param gain linear gain in `[0.0, 4.0]`
+	public void setGain(int noteId, float gain) {
+		int idx = self.ensureEditIndex(noteId);
+		self.edits.get(idx).gain = Math.fclamp(gain, 0.0f, 4.0f);
+	}
+
+	/// Sets whether `noteId` is muted (removed via residual-delta subtraction).
+	///
+	/// @param noteId target note identifier
+	/// @param muted true to remove this note from the rendered output
+	public void setMuted(int noteId, bool muted) {
+		int idx = self.ensureEditIndex(noteId);
+		self.edits.get(idx).muted = muted;
+	}
+
+	/// Returns the `PolyphonicNoteEdit` for `noteId`, or a unity edit if unedited.
+	///
+	/// @param noteId target note identifier
+	/// @returns matching `PolyphonicNoteEdit`
+	public PolyphonicNoteEdit editForNote(int noteId) {
+		for (int i = 0; i < self.edits.length; i++) {
+			if (self.edits.get(i).noteId == noteId) { return self.edits.get(i); }
+		}
+		return PolyphonicNoteEdit(noteId);
+	}
+}
+
+/// Polyphonic residual-delta sinusoidal resynthesizer.
+///
+/// Preallocates its per-harmonic phase-accumulator and envelope scratch arrays
+/// once at construction so repeated multi-note synthesis loops execute with zero
+/// heap allocations.
+class PolyphonicResynthesizer {
+	private int _maxHarmonics;
+	private int _allocations;
+	private Array<double> _runPhase;
+	private Array<double> _amp0Work;
+	private Array<double> _amp1Work;
+
+	/// Allocates phase-accumulator scratch arrays for up to `maxHarmonics` partials per voice.
+	///
+	/// @param maxHarmonics harmonic oscillator bank capacity (default `64`)
+	public PolyphonicResynthesizer(int maxHarmonics = 64) {
+		int safeK = Math.clamp(maxHarmonics, 8, 128);
+		self._maxHarmonics = safeK;
+		self._allocations = 1;
+		self._runPhase = Array(safeK);
+		self._amp0Work = Array(safeK);
+		self._amp1Work = Array(safeK);
+	}
+
+	/// Returns the harmonic oscillator capacity per voice.
+	public int maxHarmonics() { return self._maxHarmonics; }
+
+	/// Returns how many times this resynthesizer allocated scratch storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/* Wraps angle in radians into (-pi, +pi]. */
+	private class double wrapAngle(double a) {
+		double tau = Math.TAUDouble();
+		double pi = Math.PIDouble();
+		return a - tau * Math.floorDouble((a + pi) / tau);
+	}
+
+	/* Adds `sign * A(u) * cos(theta(u))` across `[startIdx, endIdx)` using exact McAulay-Quatieri
+	 * cubic phase matching `(w0, phi0)` at `m = 0` and `(w1, phi1)` at `m = span`. Zero allocations. */
+	private class void synthCubicSegment(Array<float> buf, int bufLen, int startIdx, int span, double a0, double a1, double w0, double w1, double phi0, double phi1, double signGain) {
+		if (span <= 0 || (a0 < 1e-8 && a1 < 1e-8)) { return; }
+		double hD = (double)span;
+		double invH = 1.0 / hD;
+		double dwH = (w1 - w0) * hD;
+		double dPhi = PolyphonicResynthesizer.wrapAngle(phi1 - (phi0 + 0.5 * (w0 + w1) * hD));
+		double c1 = w0 * hD;
+		double c2 = 0.5 * dwH + 3.0 * dPhi;
+		double c3 = -2.0 * dPhi;
+		int mLo = startIdx < 0 ? -startIdx : 0;
+		int mHi = startIdx + span > bufLen ? (bufLen - startIdx) : span;
+		for (int m = mLo; m < mHi; m++) {
+			double u = (double)m * invH;
+			double amp = a0 + (a1 - a0) * u;
+			double theta = phi0 + u * (c1 + u * (c2 + u * c3));
+			int dst = startIdx + m;
+			buf.set(dst, buf.get(dst) + (float)(signGain * amp * Math.cosDouble(theta)));
+		}
+	}
+
+	/* Synthesizes a smooth Hann-ramped birth/death tail for one harmonic across `span` samples. */
+	private class void synthTaperEdge(Array<float> buf, int bufLen, int anchorIdx, int span, bool isFadeIn, double amp, double w, double anchorPhase, double signGain) {
+		if (span <= 0 || amp < 1e-8) { return; }
+		double pi = Math.PIDouble();
+		double invS = 1.0 / (double)span;
+		if (isFadeIn) {
+			int start = anchorIdx - span;
+			int mLo = start < 0 ? -start : 0;
+			int mHi = anchorIdx > bufLen ? (bufLen - start) : span;
+			for (int m = mLo; m < mHi; m++) {
+				double u = (double)m * invS; // 0..1
+				double win = 0.5 * (1.0 - Math.cosDouble(pi * u));
+				double dm = (double)(m - span); // -span..-1
+				double theta = anchorPhase + w * dm;
+				int dst = start + m;
+				buf.set(dst, buf.get(dst) + (float)(signGain * amp * win * Math.cosDouble(theta)));
+			}
+		} else {
+			int mLo = anchorIdx < 0 ? -anchorIdx : 0;
+			int mHi = anchorIdx + span > bufLen ? (bufLen - anchorIdx) : span;
+			for (int m = mLo; m < mHi; m++) {
+				double u = (double)m * invS; // 0..1
+				double win = 0.5 * (1.0 + Math.cosDouble(pi * u));
+				double theta = anchorPhase + w * (double)m;
+				int dst = anchorIdx + m;
+				buf.set(dst, buf.get(dst) + (float)(signGain * amp * win * Math.cosDouble(theta)));
+			}
+		}
+	}
+
+	/* Synthesizes `signGain * h_orig(note)` onto `buffer` using exact McAulay-Quatieri cubic-phase
+	 * sinusoidal interpolation (`signGain = -1.0` subtracts original partials, `+1.0` adds original). */
+	private void renderOriginalPartials(PolyphonicNote note, int sampleRate, int hopSize, Array<float> buffer, int frameCount, double signGain) {
+		int n = Math.min(frameCount, buffer.length);
+		int fCnt = note.frames.length;
+		if (n <= 0 || fCnt <= 0 || Math.absDouble(signGain) <= 1e-12) { return; }
+		double sr = (double)Math.max(1, sampleRate);
+		double tauOverSr = Math.TAUDouble() / sr;
+		int edgeSpan = Math.clamp(hopSize, 64, 1024);
+
+		// Smooth fade-in before first analyzed frame center.
+		PolyphonicVoiceFrame first = note.frames.get(0);
+		int kFirst = Math.min(first.harmonicCount, self._maxHarmonics);
+		for (int k = 0; k < kFirst; k++) {
+			double a = (double)first.harmOrigAmp.get(k);
+			double w = (double)first.harmFreq.get(k) * tauOverSr;
+			double ph = (double)first.harmOrigPhase.get(k);
+			PolyphonicResynthesizer.synthTaperEdge(buffer, n, first.centerSample, edgeSpan, true, a, w, ph, signGain);
+		}
+
+		// Exact McAulay-Quatieri cubic-phase segments connecting consecutive frame centers.
+		for (int fi = 0; fi < fCnt - 1; fi++) {
+			PolyphonicVoiceFrame f0 = note.frames.get(fi);
+			PolyphonicVoiceFrame f1 = note.frames.get(fi + 1);
+			int span = f1.centerSample - f0.centerSample;
+			if (span <= 0) { continue; }
+			int kLim = Math.min(Math.max(f0.harmonicCount, f1.harmonicCount), self._maxHarmonics);
+			for (int k = 0; k < kLim; k++) {
+				bool has0 = k < f0.harmonicCount;
+				bool has1 = k < f1.harmonicCount;
+				double a0 = has0 ? (double)f0.harmOrigAmp.get(k) : 0.0;
+				double a1 = has1 ? (double)f1.harmOrigAmp.get(k) : 0.0;
+				double w0 = has0 ? ((double)f0.harmFreq.get(k) * tauOverSr) : ((double)f1.harmFreq.get(k) * tauOverSr);
+				double w1 = has1 ? ((double)f1.harmFreq.get(k) * tauOverSr) : w0;
+				double p0 = has0 ? (double)f0.harmOrigPhase.get(k) : PolyphonicResynthesizer.wrapAngle((double)f1.harmOrigPhase.get(k) - w1 * (double)span);
+				double p1 = has1 ? (double)f1.harmOrigPhase.get(k) : PolyphonicResynthesizer.wrapAngle(p0 + w0 * (double)span);
+				PolyphonicResynthesizer.synthCubicSegment(buffer, n, f0.centerSample, span, a0, a1, w0, w1, p0, p1, signGain);
+			}
+		}
+
+		// Smooth fade-out after last analyzed frame center.
+		PolyphonicVoiceFrame last = note.frames.get(fCnt - 1);
+		int kLast = Math.min(last.harmonicCount, self._maxHarmonics);
+		for (int k = 0; k < kLast; k++) {
+			double a = (double)last.harmOrigAmp.get(k);
+			double w = (double)last.harmFreq.get(k) * tauOverSr;
+			double ph = (double)last.harmOrigPhase.get(k);
+			PolyphonicResynthesizer.synthTaperEdge(buffer, n, last.centerSample, edgeSpan, false, a, w, ph, signGain);
+		}
+	}
+
+	/// Subtracts the allocated original harmonic partials (`h_orig`) of `note` from `buffer`.
+	///
+	/// Leaves all unedited voices, shared-overtone energy allocated to other notes,
+	/// and unpitched transients/breaths untouched in `buffer`.
+	///
+	/// @param note analyzed polyphonic note
+	/// @param sampleRate audio sample rate in Hz
+	/// @param hopSize analysis hop size in samples
+	/// @param buffer audio buffer mutated in place (`buffer -= h_orig`)
+	/// @param frameCount valid sample count in `buffer`
+	public void subtractNoteOriginal(PolyphonicNote note, int sampleRate, int hopSize, Array<float> buffer, int frameCount) { self.renderOriginalPartials(note, sampleRate, hopSize, buffer, frameCount, -1.0); }
+
+	/* Evaluates formant-matched target harmonic amplitude for frame `fr`, harmonic index `k` (1-based). */
+	private class double targetHarmonicAmp(PolyphonicVoiceFrame fr, int k, double pitchRatio, double alphaFmt, double wOrig, double densityScale) {
+		double tgtHz = (double)fr.f0Hz * pitchRatio;
+		double fk = (double)k * tgtHz;
+		double fWarp = fk / alphaFmt;
+		double envAmp = (double)fr.evalEnvelopeAtHz((float)fWarp) * densityScale;
+		if (wOrig > 1e-3 && k - 1 < fr.harmonicCount && fr.harmCollided.get(k - 1) == 0) {
+			double origAmp = (double)fr.harmOrigAmp.get(k - 1);
+			return origAmp * wOrig + envAmp * (1.0 - wOrig);
+		}
+		return envAmp;
+	}
+
+	/// Synthesizes and adds the edited target harmonic partials (`h_target`) of `note` onto `buffer`.
+	///
+	/// Uses continuous running harmonic phase across the entire note lifetime (zero
+	/// hop seams), smooth spectral-envelope formant preservation and independent
+	/// +/-12 st formant shifting, and sqrt-density loudness stabilization.
+	///
+	/// @param note analyzed polyphonic note
+	/// @param edit pitch, formant, gain, and mute edit parameters
+	/// @param sampleRate audio sample rate in Hz
+	/// @param hopSize analysis hop size in samples
+	/// @param buffer destination buffer mutated in place (`buffer += h_target`)
+	/// @param frameCount valid sample count in `buffer`
+	public void addNoteTarget(PolyphonicNote note, PolyphonicNoteEdit edit, int sampleRate, int hopSize, Array<float> buffer, int frameCount) {
+		int n = Math.min(frameCount, buffer.length);
+		int fCnt = note.frames.length;
+		if (n <= 0 || fCnt <= 0 || edit.muted || edit.gain <= 1e-5f) { return; }
+
+		double pitchRatio = Math.powDouble(2.0, (double)edit.pitchShiftSemitones / 12.0);
+		double alphaFmt = Math.powDouble(2.0, (double)edit.formantShiftSemitones / 12.0);
+		double gain = (double)edit.gain;
+
+		// Pure gain edit with zero pitch/formant change: reuse exact original phases for coherent scaling!
+		if (Math.absDouble(pitchRatio - 1.0) < 1e-4 && Math.absDouble(alphaFmt - 1.0) < 1e-4) {
+			self.renderOriginalPartials(note, sampleRate, hopSize, buffer, n, gain);
+			return;
+		}
+
+		double sr = (double)Math.max(1, sampleRate);
+		double nyqLim = 0.46 * sr;
+		double tauOverSr = Math.TAUDouble() / sr;
+		int edgeSpan = Math.clamp(hopSize, 64, 1024);
+		double totalEdit = Math.absDouble(pitchRatio - 1.0) + Math.absDouble(alphaFmt - 1.0);
+		double wOrig = Math.expDouble(-totalEdit * 14.0);
+		double densityScale = Math.sqrtDouble(Math.clampDouble(pitchRatio, 0.25, 4.0));
+
+		// Seed continuous harmonic phases from frame 0's measured phases (with smooth fallback for new high harmonics).
+		PolyphonicVoiceFrame first = note.frames.get(0);
+		double f0First = (double)first.f0Hz * pitchRatio;
+		int kFirstMax = Math.clamp((int)Math.floorDouble(nyqLim / Math.maxDouble(35.0, f0First)), 1, self._maxHarmonics);
+		for (int k = 0; k < self._maxHarmonics; k++) {
+			double seedPh = k < first.harmonicCount ? (double)first.harmOrigPhase.get(k) : 0.0;
+			self._runPhase.set(k, seedPh);
+		}
+
+		// Smooth fade-in before frame 0 center.
+		for (int k = 1; k <= kFirstMax; k++) {
+			double amp = PolyphonicResynthesizer.targetHarmonicAmp(first, k, pitchRatio, alphaFmt, wOrig, densityScale);
+			double w = (double)k * f0First * tauOverSr;
+			PolyphonicResynthesizer.synthTaperEdge(buffer, n, first.centerSample, edgeSpan, true, amp, w, self._runPhase.get(k - 1), gain);
+		}
+
+		// Synthesize continuous phase-locked chirp segments across consecutive frame centers.
+		for (int fi = 0; fi < fCnt - 1; fi++) {
+			PolyphonicVoiceFrame f0 = note.frames.get(fi);
+			PolyphonicVoiceFrame f1 = note.frames.get(fi + 1);
+			int span = f1.centerSample - f0.centerSample;
+			if (span <= 0) { continue; }
+			double hD = (double)span;
+			double invH = 1.0 / hD;
+			double f0Tgt0 = (double)f0.f0Hz * pitchRatio;
+			double f0Tgt1 = (double)f1.f0Hz * pitchRatio;
+			int kMax0 = Math.clamp((int)Math.floorDouble(nyqLim / Math.maxDouble(35.0, f0Tgt0)), 1, self._maxHarmonics);
+			int kMax1 = Math.clamp((int)Math.floorDouble(nyqLim / Math.maxDouble(35.0, f0Tgt1)), 1, self._maxHarmonics);
+			int kLim = Math.max(kMax0, kMax1);
+
+			// Gentle per-frame RMS matching against the voice's clean spectral envelope power.
+			double envPow0 = 0.0;
+			double envPow1 = 0.0;
+			for (int k = 0; k < f0.harmonicCount; k++) {
+				double e = (double)f0.harmEnvAmp.get(k);
+				envPow0 += e * e;
+			}
+			for (int k = 0; k < f1.harmonicCount; k++) {
+				double e = (double)f1.harmEnvAmp.get(k);
+				envPow1 += e * e;
+			}
+
+			double tgtPow0 = 0.0;
+			double tgtPow1 = 0.0;
+			for (int k = 1; k <= kLim; k++) {
+				double a0 = k <= kMax0 ? PolyphonicResynthesizer.targetHarmonicAmp(f0, k, pitchRatio, alphaFmt, wOrig, densityScale) : 0.0;
+				double a1 = k <= kMax1 ? PolyphonicResynthesizer.targetHarmonicAmp(f1, k, pitchRatio, alphaFmt, wOrig, densityScale) : 0.0;
+				self._amp0Work.set(k - 1, a0);
+				self._amp1Work.set(k - 1, a1);
+				tgtPow0 += a0 * a0;
+				tgtPow1 += a1 * a1;
+			}
+			double norm0 = (tgtPow0 > 1e-12 && envPow0 > 1e-12) ? Math.clampDouble(Math.sqrtDouble(envPow0 / tgtPow0), 0.78, 1.28) : 1.0;
+			double norm1 = (tgtPow1 > 1e-12 && envPow1 > 1e-12) ? Math.clampDouble(Math.sqrtDouble(envPow1 / tgtPow1), 0.78, 1.28) : 1.0;
+
+			int mLo = f0.centerSample < 0 ? -f0.centerSample : 0;
+			int mHi = f0.centerSample + span > n ? (n - f0.centerSample) : span;
+			for (int k = 1; k <= kLim; k++) {
+				double a0 = self._amp0Work.get(k - 1) * norm0;
+				double a1 = self._amp1Work.get(k - 1) * norm1;
+				double w0 = (double)k * f0Tgt0 * tauOverSr;
+				double w1 = (double)k * f0Tgt1 * tauOverSr;
+				double phStart = self._runPhase.get(k - 1);
+				double dwRate = 0.5 * (w1 - w0) * invH;
+				if (a0 >= 1e-8 || a1 >= 1e-8) {
+					double da = (a1 - a0) * invH;
+					for (int m = mLo; m < mHi; m++) {
+						double mD = (double)m;
+						double amp = a0 + da * mD;
+						double theta = phStart + mD * (w0 + dwRate * mD);
+						int dst = f0.centerSample + m;
+						buffer.set(dst, buffer.get(dst) + (float)(gain * amp * Math.cosDouble(theta)));
+					}
+				}
+				self._runPhase.set(k - 1, PolyphonicResynthesizer.wrapAngle(phStart + 0.5 * (w0 + w1) * hD));
+			}
+		}
+
+		// Smooth fade-out after last frame center.
+		PolyphonicVoiceFrame last = note.frames.get(fCnt - 1);
+		double f0Last = (double)last.f0Hz * pitchRatio;
+		int kLastMax = Math.clamp((int)Math.floorDouble(nyqLim / Math.maxDouble(35.0, f0Last)), 1, self._maxHarmonics);
+		for (int k = 1; k <= kLastMax; k++) {
+			double amp = PolyphonicResynthesizer.targetHarmonicAmp(last, k, pitchRatio, alphaFmt, wOrig, densityScale);
+			double w = (double)k * f0Last * tauOverSr;
+			PolyphonicResynthesizer.synthTaperEdge(buffer, n, last.centerSample, edgeSpan, false, amp, w, self._runPhase.get(k - 1), gain);
+		}
+	}
+
+	/// Renders a polyphonic clip using Residual-Delta composition (`out = dry - sum_edited h_orig + sum_edited h_target`).
+	///
+	/// At 0-semitone identity edits (or for any unedited voice in a chord), untouched
+	/// voices and unpitched pick/breath transients pass through `dry` bit-exact.
+	///
+	/// @param dry mono source audio samples
+	/// @param frameCount valid sample count in `dry`
+	/// @param analysis completed `PolyphonicAnalysisResult`
+	/// @param plan per-note pitch, formant, gain, and mute edits
+	/// @param out destination buffer of length at least `frameCount`
+	public void renderResidualDelta(Array<float> dry, int frameCount, PolyphonicAnalysisResult analysis, PolyphonicRenderPlan plan, Array<float> out) {
+		int n = Math.min(frameCount, Math.min(dry.length, out.length));
+		if (n <= 0) { return; }
+
+		for (int i = 0; i < n; i++) { out.set(i, dry.get(i)); }
+
+		int sr = analysis.sampleRate;
+		int hop = analysis.hopSize;
+		for note in analysis.notes {
+			PolyphonicNoteEdit edit = plan.editForNote(note.noteId);
+			if (edit.isIdentity()) { continue; }
+			self.subtractNoteOriginal(note, sr, hop, out, n);
+			if (!edit.muted && edit.gain > 1e-5f) {
+				self.addNoteTarget(note, edit, sr, hop, out, n);
+			}
+		}
+	}
+
+	/// Renders one isolated polyphonic note into `out` (zeroing `out` first) for solo auditioning or isolation tests.
+	///
+	/// @param analysis completed `PolyphonicAnalysisResult`
+	/// @param noteIndex zero-based index into `analysis.notes`
+	/// @param edit optional pitch/formant/gain edit applied to the soloed note
+	/// @param out destination buffer receiving the isolated voice
+	/// @param frameCount valid sample count to synthesize
+	public void renderNoteSolo(PolyphonicAnalysisResult analysis, int noteIndex, PolyphonicNoteEdit edit, Array<float> out, int frameCount) {
+		int n = Math.min(frameCount, out.length);
+		if (n <= 0) { return; }
+		for (int i = 0; i < n; i++) { out.set(i, 0.0f); }
+		if (noteIndex < 0 || noteIndex >= analysis.notes.length) { return; }
+		PolyphonicNote note = analysis.notes.get(noteIndex);
+		if (edit.muted || edit.gain <= 1e-5f) { return; }
+		self.addNoteTarget(note, edit, analysis.sampleRate, analysis.hopSize, out, n);
+	}
+}

@@ -1,0 +1,808 @@
+//! Polyphonic multi-F0 note tracking and harmonic partial decomposition
+//! (Melodyne DNA / Klapuri iterative matching-pursuit inspired).
+//!
+//! Identifies concurrent notes in polyphonic guitar/piano chords and 2-to-4
+//! part vocal harmonies via zero-phase high-resolution STFT (`4096`-pt Hann),
+//! loudness-compressed Klapuri harmonic salience with sub-harmonic ghost
+//! rejection, spectral-smoothness bounded iterative cancellation (preserving
+//! octave and fifth collisions), temporal voice linking, perceptual pitch-center
+//! analysis, and `PartialAssigner` shared-partial energy allocation.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.PartialAssigner;
+import Library.Media.DSP.PitchContour;
+import Library.Media.DSP.VocalSpectral;
+
+/// Configuration parameters for `PolyphonicAnalyzer`.
+class PolyphonicConfig {
+	/// Sample rate in Hz (default `48000`).
+	public int sampleRate;
+	/// High-resolution analysis FFT size (power of two in `[2048, 8192]`, default `4096`).
+	public int fftSize;
+	/// Analysis hop size in samples (default `512`).
+	public int hopSize;
+	/// Minimum tracked note fundamental in Hz (default `70.0`).
+	public float minHz;
+	/// Maximum tracked note fundamental in Hz (default `1600.0`).
+	public float maxHz;
+	/// Maximum concurrent voices extracted per frame (default `6`).
+	public int maxVoices;
+	/// Maximum harmonic partials stored per voice per frame (default `40`).
+	public int maxHarmonics;
+	/// Minimum note duration in hops required to survive temporal filtering (default `4`).
+	public int minNoteFrames;
+	/// Relative salience threshold vs strongest voice in a frame for continuing iterative extraction (default `0.20`).
+	public float salienceThreshold;
+	/// Minimum relative peak salience vs clip peak required to keep a tracked note (default `0.14`).
+	public float minNoteSalienceRatio;
+	/// Maximum frame-to-frame pitch step in semitones when linking detections into a note (default `0.85`).
+	public float maxPitchStepSemitones;
+	/// Collision radius in cents used by `PartialAssigner` to split overlapping overtones (default `38.0`).
+	public float collisionCents;
+
+	/// Creates a polyphonic DNA analysis configuration tuned for chords and stacked vocal harmonies.
+	///
+	/// @param sampleRate sample rate in Hz (default `48000`)
+	/// @param maxVoices maximum simultaneous voices per frame (default `6`)
+	/// @param fftSize analysis FFT size (default `4096`)
+	/// @param hopSize hop spacing in samples (default `512`)
+	public PolyphonicConfig(int sampleRate = 48000, int maxVoices = 6, int fftSize = 4096, int hopSize = 512) {
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		int safeFft = (fftSize == 2048 || fftSize == 4096 || fftSize == 8192) ? fftSize : 4096;
+		self.fftSize = safeFft;
+		self.hopSize = Math.clamp(hopSize, 128, safeFft / 2);
+		self.minHz = 70.0f;
+		self.maxHz = 1600.0f;
+		self.maxVoices = Math.clamp(maxVoices, 1, 12);
+		self.maxHarmonics = 40;
+		self.minNoteFrames = 5;
+		self.salienceThreshold = 0.24f;
+		self.minNoteSalienceRatio = 0.22f;
+		self.maxPitchStepSemitones = 0.85f;
+		self.collisionCents = 38.0f;
+	}
+}
+
+/// One temporally tracked polyphonic note object with allocated per-frame harmonic partials.
+///
+/// Represents a single musical note inside a chord or multi-part harmony and
+/// holds both its perceptual steady pitch center and its allocated harmonic
+/// trajectory for independent residual-delta editing in `PolyphonicResynthesizer`.
+class PolyphonicNote {
+	/// Stable integer note identifier within its owning `PolyphonicAnalysisResult`.
+	public int noteId;
+	/// First analysis frame index covered by this note.
+	public int startFrameIndex;
+	/// Exclusive ending analysis frame index covered by this note.
+	public int endFrameIndex;
+	/// Starting source sample coordinate of this note.
+	public int startSample;
+	/// Ending source sample coordinate of this note.
+	public int endSample;
+	/// Huber steady-core perceptual pitch center in fractional MIDI semitones.
+	public float perceptualCenterMidi;
+	/// RMS-weighted mean pitch across this note in fractional MIDI semitones.
+	public float meanMidi;
+	/// Peak salience score observed along this note track.
+	public float peakSalience;
+	/// Perceptual pitch-center, drift, scoop, and vibrato statistics.
+	public PerceptualPitchStats stats;
+	/// Chronological per-frame allocated harmonic partials for this note.
+	public Vector<PolyphonicVoiceFrame> frames;
+
+	/// Creates an empty polyphonic note container.
+	///
+	/// @param noteId unique note identifier inside the analysis result
+	public PolyphonicNote(int noteId = 0) {
+		self.noteId = noteId;
+		self.startFrameIndex = 0;
+		self.endFrameIndex = 0;
+		self.startSample = 0;
+		self.endSample = 0;
+		self.perceptualCenterMidi = 0.0f;
+		self.meanMidi = 0.0f;
+		self.peakSalience = 0.0f;
+		self.stats = PerceptualPitchStats();
+		self.frames = [];
+	}
+
+	/// Returns the number of analyzed frames belonging to this note.
+	public int frameCount() { return self.frames.length; }
+}
+
+/// Complete polyphonic decomposition of an audio clip into concurrent `PolyphonicNote` objects.
+class PolyphonicAnalysisResult {
+	/// Sample rate in Hz of the analyzed clip.
+	public int sampleRate;
+	/// Analysis FFT size in samples.
+	public int fftSize;
+	/// Analysis hop size in samples.
+	public int hopSize;
+	/// Total source sample count analyzed.
+	public int totalFrames;
+	/// Total analysis hop frames evaluated.
+	public int analysisFrameCount;
+	/// Detected polyphonic notes ordered by onset time then pitch.
+	public Vector<PolyphonicNote> notes;
+
+	/// Creates an empty polyphonic analysis result container.
+	///
+	/// @param sampleRate sample rate in Hz
+	/// @param fftSize analysis FFT size
+	/// @param hopSize analysis hop size
+	/// @param totalFrames source buffer length in samples
+	/// @param analysisFrameCount number of STFT hop frames
+	public PolyphonicAnalysisResult(int sampleRate = 48000, int fftSize = 4096, int hopSize = 512, int totalFrames = 0, int analysisFrameCount = 0) {
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		self.fftSize = fftSize > 0 ? fftSize : 4096;
+		self.hopSize = hopSize > 0 ? hopSize : 512;
+		self.totalFrames = totalFrames >= 0 ? totalFrames : 0;
+		self.analysisFrameCount = analysisFrameCount >= 0 ? analysisFrameCount : 0;
+		self.notes = [];
+	}
+
+	/// Returns the number of detected polyphonic notes.
+	public int noteCount() { return self.notes.length; }
+
+	/// Finds the note index matching `noteId`, or `-1` if absent.
+	///
+	/// @param noteId note identifier to look up
+	/// @returns zero-based index in `notes`, or `-1`
+	public int indexOfNoteId(int noteId) {
+		for (int i = 0; i < self.notes.length; i++) {
+			if (self.notes.get(i).noteId == noteId) { return i; }
+		}
+		return -1;
+	}
+
+	/// Finds the note index whose `perceptualCenterMidi` is closest to `targetMidi` within `toleranceSemitones`.
+	///
+	/// @param targetMidi query pitch in MIDI semitones (for example `64.0` for E4)
+	/// @param toleranceSemitones maximum allowed pitch distance in semitones (default `0.75`)
+	/// @returns closest note index, or `-1` if no note matches within tolerance
+	public int findNoteClosestToMidi(float targetMidi, float toleranceSemitones = 0.75f) {
+		int bestIdx = -1;
+		float bestDist = toleranceSemitones;
+		for (int i = 0; i < self.notes.length; i++) {
+			float d = Math.fabs(self.notes.get(i).perceptualCenterMidi - targetMidi);
+			if (d <= bestDist) {
+				bestDist = d;
+				bestIdx = i;
+			}
+		}
+		return bestIdx;
+	}
+}
+
+/// Internal temporal voice-track accumulator used during polyphonic note linking.
+class PolyTrackBuilder {
+	/// First analysis frame index where this track appeared.
+	public int startFr;
+	/// Most recent analysis frame index matched to this track.
+	public int lastFr;
+	/// Most recent fractional MIDI pitch observed on this track.
+	public float lastMidi;
+	/// Peak Klapuri harmonic salience observed across this track.
+	public float peakSal;
+	/// True while this track is still eligible to link subsequent frames.
+	public bool active;
+	/// Frame indices matched to this track.
+	public Vector<int> frameIndices;
+	/// Fundamental frequencies in Hz per matched frame.
+	public Vector<float> f0s;
+	/// Fractional MIDI pitches per matched frame.
+	public Vector<float> midis;
+	/// Salience scores per matched frame.
+	public Vector<float> sals;
+
+	/// Initializes a new voice track starting at analysis frame `fr`.
+	///
+	/// @param fr starting frame index
+	/// @param f0 initial fundamental frequency in Hz
+	/// @param midi initial fractional MIDI pitch
+	/// @param sal initial salience score
+	public PolyTrackBuilder(int fr, float f0, float midi, float sal) {
+		self.startFr = fr;
+		self.lastFr = fr;
+		self.lastMidi = midi;
+		self.peakSal = sal;
+		self.active = true;
+		self.frameIndices = [fr];
+		self.f0s = [f0];
+		self.midis = [midi];
+		self.sals = [sal];
+	}
+}
+
+/// Multi-F0 polyphonic note detector and shared-partial analyzer (Melodyne DNA core).
+///
+/// Preallocates its zero-phase `VocalFftScratch`, Hann window table, salience
+/// grid, residual magnitude scratch, and `PartialAssigner` once at construction.
+class PolyphonicAnalyzer {
+	private PolyphonicConfig _config;
+	private int _fftSize;
+	private int _bins;
+	private int _gridCount;
+	private int _allocations;
+	private VocalFftScratch _fft;
+	private PartialAssigner _assigner;
+	private Array<double> _hannShifted;
+	private Array<double> _timeBuf;
+	private Array<double> _specRe;
+	private Array<double> _specIm;
+	private Array<double> _resAmp;
+	private Array<double> _gridMidi;
+	private Array<double> _gridHz;
+	private Array<double> _obsHarmAmp;
+	private Array<int> _binOut;
+	private Array<float> _frameF0Work;
+	private Array<float> _frameMidiWork;
+
+	/// Allocates FFT, salience-grid, and shared-partial assignment scratch storage for `config`.
+	///
+	/// @param config polyphonic analysis configuration
+	public PolyphonicAnalyzer(PolyphonicConfig config) {
+		self._config = config;
+		int fftN = config.fftSize;
+		int bins = fftN / 2 + 1;
+		self._fftSize = fftN;
+		self._bins = bins;
+		self._allocations = 1;
+		self._fft = VocalFftScratch(fftN);
+		self._assigner = PartialAssigner(Math.max(config.maxVoices, 8), config.maxHarmonics);
+		self._hannShifted = Array(fftN);
+		self._timeBuf = Array(fftN);
+		self._specRe = Array(bins);
+		self._specIm = Array(bins);
+		self._resAmp = Array(bins);
+		self._obsHarmAmp = Array(32);
+		self._binOut = Array(1);
+		self._frameF0Work = Array(Math.max(config.maxVoices, 8));
+		self._frameMidiWork = Array(Math.max(config.maxVoices, 8));
+
+		// Precompute zero-phase (fftshifted) Hann window:
+		// j in [0..N/2-1] -> offset +j; j in [N/2..N-1] -> offset j - N.
+		double tauOverN = Math.TAUDouble() / (double)fftN;
+		int half = fftN / 2;
+		for (int j = 0; j < fftN; j++) {
+			int offset = j < half ? j : (j - fftN);
+			self._hannShifted.set(j, 0.5 * (1.0 + Math.cosDouble(tauOverN * (double)offset)));
+		}
+
+		// Build 1/4-semitone (25 cent) log-frequency salience grid covering [minHz..maxHz].
+		float mLo = PitchContourTracker.hzToMidi(Math.fclamp(config.minHz, 40.0f, 500.0f));
+		float mHi = PitchContourTracker.hzToMidi(Math.fclamp(config.maxHz, config.minHz + 40.0f, 3500.0f));
+		int gCnt = Math.clamp((int)Math.floorDouble(((double)(mHi - mLo)) * 4.0) + 1, 16, 400);
+		self._gridCount = gCnt;
+		self._gridMidi = Array(gCnt);
+		self._gridHz = Array(gCnt);
+		for (int g = 0; g < gCnt; g++) {
+			double m = (double)mLo + 0.25 * (double)g;
+			self._gridMidi.set(g, m);
+			self._gridHz.set(g, (double)PitchContourTracker.midiToHz((float)m));
+		}
+	}
+
+	/// Returns the analysis FFT size.
+	public int fftSize() { return self._fftSize; }
+
+	/// Returns how many times this analyzer allocated scratch storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/* Computes zero-phase centered Hann FFT at `centerSample` into `_specRe` and `_specIm`.
+	 * Returns frame RMS over the Hann-weighted window. Zero allocations. */
+	private double computeCenteredFft(Array<float> mono, int sampleCount, int centerSample) {
+		int n = self._fftSize;
+		int half = n / 2;
+		double sumSq = 0.0;
+		double wSum = 0.0;
+		for (int j = 0; j < n; j++) {
+			int offset = j < half ? j : (j - n);
+			int idx = centerSample + offset;
+			double s = (idx >= 0 && idx < sampleCount) ? (double)mono.get(idx) : 0.0;
+			double w = self._hannShifted.get(j);
+			self._timeBuf.set(j, s * w);
+			sumSq += s * s * w;
+			wSum += w;
+		}
+		self._fft.forwardReal(self._timeBuf, self._specRe, self._specIm);
+		return wSum > 1e-9 ? Math.sqrtDouble(sumSq / wSum) : 0.0;
+	}
+
+	/* Finds local peak magnitude in `_resAmp` within `tolBins` around fractional bin `targetBin`.
+	 * Writes winning integer bin index into `outBinIdx[0]` (or -1 if none). */
+	private double localPeakAmpNear(double targetBin, double tolBins, Array<int> outBinIdx) {
+		int half = self._bins - 1;
+		int lo = Math.max(1, (int)Math.floorDouble(targetBin - tolBins));
+		int hi = Math.min(half - 1, (int)Math.ceilDouble(targetBin + tolBins));
+		double best = 0.0;
+		int bestK = -1;
+		for (int k = lo; k <= hi; k++) {
+			double v = self._resAmp.get(k);
+			if (v > best && v >= self._resAmp.get(k - 1) && v >= self._resAmp.get(k + 1)) {
+				best = v;
+				bestK = k;
+			}
+		}
+		outBinIdx.set(0, bestK);
+		return best;
+	}
+
+	/* Extracts up to `maxVoices` concurrent F0s from current `_specRe`/`_specIm` using Klapuri
+	 * loudness-compressed harmonic salience + spectral-smoothness bounded cancellation. */
+	private int detectFrameVoices(int sr, Array<float> outF0, Array<float> outMidi, Array<float> outSal) {
+		int fftN = self._fftSize;
+		int half = fftN / 2;
+		double binPerHz = (double)fftN / (double)sr;
+		double invScale = 4.0 / (double)fftN; // centered peak magnitude == linear sinusoid amplitude A!
+
+		double globalPeakAmp = 0.0;
+		for (int k = 0; k <= half; k++) {
+			double a = Math.sqrtDouble(self._specRe.get(k) * self._specRe.get(k) + self._specIm.get(k) * self._specIm.get(k)) * invScale;
+			self._resAmp.set(k, a);
+			if (k >= 2 && a > globalPeakAmp) { globalPeakAmp = a; }
+		}
+		if (globalPeakAmp < 0.0015) { return 0; }
+
+		int maxV = self._config.maxVoices;
+		int found = 0;
+		double firstSal = 0.0;
+		double nyqLim = 0.43 * (double)sr;
+		Array<int> binOut = self._binOut;
+
+		for (int pass = 0; pass < maxV; pass++) {
+			// Measure current strongest remaining spectral peak.
+			double curPeakAmp = 0.0;
+			for (int k = 2; k < half; k++) {
+				double a = self._resAmp.get(k);
+				if (a > curPeakAmp) { curPeakAmp = a; }
+			}
+			if (curPeakAmp < globalPeakAmp * 0.04 || curPeakAmp < 0.0012) { break; }
+
+			double bestScore = 0.0;
+			int bestG = -1;
+
+			for (int g = 0; g < self._gridCount; g++) {
+				double f0 = self._gridHz.get(g);
+				double m = self._gridMidi.get(g);
+
+				// Skip pitch slots already claimed in this frame; distinguish 1-octave overtones (2x)
+				// from higher overtones (3x, 4x) so genuine octave voices pass while 2-octave ghosts die.
+				bool duplicate = false;
+				bool isOctaveOvertone = false;
+				bool isHighOvertone = false;
+				for (int u = 0; u < found; u++) {
+					double dm = m - (double)outMidi.get(u);
+					if (Math.absDouble(dm) < 0.85) {
+						duplicate = true;
+						break;
+					}
+					if (Math.absDouble(dm - 12.0) < 0.50) {
+						isOctaveOvertone = true;
+					} else if (Math.absDouble(dm - 19.02) < 0.50 || Math.absDouble(dm - 24.0) < 0.50) {
+						isHighOvertone = true;
+					}
+				}
+				if (duplicate) { continue; }
+
+				double salSum = 0.0;
+				double oddSum = 0.0;
+				double evenSum = 0.0;
+				double fundAmp = 0.0;
+				double maxHamp = 0.0;
+				int lowPresent = 0;
+				int totalPresent = 0;
+				double floorA = curPeakAmp * 0.045;
+
+				for (int h = 1; h <= 10; h++) {
+					double fh = (double)h * f0;
+					if (fh >= nyqLim) { break; }
+					double bh = fh * binPerHz;
+					double tol = Math.maxDouble(1.05, bh * 0.016);
+					double a = self.localPeakAmpNear(bh, tol, binOut);
+					if (h == 1) { fundAmp = a; }
+					if (a > maxHamp) { maxHamp = a; }
+					if (a >= floorA) {
+						totalPresent++;
+						if (h <= 3) { lowPresent++; }
+					}
+					// Klapuri harmonic salience weight + loudness compression (a^0.65).
+					double wH = (f0 + 52.0) / (fh + 320.0);
+					double comp = a > 1e-9 ? Math.powDouble(a, 0.65) : 0.0;
+					double contrib = wH * comp;
+					salSum += contrib;
+					if ((h & 1) == 1) { oddSum += contrib; }
+					else { evenSum += contrib; }
+				}
+
+				if (salSum <= 1e-9 || totalPresent <= 0) { continue; }
+
+				// Reject sub-harmonic ghosts (F0/2, F0/3, F0/4 of chord tones):
+				// A true note must have either measurable fundamental energy OR strong odd-harmonic
+				// series in the lower harmonics.
+				double oddRatio = oddSum / (oddSum + evenSum + 1e-12);
+				bool hasFund = fundAmp >= curPeakAmp * 0.035 && fundAmp >= maxHamp * 0.04;
+				if (!hasFund && !(lowPresent >= 2 && totalPresent >= 4 && oddRatio >= 0.34)) {
+					continue;
+				}
+				if (oddRatio < 0.22) { continue; }
+
+				// Exact overtones of an already-detected lower voice require strong multi-harmonic residual proof:
+				// - 1-octave overtone (e.g. genuine C5 over C4): >= 2 residual harmonics + strong residual fund.
+				// - 12th / 2-octave overtone (3x, 4x): >= 3 residual harmonics + strong residual fund.
+				if (isOctaveOvertone && (totalPresent < 2 || fundAmp < globalPeakAmp * 0.18)) {
+					continue;
+				}
+				if (isHighOvertone && (totalPresent < 3 || fundAmp < globalPeakAmp * 0.20)) {
+					continue;
+				}
+				double oddFactor = 0.58 + 0.42 * Math.minDouble(1.0, oddRatio / 0.45);
+				double fundFactor = hasFund ? 1.0 : 0.62;
+				double score = salSum * oddFactor * fundFactor;
+				if (isOctaveOvertone && pass > 0 && score < firstSal * 0.38) {
+					continue;
+				}
+				if (score > bestScore) {
+					bestScore = score;
+					bestG = g;
+				}
+			}
+
+			if (bestG < 0) { break; }
+			if (pass == 0) {
+				firstSal = bestScore;
+				if (firstSal < 0.008) { break; }
+			} else if (bestScore < firstSal * (double)self._config.salienceThreshold) {
+				break;
+			}
+
+			// Refine winning F0 to sub-cent precision via Grandke Hann-interpolated harmonic peaks.
+			double coarseHz = self._gridHz.get(bestG);
+			double fNum = 0.0;
+			double fDen = 0.0;
+			for (int h = 1; h <= 8; h++) {
+				double fh = (double)h * coarseHz;
+				if (fh >= nyqLim) { break; }
+				double bh = fh * binPerHz;
+				double tol = Math.maxDouble(1.15, bh * 0.018);
+				double a = self.localPeakAmpNear(bh, tol, binOut);
+				int pkBin = binOut.get(0);
+				if (pkBin >= 2 && pkBin < half - 1 && a > curPeakAmp * 0.04) {
+					SpectralPeak pk = PartialAssigner.refineHannPeak(self._specRe, self._specIm, fftN, sr, pkBin);
+					double estF0 = (double)pk.freqHz / (double)h;
+					if (Math.absDouble(estF0 - coarseHz) <= coarseHz * 0.022) {
+						double wt = a / Math.sqrtDouble((double)h);
+						fNum += wt * estF0;
+						fDen += wt;
+					}
+				}
+			}
+			double refinedHz = fDen > 1e-12 ? (fNum / fDen) : coarseHz;
+			float refinedMidi = PitchContourTracker.hzToMidi((float)refinedHz);
+
+			// Final duplicate check after refinement.
+			bool dupRef = false;
+			for (int u = 0; u < found; u++) {
+				if (Math.absDouble((double)refinedMidi - (double)outMidi.get(u)) < 0.70) {
+					dupRef = true;
+					break;
+				}
+			}
+			if (dupRef) { break; }
+
+			outF0.set(found, (float)refinedHz);
+			outMidi.set(found, refinedMidi);
+			outSal.set(found, (float)bestScore);
+			found++;
+
+			// Klapuri spectral-smoothness bounded cancellation from `_resAmp`:
+			// Recover exact true sinusoidal amplitude `trueA = resAmp[k0] / (2 * W_H(d))` at each
+			// harmonic's fractional bin so non-colliding peaks cancel to 0.000 (zero 28% half-bin residue!).
+			// Cap subtraction at colliding overtones using odd-neighbor log interpolation when genuine
+			// octave/fifth excess is present so upper concurrent notes remain cleanly visible!
+			int maxH = Math.clamp((int)Math.floorDouble(nyqLim / refinedHz), 1, 24);
+			for (int h = 1; h <= maxH; h++) {
+				double bh = (double)h * refinedHz * binPerHz;
+				int k0 = Math.clamp((int)Math.roundDouble(bh), 1, half - 1);
+				double kern0 = 2.0 * Math.absDouble(PartialAssigner.hannKernel((double)k0 - bh));
+				double rawA = self._resAmp.get(k0);
+				// Also check adjacent bin in case of slight inharmonicity (+/- 0.5 bin).
+				double localMaxA = self.localPeakAmpNear(bh, Math.maxDouble(1.05, bh * 0.012), binOut);
+				int pkK = binOut.get(0);
+				double trueA = kern0 > 0.25 ? (rawA / kern0) : rawA;
+				if (pkK >= 1 && pkK < half && Math.absDouble((double)pkK - bh) <= 1.05) {
+					double kernPk = 2.0 * Math.absDouble(PartialAssigner.hannKernel((double)pkK - bh));
+					double estPk = kernPk > 0.35 ? (localMaxA / kernPk) : localMaxA;
+					if (estPk > trueA && estPk < trueA * 1.45 + 0.02) { trueA = estPk; }
+				}
+				self._obsHarmAmp.set(h - 1, trueA);
+			}
+			// Detect whether an octave voice (even harmonics h=2,4,6,8 exceeding odd neighbors)
+			// is superimposed on this fundamental, robust to a 5th colliding with odd harmonic h=3
+			// and arbitrary relative harmonic phase between the lower and upper octave voices.
+			int evenExcessCount = 0;
+			int strongEvenCount = 0;
+			bool strongH2 = false;
+			for (int h = 2; h <= Math.min(10, maxH - 1); h += 2) {
+				double obsA = self._obsHarmAmp.get(h - 1);
+				double aPrev = self._obsHarmAmp.get(h - 2);
+				double aNext = self._obsHarmAmp.get(h);
+				if (aPrev > 1e-5 && aNext > 1e-5) {
+					double geom = Math.sqrtDouble(aPrev * aNext);
+					double minNbr = Math.minDouble(aPrev, aNext);
+					double robNbr = Math.minDouble(geom, 1.30 * minNbr);
+					if (obsA > robNbr * 1.40) { evenExcessCount++; }
+					if (obsA > robNbr * 1.62) { strongEvenCount++; }
+					if (h == 2 && obsA > robNbr * 1.60 && obsA > self._obsHarmAmp.get(0) * 1.65) { strongH2 = true; }
+				}
+			}
+			bool hasOctaveCollision = evenExcessCount >= 2 || strongEvenCount >= 2 || strongH2;
+			for (int h = 1; h <= maxH; h++) {
+				double obsA = self._obsHarmAmp.get(h - 1);
+				if (obsA <= 1e-9) { continue; }
+				double cancelA = obsA;
+				if (h >= 2 && h <= maxH) {
+					double aPrev = self._obsHarmAmp.get(h - 2);
+					double aNext = h < maxH ? self._obsHarmAmp.get(h) : 0.0;
+					if (aPrev > 1e-6) {
+						double geom = aNext > 1e-6 ? Math.sqrtDouble(aPrev * aNext) : (aPrev * 0.85);
+						double robNbr = aNext > 1e-6 ? Math.minDouble(geom, 1.30 * Math.minDouble(aPrev, aNext)) : (aPrev * 0.85);
+						if (hasOctaveCollision && (h & 1) == 0 && obsA > robNbr * 1.18) {
+							cancelA = robNbr;
+						} else if (aNext > 1e-6 && obsA > geom * 2.15) {
+							// Sharp narrow collision (e.g. perfect 5th 3*C4 == 2*G4): leave excess for other voice!
+							cancelA = geom * 1.25;
+						}
+					}
+				}
+				double bCenter = (double)h * refinedHz * binPerHz;
+				int kLo = Math.max(1, (int)Math.floorDouble(bCenter - 2.3));
+				int kHi = Math.min(half - 1, (int)Math.ceilDouble(bCenter + 2.3));
+				for (int k = kLo; k <= kHi; k++) {
+					double kern = 2.0 * Math.absDouble(PartialAssigner.hannKernel((double)k - bCenter));
+					double rem = self._resAmp.get(k) - cancelA * kern;
+					self._resAmp.set(k, rem > 0.0 ? rem : 0.0);
+				}
+			}
+		}
+
+		return found;
+	}
+
+	/// Analyzes a mono polyphonic audio buffer into concurrent `PolyphonicNote` objects
+	/// with allocated shared harmonic partials and smooth spectral envelopes.
+	///
+	/// @param mono mono input samples
+	/// @param sampleCount valid sample count in `mono`
+	/// @returns `PolyphonicAnalysisResult` ready for `PolyphonicResynthesizer`
+	public PolyphonicAnalysisResult analyzeMono(Array<float> mono, int sampleCount) {
+		int n = Math.min(sampleCount, mono.length);
+		int sr = self._config.sampleRate;
+		int fftN = self._fftSize;
+		int hop = self._config.hopSize;
+		int numFrames = n > 0 ? Math.max(1, (n - 1) / hop + 1) : 0;
+		var result = PolyphonicAnalysisResult(sr, fftN, hop, n, numFrames);
+		if (n < 256 || numFrames <= 0) { return result; }
+
+		int maxV = self._config.maxVoices;
+		Array<float> detF0 = Array(maxV);
+		Array<float> detMidi = Array(maxV);
+		Array<float> detSal = Array(maxV);
+		Array<int> detUsed = Array(maxV);
+
+		// Pass 1: Per-frame iterative multi-F0 extraction + greedy temporal note linking.
+		Vector<PolyTrackBuilder> tracks = [];
+		double globalPeakSal = 0.0;
+		float maxStep = self._config.maxPitchStepSemitones;
+
+		for (int fr = 0; fr < numFrames; fr++) {
+			int center = Math.min(n - 1, fr * hop);
+			double rms = self.computeCenteredFft(mono, n, center);
+			int detCount = rms >= 0.002 ? self.detectFrameVoices(sr, detF0, detMidi, detSal) : 0;
+			for (int d = 0; d < detCount; d++) {
+				detUsed.set(d, 0);
+				if ((double)detSal.get(d) > globalPeakSal) { globalPeakSal = (double)detSal.get(d); }
+			}
+
+			// Match active tracks to closest detected voice in ascending pitch distance.
+			int tCount = tracks.length;
+			Array<int> trackMatched = Array(Math.max(1, tCount));
+			for (int t = 0; t < tCount; t++) { trackMatched.set(t, 0); }
+
+			while (true) {
+				int bestT = -1;
+				int bestD = -1;
+				float bestDist = maxStep;
+				for (int t = 0; t < tCount; t++) {
+					PolyTrackBuilder tb = tracks.get(t);
+					if (!tb.active || trackMatched.get(t) != 0) { continue; }
+					for (int d = 0; d < detCount; d++) {
+						if (detUsed.get(d) != 0) { continue; }
+						float dist = Math.fabs(detMidi.get(d) - tb.lastMidi);
+						if (dist <= bestDist) {
+							bestDist = dist;
+							bestT = t;
+							bestD = d;
+						}
+					}
+				}
+				if (bestT < 0 || bestD < 0) { break; }
+
+				PolyTrackBuilder tb = tracks.get(bestT);
+				float f0New = detF0.get(bestD);
+				float mNew = detMidi.get(bestD);
+				float sNew = detSal.get(bestD);
+
+				// Bridge up to 2 skipped frames smoothly by linear interpolation.
+				int gap = fr - tb.lastFr;
+				if (gap > 1 && gap <= 3) {
+					float mPrev = tb.lastMidi;
+					for (int g = 1; g < gap; g++) {
+						float frac = (float)g / (float)gap;
+						float mInterp = mPrev * (1.0f - frac) + mNew * frac;
+						tb.frameIndices.push(tb.lastFr + g);
+						tb.midis.push(mInterp);
+						tb.f0s.push(PitchContourTracker.midiToHz(mInterp));
+						tb.sals.push(sNew * 0.5f);
+					}
+				}
+				tb.frameIndices.push(fr);
+				tb.f0s.push(f0New);
+				tb.midis.push(mNew);
+				tb.sals.push(sNew);
+				tb.lastFr = fr;
+				tb.lastMidi = mNew;
+				if (sNew > tb.peakSal) { tb.peakSal = sNew; }
+				trackMatched.set(bestT, 1);
+				detUsed.set(bestD, 1);
+			}
+
+			// Close tracks silent for more than 2 hops.
+			for (int t = 0; t < tCount; t++) {
+				PolyTrackBuilder tb = tracks.get(t);
+				if (tb.active && fr - tb.lastFr > 2) {
+					tb.active = false;
+				}
+			}
+
+			// Spawn new note tracks for unmatched detections.
+			for (int d = 0; d < detCount; d++) {
+				if (detUsed.get(d) == 0) {
+					tracks.push(PolyTrackBuilder(fr, detF0.get(d), detMidi.get(d), detSal.get(d)));
+				}
+			}
+		}
+
+		// Filter surviving notes by minimum duration and relative salience, smooth pitch trajectories,
+		// and compute perceptual steady-core pitch centers.
+		int minFrames = Math.max(2, self._config.minNoteFrames);
+		double salFloor = globalPeakSal * (double)self._config.minNoteSalienceRatio;
+		float hopSec = (float)hop / (float)sr;
+
+		Vector<PolyTrackBuilder> keptTracks = [];
+		for tb in tracks {
+			int len = tb.frameIndices.length;
+			if (len < minFrames || (double)tb.peakSal < salFloor) { continue; }
+			// 3-frame median pitch smoothing suppresses isolated bin-collision spikes while keeping vibrato/bends.
+			if (len >= 3) {
+				Array<float> sm = Array(len);
+				sm.set(0, tb.midis.get(0));
+				sm.set(len - 1, tb.midis.get(len - 1));
+				for (int i = 1; i < len - 1; i++) {
+					float a = tb.midis.get(i - 1);
+					float b = tb.midis.get(i);
+					float c = tb.midis.get(i + 1);
+					float hi = Math.fmax(a, Math.fmax(b, c));
+					float lo = Math.fmin(a, Math.fmin(b, c));
+					sm.set(i, a + b + c - hi - lo);
+				}
+				for (int i = 0; i < len; i++) {
+					float m = sm.get(i);
+					tb.midis.set(i, m);
+					tb.f0s.set(i, PitchContourTracker.midiToHz(m));
+				}
+			}
+			keptTracks.push(tb);
+		}
+
+		int noteCnt = keptTracks.length;
+		if (noteCnt <= 0) { return result; }
+
+		// Build note metadata and sort notes cleanly by (startFrameIndex, perceptualCenterMidi).
+		for (int i = 0; i < noteCnt; i++) {
+			PolyTrackBuilder tb = keptTracks.get(i);
+			var note = PolyphonicNote(i + 1);
+			int len = tb.frameIndices.length;
+			note.startFrameIndex = tb.frameIndices.get(0);
+			note.endFrameIndex = tb.frameIndices.get(len - 1) + 1;
+			note.startSample = Math.max(0, note.startFrameIndex * hop);
+			note.endSample = Math.min(n, (note.endFrameIndex - 1) * hop);
+			note.peakSalience = tb.peakSal;
+			Vector<float> salWeights = [];
+			for (int k = 0; k < len; k++) { salWeights.push(tb.sals.get(k)); }
+			note.stats = PitchContourTracker.analyzeNoteContour(tb.midis, salWeights, hopSec);
+			note.perceptualCenterMidi = note.stats.perceptualCenterMidi;
+			note.meanMidi = note.stats.meanMidi;
+			result.notes.push(note);
+		}
+
+		// Stable insertion sort by onset frame then ascending pitch (reassign sequential noteIds 1..N).
+		for (int i = 1; i < noteCnt; i++) {
+			PolyphonicNote keyNote = result.notes.get(i);
+			PolyTrackBuilder keyTb = keptTracks.get(i);
+			int j = i - 1;
+			while (j >= 0) {
+				PolyphonicNote cur = result.notes.get(j);
+				bool after = (cur.startFrameIndex > keyNote.startFrameIndex) || (cur.startFrameIndex == keyNote.startFrameIndex && cur.perceptualCenterMidi > keyNote.perceptualCenterMidi);
+				if (!after) { break; }
+				result.notes.set(j + 1, cur);
+				keptTracks.set(j + 1, keptTracks.get(j));
+				j--;
+			}
+			result.notes.set(j + 1, keyNote);
+			keptTracks.set(j + 1, keyTb);
+		}
+		for (int i = 0; i < noteCnt; i++) { result.notes.get(i).noteId = i + 1; }
+
+		// Pass 2: Exact joint partial extraction & shared-partial energy allocation across every frame
+		// using ONLY the verified surviving notes!
+		Array<int> cursors = Array(noteCnt);
+		for (int i = 0; i < noteCnt; i++) { cursors.set(i, 0); }
+
+		int maxAllocV = Math.max(self._config.maxVoices, 8);
+		Array<int> activeNoteIdx = Array(maxAllocV);
+
+		for (int fr = 0; fr < numFrames; fr++) {
+			int actCnt = 0;
+			for (int i = 0; i < noteCnt; i++) {
+				PolyTrackBuilder tb = keptTracks.get(i);
+				int cur = cursors.get(i);
+				while (cur < tb.frameIndices.length && tb.frameIndices.get(cur) < fr) { cur++; }
+				cursors.set(i, cur);
+				if (cur < tb.frameIndices.length && tb.frameIndices.get(cur) == fr && actCnt < maxAllocV) {
+					activeNoteIdx.set(actCnt, i);
+					self._frameF0Work.set(actCnt, tb.f0s.get(cur));
+					self._frameMidiWork.set(actCnt, tb.midis.get(cur));
+					actCnt++;
+				}
+			}
+			if (actCnt <= 0) { continue; }
+
+			int center = Math.min(n - 1, fr * hop);
+			self.computeCenteredFft(mono, n, center);
+
+			// Allocate dedicated output frames for active voices at this hop so each note owns its history cleanly.
+			Vector<PolyphonicVoiceFrame> activeOut = [];
+			for (int a = 0; a < actCnt; a++) {
+				activeOut.push(PolyphonicVoiceFrame(fr, center, self._frameF0Work.get(a), self._frameMidiWork.get(a), self._config.maxHarmonics));
+			}
+			self._assigner.assignFrameVoices(self._specRe, self._specIm, fftN, sr, fr, center, self._frameF0Work, self._frameMidiWork, actCnt, self._config.collisionCents, activeOut);
+			for (int a = 0; a < actCnt; a++) {
+				PolyphonicNote owner = result.notes.get(activeNoteIdx.get(a));
+				owner.frames.push(activeOut.get(a));
+			}
+		}
+
+		// Refresh note RMS-weighted perceptual stats from exact allocated partial RMS.
+		for (int i = 0; i < noteCnt; i++) {
+			PolyphonicNote note = result.notes.get(i);
+			int len = note.frames.length;
+			if (len > 0) {
+				Vector<float> mCurve = [];
+				Vector<float> rCurve = [];
+				for (int k = 0; k < len; k++) {
+					PolyphonicVoiceFrame vf = note.frames.get(k);
+					mCurve.push(vf.midi);
+					rCurve.push(Math.fmax(0.001f, vf.rms));
+				}
+				note.stats = PitchContourTracker.analyzeNoteContour(mCurve, rCurve, hopSec);
+				note.perceptualCenterMidi = note.stats.perceptualCenterMidi;
+				note.meanMidi = note.stats.meanMidi;
+			}
+		}
+
+		return result;
+	}
+}

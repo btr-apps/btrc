@@ -1,0 +1,679 @@
+//! Shared-partial energy allocation and exact zero-phase Hann spectral
+//! extraction for Melodyne-DNA-style polyphonic decomposition.
+//!
+//! Given concurrent fundamental frequencies in one analysis frame, extracts
+//! complex harmonic partials using Grandke's exact zero-phase Hann kernel with
+//! 2-pass Gauss-Seidel close-partial de-leaking, estimates each voice's
+//! uncontaminated smooth spectral envelope from its isolated harmonics (with
+//! residual-excess recovery for full-octave collisions), and assigns
+//! partition-of-unity share weights (`sum_v w_{v,k} == 1.0`) across colliding
+//! overtones so retuning one note in a chord never hollows out untouched notes.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+
+/// One sub-bin interpolated spectral peak extracted from a zero-phase Hann FFT frame.
+class SpectralPeak {
+	/// Refined peak frequency in Hz.
+	public float freqHz;
+	/// Refined fractional FFT bin position.
+	public float binPos;
+	/// Linear sinusoidal amplitude `A` (matches `A * cos(2*pi*f*t + phase)`).
+	public float amp;
+	/// Exact phase in radians at the frame center.
+	public float phase;
+	/// Complex real amplitude `A * cos(phase)`.
+	public float realPart;
+	/// Complex imaginary amplitude `A * sin(phase)`.
+	public float imagPart;
+
+	/// Creates one interpolated spectral peak record.
+	///
+	/// @param freqHz refined peak frequency in Hz
+	/// @param binPos refined fractional FFT bin position
+	/// @param amp linear sinusoidal amplitude
+	/// @param phase phase in radians at frame center
+	/// @param realPart complex real amplitude
+	/// @param imagPart complex imaginary amplitude
+	public SpectralPeak(float freqHz = 0.0f, float binPos = 0.0f, float amp = 0.0f, float phase = 0.0f, float realPart = 0.0f, float imagPart = 0.0f) {
+		self.freqHz = freqHz;
+		self.binPos = binPos;
+		self.amp = amp;
+		self.phase = phase;
+		self.realPart = realPart;
+		self.imagPart = imagPart;
+	}
+}
+
+/// Allocated harmonic partials for one polyphonic voice at one analysis frame.
+///
+/// Stores both the partition-of-unity original share (`harmOrigAmp`,
+/// `harmOrigPhase`) used for exact residual-delta subtraction (`dry - h_orig`)
+/// and the uncontaminated smooth spectral envelope (`harmEnvAmp`) used for
+/// formant-matched target synthesis (`+ h_target`).
+class PolyphonicVoiceFrame {
+	/// Analysis hop frame index in `[0, numFrames)`.
+	public int frameIndex;
+	/// Center sample index in source audio coordinates.
+	public int centerSample;
+	/// Fundamental frequency of this voice in Hz at this frame.
+	public float f0Hz;
+	/// Fractional MIDI pitch of this voice at this frame.
+	public float midi;
+	/// Estimated harmonic RMS level of this voice at this frame.
+	public float rms;
+	/// Number of valid harmonic partials stored (`k = 1..harmonicCount` at index `k - 1`).
+	public int harmonicCount;
+	/// Per-harmonic exact frequencies in Hz (`k = 1..harmonicCount`).
+	public Array<float> harmFreq;
+	/// Per-harmonic allocated original amplitudes `w_{v,k} * |c_obs|` for residual-delta subtraction.
+	public Array<float> harmOrigAmp;
+	/// Per-harmonic exact phases in radians at `centerSample` for McAulay-Quatieri subtraction.
+	public Array<float> harmOrigPhase;
+	/// Per-harmonic uncontaminated smooth spectral envelope magnitudes `E_v(k * f0)`.
+	public Array<float> harmEnvAmp;
+	/// Per-harmonic collision share weight `w_{v,k}` in `[0.0, 1.0]` (`1.0` when isolated).
+	public Array<float> harmShareWeight;
+	/// Per-harmonic collision flag (`1` if shared with another concurrent voice, `0` if isolated).
+	public Array<int> harmCollided;
+
+	/// Allocates a voice frame capable of storing up to `maxHarmonics` partials.
+	///
+	/// @param frameIndex analysis frame index
+	/// @param centerSample center sample index in source audio
+	/// @param f0Hz voice fundamental frequency in Hz
+	/// @param midi voice fractional MIDI pitch
+	/// @param maxHarmonics partial array capacity (default `48`)
+	public PolyphonicVoiceFrame(int frameIndex = 0, int centerSample = 0, float f0Hz = 0.0f, float midi = 0.0f, int maxHarmonics = 48) {
+		int safeK = Math.clamp(maxHarmonics, 1, 128);
+		self.frameIndex = frameIndex;
+		self.centerSample = centerSample;
+		self.f0Hz = f0Hz;
+		self.midi = midi;
+		self.rms = 0.0f;
+		self.harmonicCount = 0;
+		self.harmFreq = Array(safeK);
+		self.harmOrigAmp = Array(safeK);
+		self.harmOrigPhase = Array(safeK);
+		self.harmEnvAmp = Array(safeK);
+		self.harmShareWeight = Array(safeK);
+		self.harmCollided = Array(safeK);
+		for (int i = 0; i < safeK; i++) {
+			self.harmFreq.set(i, 0.0f);
+			self.harmOrigAmp.set(i, 0.0f);
+			self.harmOrigPhase.set(i, 0.0f);
+			self.harmEnvAmp.set(i, 0.0f);
+			self.harmShareWeight.set(i, 1.0f);
+			self.harmCollided.set(i, 0);
+		}
+	}
+
+	/// Evaluates the interpolated smooth spectral envelope magnitude of this voice at `hz`.
+	///
+	/// Uses log-linear harmonic interpolation across `harmEnvAmp` with gentle sub-F0
+	/// clamping and smooth upper-band roll-off so formant preservation and +/-12 st
+	/// formant shifting execute in O(1) without extra FFTs.
+	///
+	/// @param hz query frequency in Hz
+	/// @returns positive linear envelope amplitude at `hz`
+	public float evalEnvelopeAtHz(float hz) {
+		int kCount = self.harmonicCount;
+		if (kCount <= 0 || self.f0Hz <= 1.0f) { return 0.0f; }
+		double f0 = (double)self.f0Hz;
+		double hPos = (double)hz / f0; // 1.0 = fundamental (index 0)
+		if (hPos <= 1.0) {
+			double a0 = (double)self.harmEnvAmp.get(0);
+			// Gentle sub-fundamental taper prevents booming when shifting down sharply.
+			double taper = Math.clampDouble(0.65 + 0.35 * hPos, 0.40, 1.0);
+			return (float)(a0 * taper);
+		}
+		if (hPos >= (double)kCount) {
+			double aLast = Math.maxDouble((double)self.harmEnvAmp.get(kCount - 1), 1e-8);
+			double over = hPos - (double)kCount;
+			return (float)(aLast * Math.expDouble(-0.35 * over));
+		}
+		int k0 = (int)Math.floorDouble(hPos); // 1-based in [1..kCount-1]
+		double frac = hPos - (double)k0;
+		double a0 = Math.maxDouble((double)self.harmEnvAmp.get(k0 - 1), 1e-8);
+		double a1 = Math.maxDouble((double)self.harmEnvAmp.get(k0), 1e-8);
+		double lv = Math.logDouble(a0) * (1.0 - frac) + Math.logDouble(a1) * frac;
+		return (float)Math.expDouble(lv);
+	}
+}
+
+/// Shared-partial energy allocator and exact Hann-kernel complex partial extractor.
+///
+/// Preallocates its flat multi-voice partial scratch workspace once at
+/// construction so per-frame `assignFrameVoices` calls execute with zero hot
+/// workspace reallocations.
+class PartialAssigner {
+	private int _maxVoices;
+	private int _maxHarmonics;
+	private int _capacity;
+	private int _allocations;
+	private Array<int> _pVoice;
+	private Array<int> _pHarm;
+	private Array<double> _pBin;
+	private Array<double> _pFreq;
+	private Array<double> _pRe;
+	private Array<double> _pIm;
+	private Array<double> _pAmp;
+	private Array<double> _pPhase;
+	private Array<int> _pCluster;
+	private Array<int> _pCollided;
+	private Array<double> _pEnv;
+	private Array<double> _pShare;
+	private Array<int> _voiceIsoCount;
+	private Array<int> _voiceOffset;
+	private Array<int> _voiceKCount;
+	private Array<double> _voiceLogTmp;
+	private Array<double> _voiceLogSm;
+
+	/// Allocates multi-voice partial assignment scratch tables.
+	///
+	/// @param maxVoices maximum concurrent voices per frame (default `8`)
+	/// @param maxHarmonics maximum harmonic partials per voice (default `48`)
+	public PartialAssigner(int maxVoices = 8, int maxHarmonics = 48) {
+		int safeV = Math.clamp(maxVoices, 1, 16);
+		int safeK = Math.clamp(maxHarmonics, 4, 128);
+		int cap = safeV * safeK;
+		self._maxVoices = safeV;
+		self._maxHarmonics = safeK;
+		self._capacity = cap;
+		self._allocations = 1;
+		self._pVoice = Array(cap);
+		self._pHarm = Array(cap);
+		self._pBin = Array(cap);
+		self._pFreq = Array(cap);
+		self._pRe = Array(cap);
+		self._pIm = Array(cap);
+		self._pAmp = Array(cap);
+		self._pPhase = Array(cap);
+		self._pCluster = Array(cap);
+		self._pCollided = Array(cap);
+		self._pEnv = Array(cap);
+		self._pShare = Array(cap);
+		self._voiceIsoCount = Array(safeV);
+		self._voiceOffset = Array(safeV);
+		self._voiceKCount = Array(safeV);
+		self._voiceLogTmp = Array(safeK);
+		self._voiceLogSm = Array(safeK);
+	}
+
+	/// Returns the maximum concurrent voice capacity.
+	public int maxVoices() { return self._maxVoices; }
+
+	/// Returns the maximum harmonics per voice capacity.
+	public int maxHarmonics() { return self._maxHarmonics; }
+
+	/// Returns how many times this assigner allocated scratch storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/// Evaluates the exact zero-phase Hann window frequency-response kernel `W_H(d)` at bin offset `d`.
+	///
+	/// Satisfies `W_H(0) = 0.5`, `W_H(+/-1) = 0.25`, and `W_H(+/-2) = 0.0`, with strictly real
+	/// values because the zero-phase Hann window is symmetric about the frame center.
+	///
+	/// @param d fractional bin offset `b - k`
+	/// @returns real Hann kernel response
+	class double hannKernel(double d) {
+		double ad = Math.absDouble(d);
+		if (ad < 1e-6) { return 0.5; }
+		if (Math.absDouble(ad - 1.0) < 1e-6) { return 0.25; }
+		if (ad >= 3.5) { return 0.0; }
+		double pi = Math.PIDouble();
+		double num = 0.5 * Math.sinDouble(pi * d);
+		double den = pi * d * (1.0 - d * d);
+		return Math.absDouble(den) > 1e-12 ? (num / den) : 0.0;
+	}
+
+	/// Refines a local magnitude peak at integer bin `k0` via Grandke's exact Hann formula.
+	///
+	/// Recovers exact fractional bin position, linear sinusoidal amplitude, and center phase
+	/// from a zero-phase Hann FFT spectrum (`re`, `im`).
+	///
+	/// @param re real spectrum bins `0..fftSize/2`
+	/// @param im imaginary spectrum bins `0..fftSize/2`
+	/// @param fftSize FFT size `N`
+	/// @param sampleRate sample rate in Hz
+	/// @param k0 integer peak bin index in `[1, fftSize/2 - 1]`
+	/// @returns exact interpolated `SpectralPeak`
+	class SpectralPeak refineHannPeak(Array<double> re, Array<double> im, int fftSize, int sampleRate, int k0) {
+		int half = fftSize / 2;
+		int k = Math.clamp(k0, 1, half - 1);
+		double rC = re.get(k);
+		double iC = im.get(k);
+		double mC = Math.sqrtDouble(rC * rC + iC * iC);
+		double mL = k > 1 ? Math.sqrtDouble(re.get(k - 1) * re.get(k - 1) + im.get(k - 1) * im.get(k - 1)) : 0.0;
+		double mR = k + 1 < half ? Math.sqrtDouble(re.get(k + 1) * re.get(k + 1) + im.get(k + 1) * im.get(k + 1)) : 0.0;
+		double delta = 0.0;
+		if (mC > 1e-15) {
+			if (mR >= mL) {
+				double ratio = mR / mC;
+				delta = Math.clampDouble((2.0 * ratio - 1.0) / (ratio + 1.0), 0.0, 0.5);
+			} else {
+				double ratio = mL / mC;
+				delta = -Math.clampDouble((2.0 * ratio - 1.0) / (ratio + 1.0), 0.0, 0.5);
+			}
+		}
+		double binPos = (double)k + delta;
+		double freqHz = binPos * (double)sampleRate / (double)fftSize;
+		double scale = 0.5 * (double)fftSize * PartialAssigner.hannKernel(delta);
+		double invScale = scale > 1e-12 ? (1.0 / scale) : 0.0;
+		double cRe = rC * invScale;
+		double cIm = iC * invScale;
+		double amp = Math.sqrtDouble(cRe * cRe + cIm * cIm);
+		double phase = Math.atan2Double(cIm, cRe);
+		return SpectralPeak((float)freqHz, (float)binPos, (float)amp, (float)phase, (float)cRe, (float)cIm);
+	}
+
+	/// Computes normalized partition-of-unity share weights from per-voice smooth spectral envelope priors.
+	///
+	/// Given `voiceCount` colliding voices with smooth envelope magnitudes `envPriors[0..voiceCount-1]`,
+	/// writes non-negative weights into `outShares[0..voiceCount-1]` summing strictly to `1.0`.
+	///
+	/// @param envPriors positive spectral-envelope magnitudes for each colliding voice
+	/// @param voiceCount number of colliding voices (`>= 1`)
+	/// @param outShares destination array receiving normalized partition-of-unity share weights
+	class void splitCollidingPartial(Array<float> envPriors, int voiceCount, Array<float> outShares) {
+		int n = Math.min(voiceCount, Math.min(envPriors.length, outShares.length));
+		if (n <= 0) { return; }
+		double sum = 0.0;
+		for (int i = 0; i < n; i++) {
+			double e = (double)envPriors.get(i);
+			if (e < 0.0) { e = 0.0; }
+			sum += e;
+		}
+		if (sum <= 1e-12) {
+			float eq = (float)(1.0 / (double)n);
+			for (int i = 0; i < n; i++) { outShares.set(i, eq); }
+			return;
+		}
+		double inv = 1.0 / sum;
+		for (int i = 0; i < n; i++) {
+			double e = (double)envPriors.get(i);
+			if (e < 0.0) { e = 0.0; }
+			outShares.set(i, (float)(e * inv));
+		}
+	}
+
+	/// Extracts and allocates all harmonic partials for `voiceCount` concurrent voices in one FFT frame.
+	///
+	/// Performs exact Hann-kernel complex amplitude extraction, 2-pass Gauss-Seidel close-partial
+	/// sidelobe de-leaking across neighboring non-colliding voices, uncontaminated spectral-envelope
+	/// estimation (including octave residual-excess recovery), and partition-of-unity collision splitting.
+	/// Writes directly into `outFrames[0..voiceCount-1]` with zero heap allocations.
+	///
+	/// @param specRe zero-phase Hann FFT real bins `0..fftSize/2`
+	/// @param specIm zero-phase Hann FFT imaginary bins `0..fftSize/2`
+	/// @param fftSize FFT size `N`
+	/// @param sampleRate sample rate in Hz
+	/// @param frameIndex hop frame index
+	/// @param centerSample center sample index in source audio
+	/// @param voiceF0Hz array of active voice fundamentals in Hz (`0..voiceCount-1`)
+	/// @param voiceMidi array of active voice MIDI pitches (`0..voiceCount-1`)
+	/// @param voiceCount number of active concurrent voices in this frame
+	/// @param collisionCents pitch collision radius in cents for merging overlapping overtones (default `38.0`)
+	/// @param outFrames preallocated destination `PolyphonicVoiceFrame` vector (`length >= voiceCount`)
+	public void assignFrameVoices(Array<double> specRe, Array<double> specIm, int fftSize, int sampleRate, int frameIndex, int centerSample, Array<float> voiceF0Hz, Array<float> voiceMidi, int voiceCount, float collisionCents, Vector<PolyphonicVoiceFrame> outFrames) {
+		int vCount = Math.min(voiceCount, Math.min(self._maxVoices, Math.min(voiceF0Hz.length, outFrames.length)));
+		if (vCount <= 0) { return; }
+		int half = fftSize / 2;
+		double binPerHz = (double)fftSize / (double)Math.max(1, sampleRate);
+		double hzPerBin = (double)Math.max(1, sampleRate) / (double)fftSize;
+		double centRatio = Math.powDouble(2.0, (double)Math.fclamp(collisionCents, 10.0f, 90.0f) / 1200.0) - 1.0;
+		double halfN = 0.5 * (double)fftSize;
+
+		// 1. Enumerate candidate harmonic partials across all active voices in this frame.
+		int pCount = 0;
+		Array<int> voiceOffset = self._voiceOffset;
+		Array<int> voiceKCount = self._voiceKCount;
+		for (int v = 0; v < vCount; v++) {
+			PolyphonicVoiceFrame vf = outFrames.get(v);
+			double f0 = (double)voiceF0Hz.get(v);
+			vf.frameIndex = frameIndex;
+			vf.centerSample = centerSample;
+			vf.f0Hz = (float)f0;
+			vf.midi = v < voiceMidi.length ? voiceMidi.get(v) : 0.0f;
+			voiceOffset.set(v, pCount);
+			if (f0 < 35.0) {
+				vf.harmonicCount = 0;
+				vf.rms = 0.0f;
+				voiceKCount.set(v, 0);
+				continue;
+			}
+			int kNyq = (int)Math.floorDouble((0.46 * (double)sampleRate) / f0);
+			int kMax = Math.clamp(kNyq, 1, Math.min(self._maxHarmonics, vf.harmFreq.length));
+			if (pCount + kMax > self._capacity) {
+				kMax = Math.max(0, self._capacity - pCount);
+			}
+			voiceKCount.set(v, kMax);
+			vf.harmonicCount = kMax;
+			for (int k = 1; k <= kMax; k++) {
+				double fk = (double)k * f0;
+				double bk = fk * binPerHz;
+				self._pVoice.set(pCount, v);
+				self._pHarm.set(pCount, k);
+				self._pFreq.set(pCount, fk);
+				self._pBin.set(pCount, bk);
+				self._pCluster.set(pCount, pCount);
+				self._pCollided.set(pCount, 0);
+				self._pEnv.set(pCount, 0.0);
+				self._pShare.set(pCount, 1.0);
+				pCount++;
+			}
+		}
+		if (pCount <= 0) { return; }
+
+		// 2. Detect colliding partials across distinct voices and group them into collision clusters.
+		// Two partials merge into one shared spectral peak when within <= 0.72 bins (~8.4 Hz at 48 kHz:
+		// octaves, fifths, twelfths, detuned unisons). Pairs separated by 0.73..3.4 bins (such as
+		// 5*C4 vs 4*E4 at 0.89 bins or 5*G4 vs 6*E4 at 1.52 bins) land on distinct FFT bins and are
+		// separated directly via damped Gauss-Seidel complex de-leaking!
+		double maxColBins = Math.clampDouble(0.72 * (double)Math.fclamp(collisionCents, 20.0f, 60.0f) / 38.0, 0.55, 0.80);
+		for (int i = 0; i < pCount; i++) {
+			int vi = self._pVoice.get(i);
+			double bi = self._pBin.get(i);
+			double tolI = Math.minDouble(maxColBins, Math.maxDouble(0.55, bi * centRatio));
+			for (int j = i + 1; j < pCount; j++) {
+				if (self._pVoice.get(j) == vi) { continue; }
+				double bj = self._pBin.get(j);
+				double tol = Math.minDouble(maxColBins, Math.maxDouble(tolI, bj * centRatio));
+				if (Math.absDouble(bi - bj) <= tol) {
+					self._pCollided.set(i, 1);
+					self._pCollided.set(j, 1);
+					int ci = self._pCluster.get(i);
+					int cj = self._pCluster.get(j);
+					int root = ci < cj ? ci : cj;
+					int oldRoot = ci < cj ? cj : ci;
+					if (oldRoot != root) {
+						for (int m = 0; m < pCount; m++) {
+							if (self._pCluster.get(m) == oldRoot) {
+								self._pCluster.set(m, root);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 3. Gently snap isolated harmonic bins onto local magnitude peaks within +/- 0.55 bins
+		// (handles slight acoustic string inharmonicity cleanly without pulling onto neighbor voices).
+		for (int i = 0; i < pCount; i++) {
+			if (self._pCollided.get(i) != 0) { continue; }
+			double bi = self._pBin.get(i);
+			// Verify no other partial is within 2.4 bins before peak-snapping.
+			bool hasNear = false;
+			for (int j = 0; j < pCount; j++) {
+				if (j != i && Math.absDouble(self._pBin.get(j) - bi) < 2.4) {
+					hasNear = true;
+					break;
+				}
+			}
+			if (hasNear) { continue; }
+			int kNear = Math.clamp((int)Math.roundDouble(bi), 2, half - 2);
+			int bestK = kNear;
+			double bestM = 0.0;
+			for (int dk = -1; dk <= 1; dk++) {
+				int kk = kNear + dk;
+				double m = specRe.get(kk) * specRe.get(kk) + specIm.get(kk) * specIm.get(kk);
+				if (m > bestM) {
+					bestM = m;
+					bestK = kk;
+				}
+			}
+			// Check local maximum at bestK
+			double mPrev = specRe.get(bestK - 1) * specRe.get(bestK - 1) + specIm.get(bestK - 1) * specIm.get(bestK - 1);
+			double mNext = specRe.get(bestK + 1) * specRe.get(bestK + 1) + specIm.get(bestK + 1) * specIm.get(bestK + 1);
+			if (bestM >= mPrev && bestM >= mNext && bestM > 1e-18) {
+				SpectralPeak pk = PartialAssigner.refineHannPeak(specRe, specIm, fftSize, sampleRate, bestK);
+				if (Math.absDouble((double)pk.binPos - bi) <= 0.55) {
+					self._pBin.set(i, (double)pk.binPos);
+					self._pFreq.set(i, (double)pk.binPos * hzPerBin);
+				}
+			}
+		}
+
+		// 4. Initial complex amplitude measurement at each cluster representative bin via exact Hann kernel.
+		for (int i = 0; i < pCount; i++) {
+			if (self._pCluster.get(i) != i) { continue; }
+			// Cluster bin = average bin across cluster members.
+			double bSum = 0.0;
+			int cCnt = 0;
+			for (int j = 0; j < pCount; j++) {
+				if (self._pCluster.get(j) == i) {
+					bSum += self._pBin.get(j);
+					cCnt++;
+				}
+			}
+			double bRep = cCnt > 0 ? (bSum / (double)cCnt) : self._pBin.get(i);
+			int k0 = Math.clamp((int)Math.roundDouble(bRep), 1, half - 1);
+			double d = bRep - (double)k0;
+			double scale = halfN * PartialAssigner.hannKernel(d);
+			double invScale = Math.absDouble(scale) > 1e-12 ? (1.0 / scale) : 0.0;
+			double cRe = specRe.get(k0) * invScale;
+			double cIm = specIm.get(k0) * invScale;
+			self._pRe.set(i, cRe);
+			self._pIm.set(i, cIm);
+			self._pBin.set(i, bRep);
+		}
+
+		// 5. Four-pass damped Gauss-Seidel close-partial sidelobe de-leaking between DISTINCT clusters
+		// separated by 0.72..3.45 bins (resolves both close chords and near-harmonic pairs like 5*C4 vs 4*E4!).
+		// When two distinct clusters round to the same integer bin (for example 111.63 and 112.46),
+		// pivot the lower one onto floor(bi) and the upper one onto ceil(bi) so the 2x2 system is
+		// strictly diagonally dominant!
+		for (int pass = 0; pass < 4; pass++) {
+			for (int i = 0; i < pCount; i++) {
+				if (self._pCluster.get(i) != i) { continue; }
+				double bi = self._pBin.get(i);
+				int k0 = Math.clamp((int)Math.roundDouble(bi), 1, half - 1);
+				for (int j = 0; j < pCount; j++) {
+					if (j == i || self._pCluster.get(j) != j) { continue; }
+					double bj = self._pBin.get(j);
+					if ((int)Math.roundDouble(bj) == k0) {
+						k0 = bi < bj ? Math.clamp((int)Math.floorDouble(bi), 1, half - 1) : Math.clamp((int)Math.ceilDouble(bi), 1, half - 1);
+						break;
+					}
+				}
+				double obsRe = specRe.get(k0);
+				double obsIm = specIm.get(k0);
+				bool adjusted = false;
+				for (int j = 0; j < pCount; j++) {
+					if (j == i || self._pCluster.get(j) != j) { continue; }
+					double bj = self._pBin.get(j);
+					double dist = Math.absDouble(bj - (double)k0);
+					if (dist < 3.45) {
+						double wj = halfN * PartialAssigner.hannKernel(bj - (double)k0);
+						obsRe -= self._pRe.get(j) * wj;
+						obsIm -= self._pIm.get(j) * wj;
+						adjusted = true;
+					}
+				}
+				if (adjusted) {
+					double scale = halfN * PartialAssigner.hannKernel(bi - (double)k0);
+					double invScale = Math.absDouble(scale) > 1e-12 ? (1.0 / scale) : 0.0;
+					// Damped update (0.75) guarantees smooth convergence down to 0.72-bin separation.
+					double newRe = obsRe * invScale;
+					double newIm = obsIm * invScale;
+					self._pRe.set(i, 0.25 * self._pRe.get(i) + 0.75 * newRe);
+					self._pIm.set(i, 0.25 * self._pIm.get(i) + 0.75 * newIm);
+				}
+			}
+		}
+
+		// Copy cluster complex amplitudes and phases to all members of each cluster.
+		for (int i = 0; i < pCount; i++) {
+			int root = self._pCluster.get(i);
+			double r = self._pRe.get(root);
+			double im = self._pIm.get(root);
+			self._pRe.set(i, r);
+			self._pIm.set(i, im);
+			self._pAmp.set(i, Math.sqrtDouble(r * r + im * im));
+			self._pPhase.set(i, Math.atan2Double(im, r));
+		}
+
+		// 6. Pass A: Estimate uncontaminated smooth spectral envelope E_v(k) for every voice that has
+		// AUDIBLE isolated harmonics in its core range (never count silent 1e-6 high-frequency bins
+		// above the companion voice's harmonic limit as isolated anchors — otherwise an upper octave
+		// voice C5 whose k=1..20 all collide with C4 would interpolate 1e-6 from k=21..40!).
+		double logFloor = -13.815510557964274; // log(1e-6)
+		for (int v = 0; v < vCount; v++) {
+			int off = voiceOffset.get(v);
+			int kMax = voiceKCount.get(v);
+			double vPeakAmp = 0.0;
+			for (int k = 0; k < kMax; k++) {
+				double a = self._pAmp.get(off + k);
+				if (a > vPeakAmp) { vPeakAmp = a; }
+			}
+			double isoFloor = Math.maxDouble(1e-4, vPeakAmp * 0.025);
+			int isoCnt = 0;
+			int lowIsoCnt = 0;
+			for (int k = 0; k < kMax; k++) {
+				int idx = off + k;
+				if (self._pCollided.get(idx) == 0 && self._pAmp.get(idx) >= isoFloor) {
+					isoCnt++;
+					if (k < 6) { lowIsoCnt++; }
+				}
+			}
+			// A voice whose first 6 harmonics are ALL collided (e.g. upper octave C5 over C4)
+			// must use Pass B residual-excess recovery rather than interpolating from faint upper bins.
+			int effectiveIso = lowIsoCnt > 0 ? isoCnt : 0;
+			self._voiceIsoCount.set(v, effectiveIso);
+			if (kMax <= 0 || effectiveIso <= 0) { continue; }
+
+			// Interpolate missing (collided) harmonic log-magnitudes from nearest audible isolated neighbors.
+			for (int k = 0; k < kMax; k++) {
+				int idx = off + k;
+				if (self._pCollided.get(idx) == 0) {
+					double a = Math.maxDouble(self._pAmp.get(idx), 1e-6);
+					self._voiceLogTmp.set(k, Math.logDouble(a));
+				} else {
+					int kLo = -1;
+					for (int s = k - 1; s >= 0; s--) {
+						if (self._pCollided.get(off + s) == 0 && self._pAmp.get(off + s) >= isoFloor) {
+							kLo = s;
+							break;
+						}
+					}
+					int kHi = -1;
+					for (int s = k + 1; s < kMax; s++) {
+						if (self._pCollided.get(off + s) == 0 && self._pAmp.get(off + s) >= isoFloor) {
+							kHi = s;
+							break;
+						}
+					}
+					double lv = logFloor;
+					if (kLo >= 0 && kHi >= 0) {
+						double lLo = Math.logDouble(Math.maxDouble(self._pAmp.get(off + kLo), 1e-6));
+						double lHi = Math.logDouble(Math.maxDouble(self._pAmp.get(off + kHi), 1e-6));
+						double frac = (double)(k - kLo) / (double)(kHi - kLo);
+						lv = lLo * (1.0 - frac) + lHi * frac;
+					} else if (kLo >= 0) {
+						double lLo = Math.logDouble(Math.maxDouble(self._pAmp.get(off + kLo), 1e-6));
+						lv = Math.maxDouble(logFloor, lLo - 0.35 * (double)(k - kLo));
+					} else if (kHi >= 0) {
+						double lHi = Math.logDouble(Math.maxDouble(self._pAmp.get(off + kHi), 1e-6));
+						lv = lHi;
+					}
+					self._voiceLogTmp.set(k, lv);
+				}
+			}
+
+			// Gentle 3-harmonic smoothing in log-magnitude for stable envelope interpolation.
+			for (int k = 0; k < kMax; k++) {
+				double cur = self._voiceLogTmp.get(k);
+				double prev = k > 0 ? self._voiceLogTmp.get(k - 1) : cur;
+				double next = k + 1 < kMax ? self._voiceLogTmp.get(k + 1) : cur;
+				double sm = 0.22 * prev + 0.56 * cur + 0.22 * next;
+				self._voiceLogSm.set(k, sm);
+				double envA = Math.expDouble(sm);
+				// On isolated partials, keep observed magnitude exact so isolated timbre is untouched!
+				if (self._pCollided.get(off + k) == 0) {
+					self._pEnv.set(off + k, self._pAmp.get(off + k));
+				} else {
+					self._pEnv.set(off + k, envA);
+				}
+			}
+		}
+
+		// 7. Pass B: Residual-excess envelope recovery for fully collided voices (e.g. upper octave C5
+		// where every harmonic 1,2,3... coincides with C4's even harmonics 2,4,6...).
+		for (int v = 0; v < vCount; v++) {
+			int off = voiceOffset.get(v);
+			int kMax = voiceKCount.get(v);
+			if (kMax <= 0 || self._voiceIsoCount.get(v) > 0) { continue; }
+
+			for (int k = 0; k < kMax; k++) {
+				int idx = off + k;
+				int root = self._pCluster.get(idx);
+				double obsAmp = self._pAmp.get(idx);
+				double otherEnvSum = 0.0;
+				for (int j = 0; j < pCount; j++) {
+					if (j != idx && self._pCluster.get(j) == root) {
+						int vj = self._pVoice.get(j);
+						if (self._voiceIsoCount.get(vj) > 0) {
+							otherEnvSum += self._pEnv.get(j);
+						}
+					}
+				}
+				// Positive excess above the lower voice's smooth interpolated envelope belongs to the upper voice!
+				double excess = obsAmp - otherEnvSum;
+				double minFloor = 0.12 * obsAmp;
+				double est = excess > minFloor ? excess : minFloor;
+				self._voiceLogTmp.set(k, Math.logDouble(Math.maxDouble(est, 1e-6)));
+			}
+			for (int k = 0; k < kMax; k++) {
+				double cur = self._voiceLogTmp.get(k);
+				double prev = k > 0 ? self._voiceLogTmp.get(k - 1) : cur;
+				double next = k + 1 < kMax ? self._voiceLogTmp.get(k + 1) : cur;
+				self._pEnv.set(off + k, Math.expDouble(0.25 * prev + 0.50 * cur + 0.25 * next));
+			}
+		}
+
+		// 8. Compute partition-of-unity collision share weights (`sum_v w_{v,k} == 1.0`) per cluster.
+		for (int i = 0; i < pCount; i++) {
+			if (self._pCollided.get(i) == 0) {
+				self._pShare.set(i, 1.0);
+				continue;
+			}
+			int root = self._pCluster.get(i);
+			double envSum = 0.0;
+			int memCnt = 0;
+			for (int j = 0; j < pCount; j++) {
+				if (self._pCluster.get(j) == root) {
+					envSum += self._pEnv.get(j);
+					memCnt++;
+				}
+			}
+			if (envSum > 1e-12) {
+				self._pShare.set(i, self._pEnv.get(i) / envSum);
+			} else {
+				self._pShare.set(i, 1.0 / (double)Math.max(1, memCnt));
+			}
+		}
+
+		// 9. Populate output `PolyphonicVoiceFrame` arrays and compute per-voice harmonic RMS.
+		for (int v = 0; v < vCount; v++) {
+			PolyphonicVoiceFrame vf = outFrames.get(v);
+			int off = voiceOffset.get(v);
+			int kMax = voiceKCount.get(v);
+			double powSum = 0.0;
+			for (int k = 0; k < kMax; k++) {
+				int idx = off + k;
+				double share = self._pShare.get(idx);
+				double origAmp = self._pAmp.get(idx) * share;
+				double envAmp = self._pEnv.get(idx);
+				vf.harmFreq.set(k, (float)self._pFreq.get(idx));
+				vf.harmOrigAmp.set(k, (float)origAmp);
+				vf.harmOrigPhase.set(k, (float)self._pPhase.get(idx));
+				vf.harmEnvAmp.set(k, (float)envAmp);
+				vf.harmShareWeight.set(k, (float)share);
+				vf.harmCollided.set(k, self._pCollided.get(idx));
+				powSum += 0.5 * origAmp * origAmp;
+			}
+			vf.rms = (float)Math.sqrtDouble(powSum);
+		}
+	}
+}
