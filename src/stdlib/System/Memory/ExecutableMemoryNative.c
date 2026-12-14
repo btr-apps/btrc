@@ -1,3 +1,7 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "ExecutableMemoryNative.h"
 
 #include <stdlib.h>
@@ -25,16 +29,23 @@ extern void sys_icache_invalidate(void *start, size_t len);
 #define BTRC_EXEC_MEM_UNSUPPORTED 1
 #elif defined(__linux__) || defined(__unix__)
 #define BTRC_EXEC_MEM_POSIX 1
+#include <errno.h>
+#include <stdatomic.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #else
 #define BTRC_EXEC_MEM_UNSUPPORTED 1
 #endif
 
 struct BtrcExecMem {
 	unsigned char *base;
+	unsigned char *writeBase;
 	size_t capacity;
 	int writeDepth;
+	int dualMapped;
 	size_t dirtyStart;
 	size_t dirtyEnd;
 };
@@ -81,6 +92,7 @@ static int btrcExecMemProtectWrite_(BtrcExecMem *mem) {
 #endif
 	return 1;
 #elif defined(BTRC_EXEC_MEM_POSIX)
+	if (mem->dualMapped) { return 1; }
 	return mprotect(mem->base, mem->capacity, PROT_READ | PROT_WRITE) == 0 ? 1 : 0;
 #elif defined(BTRC_EXEC_MEM_WINDOWS)
 	DWORD oldProt = 0;
@@ -101,6 +113,7 @@ static int btrcExecMemProtectExec_(BtrcExecMem *mem) {
 #endif
 	return 1;
 #elif defined(BTRC_EXEC_MEM_POSIX)
+	if (mem->dualMapped) { return 1; }
 	return mprotect(mem->base, mem->capacity, PROT_READ | PROT_EXEC) == 0 ? 1 : 0;
 #elif defined(BTRC_EXEC_MEM_WINDOWS)
 	DWORD oldProt = 0;
@@ -119,8 +132,13 @@ int btrcExecMemFlush(const BtrcExecMem *mem, size_t offset, size_t length) {
 	sys_icache_invalidate(mem->base + offset, length);
 	return 1;
 #elif defined(BTRC_EXEC_MEM_POSIX)
-	char *start = (char *)(mem->base + offset);
-	__builtin___clear_cache(start, start + length);
+	if (mem->dualMapped) {
+		atomic_thread_fence(memory_order_release);
+		char *writeStart = (char *)(mem->writeBase + offset);
+		__builtin___clear_cache(writeStart, writeStart + length);
+	}
+	char *execStart = (char *)(mem->base + offset);
+	__builtin___clear_cache(execStart, execStart + length);
 	return 1;
 #elif defined(BTRC_EXEC_MEM_WINDOWS)
 	return FlushInstructionCache(GetCurrentProcess(), mem->base + offset, length) != 0 ? 1 : 0;
@@ -130,6 +148,40 @@ int btrcExecMemFlush(const BtrcExecMem *mem, size_t offset, size_t length) {
 	return 0;
 #endif
 }
+
+#if defined(BTRC_EXEC_MEM_POSIX) && defined(__linux__) && defined(SYS_memfd_create)
+#define BTRC_EXEC_MEM_MFD_CLOEXEC_ 0x0001u
+
+static int btrcExecMemAllocLinuxDual_(size_t rounded, unsigned char **outExecBase, unsigned char **outWriteBase) {
+	if (rounded > (size_t)INT64_MAX || (off_t)rounded <= (off_t)0 || (size_t)(off_t)rounded != rounded) {
+		return 0;
+	}
+	int fd = (int)syscall(SYS_memfd_create, "btrc-jit", (unsigned int)BTRC_EXEC_MEM_MFD_CLOEXEC_);
+	if (fd < 0) { return 0; }
+	int truncRc = 0;
+	do {
+		truncRc = ftruncate(fd, (off_t)rounded);
+	} while (truncRc != 0 && errno == EINTR);
+	if (truncRc != 0) {
+		close(fd);
+		return 0;
+	}
+	void *execMap = mmap(NULL, rounded, PROT_READ | PROT_EXEC, MAP_SHARED, fd, (off_t)0);
+	if (execMap == MAP_FAILED) {
+		close(fd);
+		return 0;
+	}
+	void *writeMap = mmap(NULL, rounded, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)0);
+	close(fd);
+	if (writeMap == MAP_FAILED) {
+		munmap(execMap, rounded);
+		return 0;
+	}
+	*outExecBase = (unsigned char *)execMap;
+	*outWriteBase = (unsigned char *)writeMap;
+	return 1;
+}
+#endif
 
 BtrcExecMem *btrcExecMemAlloc(size_t minimumBytes) {
 #if defined(BTRC_EXEC_MEM_UNSUPPORTED)
@@ -142,23 +194,34 @@ BtrcExecMem *btrcExecMemAlloc(size_t minimumBytes) {
 	if (rounded == 0u) { return NULL; }
 
 	unsigned char *base = NULL;
+	unsigned char *writeBase = NULL;
+	int dualMapped = 0;
 #if defined(BTRC_EXEC_MEM_MACOS)
 	void *mapped = mmap(NULL, rounded, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
 	if (mapped == MAP_FAILED) { return NULL; }
 	base = (unsigned char *)mapped;
+	writeBase = base;
 #if defined(__aarch64__) || defined(__arm64__)
 	if (pthread_jit_write_protect_supported_np()) {
 		pthread_jit_write_protect_np(1);
 	}
 #endif
 #elif defined(BTRC_EXEC_MEM_POSIX)
-	void *mapped = mmap(NULL, rounded, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (mapped == MAP_FAILED) { return NULL; }
-	if (mprotect(mapped, rounded, PROT_READ | PROT_EXEC) != 0) {
-		munmap(mapped, rounded);
-		return NULL;
+#if defined(__linux__) && defined(SYS_memfd_create)
+	if (btrcExecMemAllocLinuxDual_(rounded, &base, &writeBase)) {
+		dualMapped = 1;
 	}
-	base = (unsigned char *)mapped;
+#endif
+	if (!dualMapped) {
+		void *mapped = mmap(NULL, rounded, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (mapped == MAP_FAILED) { return NULL; }
+		if (mprotect(mapped, rounded, PROT_READ | PROT_EXEC) != 0) {
+			munmap(mapped, rounded);
+			return NULL;
+		}
+		base = (unsigned char *)mapped;
+		writeBase = base;
+	}
 #elif defined(BTRC_EXEC_MEM_WINDOWS)
 	void *mapped = VirtualAlloc(NULL, rounded, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 	if (!mapped) { return NULL; }
@@ -168,11 +231,15 @@ BtrcExecMem *btrcExecMemAlloc(size_t minimumBytes) {
 		return NULL;
 	}
 	base = (unsigned char *)mapped;
+	writeBase = base;
 #endif
 
 	BtrcExecMem *mem = (BtrcExecMem *)calloc(1u, sizeof(BtrcExecMem));
 	if (!mem) {
 #if defined(BTRC_EXEC_MEM_MACOS) || defined(BTRC_EXEC_MEM_POSIX)
+		if (dualMapped && writeBase && writeBase != base) {
+			munmap(writeBase, rounded);
+		}
 		munmap(base, rounded);
 #elif defined(BTRC_EXEC_MEM_WINDOWS)
 		VirtualFree(base, 0, MEM_RELEASE);
@@ -180,8 +247,10 @@ BtrcExecMem *btrcExecMemAlloc(size_t minimumBytes) {
 		return NULL;
 	}
 	mem->base = base;
+	mem->writeBase = writeBase;
 	mem->capacity = rounded;
 	mem->writeDepth = 0;
+	mem->dualMapped = dualMapped;
 	mem->dirtyStart = SIZE_MAX;
 	mem->dirtyEnd = 0u;
 	return mem;
@@ -197,14 +266,19 @@ void btrcExecMemFree(BtrcExecMem *mem) {
 		}
 		munmap(mem->base, mem->capacity);
 #elif defined(BTRC_EXEC_MEM_POSIX)
+		if (mem->dualMapped && mem->writeBase && mem->writeBase != mem->base) {
+			munmap(mem->writeBase, mem->capacity);
+		}
 		munmap(mem->base, mem->capacity);
 #elif defined(BTRC_EXEC_MEM_WINDOWS)
 		VirtualFree(mem->base, 0, MEM_RELEASE);
 #endif
 		mem->base = NULL;
+		mem->writeBase = NULL;
 	}
 	mem->capacity = 0u;
 	mem->writeDepth = 0;
+	mem->dualMapped = 0;
 	free(mem);
 }
 
@@ -218,6 +292,10 @@ uint64_t btrcExecMemBaseAddress(const BtrcExecMem *mem) {
 
 int btrcExecMemIsWritable(const BtrcExecMem *mem) {
 	return (mem && mem->writeDepth > 0) ? 1 : 0;
+}
+
+int btrcExecMemIsDualMapped(const BtrcExecMem *mem) {
+	return (mem && mem->dualMapped) ? 1 : 0;
 }
 
 int btrcExecMemBeginWrite(BtrcExecMem *mem) {
@@ -261,13 +339,13 @@ static void btrcExecMemMarkDirty_(BtrcExecMem *mem, size_t offset, size_t length
 }
 
 int btrcExecMemWriteBytes(BtrcExecMem *mem, size_t offset, const unsigned char *data, size_t length) {
-	if (!mem || !mem->base || (!data && length > 0u) || offset > mem->capacity || length > mem->capacity - offset) {
+	if (!mem || !mem->writeBase || (!data && length > 0u) || offset > mem->capacity || length > mem->capacity - offset) {
 		return 0;
 	}
 	if (length == 0u) { return 1; }
 	int autoBracket = (mem->writeDepth == 0);
 	if (autoBracket && !btrcExecMemBeginWrite(mem)) { return 0; }
-	memcpy(mem->base + offset, data, length);
+	memcpy(mem->writeBase + offset, data, length);
 	btrcExecMemMarkDirty_(mem, offset, length);
 	if (autoBracket) {
 		return btrcExecMemEndWrite(mem, offset, length);
@@ -293,10 +371,10 @@ int btrcExecMemWriteU64(BtrcExecMem *mem, size_t offset, uint64_t word) {
 }
 
 int btrcExecMemReadU32(const BtrcExecMem *mem, size_t offset, unsigned int *outWord) {
-	if (!mem || !mem->base || !outWord || offset > mem->capacity || 4u > mem->capacity - offset) {
+	if (!mem || !mem->writeBase || !outWord || offset > mem->capacity || 4u > mem->capacity - offset) {
 		return 0;
 	}
-	const unsigned char *p = mem->base + offset;
+	const unsigned char *p = mem->writeBase + offset;
 	*outWord = (unsigned int)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
 	return 1;
 }

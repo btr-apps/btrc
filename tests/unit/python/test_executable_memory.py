@@ -212,3 +212,138 @@ def test_executable_memory_build_for_windows(tmp_path: Path) -> None:
             cc=["zig", "cc", "-target", "x86_64-windows-gnu"],
         )
         assert output.is_file() and output.stat().st_size > 0
+
+
+LINUX_DUAL_MAP_C_TEST = r"""
+#define _GNU_SOURCE
+#include "ExecutableMemoryNative.h"
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static int mprotectCalls = 0;
+static int failMemfd = 0;
+
+int __real_mprotect(void *addr, size_t len, int prot);
+int __wrap_mprotect(void *addr, size_t len, int prot) {
+	mprotectCalls++;
+	return __real_mprotect(addr, len, prot);
+}
+
+long __real_syscall(long number, ...);
+long __wrap_syscall(long number, ...) {
+	if (failMemfd && number == SYS_memfd_create) {
+		errno = ENOSYS;
+		return -1L;
+	}
+	va_list ap;
+	va_start(ap, number);
+	long a1 = va_arg(ap, long);
+	long a2 = va_arg(ap, long);
+	long a3 = va_arg(ap, long);
+	long a4 = va_arg(ap, long);
+	long a5 = va_arg(ap, long);
+	long a6 = va_arg(ap, long);
+	va_end(ap);
+	return __real_syscall(number, a1, a2, a3, a4, a5, a6);
+}
+
+static int runJitProof(int expectDual) {
+	mprotectCalls = 0;
+	BtrcExecMem *mem = btrcExecMemAlloc(4096u);
+	if (!mem) { return 1; }
+	if (btrcExecMemIsDualMapped(mem) != expectDual) {
+		btrcExecMemFree(mem);
+		return 2;
+	}
+	int mprotBeforeWrite = mprotectCalls;
+#if defined(__x86_64__)
+	const unsigned char code[] = {
+		0xeb, 0x05, 0x90, 0x90, 0x90, 0x90, 0x90,
+		0x48, 0x8d, 0x04, 0x37, 0xc3, 0x90, 0x90, 0x90, 0x90,
+		0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0xc3
+	};
+	if (!btrcExecMemBeginWrite(mem)) { return 3; }
+	if (!btrcExecMemWriteBytes(mem, 0u, code, sizeof(code))) { return 4; }
+	if (!btrcExecMemEndWrite(mem, 0u, 0u)) { return 5; }
+	if (btrcExecMemCall2(mem, 0u, 100u, 42u) != 142u) { return 6; }
+	for (int iter = 0; iter < 500; iter++) {
+		uint32_t patch = (iter & 1) == 0 ? 0x90900eebU : 0x909005ebU;
+		if (!btrcExecMemWriteU32(mem, 0u, patch)) { return 7; }
+		uint64_t want = (iter & 1) == 0 ? 58u : 142u;
+		if (btrcExecMemCall2(mem, 0u, 100u, 42u) != want) { return 8; }
+	}
+#elif defined(__aarch64__)
+	if (!btrcExecMemBeginWrite(mem)) { return 3; }
+	if (!btrcExecMemWriteU32(mem, 0u, 0x8B010000u)) { return 4; }
+	if (!btrcExecMemWriteU32(mem, 4u, 0xD65F03C0u)) { return 4; }
+	if (!btrcExecMemWriteU32(mem, 16u, 0xCB010000u)) { return 4; }
+	if (!btrcExecMemWriteU32(mem, 20u, 0xD65F03C0u)) { return 4; }
+	if (!btrcExecMemEndWrite(mem, 0u, 0u)) { return 5; }
+	if (btrcExecMemCall2(mem, 0u, 100u, 42u) != 142u) { return 6; }
+	for (int iter = 0; iter < 500; iter++) {
+		uint32_t patch = (iter & 1) == 0 ? 0x14000004u : 0x8B010000u;
+		if (!btrcExecMemWriteU32(mem, 0u, patch)) { return 7; }
+		uint64_t want = (iter & 1) == 0 ? 58u : 142u;
+		if (btrcExecMemCall2(mem, 0u, 100u, 42u) != want) { return 8; }
+	}
+#else
+	if (!btrcExecMemWriteU32(mem, 0u, 0x12345678u)) { return 7; }
+#endif
+	int mprotDuringOps = mprotectCalls - mprotBeforeWrite;
+	if (expectDual && mprotDuringOps != 0) { return 9; }
+	if (!expectDual && mprotDuringOps == 0) { return 10; }
+	btrcExecMemFree(mem);
+	return 0;
+}
+
+int main(void) {
+	failMemfd = 0;
+	int rc = runJitProof(1);
+	if (rc != 0) { return rc; }
+	failMemfd = 1;
+	rc = runJitProof(0);
+	if (rc != 0) { return 100 + rc; }
+	puts("PASS");
+	return 0;
+}
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux memfd_create dual-mapping and --wrap test")
+def test_executable_memory_linux_dual_mapped_zero_mprotect_and_fallback(tmp_path: Path) -> None:
+    cc = shutil.which("clang") or shutil.which("gcc")
+    if not cc:
+        pytest.skip("C11 compiler unavailable")
+    driver = tmp_path / "dual_test.c"
+    driver.write_text(LINUX_DUAL_MAP_C_TEST, encoding="utf-8")
+    exe = tmp_path / "dual_test"
+    native_dir = ROOT / "src" / "stdlib" / "System" / "Memory"
+    build = subprocess.run(
+        [
+            cc,
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-O2",
+            f"-I{native_dir}",
+            "-Wl,--wrap=mprotect",
+            "-Wl,--wrap=syscall",
+            str(native_dir / "ExecutableMemoryNative.c"),
+            str(driver),
+            "-o",
+            str(exe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, f"exit={run.returncode} stdout={run.stdout!r} stderr={run.stderr!r}"
+    assert run.stdout == "PASS\n"

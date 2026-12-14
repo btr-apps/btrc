@@ -29,6 +29,10 @@ uint64_t btrcExecMemBaseAddress(const BtrcExecMem *mem);
 /* Returns 1 while inside a beginWrite/endWrite window, 0 otherwise. */
 int btrcExecMemIsWritable(const BtrcExecMem *mem);
 
+/* Returns 1 when backed by distinct RW/RX virtual views (e.g., Linux memfd_create
+ * dual mapping with zero per-write mprotect syscalls), 0 otherwise. */
+int btrcExecMemIsDualMapped(const BtrcExecMem *mem);
+
 /* Enters writable mode (nesting supported). Returns 1 on success, 0 on failure. */
 int btrcExecMemBeginWrite(BtrcExecMem *mem);
 

@@ -3,8 +3,10 @@
 //!
 //! `ExecutableMemory` allocates page-aligned executable code storage backed by:
 //! - macOS: `mmap(..., MAP_JIT)` with `pthread_jit_write_protect_np` and `sys_icache_invalidate`
-//! - Linux and Android: `mmap` + `mprotect` (`PROT_READ|PROT_WRITE` <-> `PROT_READ|PROT_EXEC`)
-//!   and `__builtin___clear_cache`
+//! - Linux and Android: dual-mapped `memfd_create` views (`PROT_READ|PROT_WRITE`
+//!   for emission/patching + `PROT_READ|PROT_EXEC` for execution, zero per-block
+//!   `mprotect` TLB shootdowns) with automatic fallback to `mmap` + `mprotect`
+//!   when `memfd_create` is blocked, plus `__builtin___clear_cache`
 //! - Windows: `VirtualAlloc` + `VirtualProtect` (`PAGE_READWRITE` <-> `PAGE_EXECUTE_READ`)
 //!   and `FlushInstructionCache`
 //! - iOS and Web: cleanly reports `ExecutableMemory.isSupported() == false`
