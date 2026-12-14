@@ -81,6 +81,28 @@ class Bytes {
 	/// @returns true when `length` is 0
 	public bool isEmpty() { return self.len == 0; }
 
+	/// Returns a mutable zero-copy view of the buffer's bytes.
+	///
+	/// The view borrows this buffer's storage and must not outlive it or be
+	/// used across mutations that resize or free the buffer.
+	///
+	/// @returns a mutable span over the current bytes, or an empty span when empty
+	public Span<unsigned char> asSpan() {
+		if (self.data == null || self.len <= 0) { return Span((unsigned char*)null, (size_t)0); }
+		return Span((unsigned char*)self.data, (size_t)self.len);
+	}
+
+	/// Returns a read-only zero-copy view of the buffer's bytes.
+	///
+	/// The view borrows this buffer's storage and must not outlive it or be
+	/// used across mutations that resize or free the buffer.
+	///
+	/// @returns a read-only span over the current bytes, or an empty span when empty
+	public Span<const unsigned char> asConstSpan() {
+		if (self.data == null || self.len <= 0) { return Span((const unsigned char*)null, (size_t)0); }
+		return Span((const unsigned char*)self.data, (size_t)self.len);
+	}
+
 	/// Sets the length to 0 and keeps the allocated capacity.
 	///
 	/// The old bytes stay in memory until they are overwritten; call `wipe`
