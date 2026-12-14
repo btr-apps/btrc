@@ -186,6 +186,11 @@ class MediaPagerInteraction {
 	private double _pullCursorX = 0.0;
 	private double _pullCursorY = 0.0;
 	private bool _pullActive = false;
+	private double _baseScale = 1.0;
+	private double _baseOffsetX = 0.0;
+	private double _baseOffsetY = 0.0;
+	private bool _settledToBase = false;
+	private double _touchScale = 1.0;
 	private Vector<PagerSample> _history = [];
 
 	/* Cubic ease-out settle animation state. */
@@ -248,6 +253,10 @@ class MediaPagerInteraction {
 	/// Reports whether the pager is moving toward dismissal.
 	public bool isDismissPending() { return self._dismissRequested; }
 
+	/// Returns the current interactive vertical pull-down distance in physical pixels,
+	/// or zero when no interactive pull-down is active.
+	public double pullDistance() { return self._pullActive ? self._pullDist : 0.0; }
+
 	/// Reports whether the current interaction or animation needs another frame.
 	public bool needsFrame() { return self.pagerPhase() != PAGER_IDLE; }
 
@@ -287,6 +296,11 @@ class MediaPagerInteraction {
 		self._pullCursorX = 0.0;
 		self._pullCursorY = 0.0;
 		self._pullActive = false;
+		self._baseScale = 1.0;
+		self._baseOffsetX = 0.0;
+		self._baseOffsetY = 0.0;
+		self._settledToBase = false;
+		self._touchScale = 1.0;
 		self._axis = PAGER_AXIS_NONE;
 		self._pageSettle = false;
 		self._indexChanged = false;
@@ -344,10 +358,19 @@ class MediaPagerInteraction {
 		return PagerGeometry(w, h, width, height, limX, limY);
 	}
 
+	private double effectiveZoom() { return self._baseScale > 0.01 ? (self.zoom / self._baseScale) : self.zoom; }
+
+	private void resetBaseTransform() {
+		self._baseScale = 1.0;
+		self._baseOffsetX = 0.0;
+		self._baseOffsetY = 0.0;
+		self._settledToBase = false;
+	}
+
 	/// Updates backdrop opacity from the current pull and dismissal state.
 	public void updateShade(double stageH) {
 		double h = stageH > 1.0 ? stageH : 1.0;
-		double zoomLoss = 1.6 * (1.0 - self.zoom);
+		double zoomLoss = 1.6 * (1.0 - self.effectiveZoom());
 		double pullLoss = 1.6 * (self.pull / h);
 		double loss = self.fade;
 		if (zoomLoss > loss) { loss = zoomLoss; }
@@ -378,8 +401,10 @@ class MediaPagerInteraction {
 	/// example when restoring a left sidebar); positive `originShiftPxY` means its top edge moved down.
 	public void remapForStageResize(double oldStageW, double oldStageH, double newStageW, double newStageH, double originShiftPxX = 0.0, double originShiftPxY = 0.0) {
 		if (oldStageW <= 1.0 || oldStageH <= 1.0 || newStageW <= 1.0 || newStageH <= 1.0) { return; }
+		PagerGeometry oldFitted = self.geometry(oldStageW, oldStageH, 1.0);
 		PagerGeometry oldGeom = self.geometry(oldStageW, oldStageH);
 		PagerGeometry newFitted = self.geometry(newStageW, newStageH, 1.0);
+		double scaleRatio = newFitted.width > 1.0 ? (oldFitted.width / newFitted.width) : 1.0;
 		double oldCenterX = oldStageW * 0.5 + self.x + self.page;
 		double oldCenterY = oldStageH * 0.5 + self.y + self.pull;
 		double newCenterX = oldCenterX - originShiftPxX;
@@ -388,8 +413,34 @@ class MediaPagerInteraction {
 		if (nextZoom < 0.05) { nextZoom = 0.05; }
 		double nextX = newCenterX - newStageW * 0.5;
 		double nextY = newCenterY - newStageH * 0.5;
-		if (self.closing && self.animating) {
-			/* Also remap animation start values so in-flight dismiss stays continuous. */
+
+		/* Preserve the unshrunk full-stage fitted reference so pull/pinch zoom, shade and cancel settle stay continuous. */
+		double baseCenterX = (oldStageW * 0.5 + self._baseOffsetX) - originShiftPxX;
+		double baseCenterY = (oldStageH * 0.5 + self._baseOffsetY) - originShiftPxY;
+		self._baseOffsetX = baseCenterX - newStageW * 0.5;
+		self._baseOffsetY = baseCenterY - newStageH * 0.5;
+		self._baseScale *= scaleRatio;
+		if (self._baseScale < 0.05) { self._baseScale = 0.05; }
+
+		/* Remap live stage-local pointer and touch trackers so the next input delta has 0.0 px jump. */
+		if (self._pointerActive) {
+			self._startX -= originShiftPxX;
+			self._startY -= originShiftPxY;
+			self._lastX -= originShiftPxX;
+			self._lastY -= originShiftPxY;
+		}
+		var contacts = self._contacts;
+		if (contacts != null) {
+			self._touchAnchorX -= originShiftPxX;
+			self._touchAnchorY -= originShiftPxY;
+			if (!contacts.touches.isEmpty() && contacts.touches.get(0).kind == APP_TOUCH_DIRECT && self._touchScale > 0.0) {
+				contacts.centroidX -= originShiftPxX / self._touchScale;
+				contacts.centroidY -= originShiftPxY / self._touchScale;
+			}
+		}
+
+		if (self.animating) {
+			/* Remap animation endpoints so in-flight dismiss or cancel settles stay continuous. */
 			PagerGeometry oldFrom = self.geometry(oldStageW, oldStageH, self._fromZoom);
 			double fromCenterX = (oldStageW * 0.5 + self._fromX + self._fromPage) - originShiftPxX;
 			double fromCenterY = (oldStageH * 0.5 + self._fromY + self._fromPull) - originShiftPxY;
@@ -400,6 +451,18 @@ class MediaPagerInteraction {
 			self._fromY = fromCenterY - newStageH * 0.5;
 			self._fromPage = 0.0;
 			self._fromPull = 0.0;
+			if (!self.closing) {
+				PagerGeometry oldTo = self.geometry(oldStageW, oldStageH, self._toZoom);
+				double toCenterX = (oldStageW * 0.5 + self._toX + self._toPage) - originShiftPxX;
+				double toCenterY = (oldStageH * 0.5 + self._toY + self._toPull) - originShiftPxY;
+				double nextToZoom = newFitted.width > 1.0 ? (oldTo.width / newFitted.width) : self._toZoom;
+				if (nextToZoom < 0.05) { nextToZoom = 0.05; }
+				self._toZoom = nextToZoom;
+				self._toX = toCenterX - newStageW * 0.5;
+				self._toY = toCenterY - newStageH * 0.5;
+				self._toPage = 0.0;
+				self._toPull = 0.0;
+			}
 		}
 		if (self._pullActive) {
 			double grabX = (oldStageW * 0.5 + self._pullGrabX) - originShiftPxX;
@@ -410,6 +473,21 @@ class MediaPagerInteraction {
 			self._pullGrabY = grabY - newStageH * 0.5;
 			self._pullCursorX = curX - newStageW * 0.5;
 			self._pullCursorY = curY - newStageH * 0.5;
+			double oldTravel = self.dismissTravelFor(oldStageH);
+			double newTravel = self.dismissTravelFor(newStageH);
+			if (oldTravel > 0.0 && newTravel != oldTravel) {
+				double travelRatio = newTravel / oldTravel;
+				self._pullDist = MediaPagerInteraction.clampDouble(self._pullDist * travelRatio, 0.0, newTravel);
+				self._fromPullDist = MediaPagerInteraction.clampDouble(self._fromPullDist * travelRatio, 0.0, newTravel);
+				self._toPullDist = MediaPagerInteraction.clampDouble(self._toPullDist * travelRatio, 0.0, newTravel);
+				for (int i = 0; i < self._history.length; i++) {
+					self._history.get(i).pull *= travelRatio;
+				}
+			}
+		}
+		if (self._pullActive && !self.closing && !self.animating) {
+			self.applyInteractivePull(newStageW, newStageH);
+			return;
 		}
 		self.zoom = nextZoom;
 		self.x = nextX;
@@ -417,6 +495,28 @@ class MediaPagerInteraction {
 		self.page = 0.0;
 		self.pull = 0.0;
 		self.updateShade(newStageH);
+	}
+
+	/// Finalizes pager base-transform state after the host hides the viewer backdrop
+	/// following a cancelled dismiss gesture.
+	public void finishBackdropHide(double stageW, double stageH, bool originShifted) {
+		bool wasCancelBase = self._settledToBase;
+		self.resetBaseTransform();
+		if (!self.closing && !self.isGestureActive() && !self.animating) {
+			if (wasCancelBase && (!originShifted || (Math.fabs(self.zoom - 1.0) < 0.01 && Math.fabs(self.x) < 1.0 && Math.fabs(self.y) < 1.0))) {
+				self.zoom = 1.0;
+				self.x = 0.0;
+				self.y = 0.0;
+				self.page = 0.0;
+				self.pull = 0.0;
+				self.fade = 0.0;
+				self._pullActive = false;
+				self._pullDist = 0.0;
+				self.updateShade(stageH);
+			} else {
+				self.clampWithinPhoto(stageW, stageH);
+			}
+		}
 	}
 
 	/// Updates the endpoint of an in-flight dismiss animation when the target tile rect changes mid-flight.
@@ -490,6 +590,7 @@ class MediaPagerInteraction {
 		self.fade = 0.0;
 		self._pullActive = false;
 		self._pullDist = 0.0;
+		self.resetBaseTransform();
 		self._indexChanged = true;
 		self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
 		self._pageSettle = true;
@@ -537,23 +638,26 @@ class MediaPagerInteraction {
 	private void setPullCursor(double stageX, double stageY, double stageW, double stageH) {
 		double halfW = stageW > 1.0 ? stageW * 0.5 : 0.5;
 		double halfH = stageH > 1.0 ? stageH * 0.5 : 0.5;
-		self._pullCursorX = MediaPagerInteraction.clampDouble(stageX - halfW, -halfW, halfW);
-		self._pullCursorY = MediaPagerInteraction.clampDouble(stageY - halfH, -halfH, halfH);
+		double limW = self._pullActive ? stageW * 2.0 : halfW;
+		double limH = self._pullActive ? stageH * 2.0 : halfH;
+		self._pullCursorX = MediaPagerInteraction.clampDouble(stageX - halfW, -limW, limW);
+		self._pullCursorY = MediaPagerInteraction.clampDouble(stageY - halfH, -limH, limH);
 	}
 
 	private void applyInteractivePull(double stageW, double stageH) {
+		(void)stageW;
 		double travel = self.dismissTravelFor(stageH);
 		double p = MediaPagerInteraction.clampDouble(self._pullDist / travel, 0.0, 1.0);
 		double minPullZoom = 0.24;
-		double z = 1.0 + (minPullZoom - 1.0) * p;
+		double s = 1.0 + (minPullZoom - 1.0) * p;
 		self.pull = 0.0;
-		self.zoom = z;
+		self.zoom = self._baseScale * s;
 		/* Keep the pixel under the cursor pinned to the live mouse position as the photo shrinks into it. */
 		double moveX = (self._pullCursorX - self._pullGrabX) * MediaPagerInteraction.clampDouble(p * 4.0, 0.0, 1.0);
 		double moveY = self._pullCursorY - self._pullGrabY;
 		if (moveY < 0.0) { moveY = 0.0; }
-		self.x = moveX + self._pullGrabX * (1.0 - z);
-		self.y = moveY + self._pullGrabY * (1.0 - z);
+		self.x = moveX + self._baseOffsetX * s + self._pullGrabX * (1.0 - s);
+		self.y = moveY + self._baseOffsetY * s + self._pullGrabY * (1.0 - s);
 		self.fade = MediaPagerInteraction.clampDouble(p * 1.25, 0.0, 1.0);
 		self.updateShade(stageH);
 	}
@@ -597,13 +701,13 @@ class MediaPagerInteraction {
 	}
 
 	/// Zoomed past pageZoomLimit (or a single item), a drag pans and never pages or dismisses.
-	public bool pansWithoutPaging() { return self.zoom > self.pageZoomLimit || self.itemCount <= 1; }
+	public bool pansWithoutPaging() { return self.effectiveZoom() > self.pageZoomLimit || self.itemCount <= 1; }
 
 	private void dragBy(double dx, double dy, double stageW, double stageH) {
 		PagerGeometry g = self.geometry(stageW, stageH);
 		bool horizontal = (self._axis == PAGER_AXIS_HORIZONTAL);
 		/* Zoomed past the paging limit: pan with rubber-banded edges, never page or dismiss. */
-		if (self.pansWithoutPaging() && self.zoom > 1.001) {
+		if (!self._pullActive && self.pansWithoutPaging() && self.effectiveZoom() > 1.001) {
 			self.x = self.rubberStep(self.x, dx, g.limitX, g.stageW);
 			self.y = self.rubberStep(self.y, dy, g.limitY, g.stageH);
 			self.page = 0.0;
@@ -611,7 +715,7 @@ class MediaPagerInteraction {
 			return;
 		}
 		/* Vertical downward swipe from fitted view shrinks into the mouse cursor position; release flies to the grid tile. */
-		if (!horizontal && (self._pullActive || (self.zoom <= 1.001 && (self._pullDist > 0.0 || dy > 0.0)))) {
+		if (!horizontal && (self._pullActive || (self.effectiveZoom() <= 1.001 && (self._pullDist > 0.0 || dy > 0.0)))) {
 			double travel = self.dismissTravelFor(stageH);
 			self._pullActive = true;
 			self._pullDist = MediaPagerInteraction.clampDouble(self._pullDist + dy, 0.0, travel);
@@ -635,7 +739,9 @@ class MediaPagerInteraction {
 
 	private void scaleAt(double targetZoom, double anchorX, double anchorY, double stageH) {
 		double prevZoom = self.zoom > 0.01 ? self.zoom : 1.0;
-		double nextZoom = MediaPagerInteraction.clampDouble(targetZoom, self.minZoom, self.maxZoom);
+		double minZ = self.minZoom * self._baseScale;
+		double maxZ = self.maxZoom * self._baseScale;
+		double nextZoom = MediaPagerInteraction.clampDouble(targetZoom, minZ, maxZ);
 		double factor = nextZoom / prevZoom;
 		self.x = anchorX - self.page - (anchorX - self.x - self.page) * factor;
 		self.y = anchorY - self.pull - (anchorY - self.y - self.pull) * factor;
@@ -648,6 +754,7 @@ class MediaPagerInteraction {
 		if (self.closing) { return; }
 		self.closing = true;
 		self._dismissRequested = false;
+		self._settledToBase = false;
 		self._pointerActive = false;
 		self._swipeActive = false;
 		self._pinchActive = false;
@@ -692,7 +799,7 @@ class MediaPagerInteraction {
 			double projPull = self.projectValue(self._pullDist, beforePull, dt);
 			double travel = self.dismissTravelFor(stageH);
 			bool pullDismiss = self._pullActive && self._pullDist > 8.0 && (projPull > travel * 0.42 || (self._pullDist >= travel * 0.48 && projPull >= self._pullDist * 0.8));
-			if ((!self._pullActive && self.zoom < self.dismissZoomThreshold) || pullDismiss) {
+			if ((!self._pullActive && self.effectiveZoom() < self.dismissZoomThreshold) || pullDismiss) {
 				self._dismissRequested = true;
 				return;
 			}
@@ -705,13 +812,28 @@ class MediaPagerInteraction {
 				}
 			}
 		}
-		if (self.zoom < 1.0 || self._pullActive) {
+		if (self.effectiveZoom() < 1.0 || self._pullActive) {
 			self.resetPanVelocity(nowMs);
-			self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
+			self._settledToBase = true;
+			if (self._pullActive && self._pullDist <= 0.5 && self.fade <= 0.001 && Math.fabs(self.zoom - self._baseScale) < 0.001 && Math.fabs(self.x - self._baseOffsetX) < 0.5 && Math.fabs(self.y - self._baseOffsetY) < 0.5) {
+				self.zoom = self._baseScale;
+				self.x = self._baseOffsetX;
+				self.y = self._baseOffsetY;
+				self.page = 0.0;
+				self.pull = 0.0;
+				self.fade = 0.0;
+				self._pullActive = false;
+				self._pullDist = 0.0;
+				self.animating = false;
+				self.updateShade(stageH);
+				return;
+			}
+			self.startSettle(self._baseScale, self._baseOffsetX, self._baseOffsetY, 0.0, 0.0, 0.0, nowMs);
 		} else {
+			self._settledToBase = false;
 			PagerGeometry g = self.geometry(stageW, stageH);
 			bool stalePan = self._lastPanSampleMs < 0.0 || (nowMs - self._lastPanSampleMs) > 150.0;
-			if (cancelled || stalePan || !self.pansWithoutPaging() || self.zoom <= 1.001 || self._momentumActive) {
+			if (cancelled || stalePan || !self.pansWithoutPaging() || self.effectiveZoom() <= 1.001 || self._momentumActive) {
 				self._panVelX = 0.0;
 				self._panVelY = 0.0;
 			}
@@ -738,6 +860,7 @@ class MediaPagerInteraction {
 	public void pointerDown(double stageX, double stageY, double stageW, double stageH, double nowMs) {
 		if (self.closing) { return; }
 		self.cancelAnimation();
+		self._settledToBase = false;
 		self.resetPanVelocity(nowMs);
 		self._pointerActive = true;
 		self._swipeActive = false;
@@ -778,7 +901,7 @@ class MediaPagerInteraction {
 		double moveDx = stageX - self._lastX;
 		double moveDy = stageY - self._lastY;
 		self.dragBy(moveDx, moveDy, stageW, stageH);
-		if (self.pansWithoutPaging() && self.zoom > 1.001) {
+		if (!self._pullActive && self.pansWithoutPaging() && self.effectiveZoom() > 1.001) {
 			self.recordPanVelocity(moveDx, moveDy, nowMs);
 		}
 		self._lastX = stageX;
@@ -804,7 +927,7 @@ class MediaPagerInteraction {
 		if (ev.momentumPhase != APP_SCROLL_NONE && ev.phase == APP_SCROLL_NONE) {
 			/* At or below the paging limit, ignore OS post-lift momentum so a single flick never skips
 			 * several photos. Zoomed in, follow it so a flicked photo glides, then settle inside it. */
-			if (!self.pansWithoutPaging() || self.zoom <= 1.001) { return true; }
+			if (!self.pansWithoutPaging() || self.effectiveZoom() <= 1.001) { return true; }
 			if (ev.momentumPhase == APP_SCROLL_BEGAN) {
 				self.cancelAnimation();
 				self._momentumActive = true;
@@ -839,6 +962,7 @@ class MediaPagerInteraction {
 		if (ev.phase == APP_SCROLL_MAY_BEGIN || ev.phase == APP_SCROLL_STATIONARY) { return true; }
 		if (ev.phase == APP_SCROLL_BEGAN || (!self._swipeActive && ev.phase == APP_SCROLL_CHANGED)) {
 			self.cancelAnimation();
+			self._settledToBase = false;
 			self._momentumActive = false;
 			self._swipeActive = true;
 			self._axis = (self._pullActive && self._pullDist > 1.0) ? PAGER_AXIS_VERTICAL : PAGER_AXIS_NONE;
@@ -866,7 +990,11 @@ class MediaPagerInteraction {
 			double absY = self._swipeAccumY < 0.0 ? -self._swipeAccumY : self._swipeAccumY;
 			self._axis = absX >= absY ? PAGER_AXIS_HORIZONTAL : PAGER_AXIS_VERTICAL;
 		}
-		self.setPullGrabAndCursor(ev.logicalX * scale, ev.logicalY * scale, stageW, stageH);
+		if (!self._pullActive) {
+			self.setPullGrabAndCursor(ev.logicalX * scale, ev.logicalY * scale, stageW, stageH);
+		} else {
+			self.setPullCursor(ev.logicalX * scale, ev.logicalY * scale, stageW, stageH);
+		}
 		self.dragBy(dx, dy, stageW, stageH);
 		self.recordSample(nowMs);
 		return true;
@@ -892,12 +1020,14 @@ class MediaPagerInteraction {
 			return true;
 		}
 		if (previous == null && count < 2) { return false; }
+		self._touchScale = scale > 0.0 ? scale : 1.0;
 		var cluster = TouchCluster.of(event);
 		double measured = gesture != null ? gesture.scale : cluster.spread;
 		self._contacts = cluster;
 		bool direct = !cluster.touches.isEmpty() && cluster.touches.get(0).kind == APP_TOUCH_DIRECT;
 		if (previous == null) {
 			self.cancelAnimation();
+			self._settledToBase = false;
 			self.resetPanVelocity(nowMs);
 			self._pointerActive = false;
 			self._isTap = false;
@@ -905,7 +1035,7 @@ class MediaPagerInteraction {
 			self._swipeActive = true;
 			self._pinchActive = true;
 			self._axis = PAGER_AXIS_NONE;
-			self._touchZoom = self.zoom > self.pageZoomLimit || (gesture != null && gesture.kind == APP_TOUCH_GESTURE_PINCH);
+			self._touchZoom = self.effectiveZoom() > self.pageZoomLimit || (gesture != null && gesture.kind == APP_TOUCH_GESTURE_PINCH);
 			self._swipeAccumX = 0.0;
 			self._swipeAccumY = 0.0;
 			self._history = [PagerSample(nowMs, self.page, self._pullDist)];
@@ -951,7 +1081,7 @@ class MediaPagerInteraction {
 			PagerGeometry tg = self.geometry(stageW, stageH);
 			self.x = self.rubberStep(self.x, dx, tg.limitX, tg.stageW);
 			self.y = self.rubberStep(self.y, dy, tg.limitY, tg.stageH);
-			if (self.zoom > 1.001) {
+			if (self.effectiveZoom() > 1.001) {
 				self.recordPanVelocity(dx, dy, nowMs);
 			}
 		}
@@ -964,7 +1094,10 @@ class MediaPagerInteraction {
 				dx = self._swipeAccumX;
 				dy = self._swipeAccumY;
 			}
-			self.setPullGrabAndCursor(self._touchAnchorX, self._touchAnchorY, stageW, stageH);
+			if (!self._pullActive) {
+				self.setPullGrabAndCursor(self._touchAnchorX - dx, self._touchAnchorY - dy, stageW, stageH);
+			}
+			self.setPullCursor(self._touchAnchorX, self._touchAnchorY, stageW, stageH);
 			self.dragBy(dx, dy, stageW, stageH);
 		}
 		self.recordSample(nowMs);
@@ -976,6 +1109,7 @@ class MediaPagerInteraction {
 		if (self.closing) { return true; }
 		if (ev.phase == APP_GESTURE_BEGAN || !self._pinchActive) {
 			self.cancelAnimation();
+			self._settledToBase = false;
 			self._pinchActive = true;
 			self._pullActive = false;
 			self._pullDist = 0.0;
@@ -995,7 +1129,8 @@ class MediaPagerInteraction {
 	/// Smooth animated reset back to 1.0x fitted view (e.g. double-click when zoomed in).
 	public void animateToFitted(double nowMs) {
 		if (self.closing) { return; }
-		self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
+		self._settledToBase = true;
+		self.startSettle(self._baseScale, self._baseOffsetX, self._baseOffsetY, 0.0, 0.0, 0.0, nowMs);
 	}
 
 	/// Smooth animated zoom anchored at stage pixel (stageX, stageY), clamped within photo bounds.
@@ -1030,6 +1165,7 @@ class MediaPagerInteraction {
 		self._dismissRequested = false;
 		self._pullActive = false;
 		self._pullDist = 0.0;
+		self.resetBaseTransform();
 		self.index = ((self.index + delta) % self.itemCount + self.itemCount) % self.itemCount;
 		self.zoom = 1.0;
 		self.x = 0.0;
@@ -1106,6 +1242,7 @@ class MediaPagerInteraction {
 			self.closing = false;
 			self._pullActive = false;
 			self._pullDist = 0.0;
+			self.resetBaseTransform();
 			return PagerEvent.Dismissed();
 		}
 		if (self._pullActive && self._pullDist <= 0.5) {

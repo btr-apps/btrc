@@ -100,6 +100,20 @@ interface IImageGalleryDismissHandler {
 	void onViewerDismissStarting(ImageGallery gallery);
 }
 
+/// Optional host hook invoked when the underlying grid backdrop behind the viewer
+/// becomes visible (`revealed == true`) or settles back to opaque (`revealed == false`).
+///
+/// Hosts that collapse sidebars or adjust chrome in viewer mode can restore their grid
+/// chrome synchronously when `revealed == true` (and re-collapse it when `revealed == false`),
+/// calling `view.arrange(...)` and `ImageGallery.noteDismissStageShift(...)` if the GPU view's
+/// window-space origin shifted. `ImageGallery` invokes this before rendering the first
+/// translucent frame so the underlying grid is already at its final post-dismiss width while
+/// the user drags, with zero pop in the dragged photo and zero layout shift on release.
+interface IImageGalleryBackdropRevealHandler {
+	/// Runs when the viewer backdrop reveal state transitions between hidden and visible.
+	void onViewerBackdropRevealChanged(ImageGallery gallery, bool revealed);
+}
+
 /// Forwards native pointer input to the image gallery.
 class ImageGalleryPointerAdapter implements IViewPointerHandler {
 	private ImageGallery _gallery;
@@ -235,6 +249,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private IImageGalleryGridPointerInterceptor? _gridPointerInterceptor = null;
 	private IImageGalleryZoomHandler? _zoomHandler = null;
 	private IImageGalleryDismissHandler? _dismissHandler = null;
+	private IImageGalleryBackdropRevealHandler? _backdropRevealHandler = null;
+	private bool _viewerBackdropRevealed = false;
 	private ImageGridTileRect? _lastDismissTargetRect = null;
 	private double _pendingDismissOriginShiftX = 0.0;
 	private double _pendingDismissOriginShiftY = 0.0;
@@ -426,7 +442,15 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Installs an optional hook invoked at the start of `dismissViewer()` before target tile measurement.
 	public void setDismissHandler(IImageGalleryDismissHandler? handler) { self._dismissHandler = handler; }
 
+	/// Installs an optional hook notified when the underlying grid backdrop becomes visible behind
+	/// the viewer (`revealed == true`) or settles back to opaque (`revealed == false`).
+	public void setBackdropRevealHandler(IImageGalleryBackdropRevealHandler? handler) { self._backdropRevealHandler = handler; }
+
+	/// Reports whether the viewer backdrop is currently revealed (translucent drag/pinch or active dismiss).
+	public bool isViewerBackdropRevealed() { return self.mode == GALLERY_MODE_VIEWER && self._viewerBackdropRevealed; }
+
 	/// Reports the logical-point shift of the gallery GPU view's top-left origin applied during
+	/// `IImageGalleryBackdropRevealHandler.onViewerBackdropRevealChanged` or
 	/// `IImageGalleryDismissHandler.onViewerDismissStarting`.
 	///
 	/// Positive `deltaLogicalX` indicates the view moved right in window coordinates (for example
@@ -478,7 +502,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Signed vertical dismissal displacement in physical pixels.
 	///
 	/// @returns the current pull offset, or zero outside the viewer
-	public double viewerPullOffset() { return self.mode == GALLERY_MODE_VIEWER ? self._pager.pull : 0.0; }
+	public double viewerPullOffset() {
+		if (self.mode != GALLERY_MODE_VIEWER) { return 0.0; }
+		return self._pager.pull != 0.0 ? self._pager.pull : self._pager.pullDistance();
+	}
 
 	/// Reports whether the thumbnail grid is actively scrolling or settling from a scroll gesture.
 	///
@@ -1228,6 +1255,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (self.mode == GALLERY_MODE_VIEWER) {
 			self._pager.open(normPos, n, self.aspectForItem(itemIdx));
 			self.syncActiveViewerItem(itemIdx, false);
+			self.syncViewerBackdropReveal();
 		} else {
 			self.activeItemIndex = itemIdx;
 			var grid = self._grid;
@@ -1263,6 +1291,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._savedGridOpenItem = itemIndex;
 		self._savedGridVw = self._lastVw;
 		self._restoreGridScrollPending = false;
+		self._viewerBackdropRevealed = false;
 		self._lastDismissTargetRect = null;
 		self._pendingDismissOriginShiftX = 0.0;
 		self._pendingDismissOriginShiftY = 0.0;
@@ -1286,6 +1315,80 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self.frame0OpenMs = (double)t.elapsedMillis();
 	}
 
+	private bool applyStageShiftAndReflow(float oldVw, float oldVh, bool revealGrid) {
+		float curVw = (float)self._view.pixelWidth();
+		float curVh = (float)self._view.pixelHeight();
+		double curScale = self._view.backingScale();
+		if (curScale < 1.0) { curScale = 1.0; }
+		bool sizeChanged = curVw > 0.0f && curVh > 0.0f && (curVw != oldVw || curVh != oldVh);
+		if (curVw > 0.0f && curVh > 0.0f) {
+			self._lastVw = curVw;
+			self._lastVh = curVh;
+		}
+		self._lastScale = curScale;
+		double shiftLogicalX = self._pendingDismissOriginShiftX;
+		double shiftLogicalY = self._pendingDismissOriginShiftY;
+		self._pendingDismissOriginShiftX = 0.0;
+		self._pendingDismissOriginShiftY = 0.0;
+		double shiftPxX = shiftLogicalX * self._lastScale;
+		double shiftPxY = shiftLogicalY * self._lastScale;
+		if (self._pointerX >= 0.0 && (shiftLogicalX != 0.0 || shiftLogicalY != 0.0)) {
+			self._pointerX -= shiftLogicalX;
+			self._pointerY -= shiftLogicalY;
+		}
+		var g = self._grid;
+		if (g != null && sizeChanged) {
+			self.refreshDisplayCadence();
+			g.setGap((float)((double)self._options.gap * self._lastScale));
+			g.setCornerRadiusPx((float)((double)self._options.cornerRadius * self._lastScale));
+			if (revealGrid || self.mode == GALLERY_MODE_GRID || self._pager.closing) {
+				self.applyResponsiveTileSize(g, self._lastVw);
+			}
+			g.invalidateLayout();
+		}
+		bool originShifted = (shiftPxX != 0.0 || shiftPxY != 0.0);
+		if (sizeChanged || originShifted) {
+			self._pager.remapForStageResize((double)oldVw, (double)oldVh, (double)self._lastVw, (double)self._lastVh, shiftPxX, shiftPxY);
+		}
+		if (g != null && revealGrid) {
+			self.restoreGridScrollForActiveItem(g, self._lastVw, self._lastVh);
+			self.updatePagerDismissTarget();
+		}
+		return originShifted;
+	}
+
+	private void syncViewerBackdropReveal() {
+		if (self._closed || self.mode != GALLERY_MODE_VIEWER) { return; }
+		if (!self._viewerBackdropRevealed) {
+			if (self._pager.shade >= 0.999 && !self._pager.closing) { return; }
+			self._viewerBackdropRevealed = true;
+			float oldVw = self._lastVw;
+			float oldVh = self._lastVh;
+			self._pendingDismissOriginShiftX = 0.0;
+			self._pendingDismissOriginShiftY = 0.0;
+			if (self._backdropRevealHandler != null) {
+				self._backdropRevealHandler.onViewerBackdropRevealChanged(self, true);
+			}
+			if (self._closed || self.mode != GALLERY_MODE_VIEWER) { return; }
+			self.applyStageShiftAndReflow(oldVw, oldVh, true);
+			self.markInteractive(300.0);
+			return;
+		}
+		if (self._pager.closing || self._pager.isGestureActive() || self._pager.animating || self._pager.shade < 0.999) { return; }
+		self._viewerBackdropRevealed = false;
+		float oldVw = self._lastVw;
+		float oldVh = self._lastVh;
+		self._pendingDismissOriginShiftX = 0.0;
+		self._pendingDismissOriginShiftY = 0.0;
+		if (self._backdropRevealHandler != null) {
+			self._backdropRevealHandler.onViewerBackdropRevealChanged(self, false);
+		}
+		if (self._closed || self.mode != GALLERY_MODE_VIEWER) { return; }
+		bool originShifted = self.applyStageShiftAndReflow(oldVw, oldVh, false);
+		self._pager.finishBackdropHide((double)self._lastVw, (double)self._lastVh, originShifted);
+		self.markInteractive(200.0);
+	}
+
 	/// Starts dismissal of the single-image viewer.
 	public void dismissViewer() {
 		if (self.mode != GALLERY_MODE_VIEWER || self._pager.closing) { return; }
@@ -1298,6 +1401,18 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._suppressGridScrollUntilMs = now + 500.0;
 		if (self._viewerSawMagnify) { self._suppressGridMagnifyUntilNewGesture = true; }
 		self._scrubber.collapseNow();
+		if (!self._viewerBackdropRevealed) {
+			self._viewerBackdropRevealed = true;
+			float revealOldVw = self._lastVw;
+			float revealOldVh = self._lastVh;
+			self._pendingDismissOriginShiftX = 0.0;
+			self._pendingDismissOriginShiftY = 0.0;
+			if (self._backdropRevealHandler != null) {
+				self._backdropRevealHandler.onViewerBackdropRevealChanged(self, true);
+			}
+			if (self._closed || self.mode != GALLERY_MODE_VIEWER) { return; }
+			self.applyStageShiftAndReflow(revealOldVw, revealOldVh, true);
+		}
 		float oldVw = self._lastVw;
 		float oldVh = self._lastVh;
 		self._pendingDismissOriginShiftX = 0.0;
@@ -1306,35 +1421,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			self._dismissHandler.onViewerDismissStarting(self);
 		}
 		if (self._closed || self.mode != GALLERY_MODE_VIEWER) { return; }
-		float curVw = (float)self._view.pixelWidth();
-		float curVh = (float)self._view.pixelHeight();
-		double curScale = self._view.backingScale();
-		if (curScale < 1.0) { curScale = 1.0; }
-		bool sizeChanged = curVw > 0.0f && curVh > 0.0f && (curVw != oldVw || curVh != oldVh);
-		if (curVw > 0.0f && curVh > 0.0f) {
-			self._lastVw = curVw;
-			self._lastVh = curVh;
-		}
-		self._lastScale = curScale;
-		var g = self._grid;
-		if (g != null && sizeChanged) {
-			self.refreshDisplayCadence();
-			g.setGap((float)((double)self._options.gap * self._lastScale));
-			g.setCornerRadiusPx((float)((double)self._options.cornerRadius * self._lastScale));
-			self.applyResponsiveTileSize(g, self._lastVw);
-			g.invalidateLayout();
-		}
-		double shiftPxX = self._pendingDismissOriginShiftX * self._lastScale;
-		double shiftPxY = self._pendingDismissOriginShiftY * self._lastScale;
-		self._pendingDismissOriginShiftX = 0.0;
-		self._pendingDismissOriginShiftY = 0.0;
-		if (sizeChanged || shiftPxX != 0.0 || shiftPxY != 0.0) {
-			self._pager.remapForStageResize((double)oldVw, (double)oldVh, (double)self._lastVw, (double)self._lastVh, shiftPxX, shiftPxY);
-		}
-		if (g != null) {
-			self.restoreGridScrollForActiveItem(g, self._lastVw, self._lastVh);
-			self.updatePagerDismissTarget();
-		}
+		self.applyStageShiftAndReflow(oldVw, oldVh, true);
 		self._pager.beginDismiss((double)self._lastVw, (double)self._lastVh, now);
 		self.markInteractive(350.0);
 	}
@@ -1353,6 +1440,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (self._viewerSawMagnify) { self._suppressGridMagnifyUntilNewGesture = true; }
 		self._viewerSawScroll = false;
 		self._viewerSawMagnify = false;
+		self._viewerBackdropRevealed = false;
 		self.mode = GALLERY_MODE_GRID;
 		self._pager.resetToFitted();
 		self.notifyPagerIfChanged();
@@ -1490,6 +1578,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			}
 			if (ev.action == APP_POINTER_DRAGGED) {
 				self._pager.pointerMove((double)px, (double)py, (double)self._lastVw, (double)self._lastVh, now);
+				self.syncViewerBackdropReveal();
+				self.notifyZoomIfChanged();
 				return true;
 			}
 			if (ev.action == APP_POINTER_RELEASED || ev.action == APP_POINTER_CANCELLED) {
@@ -1520,6 +1610,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 					self._lastViewerTapMs = -10000.0;
 					if (self._pager.isDismissPending()) {
 						self.dismissViewer();
+					} else {
+						self.syncViewerBackdropReveal();
 					}
 				}
 				return true;
@@ -1548,7 +1640,11 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (!self._pager.touches(event, scale, (double)self._lastVw, (double)self._lastVh, x, y, self.nowMs())) { return false; }
 		self._touchScrollTail = true;
 		self._touchMagnifyTail = true;
-		if (self._pager.isDismissPending()) { self.dismissViewer(); }
+		if (self._pager.isDismissPending()) {
+			self.dismissViewer();
+		} else {
+			self.syncViewerBackdropReveal();
+		}
 		self.notifyZoomIfChanged();
 		self.markInteractive(300.0);
 		return true;
@@ -1591,7 +1687,11 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 				return true;
 			}
 			bool handled = self._pager.scroll(ev, scale, (double)self._lastVw, (double)self._lastVh, now);
-			if (self._pager.isDismissPending()) { self.dismissViewer(); }
+			if (self._pager.isDismissPending()) {
+				self.dismissViewer();
+			} else {
+				self.syncViewerBackdropReveal();
+			}
 			self.notifyZoomIfChanged();
 			return handled;
 		}
@@ -1664,7 +1764,11 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			scale = self._lastScale > 0.0 ? self._lastScale : 1.0;
 			self._viewerSawMagnify = true;
 			bool handled = self._pager.magnify(ev, scale, (double)self._lastVw, (double)self._lastVh, now);
-			if (self._pager.isDismissPending()) { self.dismissViewer(); }
+			if (self._pager.isDismissPending()) {
+				self.dismissViewer();
+			} else {
+				self.syncViewerBackdropReveal();
+			}
 			self.notifyZoomIfChanged();
 			return handled;
 		}
@@ -1742,6 +1846,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			int nextItem = self._visibleOrder.get(nextPos);
 			self.syncActiveViewerItem(nextItem);
 			self._pager.setAspectRatio(self.aspectForItem(nextItem), (double)self._lastVw, (double)self._lastVh);
+			self.syncViewerBackdropReveal();
 			return;
 		}
 		int curItem = self.activeItemIndex;
@@ -1839,17 +1944,17 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self.refreshDisplayCadence();
 		g.setGap((float)((double)self._options.gap * self._lastScale));
 		g.setCornerRadiusPx((float)((double)self._options.cornerRadius * self._lastScale));
-		if (self.mode == GALLERY_MODE_GRID || self._pager.closing) {
+		if (self.mode == GALLERY_MODE_GRID || self._pager.closing || self._viewerBackdropRevealed) {
 			self.applyResponsiveTileSize(g, vw);
 		}
-		if (self.mode == GALLERY_MODE_VIEWER && (self._pager.closing || self._pager.isGestureActive())) {
+		if (self.mode == GALLERY_MODE_VIEWER && (self._pager.closing || self._pager.isGestureActive() || self._viewerBackdropRevealed)) {
 			self._pager.remapForStageResize((double)prevVw, (double)prevVh, (double)vw, (double)vh, 0.0, 0.0);
 		} else {
 			self._pager.onResize((double)vw, (double)vh);
 		}
 		g.invalidateLayout();
 		if (self.mode == GALLERY_MODE_VIEWER) {
-			if (self._pager.closing) {
+			if (self._pager.closing || self._viewerBackdropRevealed) {
 				self.restoreGridScrollForActiveItem(g, vw, vh);
 			} else if (self.activeItemIndex != self._savedGridOpenItem) {
 				g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, vw, vh);
@@ -2015,9 +2120,12 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 								self.syncActiveViewerItem(newItem, false);
 								self._pager.setAspectRatio(self.aspectForItem(newItem), (double)preVw, (double)preVh);
 							}
+							if (!self._closed && self.mode == GALLERY_MODE_VIEWER) {
+								self.syncViewerBackdropReveal();
+							}
 							self.notifyPagerIfChanged();
 							if (!self._verifyCapture && self.mode == GALLERY_MODE_VIEWER) {
-								self._scrubber.tick(now, (double)preVw, (double)preVh, self._lastScale);
+								self._scrubber.tick(now, (double)self._lastVw, (double)self._lastVh, self._lastScale);
 							}
 						}
 					}
@@ -2165,6 +2273,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._gridPointerInterceptor = null;
 		self._zoomHandler = null;
 		self._dismissHandler = null;
+		self._backdropRevealHandler = null;
+		self._viewerBackdropRevealed = false;
 		self._lastDismissTargetRect = null;
 		self._viewerOverrideTex = null;
 		self._viewerOverrideItem = -1;
