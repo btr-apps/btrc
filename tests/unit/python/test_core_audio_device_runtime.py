@@ -161,6 +161,9 @@ def test_core_audio_inventory_sdk_failures(
     executable = tmp_path / "Inventory"
     environment = {key: value for key, value in os.environ.items() if key not in {"DEVELOPER_DIR", "SDKROOT"}}
     sdk_flags = ["-isysroot", os.environ["BTRC_NATIVE_SYSROOT"], "-target", os.environ["BTRC_NATIVE_TARGET"]]
+    plan_units = [
+        unit["path"] for unit in json.loads(plan.read_text()).get("units", []) if unit.get("package") == PACKAGE_NAME
+    ]
     command = [
         "/usr/bin/clang",
         "-std=c11",
@@ -175,9 +178,10 @@ def test_core_audio_inventory_sdk_failures(
         str(FIXTURE / f"{adapter}.h"),
         str(generated),
         str(FIXTURE / f"{adapter}.c"),
+        *plan_units,
         *(
             ["-include", str(FIXTURE / "UnitFaults.h"), str(FIXTURE / "UnitFaults.c")]
-            if fixture_name == "CoreAudioPendingSession.btrc"
+            if fixture_name in {"CoreAudioPendingSession.btrc", "CoreAudioResourcesConformance.btrc"}
             else []
         ),
         "-framework",

@@ -6,6 +6,7 @@
 #include <string.h>
 
 static int token, active, failure, property_calls, uninitializations, disposals, registrations, stops, renders;
+static int input_channels = 3, output_channels = 3;
 static bool initialized, running, input_enabled;
 static int input_failure;
 static AURenderCallbackStruct callback;
@@ -16,9 +17,16 @@ static AudioUnitRenderActionFlags output_flags;
 void unitReset(int requested) {
     assert(active == 0);
     failure = requested;
+    input_channels = 3;
+    output_channels = 3;
     property_calls = uninitializations = disposals = registrations = stops = renders = 0;
     initialized = running = input_enabled = false;
     memset(&callback, 0, sizeof(callback));
+}
+void unitConfigureChannels(int in_ch, int out_ch) {
+    assert(active == 0 && in_ch >= 0 && in_ch <= 512 && out_ch > 0 && out_ch <= 512);
+    input_channels = in_ch;
+    output_channels = out_ch;
 }
 void unitFail(int requested) { failure = requested; }
 int pendingSessions(void) { return active; }
@@ -58,7 +66,8 @@ OSStatus unitSet(AudioUnit unit, AudioUnitPropertyID property, AudioUnitScope sc
     } else if (property == kAudioUnitProperty_StreamFormat) {
         assert(size == sizeof(AudioStreamBasicDescription));
         const AudioStreamBasicDescription* format = value;
-        assert(format->mSampleRate == 48000.0 && format->mChannelsPerFrame == 3 && format->mBytesPerFrame == 12);
+        UInt32 expected = (scope == kAudioUnitScope_Output && element == 1) ? (UInt32)input_channels : (UInt32)output_channels;
+        assert(format->mSampleRate == 48000.0 && format->mChannelsPerFrame == expected && format->mBytesPerFrame == expected * sizeof(float));
     }
     return noErr;
 }
@@ -117,9 +126,9 @@ OSStatus unitRender(AudioUnit unit, AudioUnitRenderActionFlags* flags, const Aud
     valid(unit);
     renders++;
     assert(flags && timestamp && bus == 1 && input_enabled && buffers->mNumberBuffers == 1);
-    assert(buffers->mBuffers[0].mNumberChannels == 3 && buffers->mBuffers[0].mDataByteSize == frames * 3 * sizeof(float));
+    assert(buffers->mBuffers[0].mNumberChannels == (UInt32)input_channels && buffers->mBuffers[0].mDataByteSize == frames * (UInt32)input_channels * sizeof(float));
     float* samples = buffers->mBuffers[0].mData;
-    for (UInt32 i = 0; i < frames * 3; i++) { samples[i] = (float)i + 0.25f; }
+    for (UInt32 i = 0; i < frames * (UInt32)input_channels; i++) { samples[i] = (float)i + 0.25f; }
     /* Every fault follows a write. A pre-cleared buffer alone cannot
        protect the receiver from partial data or a silence indication. */
     switch (input_failure) {
@@ -135,10 +144,11 @@ OSStatus unitRender(AudioUnit unit, AudioUnitRenderActionFlags* flags, const Aud
     return noErr;
 }
 void unitDeliver(int frames, int timestamps, int fail_input) {
-    assert(active && frames > 0 && frames <= 65536);
+    assert(active && frames > 0 && frames <= 65536 && frames * output_channels <= 65536 * 3);
     input_failure = fail_input;
-    for (int i = 0; i < frames * 3 + 2; i++) { output[i] = -12345.0f; }
-    AudioBufferList buffers = {1, {{3, (UInt32)(frames * 3 * sizeof(float)), output + 1}}};
+    int total = frames * output_channels;
+    for (int i = 0; i < total + 2; i++) { output[i] = -12345.0f; }
+    AudioBufferList buffers = {1, {{(UInt32)output_channels, (UInt32)((size_t)total * sizeof(float)), output + 1}}};
     AudioTimeStamp timestamp = {0};
     timestamp.mSampleTime = 12000.0 + (timestamps > 1 ? (double)(timestamps - 1) * frames : 0.0);
     timestamp.mHostTime = AudioGetCurrentHostTime();
@@ -151,7 +161,7 @@ void unitDeliver(int frames, int timestamps, int fail_input) {
         memset(buffers.mBuffers[0].mData, 0, buffers.mBuffers[0].mDataByteSize);
         output_flags = kAudioUnitRenderAction_OutputIsSilence;
     }
-    assert(output[0] == -12345.0f && output[frames * 3 + 1] == -12345.0f);
+    assert(output[0] == -12345.0f && output[total + 1] == -12345.0f);
 }
 float unitOutput(int sample) { assert(sample >= 0 && sample < 65536 * 3); return output[sample + 1]; }
 unsigned long long unitHost(void) { return host; }

@@ -142,6 +142,49 @@ void checkTerminal(int phase) {
 	fflush(stderr);
 }
 
+struct OffsetProbe {
+	int calls;
+	bool failed;
+};
+
+@realtime void offsetProcess(void* context, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+	var probe = (OffsetProbe*)context;
+	if (block.inputChannelCount != 2 || block.outputChannelCount != 2 || block.frameCount != 16 || inputs.length != (size_t)32 || outputs.length != (size_t)32) { probe->failed = true; return; }
+	for (int frame = 0; frame < 16; frame++) {
+		float first = 0.0f;
+		float second = 0.0f;
+		if (!inputs.tryGet((size_t)frame * (size_t)2, &first) || !inputs.tryGet((size_t)frame * (size_t)2 + (size_t)1, &second) || first != (float)(frame * 8) + 0.25f || second != (float)(frame * 8 + 1) + 0.25f) { probe->failed = true; }
+		outputs.trySet((size_t)frame * (size_t)2, (float)(frame + 1));
+		outputs.trySet((size_t)frame * (size_t)2 + (size_t)1, -(float)(frame + 1));
+	}
+	probe->calls++;
+}
+
+void checkCrossDeviceOffset() {
+	unitReset(0);
+	unitConfigureChannels(8, 10);
+	OffsetProbe probe = {0, false};
+	var request = DuplexAudioOpenRequest.duplex(1ULL, "input", AudioChannelSelection.leading(2), "output", AudioChannelSelection.leading(2), AudioStreamRequest(48000, 16));
+	var unit = CoreAudioUnit();
+	Expect.isTrue(unit.prepare(42u, 8, 10, 8, request, RealtimeAudioProgram(offsetProcess, &probe)) == AUDIO_DEVICE_OK);
+	Expect.isTrue(unit.start() == AUDIO_DEVICE_OK);
+	unitDeliver(16, 1, 0);
+	Expect.isTrue(!probe.failed && probe.calls == 1);
+	for (int frame = 0; frame < 16; frame++) {
+		for (int ch = 0; ch < 8; ch++) { Expect.isTrue(unitOutput(frame * 10 + ch) == 0.0f); }
+		Expect.isTrue(unitOutput(frame * 10 + 8) == (float)(frame + 1));
+		Expect.isTrue(unitOutput(frame * 10 + 9) == -(float)(frame + 1));
+	}
+	Expect.isTrue(unit.suspend() == AUDIO_DEVICE_OK && unit.drain() == AUDIO_DEVICE_OK);
+	Expect.isTrue(unit.close() == AUDIO_DEVICE_OK && pendingSessions() == 0);
+	unitReset(0);
+	unitConfigureChannels(8, 10);
+	var outOfRange = DuplexAudioOpenRequest.duplex(1ULL, "input", AudioChannelSelection.leading(2), "output", AudioChannelSelection([0, 2]), AudioStreamRequest(48000, 16));
+	var rejected = CoreAudioUnit();
+	Expect.isTrue(rejected.prepare(42u, 8, 10, 8, outOfRange, RealtimeAudioProgram(offsetProcess, &probe)) == AUDIO_DEVICE_UNSUPPORTED_FORMAT);
+	Expect.isTrue(rejected.close() == AUDIO_DEVICE_OK && pendingSessions() == 0);
+}
+
 int main(int argc, char** argv) {
 	if (argc > 1) { checkTerminal(atoi(argv[1])); return 1; }
 	int sizes[8] = {1, 127, 128, 129, 139, 256, 8193, 65536};
@@ -175,6 +218,7 @@ int main(int argc, char** argv) {
 	Expect.isTrue(unit.start() == AUDIO_DEVICE_OK && unitRegistrations() == 1);
 	Expect.isTrue(unit.suspend() == AUDIO_DEVICE_OK && unit.drain() == AUDIO_DEVICE_OK);
 	Expect.isTrue(unit.close() == AUDIO_DEVICE_OK && pendingSessions() == 0);
+	checkCrossDeviceOffset();
 	print("PASS: BTRC CoreAudio unit preserves samples, clocks and retryable ownership");
 	return 0;
 }
