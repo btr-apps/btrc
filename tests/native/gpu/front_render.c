@@ -894,6 +894,117 @@ static void test_general_blend_and_depth_only(void) {
     printf("PASS general blend and depth only\n");
 }
 
+/* Cross-stage storage buffers bound READ_WRITE to both vertex and pixel stages
+ * are accepted, while same-stage write-aliasing and cross-stage texture write-
+ * aliasing remain rejected (#349). */
+static void test_cross_stage_storage_buffers(BtrcGpuDevice* device) {
+    static const BtrcGpuBindingDescriptor rwVertexBindings[] = {
+        {"arena", 1u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ_WRITE, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+    };
+    static const BtrcGpuBindingDescriptor rwPixelBindings[] = {
+        {"arena", 1u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ_WRITE, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+    };
+    static const BtrcGpuBindingDescriptor roVertexBindings[] = {
+        {"arena", 1u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+    };
+    static const BtrcGpuBindingDescriptor sameStagePixelBindings[] = {
+        {"src", 0u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+        {"dst", 1u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ_WRITE, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+    };
+    static const BtrcGpuBindingDescriptor texVertexBindings[] = {
+        {"sampled", 0u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_2D, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_FORMAT_UNDEFINED, BTRC_GPU_NO_LENGTH, 0u},
+    };
+    static const BtrcGpuBindingDescriptor texPixelBindings[] = {
+        {"storage", 0u, BTRC_GPU_BINDING_STORAGE_TEXTURE, BTRC_GPU_ACCESS_WRITE, 0u, BTRC_GPU_TEXTURE_2D, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_FORMAT_RGBA8_UNORM, BTRC_GPU_NO_LENGTH, 0u},
+    };
+
+    BtrcGpuShaderDescriptor rwVs = front_shader(BTRC_GPU_STAGE_VERTEX, "arenaRwVs", rwVertexBindings, 1u, 0u);
+    BtrcGpuShaderDescriptor roVs = front_shader(BTRC_GPU_STAGE_VERTEX, "arenaRoVs", roVertexBindings, 1u, 0u);
+    BtrcGpuShaderDescriptor rwPs = front_shader(BTRC_GPU_STAGE_PIXEL, "arenaRwPs", rwPixelBindings, 1u, 0u);
+    BtrcGpuShaderDescriptor samePs = front_shader(BTRC_GPU_STAGE_PIXEL, "sameStagePs", sameStagePixelBindings, 2u, 0u);
+    BtrcGpuShaderDescriptor texVs = front_shader(BTRC_GPU_STAGE_VERTEX, "texAliasVs", texVertexBindings, 1u, 0u);
+    BtrcGpuShaderDescriptor texPs = front_shader(BTRC_GPU_STAGE_PIXEL, "texAliasPs", texPixelBindings, 1u, 0u);
+    rwVs.interfaceHash = roVs.interfaceHash = rwPs.interfaceHash = samePs.interfaceHash = texVs.interfaceHash = texPs.interfaceHash = 77u;
+    rwPs.colorTargetCount = samePs.colorTargetCount = texPs.colorTargetCount = 1u;
+
+    BtrcGpuTexture* target = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 16u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET);
+    BtrcGpuTexture* image = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 16u, 1u, BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_STORAGE);
+    BtrcGpuBuffer* arena = front_new_buffer(device, 256u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_SHARED);
+
+    BtrcGpuRenderPipelineDescriptor desc;
+    memset(&desc, 0, sizeof desc);
+    desc.colorTargetCount = 1u;
+    desc.colorFormats[0] = BTRC_GPU_FORMAT_RGBA8_UNORM;
+    desc.blend[0] = BTRC_GPU_BLEND_NONE;
+    desc.topology = BTRC_GPU_TOPOLOGY_TRIANGLE_LIST;
+    desc.cullMode = BTRC_GPU_CULL_NONE;
+    desc.frontFace = BTRC_GPU_FRONT_COUNTER_CLOCKWISE;
+    desc.sampleCount = 1u;
+
+    desc.vertex = &rwVs; desc.pixel = &rwPs;
+    BtrcGpuPipeline* rwPipe = NULL;
+    ACCEPTED((rwPipe = btrc_gpu_render_pipeline_create(device, &desc, &error_)) != NULL);
+    desc.vertex = &roVs; desc.pixel = &rwPs;
+    BtrcGpuPipeline* roRwPipe = NULL;
+    ACCEPTED((roRwPipe = btrc_gpu_render_pipeline_create(device, &desc, &error_)) != NULL);
+    desc.vertex = &roVs; desc.pixel = &samePs;
+    BtrcGpuPipeline* samePipe = NULL;
+    ACCEPTED((samePipe = btrc_gpu_render_pipeline_create(device, &desc, &error_)) != NULL);
+    desc.vertex = &texVs; desc.pixel = &texPs;
+    BtrcGpuPipeline* texPipe = NULL;
+    ACCEPTED((texPipe = btrc_gpu_render_pipeline_create(device, &desc, &error_)) != NULL);
+
+    BtrcGpuRenderPassDescriptor pass;
+    memset(&pass, 0, sizeof pass);
+    pass.colorCount = 1u;
+    pass.colors[0].texture = target;
+    pass.colors[0].load = BTRC_GPU_LOAD_CLEAR;
+    pass.colors[0].store = BTRC_GPU_STORE_KEEP;
+
+    BtrcGpuBatch* batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_render_begin(batch, &pass, &error_));
+
+    /* 1. Cross-stage READ_WRITE + READ_WRITE buffer sharing -> ACCEPTED. */
+    BtrcGpuBoundResource rwRes[2] = {
+        front_bound_buffer(1u, BTRC_GPU_STAGE_VERTEX, arena),
+        front_bound_buffer(1u, BTRC_GPU_STAGE_PIXEL, arena),
+    };
+    BtrcGpuArguments rwArgs = front_arguments(&rwVs, &rwPs, NULL, NULL, rwRes, 2u);
+    ACCEPTED(btrc_gpu_batch_draw(batch, rwPipe, &rwArgs, 3u, 1u, 0u, 0u, &error_));
+
+    /* 2. Cross-stage READ + READ_WRITE buffer sharing -> ACCEPTED. */
+    BtrcGpuArguments roRwArgs = front_arguments(&roVs, &rwPs, NULL, NULL, rwRes, 2u);
+    ACCEPTED(btrc_gpu_batch_draw(batch, roRwPipe, &roRwArgs, 3u, 1u, 0u, 0u, &error_));
+
+    /* 3. Same-stage READ + READ_WRITE buffer aliasing -> REJECTED. */
+    BtrcGpuBoundResource sameRes[3] = {
+        front_bound_buffer(1u, BTRC_GPU_STAGE_VERTEX, arena),
+        front_bound_buffer(0u, BTRC_GPU_STAGE_PIXEL, arena),
+        front_bound_buffer(1u, BTRC_GPU_STAGE_PIXEL, arena),
+    };
+    BtrcGpuArguments sameArgs = front_arguments(&roVs, &samePs, NULL, NULL, sameRes, 3u);
+    REJECTED(btrc_gpu_batch_draw(batch, samePipe, &sameArgs, 3u, 1u, 0u, 0u, &error_), "one of them writes it");
+
+    /* 4. Cross-stage texture read + storage write aliasing -> REJECTED. */
+    BtrcGpuBoundResource texRes[2] = {
+        front_bound_texture(0u, BTRC_GPU_STAGE_VERTEX, image),
+        front_bound_texture(0u, BTRC_GPU_STAGE_PIXEL, image),
+    };
+    BtrcGpuArguments texArgs = front_arguments(&texVs, &texPs, NULL, NULL, texRes, 2u);
+    REJECTED(btrc_gpu_batch_draw(batch, texPipe, &texArgs, 3u, 1u, 0u, 0u, &error_), "one of them writes it");
+
+    btrc_gpu_batch_render_end(batch);
+    btrc_gpu_batch_discard(batch);
+    btrc_gpu_pipeline_destroy(texPipe);
+    btrc_gpu_pipeline_destroy(samePipe);
+    btrc_gpu_pipeline_destroy(roRwPipe);
+    btrc_gpu_pipeline_destroy(rwPipe);
+    btrc_gpu_buffer_destroy(arena);
+    btrc_gpu_texture_destroy(image);
+    btrc_gpu_texture_destroy(target);
+    printf("PASS cross-stage storage buffers\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -932,6 +1043,8 @@ int main(void) {
     test_surface_color_spaces(device);
     btrc_gpu_fake_reset();
     test_damaged_present(device);
+    btrc_gpu_fake_reset();
+    test_cross_stage_storage_buffers(device);
     btrc_gpu_device_close(device);
     test_dmabuf_import();
     test_shared_texture();

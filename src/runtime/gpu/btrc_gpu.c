@@ -2441,13 +2441,17 @@ static bool front_bind_resource(FrontCall* call, const BtrcGpuShaderDescriptor* 
 }
 
 /* Section 5.3: exactly one resource of the right kind per binding slot of
- * each stage, no object both written and bound again. On success
- * `call->forwarded` is the pack a backend receives. */
+ * each stage, no object both written and bound again within a stage (or
+ * across stages for textures). Cross-stage storage buffers (e.g. a unified
+ * arena bound READ_WRITE to both vertex and pixel stages) are allowed.
+ * On success `call->forwarded` is the pack a backend receives. */
 static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
     const BtrcGpuArguments* arguments = call->arguments;
     const void* objects[FRONT_MAX_RESOURCES];
     const char* parameters[FRONT_MAX_RESOURCES];
     bool writes[FRONT_MAX_RESOURCES];
+    uint32_t kinds[FRONT_MAX_RESOURCES];
+    uint32_t boundStages[FRONT_MAX_RESOURCES];
     uint32_t seen[2] = {0u, 0u};
     call->writtenBufferCount = 0u;
     if (arguments->resourceCount > FRONT_MAX_RESOURCES || (arguments->resourceCount != 0u && arguments->resources == NULL)) {
@@ -2480,12 +2484,27 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         if (!front_bind_resource(call, shader, stageIndex, binding, resource, &call->resources[index], &objects[index], error)) { return false; }
         parameters[index] = front_text(binding->name, "<unnamed>");
         writes[index] = binding->access != BTRC_GPU_ACCESS_READ;
+        kinds[index] = binding->kind;
+        boundStages[index] = resource->stage;
         if (writes[index] && binding->kind == BTRC_GPU_BINDING_BUFFER) {
-            call->writtenBuffers[call->writtenBufferCount++] = front_buffer(resource->buffer);
+            FrontBuffer* written = front_buffer(resource->buffer);
+            bool alreadyNoted = false;
+            for (uint32_t w = 0u; w < call->writtenBufferCount; w++) {
+                if (call->writtenBuffers[w] == written) {
+                    alreadyNoted = true;
+                    break;
+                }
+            }
+            if (!alreadyNoted) { call->writtenBuffers[call->writtenBufferCount++] = written; }
         }
         for (uint32_t earlier = 0u; earlier < index; earlier++) {
             if (objects[index] != NULL && objects[earlier] == objects[index] && (writes[index] || writes[earlier])) {
-                return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': one object is bound to '%.60s' and to '%.60s', and one of them writes it", front_shader_name(shader), parameters[earlier], parameters[index]);
+                bool crossStageStorageBuffer = kinds[earlier] == BTRC_GPU_BINDING_BUFFER
+                    && kinds[index] == BTRC_GPU_BINDING_BUFFER
+                    && boundStages[earlier] != boundStages[index];
+                if (!crossStageStorageBuffer) {
+                    return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': one object is bound to '%.60s' and to '%.60s', and one of them writes it", front_shader_name(shader), parameters[earlier], parameters[index]);
+                }
             }
         }
     }
