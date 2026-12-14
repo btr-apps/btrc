@@ -6,6 +6,7 @@ import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSViewInput;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.ISlider;
+import Library.UI.Native.MacOS.MacOSContainer;
 import Library.UI.Native.MacOS.MacOSSlider;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.MacOS.MacOSRunLoop;
@@ -218,5 +219,34 @@ int main() {
 	window.close();
 	context.close(); Expect.isTrue(signal.close());
 	for (int mode = 0; mode < 5; mode++) { PressureSliderChecks.run(mode, false); PressureSliderChecks.run(mode, true); } PressureSliderChecks.run(5, false);
+	/* Regression for btrc#337: attaching 200 native sliders (600 channels) in one
+	 * window must scale linearly without exhausting the 16,384 capture budget. */
+	{
+		var scaleSignal = MacOSRunLoopSignal();
+		var scaleContext = MacOSViewContext(MacOSSemanticWake(scaleSignal), 64, null, 16384);
+		var scaleQueue = scaleContext.createQueue();
+		var scaleRoot = MacOSContainer();
+		scaleRoot.stateNode().configure(scaleContext);
+		var scaleScope = CallbackScope();
+		var scaleObserved = SliderObservation();
+		Vector<MacOSSlider> sliders = [];
+		for (int i = 0; i < 200; i++) {
+			var s = MacOSSlider(0.0, 1.0, 0);
+			s.stateNode().configure(scaleContext);
+			s.onPreview(scaleObserved, scaleScope);
+			s.onCommit(scaleObserved, scaleScope);
+			s.onCancel(scaleObserved, scaleScope);
+			scaleRoot.attach(s);
+			sliders.push(s);
+		}
+		scaleRoot.stateNode().attachWindow(scaleQueue, true, WINDOW_EXPOSURE_EXPOSED);
+		Expect.isTrue(scaleQueue.captureOwner().used() == 600);
+		scaleRoot.stateNode().detachWindow();
+		Expect.isTrue(scaleScope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(scaleRoot.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(scaleQueue.captureOwner().used() == 0);
+		scaleContext.close();
+		Expect.isTrue(scaleSignal.close());
+	}
 	print("PASS: UI2 macOS slider model and semantic controls"); return 0;
 }

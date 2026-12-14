@@ -2,6 +2,7 @@
  * Public UI2 values remain in ControlEvents; this owner never captures native
  * input, starts a loop, or transfers managed snapshots across threads. */
 import Library.Interop.Callback;
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.UI.Native.UIWatchdog;
 
@@ -99,7 +100,9 @@ interface IControlEventStorage { void requireOwner(ControlEventCaptureOwner owne
 class ControlEventCaptureSlot {
 	public bool occupied = false;
 	public bool released = false;
+	public bool isCurrent = false;
 	public long long registration;
+	public long long leaseIdentity = 0LL;
 	public ControlEventCaptureSlot(long long registration) { self.registration = registration; }
 }
 
@@ -108,14 +111,8 @@ class ControlEventCaptureRegistrationState {
 	public bool open = true;
 	public ControlEventCaptureSlot? current = null;
 	public long long base = 0LL;
+	public Vector<long long> leases = [];
 	public ControlEventCaptureRegistrationState(long long identity) { self.identity = identity; }
-}
-
-class ControlEventCaptureParticipant {
-	public long long registration;
-	public ControlEventCaptureSlot slot;
-	public bool removed = false;
-	public ControlEventCaptureParticipant(long long registration, ControlEventCaptureSlot slot) { self.registration = registration; self.slot = slot; }
 }
 
 class ControlEventCaptureLeaseState {
@@ -127,7 +124,8 @@ class ControlEventCaptureLeaseState {
 	public bool consumed = false;
 	public bool finished = false;
 	public bool local;
-	public Vector<ControlEventCaptureParticipant> participants = [];
+	public Vector<ControlEventCaptureSlot> reserveSlots = [];
+	public Vector<ControlEventCaptureSlot> heldSlots = [];
 	public ControlEventCaptureSlot? ordered = null;
 	public ControlEventCaptureLeaseState(long long identity, long long registration, bool reusable, bool local) { self.identity = identity; self.registration = registration; self.reusable = reusable; self.local = local; }
 }
@@ -233,10 +231,14 @@ class ControlEventCaptureLease {
  * changing keys or starting native operations. This owner does not enable a
  * provider, choose its capacity, admit native input or retain snapshots.
  *
- * used = charged current slots + lease participant slots + ordered slots.
- * Local leases account for K; ordered slots account for U. All unused promises
- * remain charged. Closing registrations retain occupied credits until drain.
- * An entered snapshot uses one separate slot, never another queue invocation. */
+ * used = charged current slots + lease reserve/held slots + ordered slots.
+ * Each capturing registration owns one current slot, and each non-local
+ * barrier lease reserves slots for currently occupied registrations (minimum
+ * one when capturing registrations exist) instead of multiplying across every
+ * idle control in the window, keeping registration cost O(N) and operations
+ * O(1) amortized. Local leases account for K; ordered slots account for U.
+ * Closing registrations retain occupied credits until drain. An entered
+ * snapshot uses one separate slot, never another queue invocation. */
 class ControlEventCaptureOwner {
 	private int _capacity;
 	private int _used = 0;
@@ -245,8 +247,10 @@ class ControlEventCaptureOwner {
 	private long long _next = 1LL;
 	private ControlEventTerminalPool _pool;
 	private bool _bound = false;
-	private Vector<ControlEventCaptureRegistrationState> _registrations = [];
-	private Vector<ControlEventCaptureLeaseState> _leases = [];
+	private int _capturingCount = 0;
+	private Map<long long, ControlEventCaptureRegistrationState> _registrations = {};
+	private Map<long long, ControlEventCaptureLeaseState> _leases = {};
+	private Map<long long, ControlEventCaptureRegistrationState> _occupiedRegs = {};
 	public ControlEventCaptureOwner(int capacity, ControlEventTerminalPool pool) { if (capacity < 0 || capacity > 65536 || pool == null) { throw "Invalid capture credit capacity"; } self._capacity = capacity; self._pool = pool; }
 
 	public void bind(ControlEventTerminalPool pool) { if (pool != self._pool || self._bound || self._sealed) { throw "Capture owner requires one queue with its registration pool"; } self._bound = true; }
@@ -259,7 +263,7 @@ class ControlEventCaptureOwner {
 
 	public int used() { return self._used; }
 
-	public int available() { return self._capacity - self._used; }
+	public int available() { return self._used >= self._capacity ? 0 : self._capacity - self._used; }
 
 	public bool canReserveKeyChange() { return !self._sealed && self.available() > 0 && self._leases.length < self._capacity; }
 
@@ -269,46 +273,61 @@ class ControlEventCaptureOwner {
 
 	private long long identity() { if (self._next == 9223372036854775807LL) { throw "Capture identities exhausted"; } return self._next++; }
 
-	private ControlEventCaptureSlot allocate(long long registration) { if (self._used == self._capacity) { throw "Capture credit allocation exceeded reservation"; } self._used++; return ControlEventCaptureSlot(registration); }
+	private ControlEventCaptureSlot allocate(long long registration) { if (self._used >= self._capacity) { throw "Capture credit allocation exceeded reservation"; } self._used++; return ControlEventCaptureSlot(registration); }
 
-	private void releaseSlot(ControlEventCaptureSlot slot) { if (slot.occupied || slot.released || self._used <= 0) { throw "Capture credit is not releasable"; } slot.released = true; self._used--; }
+	private ControlEventCaptureSlot allocateEpochOverflow(long long registration) { self._used++; return ControlEventCaptureSlot(registration); }
 
-	private ControlEventCaptureRegistrationState? findRegistration(long long identity) { for registration in self._registrations { if (registration.identity == identity) { return registration; } } return null; }
+	private void releaseSlot(ControlEventCaptureSlot slot) { if (slot.occupied || slot.released || self._used <= 0) { throw "Capture credit is not releasable"; } slot.released = true; slot.isCurrent = false; slot.leaseIdentity = 0LL; self._used--; }
+
+	private ControlEventCaptureRegistrationState? findRegistration(long long identity) { return self._registrations.has(identity) ? self._registrations.get(identity) : null; }
 
 	private ControlEventCaptureRegistrationState requireRegistration(ControlEventCaptureRegistration handle) {
 		handle.requireOwner(self); var registration = self.findRegistration(handle.identity());
 		if (self._sealed || registration == null || !registration.open) { throw "Capture registration is closed"; } return registration;
 	}
 
-	private ControlEventCaptureLeaseState? findLease(long long identity) { for lease in self._leases { if (lease.identity == identity) { return lease; } } return null; }
+	private ControlEventCaptureLeaseState? findLease(long long identity) { return self._leases.has(identity) ? self._leases.get(identity) : null; }
 
 	private ControlEventCaptureLeaseState requireLease(long long identity, long long serial) {
 		var lease = self.findLease(identity);
 		if (lease == null || !lease.acquired || lease.serial != serial) { throw "Capture lease is stale"; } return lease;
 	}
 
-	private int participantCount() { int count = 0; for registration in self._registrations { if (registration.open && registration.current != null) { count++; } } return count; }
-
-	private bool acceptsParticipant(ControlEventCaptureLeaseState lease) { return !lease.local && (lease.reusable || !lease.consumed); }
-
-	private void addParticipants(ControlEventCaptureLeaseState lease) {
-		for registration in self._registrations { if (registration.open && registration.current != null) { lease.participants.push(ControlEventCaptureParticipant(registration.identity, self.allocate(registration.identity))); } }
-	}
+	private bool needsFirstReserve(ControlEventCaptureLeaseState lease) { return !lease.local && !lease.consumed && lease.reserveSlots.isEmpty(); }
 
 	public ControlEventCaptureRegistration? reserveRegistration(bool captures, bool firstBarrier) {
-		if (self._sealed || self._registrations.length == self._capacity || (firstBarrier && self._leases.length == self._capacity)) { return null; }
+		if (self._sealed || self._registrations.length >= self._capacity || (firstBarrier && self._leases.length >= self._capacity)) { return null; }
 		int cost = captures ? 1 : 0;
-		if (captures) { for lease in self._leases { if (self.acceptsParticipant(lease)) { cost++; } } }
-		if (firstBarrier) { cost += self.participantCount() + (captures ? 1 : 0); }
+		bool firstCapturing = captures && self._capturingCount == 0;
+		if (firstCapturing) {
+			for lease in self._leases.values() {
+				if (self.needsFirstReserve(lease)) { cost++; }
+			}
+		}
+		bool willHaveCapturing = self._capturingCount > 0 || captures;
+		if (firstBarrier && willHaveCapturing) { cost++; }
 		if (cost > self.available()) { return null; }
 		self.requireIdentities(firstBarrier ? 1 : 0);
 		var registration = ControlEventCaptureRegistrationState(self._pool.registrationIdentity());
 		if (captures) {
-			registration.current = self.allocate(registration.identity);
-			for lease in self._leases { if (self.acceptsParticipant(lease)) { lease.participants.push(ControlEventCaptureParticipant(registration.identity, self.allocate(registration.identity))); } }
+			var slot = self.allocate(registration.identity);
+			slot.isCurrent = true;
+			registration.current = slot;
+			if (firstCapturing) {
+				for lease in self._leases.values() {
+					if (self.needsFirstReserve(lease)) { lease.reserveSlots.push(self.allocate(0LL)); }
+				}
+			}
+			self._capturingCount++;
 		}
-		self._registrations.push(registration);
-		if (firstBarrier) { var base = ControlEventCaptureLeaseState(self.identity(), registration.identity, true, false); self.addParticipants(base); self._leases.push(base); registration.base = base.identity; }
+		self._registrations.put(registration.identity, registration);
+		if (firstBarrier) {
+			var base = ControlEventCaptureLeaseState(self.identity(), registration.identity, true, false);
+			if (self._capturingCount > 0) { base.reserveSlots.push(self.allocate(0LL)); }
+			self._leases.put(base.identity, base);
+			registration.base = base.identity;
+			registration.leases.push(base.identity);
+		}
 		return ControlEventCaptureRegistration(self, registration.identity);
 	}
 
@@ -321,16 +340,28 @@ class ControlEventCaptureOwner {
 		if (self._sealed) { return null; }
 		var registration = self.requireRegistration(handle);
 		if (local && registration.current == null) { throw "Key transition requires a capture registration"; }
-		if (!ordered && !local && registration.base != 0LL) { var base = self.findLease(registration.base); if (base != null && !base.acquired) { return self.acquire(base); } }
-		if (self._leases.length == self._capacity) { return null; }
-		int cost = local ? 1 : self.participantCount() + (ordered ? 1 : 0);
+		if (!ordered && !local && registration.base != 0LL) {
+			var base = self.findLease(registration.base);
+			if (base != null && !base.acquired) {
+				int topUp = self._occupiedRegs.length - base.reserveSlots.length;
+				if (topUp > 0) {
+					if (topUp > self.available()) { return null; }
+					for (int index = 0; index < topUp; index++) { base.reserveSlots.push(self.allocate(0LL)); }
+				}
+				return self.acquire(base);
+			}
+		}
+		if (self._leases.length >= self._capacity) { return null; }
+		int reserveNeeded = local ? 1 : (self._capturingCount == 0 ? 0 : (self._occupiedRegs.length > 1 ? self._occupiedRegs.length : 1));
+		int cost = reserveNeeded + (ordered ? 1 : 0);
 		if (cost > self.available()) { return null; }
 		self.requireIdentities(1);
 		var lease = ControlEventCaptureLeaseState(self.identity(), registration.identity, false, local);
-		if (local) { lease.participants.push(ControlEventCaptureParticipant(registration.identity, self.allocate(registration.identity))); }
-		else { self.addParticipants(lease); }
+		for (int index = 0; index < reserveNeeded; index++) { lease.reserveSlots.push(self.allocate(local ? registration.identity : 0LL)); }
 		if (ordered) { lease.ordered = self.allocate(registration.identity); }
-		self._leases.push(lease); return self.acquire(lease);
+		self._leases.put(lease.identity, lease);
+		registration.leases.push(lease.identity);
+		return self.acquire(lease);
 	}
 
 	public ControlEventCaptureLease? reserveBarrier(ControlEventCaptureRegistration registration) { return self.reserve(registration, false, false); }
@@ -342,58 +373,127 @@ class ControlEventCaptureOwner {
 	public ControlEventCaptureReceipt capture(ControlEventCaptureRegistration handle) {
 		var registration = self.requireRegistration(handle); var slot = registration.current;
 		if (slot == null) { throw "Registration has no capture slot"; }
-		bool owns = !slot.occupied; slot.occupied = true; return ControlEventCaptureReceipt(self, slot, owns);
+		bool owns = !slot.occupied;
+		if (owns) {
+			slot.occupied = true;
+			self._occupiedRegs.put(registration.identity, registration);
+		}
+		return ControlEventCaptureReceipt(self, slot, owns);
 	}
 
 	public ControlEventCaptureBarrier commitLease(long long identity, long long serial) {
 		var lease = self.requireLease(identity, serial);
 		if (self._sealed || lease.consumed || lease.finished) { throw "Capture lease cannot be committed"; }
-		for participant in lease.participants {
-			var registration = self.findRegistration(participant.registration);
-			if (participant.removed || registration == null || !registration.open || registration.current == null || participant.slot.occupied) { throw "Capture lease has an invalid participant"; }
-		}
-		for participant in lease.participants {
-			var registration = self.findRegistration(participant.registration);
-			if (registration == null) { throw "Capture lease has an invalid participant"; }
+		if (lease.local) {
+			var registration = self.findRegistration(lease.registration);
+			if (registration == null || !registration.open || registration.current == null || lease.reserveSlots.isEmpty()) { throw "Capture lease has an invalid participant"; }
+			var fresh = lease.reserveSlots.pop();
+			if (fresh.occupied || fresh.released) { throw "Capture lease has an invalid participant"; }
 			var previous = registration.current;
 			if (previous == null) { throw "Capture lease has an invalid participant"; }
-			registration.current = participant.slot; participant.slot = previous;
+			previous.isCurrent = false;
+			if (previous.occupied) { self._occupiedRegs.remove(registration.identity); }
+			fresh.registration = registration.identity; fresh.isCurrent = true; fresh.leaseIdentity = 0LL;
+			registration.current = fresh;
+			previous.leaseIdentity = lease.identity;
+			lease.heldSlots.push(previous);
+		} else {
+			var occupied = self._occupiedRegs.values();
+			for registration in occupied {
+				var previous = registration.current;
+				if (!registration.open || previous == null || !previous.occupied) { continue; }
+				var fresh = !lease.reserveSlots.isEmpty() ? lease.reserveSlots.pop() : self.allocateEpochOverflow(registration.identity);
+				previous.isCurrent = false;
+				fresh.registration = registration.identity; fresh.isCurrent = true; fresh.leaseIdentity = 0LL;
+				registration.current = fresh;
+				previous.leaseIdentity = lease.identity;
+				lease.heldSlots.push(previous);
+			}
+			self._occupiedRegs.clear();
 		}
 		lease.consumed = true; var ordered = lease.ordered; if (ordered != null) { ordered.occupied = true; }
 		return ControlEventCaptureBarrier(self, identity, serial, ordered != null, lease.local);
 	}
 
-	private void collect() {
-		for (int index = self._leases.length - 1; index >= 0; index--) {
-			var lease = self._leases.get(index); bool recovered = true;
-			for (int position = lease.participants.length - 1; position >= 0; position--) {
-				var participant = lease.participants.get(position);
-				if (participant.removed && !participant.slot.occupied) { self.releaseSlot(participant.slot); lease.participants.remove(position); }
-				else if (participant.slot.occupied) { recovered = false; }
+	private void tryCollectLease(ControlEventCaptureLeaseState lease) {
+		for (int position = lease.heldSlots.length - 1; position >= 0; position--) {
+			var slot = lease.heldSlots.get(position);
+			if (!slot.occupied) {
+				lease.heldSlots.remove(position);
+				slot.leaseIdentity = 0LL;
+				if (lease.reusable && !lease.local && self._capturingCount > 0 && lease.reserveSlots.isEmpty()) {
+					slot.registration = 0LL;
+					lease.reserveSlots.push(slot);
+				} else {
+					self.releaseSlot(slot);
+				}
 			}
-			if (!lease.finished || !recovered) { continue; }
-			var ordered = lease.ordered; if (ordered != null) { if (ordered.occupied) { continue; } self.releaseSlot(ordered); lease.ordered = null; }
-			if (lease.reusable) { lease.acquired = false; lease.consumed = false; lease.finished = false; }
-			else { for participant in lease.participants { self.releaseSlot(participant.slot); } lease.participants.clear(); self._leases.remove(index); }
 		}
-		for (int index = self._registrations.length - 1; index >= 0; index--) {
-			var registration = self._registrations.get(index); var current = registration.current;
-			if (!registration.open && (current == null || !current.occupied)) { if (current != null) { self.releaseSlot(current); registration.current = null; } self._registrations.remove(index); }
+		if (!lease.finished || !lease.heldSlots.isEmpty()) { return; }
+		var ordered = lease.ordered;
+		if (ordered != null) {
+			if (ordered.occupied) { return; }
+			self.releaseSlot(ordered); lease.ordered = null;
+		}
+		if (lease.reusable) {
+			int target = self._capturingCount > 0 ? 1 : 0;
+			while (lease.reserveSlots.length > target) { self.releaseSlot(lease.reserveSlots.pop()); }
+			lease.acquired = false; lease.consumed = false; lease.finished = false;
+		} else {
+			while (!lease.reserveSlots.isEmpty()) { self.releaseSlot(lease.reserveSlots.pop()); }
+			self._leases.remove(lease.identity);
+			var ownerReg = self.findRegistration(lease.registration);
+			if (ownerReg != null) {
+				for (int index = ownerReg.leases.length - 1; index >= 0; index--) {
+					if (ownerReg.leases.get(index) == lease.identity) { ownerReg.leases.remove(index); break; }
+				}
+			}
+		}
+	}
+
+	private void tryCollectRegistration(ControlEventCaptureRegistrationState registration) {
+		if (registration.open) { return; }
+		var current = registration.current;
+		if (current != null && current.occupied) { return; }
+		if (current != null) { self.releaseSlot(current); registration.current = null; }
+		self._registrations.remove(registration.identity);
+	}
+
+	private void releaseIdleReservesIfZeroCapturing() {
+		if (self._capturingCount != 0) { return; }
+		for lease in self._leases.values() {
+			if (!lease.local && !lease.consumed) {
+				while (!lease.reserveSlots.isEmpty()) { self.releaseSlot(lease.reserveSlots.pop()); }
+			}
 		}
 	}
 
 	public void finishLease(long long identity, long long serial) {
 		var lease = self.requireLease(identity, serial); if (!lease.consumed || lease.finished) { throw "Capture barrier is not live"; }
-		lease.finished = true; var ordered = lease.ordered; if (ordered != null) { ordered.occupied = false; } self.collect();
+		lease.finished = true; var ordered = lease.ordered; if (ordered != null) { ordered.occupied = false; } self.tryCollectLease(lease);
 	}
 
 	public void abandonLease(long long identity, long long serial) {
 		var lease = self.findLease(identity); if (lease == null) { return; }
 		lease = self.requireLease(identity, serial); if (lease.consumed) { throw "Consumed capture lease belongs to its record"; }
-		lease.finished = true; self.collect();
+		lease.finished = true; self.tryCollectLease(lease);
 	}
 
-	public void releaseRecord(ControlEventCaptureSlot slot) { if (!slot.occupied || slot.released) { throw "Capture record does not own its slot"; } slot.occupied = false; self.collect(); }
+	public void releaseRecord(ControlEventCaptureSlot slot) {
+		if (!slot.occupied || slot.released) { throw "Capture record does not own its slot"; }
+		slot.occupied = false;
+		if (slot.isCurrent) {
+			self._occupiedRegs.remove(slot.registration);
+			var registration = self.findRegistration(slot.registration);
+			if (registration != null && !registration.open) { self.tryCollectRegistration(registration); }
+		} else if (slot.leaseIdentity != 0LL) {
+			var lease = self.findLease(slot.leaseIdentity);
+			if (lease != null) { self.tryCollectLease(lease); }
+		} else {
+			var registration = self.findRegistration(slot.registration);
+			if (registration != null && !registration.open) { self.tryCollectRegistration(registration); }
+		}
+	}
 
 	public void enter() { if (self._entered) { throw "Capture delivery cannot re-enter"; } self._entered = true; }
 
@@ -402,18 +502,40 @@ class ControlEventCaptureOwner {
 	public void cancelRegistration(ControlEventCaptureRegistration handle) {
 		handle.requireOwner(self); var registration = self.findRegistration(handle.identity()); if (registration == null || !registration.open) { return; }
 		registration.open = false;
-		for lease in self._leases {
-			for participant in lease.participants { if (participant.registration == registration.identity) { participant.removed = true; } }
-			if (lease.registration == registration.identity) { lease.reusable = false; if (!lease.consumed) { lease.finished = true; } }
+		self._occupiedRegs.remove(registration.identity);
+		bool wasCapturing = registration.current != null;
+		if (registration.current != null) { registration.current.isCurrent = false; }
+		if (wasCapturing) { self._capturingCount--; }
+		Vector<long long> ownedLeases = [];
+		for leaseId in registration.leases { ownedLeases.push(leaseId); }
+		for leaseId in ownedLeases {
+			var lease = self.findLease(leaseId);
+			if (lease != null) {
+				lease.reusable = false;
+				if (!lease.consumed) { lease.finished = true; }
+				self.tryCollectLease(lease);
+			}
 		}
-		self.collect();
+		self.tryCollectRegistration(registration);
+		if (wasCapturing && self._capturingCount == 0) { self.releaseIdleReservesIfZeroCapturing(); }
 	}
 
 	public void seal() {
 		if (self._sealed) { return; } self._sealed = true;
-		for registration in self._registrations { registration.open = false; }
-		for lease in self._leases { lease.reusable = false; for participant in lease.participants { participant.removed = true; } if (!lease.consumed) { lease.finished = true; } }
-		self.collect();
+		self._occupiedRegs.clear();
+		self._capturingCount = 0;
+		var regs = self._registrations.values();
+		for registration in regs {
+			registration.open = false;
+			if (registration.current != null) { registration.current.isCurrent = false; }
+		}
+		var leases = self._leases.values();
+		for lease in leases {
+			lease.reusable = false;
+			if (!lease.consumed) { lease.finished = true; }
+			self.tryCollectLease(lease);
+		}
+		for registration in regs { self.tryCollectRegistration(registration); }
 	}
 }
 

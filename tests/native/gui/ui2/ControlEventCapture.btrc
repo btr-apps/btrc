@@ -100,24 +100,24 @@ class CaptureChecks {
 	class void close(ControlEventCaptureOwner owner, ControlEventQueue queue, CaptureReceiver receiver) { owner.seal(); queue.close(); Expect.isTrue(owner.used() == 0 && !owner.entered() && receiver.pending == 0); }
 
 	class void replacementAndBaseRecovery() {
-		var pool = ControlEventTerminalPool(8); var owner = ControlEventCaptureOwner(4, pool); var queue = ControlEventQueue(1, pool, 0, owner); var receiver = CaptureReceiver();
+		var pool = ControlEventTerminalPool(8); var owner = ControlEventCaptureOwner(3, pool); var queue = ControlEventQueue(1, pool, 0, owner); var receiver = CaptureReceiver();
 		var first = owner.reserveRegistration(true, false); var second = owner.reserveRegistration(true, true);
 		if (first == null || second == null) { throw "missing registration"; }
-		Expect.isTrue(owner.used() == 4);
+		Expect.isTrue(owner.used() == 3);
 		CaptureChecks.snapshot(owner, queue, first, receiver, 10); CaptureChecks.snapshot(owner, queue, first, receiver, 11);
 		var base = owner.reserveBarrier(second); if (base == null) { throw "missing barrier"; }
 		CaptureChecks.terminal(queue, pool, second, receiver, 20, base);
 		CaptureChecks.snapshot(owner, queue, first, receiver, 12); CaptureChecks.snapshot(owner, queue, first, receiver, 13);
-		Expect.isTrue(queue.pendingCount() == 3 && owner.used() == 4 && owner.reserveBarrier(second) == null);
+		Expect.isTrue(queue.pendingCount() == 3 && owner.used() == 3 && owner.reserveBarrier(second) == null);
 		while (queue.dispatchOne()) {}
 		Expect.isTrue(receiver.values.length == 3 && receiver.values.get(0) == 11 && receiver.values.get(1) == 20 && receiver.values.get(2) == 13);
-		Expect.isTrue(queue.retired(CONTROL_EVENT_SUPERSEDED) == 2LL && owner.used() == 4);
+		Expect.isTrue(queue.retired(CONTROL_EVENT_SUPERSEDED) == 2LL && owner.used() == 3);
 		var rearmed = owner.reserveBarrier(second); if (rearmed == null) { throw "missing rearmed barrier"; } rearmed.cancel();
 		CaptureChecks.snapshot(owner, queue, first, receiver, 30);
 		base = owner.reserveBarrier(second); if (base == null) { throw "missing barrier"; } CaptureChecks.terminal(queue, pool, second, receiver, 40, base);
 		queue.cancelRegistration(second.identity());
 		CaptureChecks.snapshot(owner, queue, first, receiver, 35); Expect.isTrue(queue.pendingCount() == 2);
-		Expect.isTrue(owner.reserveBarrier(second) == null && owner.used() == 4);
+		Expect.isTrue(owner.reserveBarrier(second) == null && owner.used() == 3);
 		Expect.isTrue(queue.dispatchOne()); rearmed = owner.reserveBarrier(second); if (rearmed == null) { throw "missing rearmed barrier"; } rearmed.cancel();
 		Expect.isTrue(queue.dispatchOne() && receiver.values.get(receiver.values.length - 1) == 35);
 		Expect.isTrue(pool.available() == 8); CaptureChecks.close(owner, queue, receiver);
@@ -125,10 +125,10 @@ class CaptureChecks {
 
 	class void subscriptionObligations() {
 		var pool = ControlEventTerminalPool(8);
-		var owner = ControlEventCaptureOwner(4, pool); var first = owner.reserveRegistration(true, true); if (first == null) { throw "missing first"; } Expect.isTrue(owner.used() == 2);
+		var owner = ControlEventCaptureOwner(3, pool); var first = owner.reserveRegistration(true, true); if (first == null) { throw "missing first"; } Expect.isTrue(owner.used() == 2);
 		var old = owner.capture(first); var lease = owner.reserveBarrier(first); if (lease == null) { throw "missing lease"; } var barrier = lease.commit();
-		var second = owner.reserveRegistration(true, false); if (second == null) { throw "missing second"; } Expect.isTrue(owner.used() == 4);
-		Expect.isTrue(owner.reserveRegistration(true, false) == null && owner.used() == 4);
+		var second = owner.reserveRegistration(true, false); if (second == null) { throw "missing second"; } Expect.isTrue(owner.used() == 3);
+		Expect.isTrue(owner.reserveRegistration(true, false) == null && owner.used() == 3);
 		second.cancel(); second.cancel(); Expect.isTrue(owner.used() == 2);
 		barrier.retired(); var overlap = owner.reserveBarrier(first); if (overlap == null) { throw "missing overlap"; } Expect.isTrue(owner.used() == 3); overlap.cancel();
 		old.retired(); var ready = owner.reserveBarrier(first); if (ready == null) { throw "missing ready"; } ready.cancel(); owner.seal(); Expect.isTrue(owner.used() == 0);
@@ -136,11 +136,57 @@ class CaptureChecks {
 		var prior = consumed.capture(source); var once = consumed.reserveBarrier(source); if (once == null) { throw "missing once"; } var final = once.commit();
 		var later = consumed.reserveRegistration(true, false); Expect.isTrue(later != null && consumed.used() == 3);
 		final.retired(); prior.retired(); Expect.isTrue(consumed.used() == 2); consumed.seal(); Expect.isTrue(consumed.used() == 0);
-		var future = ControlEventCaptureOwner(3, pool); source = future.reserveRegistration(true, false); if (source == null) { throw "missing source"; }
+		var future = ControlEventCaptureOwner(2, pool); source = future.reserveRegistration(true, false); if (source == null) { throw "missing source"; }
 		once = future.reserveBarrier(source); if (once == null) { throw "missing once"; } Expect.isTrue(future.used() == 2);
 		Expect.isTrue(future.reserveRegistration(true, false) == null && future.used() == 2);
 		once.cancel(); later = future.reserveRegistration(true, false); Expect.isTrue(later != null && future.used() == 2);
 		future.seal(); Expect.isTrue(future.used() == 0);
+	}
+
+	class void linearManyControlsScaling() {
+		/* Regression for btrc#337: 250 sliders (250 capturing + 500 terminal) plus 100
+		 * buttons (100 terminal) scale O(N) at 850 credits out of 16,384, never O(P * L). */
+		var pool = ControlEventTerminalPool(4096);
+		var owner = ControlEventCaptureOwner(16384, pool);
+		var queue = ControlEventQueue(64, pool, 0, owner);
+		var receiver = CaptureReceiver();
+		Vector<ControlEventCaptureRegistration> previews = [];
+		Vector<ControlEventCaptureRegistration> commits = [];
+		Vector<ControlEventCaptureRegistration> cancels = [];
+		Vector<ControlEventCaptureRegistration> buttons = [];
+		for (int i = 0; i < 250; i++) {
+			var p = owner.reserveRegistration(true, false);
+			var c = owner.reserveRegistration(false, true);
+			var k = owner.reserveRegistration(false, true);
+			if (p == null || c == null || k == null) { throw "linear slider scaling exhausted credits"; }
+			previews.push(p); commits.push(c); cancels.push(k);
+		}
+		for (int i = 0; i < 100; i++) {
+			var b = owner.reserveRegistration(false, true);
+			if (b == null) { throw "linear button scaling exhausted credits"; }
+			buttons.push(b);
+		}
+		Expect.isTrue(owner.used() == 850);
+		/* Two distinct sliders both capture before a barrier commits, verifying
+		 * multi-occupied epoch isolation under linear accounting. */
+		CaptureChecks.snapshot(owner, queue, previews.get(0), receiver, 100);
+		CaptureChecks.snapshot(owner, queue, previews.get(1), receiver, 200);
+		var commitLease = owner.reserveBarrier(commits.get(0));
+		if (commitLease == null) { throw "missing commit barrier under scale"; }
+		CaptureChecks.terminal(queue, pool, commits.get(0), receiver, 300, commitLease);
+		CaptureChecks.snapshot(owner, queue, previews.get(0), receiver, 101);
+		CaptureChecks.snapshot(owner, queue, previews.get(1), receiver, 201);
+		Expect.isTrue(queue.pendingCount() == 5);
+		while (queue.dispatchOne()) {}
+		Expect.isTrue(receiver.values.length == 5);
+		Expect.isTrue(receiver.values.get(0) == 100 && receiver.values.get(1) == 200 && receiver.values.get(2) == 300 && receiver.values.get(3) == 101 && receiver.values.get(4) == 201);
+		Expect.isTrue(owner.used() == 850);
+		for reg in previews { reg.cancel(); }
+		Expect.isTrue(owner.used() == 0);
+		for reg in commits { reg.cancel(); }
+		for reg in cancels { reg.cancel(); }
+		for reg in buttons { reg.cancel(); }
+		CaptureChecks.close(owner, queue, receiver);
 	}
 
 	class void localKeysAndOrderedRecords() {
@@ -330,7 +376,7 @@ class CaptureChecks {
 }
 
 int main() {
-	CaptureChecks.replacementAndBaseRecovery(); CaptureChecks.subscriptionObligations(); CaptureChecks.localKeysAndOrderedRecords();
+	CaptureChecks.replacementAndBaseRecovery(); CaptureChecks.subscriptionObligations(); CaptureChecks.linearManyControlsScaling(); CaptureChecks.localKeysAndOrderedRecords();
 	CaptureChecks.enteredOwnership(); CaptureChecks.cancellationAndRebind(); CaptureChecks.failureRetirement();
 	CaptureChecks.metadataAndForeignOwners(); CaptureChecks.abandonedPreparations(); CaptureChecks.queueOwnership();
 	CaptureChecks.atomicAdmission(); CaptureChecks.atomicReplacement(); CaptureChecks.cancelledAdmission(); CaptureChecks.replacementRevalidation();
