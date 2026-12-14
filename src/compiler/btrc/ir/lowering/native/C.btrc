@@ -162,7 +162,11 @@ class CNativeLowerer {
 			}
 			arguments = selectedArguments;
 		}
-		IRNode call = IRNode.call(declaration.name, arguments);
+		string calleeName = contract.nativeCallee.isEmpty() ? declaration.name : contract.nativeCallee;
+		if (contract.realtimeSafe && !contract.nativeCallee.isEmpty()) {
+			module.realtimeSafeExternals.put(contract.nativeCallee, true);
+		}
+		IRNode call = IRNode.call(calleeName, arguments);
 		if (!contract.resourceResult.isEmpty()) {
 			call = self.boundary.nativeValue(call, self.boundary.nativeSpellings.get(contract.resourceResult));
 			/* A factory's interface pointer is one claim, counted against the apartment. */
@@ -178,7 +182,7 @@ class CNativeLowerer {
 		} else if (contract.ownedOutput != null) {
 			self.nativeOwnedOutput(declaration, contract.ownedOutput, arguments, parameterNames, statements, releases, cleanup);
 		} else if (self.boundary.uniqueResource(contract.resourceResult)) {
-			self.nativeUniqueResult(declaration, IRNode.call(declaration.name, arguments), parameterNames, statements, releases, cleanup);
+			self.nativeUniqueResult(declaration, IRNode.call(calleeName, arguments), parameterNames, statements, releases, cleanup);
 		} else if (contract.recordOutput != null) {
 			self.nativeRecordOutput(declaration, contract.recordOutput, arguments, parameterNames, statements, releases, cleanup);
 		} else if (adapter.returnType == "void") {
@@ -717,7 +721,8 @@ class CNativeLowerer {
 		}
 		IRNode result = IRNode.variable(names.get(0)); IRNode pointer = IRNode.variable(names.get(1)); IRNode length = IRNode.variable(names.get(2));
 		IRNode slot = IRNode.variableDeclaration(self.cTypes.lower(declaration.returnType), names.get(0), IRNode.literal("NULL"));
-		statements.extend([slot, self.boundary.protectSlot(slot, self.managedValues.runtimeType(declaration.returnType)), IRNode.variableDeclaration(projection.kind == "string" ? "const char*" : "const void*", names.get(1), IRNode.call(declaration.name, arguments))]);
+		string calleeName = contract.nativeCallee.isEmpty() ? declaration.name : contract.nativeCallee;
+		statements.extend([slot, self.boundary.protectSlot(slot, self.managedValues.runtimeType(declaration.returnType)), IRNode.variableDeclaration(projection.kind == "string" ? "const char*" : "const void*", names.get(1), IRNode.call(calleeName, arguments))]);
 		if (contract.nonnullReturn) { statements.push(self.boundary.nativeNullGuard(pointer, f"Native call {declaration.name}: null result")); }
 		if (projection.kind == "string") {
 			Vector<IRNode> copy = [IRNode.assignment(result, IRNode.call("__btrc_string_alloc", [IRNode.cast("int", length)])), IRNode.expressionStatement(IRNode.call("memcpy", [result, pointer, length]))];

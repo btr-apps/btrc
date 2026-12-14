@@ -608,6 +608,28 @@ class NativeRecordSnapshotBinding:
 
 
 @dataclass(frozen=True)
+class NativeEnumBinding:
+    """Selected C constants grouped under one immutable BTRC namespace class."""
+
+    name: str
+    symbols: tuple[str, ...]
+    strip_prefix: str = ""
+    style: str = "preserve"
+    rename: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class NativeMacroWrapperBinding:
+    """Thin typed C adapter around a function-like C preprocessor macro."""
+
+    name: str
+    macro: str
+    params: tuple[str, ...]
+    returns: str
+    realtime_safe: bool = False
+
+
+@dataclass(frozen=True)
 class NativeBinding:
     """A header import owned by one BTRC module, not a handwritten ABI."""
 
@@ -665,6 +687,10 @@ class NativeBinding:
     # Objective-C NSError** parameters ("<method>.<parameter>") whose non-nil
     # error throws after the call (F1).
     error_outputs: tuple[str, ...] = ()
+    strip_prefix: str = ""
+    rename: tuple[tuple[str, str], ...] = ()
+    enums: tuple[NativeEnumBinding, ...] = ()
+    macro_wrappers: tuple[NativeMacroWrapperBinding, ...] = ()
 
     @property
     def selector(self) -> TargetSelector:
@@ -3587,6 +3613,10 @@ class PackageManifestValidator:
                         "null-output-fields",
                         "unmanaged-handles",
                         "error-outputs",
+                        "strip-prefix",
+                        "rename",
+                        "enums",
+                        "macro-wrappers",
                     }
                 ),
                 context,
@@ -3905,11 +3935,26 @@ class PackageManifestValidator:
             )
             if error_outputs and language != "objective-c":
                 raise ValueError(f"{context}: error-outputs require an Objective-C binding")
+            strip_prefix = self._strip_prefix_binding(entry, context, language)
+            rename_map = self._rename_bindings(entry.get("rename", {}), symbols, context, language)
+            enums = self._enum_bindings(entry.get("enums", {}), symbols, rename_map, context, language)
+            macro_wrappers = self._macro_wrapper_bindings(
+                entry.get("macro-wrappers", {}),
+                symbols,
+                rename_map,
+                enums,
+                context,
+                language,
+            )
             binding = replace(
                 binding,
                 environments=selector.environments,
                 unmanaged_handles=unmanaged_handles,
                 error_outputs=error_outputs,
+                strip_prefix=strip_prefix,
+                rename=rename_map,
+                enums=enums,
+                macro_wrappers=macro_wrappers,
             )
             if any(binding.overlaps(previous) for previous in bindings):
                 raise ValueError(f"{context} overlaps a native binding for the same module and target")
@@ -3927,6 +3972,165 @@ class PackageManifestValidator:
                 ),
             )
         )
+
+    @staticmethod
+    def _strip_prefix_binding(entry: dict, context: str, language: str) -> str:
+        if "strip-prefix" not in entry:
+            return ""
+        raw = entry["strip-prefix"]
+        if language != "c":
+            raise ValueError(f"{context}.strip-prefix requires a C binding")
+        if not isinstance(raw, str) or _IDENTIFIER.fullmatch(raw) is None:
+            raise ValueError(f"{context}.strip-prefix must be a non-empty identifier prefix")
+        return raw
+
+    @staticmethod
+    def _rename_bindings(raw, symbols: list[str], context: str, language: str) -> tuple[tuple[str, str], ...]:
+        if raw == {}:
+            return ()
+        if language != "c":
+            raise ValueError(f"{context}.rename requires a C binding")
+        if not isinstance(raw, dict):
+            raise ValueError(f"{context}.rename must map selected symbols to ASCII identifiers")
+        seen_targets: set[str] = set()
+        items: list[tuple[str, str]] = []
+        for source_name, target_name in sorted(raw.items()):
+            if (
+                not isinstance(source_name, str)
+                or source_name not in symbols
+                or not isinstance(target_name, str)
+                or _IDENTIFIER.fullmatch(target_name) is None
+            ):
+                raise ValueError(f"{context}.rename must map selected symbols to ASCII identifiers")
+            if target_name in seen_targets:
+                raise ValueError(f"{context}.rename contains a duplicate target name")
+            seen_targets.add(target_name)
+            items.append((source_name, target_name))
+        return tuple(items)
+
+    def _enum_bindings(
+        self,
+        raw,
+        symbols: list[str],
+        rename_map: tuple[tuple[str, str], ...],
+        context: str,
+        language: str,
+    ) -> tuple[NativeEnumBinding, ...]:
+        if raw == {}:
+            return ()
+        if language != "c":
+            raise ValueError(f"{context}.enums requires a C binding")
+        if not isinstance(raw, dict):
+            raise ValueError(f"{context}.enums must map namespace names to constant tables")
+        rename_sources = {source for source, _ in rename_map}
+        rename_targets = {target for _, target in rename_map}
+        claimed_symbols: set[str] = set()
+        result: list[NativeEnumBinding] = []
+        for ns_name, spec in sorted(raw.items()):
+            location = f"{context}.enums.{ns_name}"
+            if not isinstance(ns_name, str) or _IDENTIFIER.fullmatch(ns_name) is None or not isinstance(spec, dict):
+                raise ValueError(f"{context}.enums must map ASCII namespace names to constant tables")
+            if ns_name in symbols or ns_name in rename_targets:
+                raise ValueError(f"{location} conflicts with another imported name")
+            self._reject_unknown(spec, frozenset({"symbols", "strip-prefix", "style", "rename"}), location)
+            ns_symbols = spec.get("symbols")
+            if (
+                not isinstance(ns_symbols, list)
+                or not ns_symbols
+                or any(not isinstance(item, str) or item not in symbols for item in ns_symbols)
+                or len(set(ns_symbols)) != len(ns_symbols)
+            ):
+                raise ValueError(f"{location}.symbols must name distinct selected symbols")
+            for sym in ns_symbols:
+                if sym in claimed_symbols:
+                    raise ValueError(f"{context}.enums: symbol '{sym}' belongs to multiple namespaces")
+                if sym in rename_sources:
+                    raise ValueError(f"{context}.enums: symbol '{sym}' cannot also appear in top-level rename")
+                claimed_symbols.add(sym)
+            if "strip-prefix" in spec:
+                ns_strip = spec["strip-prefix"]
+                if not isinstance(ns_strip, str) or _IDENTIFIER.fullmatch(ns_strip) is None:
+                    raise ValueError(f"{location}.strip-prefix must be a non-empty identifier prefix")
+            else:
+                ns_strip = ""
+            style = spec.get("style", "preserve")
+            if not isinstance(style, str) or style not in {"preserve", "camelCase"}:
+                raise ValueError(f"{location}.style must be 'preserve' or 'camelCase'")
+            ns_rename_raw = spec.get("rename", {})
+            if not isinstance(ns_rename_raw, dict):
+                raise ValueError(f"{location}.rename must map namespace symbols to ASCII identifiers")
+            ns_rename_items: list[tuple[str, str]] = []
+            for src_sym, dst_name in sorted(ns_rename_raw.items()):
+                if (
+                    not isinstance(src_sym, str)
+                    or src_sym not in ns_symbols
+                    or not isinstance(dst_name, str)
+                    or _IDENTIFIER.fullmatch(dst_name) is None
+                ):
+                    raise ValueError(f"{location}.rename must map namespace symbols to ASCII identifiers")
+                ns_rename_items.append((src_sym, dst_name))
+            result.append(
+                NativeEnumBinding(
+                    name=ns_name,
+                    symbols=tuple(sorted(ns_symbols)),
+                    strip_prefix=ns_strip,
+                    style=style,
+                    rename=tuple(ns_rename_items),
+                )
+            )
+        return tuple(result)
+
+    def _macro_wrapper_bindings(
+        self,
+        raw,
+        symbols: list[str],
+        rename_map: tuple[tuple[str, str], ...],
+        enums: tuple[NativeEnumBinding, ...],
+        context: str,
+        language: str,
+    ) -> tuple[NativeMacroWrapperBinding, ...]:
+        if raw == {}:
+            return ()
+        if language != "c":
+            raise ValueError(f"{context}.macro-wrappers requires a C binding")
+        if not isinstance(raw, dict):
+            raise ValueError(f"{context}.macro-wrappers must map wrapper names to macro tables")
+        occupied = set(symbols) | {target for _, target in rename_map} | {enum.name for enum in enums}
+        result: list[NativeMacroWrapperBinding] = []
+        for wrapper_name, spec in sorted(raw.items()):
+            location = f"{context}.macro-wrappers.{wrapper_name}"
+            if (
+                not isinstance(wrapper_name, str)
+                or _IDENTIFIER.fullmatch(wrapper_name) is None
+                or not isinstance(spec, dict)
+            ):
+                raise ValueError(f"{context}.macro-wrappers must map ASCII names to macro tables")
+            if wrapper_name in occupied:
+                raise ValueError(f"{location} conflicts with another imported name")
+            occupied.add(wrapper_name)
+            self._reject_unknown(spec, frozenset({"macro", "params", "returns", "realtime-safe"}), location)
+            macro = spec.get("macro")
+            if not isinstance(macro, str) or _IDENTIFIER.fullmatch(macro) is None:
+                raise ValueError(f"{location}.macro must be an ASCII identifier")
+            returns = spec.get("returns")
+            if not isinstance(returns, str) or not returns.strip():
+                raise ValueError(f"{location}.returns must be a non-empty C type spelling")
+            params = spec.get("params", [])
+            if not isinstance(params, list) or any(not isinstance(item, str) or not item.strip() for item in params):
+                raise ValueError(f"{location}.params must be an array of '<type> <name>' strings")
+            rt_safe = spec.get("realtime-safe", False)
+            if not isinstance(rt_safe, bool):
+                raise ValueError(f"{location}.realtime-safe must be true or false")
+            result.append(
+                NativeMacroWrapperBinding(
+                    name=wrapper_name,
+                    macro=macro,
+                    params=tuple(item.strip() for item in params),
+                    returns=returns.strip(),
+                    realtime_safe=rt_safe,
+                )
+            )
+        return tuple(result)
 
 
 class PackageUniverse:

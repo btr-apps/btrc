@@ -250,7 +250,10 @@ class CNativeLowerer:
             arguments = [native_arguments[index] for index in range(len(native_arguments))]
         if contract.bound_parameter >= 0:
             arguments.insert(contract.bound_parameter, IRVar(name=contract.bound_constant))
-        call = IRCall(callee=declaration.name, args=arguments)
+        callee_name = contract.native_callee or declaration.name
+        if contract.realtime_safe and contract.native_callee:
+            self._session.module.realtime_safe_externals.add(contract.native_callee)
+        call = IRCall(callee=callee_name, args=arguments)
         if contract.copied_input:
             self._native_copied_input(
                 declaration, contract.copied_input, arguments, parameters, statements, releases, cleanup
@@ -342,7 +345,7 @@ class CNativeLowerer:
                 IRVarDecl(
                     CType("const char*" if projection.kind == "string" else "const void*"),
                     locals[1],
-                    init=IRCall(declaration.name, arguments),
+                    init=IRCall(contract.native_callee or declaration.name, arguments),
                 ),
             ]
         )

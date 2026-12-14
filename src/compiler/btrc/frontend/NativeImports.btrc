@@ -824,6 +824,14 @@ class FeNativeDeclarationImporter {
 			}
 			self.state.realtime = {};
 			for name in binding.realtimeSafe { self.state.realtime.put(name, true); }
+			self.state.stripPrefix = binding.stripPrefix;
+			self.state.rename = {};
+			for src in binding.rename.keys() { self.state.rename.put(src, binding.rename.get(src)); }
+			self.state.enumSymbols = {};
+			for enumBinding in binding.enums {
+				for sym in enumBinding.symbols { self.state.enumSymbols.put(sym, true); }
+			}
+			self.state.projectedNames = {};
 			for borrow in binding.readOnlyBorrows { self.state.borrows.put(borrow, true); }
 			self.state.module = binding.module;
 			self.state.header = binding.header;
@@ -856,6 +864,8 @@ class FeNativeDeclarationImporter {
 			self.c.prepareRecordFields(binding);
 			self.c.prepareStringViews(binding);
 			for declaration in decoded.exports { self.c.importDeclaration(declaration); }
+			self.c.projectEnums(binding);
+			self.c.projectMacroWrappers(binding);
 			self.c.projectRealtimeCallbacks(binding);
 			self.c.projectCallbackTables(binding);
 			self.com.projectComInterfaces(binding);
@@ -868,6 +878,11 @@ class FeNativeDeclarationImporter {
 			if (self.state.borrows.length > 0) { self.state.fail("read-only-borrows names unknown function parameter"); }
 			if (self.state.spans.length > 0) { self.state.fail("spans names unknown function or parameter"); }
 			if (self.state.realtime.length > 0) { self.state.fail("realtime-safe names a non-function declaration"); }
+			if (self.state.rename.length > 0) {
+				Vector<string> leftover = self.state.rename.keys();
+				leftover.sortBy((string left, string right) => Strings.lessThan(left, right));
+				self.state.fail(f"rename applies only to selected C functions, constants, and globals: {leftover.get(0)}");
+			}
 			if (self.state.variadicCalls.length > 0) { self.state.fail("variadic-calls names an unknown function or parameter"); }
 			if (self.state.ownedResults.length > 0 || self.state.resourceBorrows.length > 0 || self.state.borrowedResults.length > 0 || self.state.ownedOutputs.length > 0 || self.state.outputOffsets.length > 0 || self.state.copiedResults.length > 0 || self.state.initializers.length > 0 || self.state.copiedInputs.length > 0) { self.state.fail("resource ownership names an unknown or non-resource result/parameter"); }
 			if (self.state.staticGlobals.length > 0) { self.state.fail("static-globals names a non-resource-global declaration"); }

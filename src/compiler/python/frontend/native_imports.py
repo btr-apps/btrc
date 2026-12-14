@@ -644,6 +644,10 @@ class NativeDeclarationImporter:
                 ptr_key, len_name = spec.split(":", 1)
                 self._state.spans[ptr_key] = len_name
             self._state.realtime = set(binding.realtime_safe)
+            self._state.strip_prefix = binding.strip_prefix
+            self._state.rename = dict(binding.rename)
+            self._state.enum_symbols = {symbol for enum_binding in binding.enums for symbol in enum_binding.symbols}
+            self._state.projected_names = {}
             self._state.callbacks = {callback.parameter: callback for callback in binding.callbacks}
             self._state.error_outputs = set(binding.error_outputs)
             self._state.main_thread_globals = set(binding.main_thread_globals)
@@ -705,6 +709,8 @@ class NativeDeclarationImporter:
                         raise NativeImportError(f"conflicting native layout {record.name!r}")
                 for declaration in header.exports:
                     self._c.import_declaration(declaration)
+                self._c.project_enums(binding)
+                self._c.project_macro_wrappers(binding)
                 self._c.project_realtime_callbacks(binding)
                 self._c.project_callback_tables(binding)
                 self._com.project_com_interfaces(binding)
@@ -732,6 +738,10 @@ class NativeDeclarationImporter:
                 if self._state.realtime:
                     raise NativeImportError(
                         f"realtime-safe names a non-function declaration: {sorted(self._state.realtime)[0]}"
+                    )
+                if self._state.rename:
+                    raise NativeImportError(
+                        f"rename applies only to selected C functions, constants, and globals: {sorted(self._state.rename)[0]}"
                     )
                 if (
                     self._state.owned_results

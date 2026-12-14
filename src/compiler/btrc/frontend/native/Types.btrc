@@ -58,7 +58,7 @@ class NativeTypeImporter {
 		return "";
 	}
 
-	public void add(string name, Node declaration, string identity, string typeSpelling = "", bool readOnly = false, FeNativeCallContract? callContract = null, FeNativeResourceBinding? resource = null, bool valueOnly = false) {
+	public void add(string name, Node declaration, string identity, string typeSpelling = "", bool readOnly = false, FeNativeCallContract? callContract = null, FeNativeResourceBinding? resource = null, bool valueOnly = false, string nativeName = "") {
 		string key = self.state.module + "\x1f" + name;
 		if (self.state.typeIdentities.has(key)) {
 			if (identity.isEmpty() || self.state.typeIdentities.get(key) != identity) { self.state.fail(f"conflicting native declaration '{name}'"); }
@@ -66,7 +66,7 @@ class NativeTypeImporter {
 				Node prior = previous.declaration;
 				string priorName = prior.kind == NK_TYPEDEF_DECL ? prior.alias : prior.name;
 				if (previous.module == self.state.module && priorName == name && !self.sameResource(previous.resource, resource)) { self.state.fail(f"conflicting native resource '{name}'"); }
-				if (previous.module == self.state.module && priorName == name && (prior.kind != declaration.kind || previous.typeSpelling != typeSpelling || previous.readOnly != readOnly || previous.valueOnly != valueOnly || !self.sameCallContract(previous.callContract, callContract))) { self.state.fail(f"conflicting native declaration '{name}'"); }
+				if (previous.module == self.state.module && priorName == name && (prior.kind != declaration.kind || previous.typeSpelling != typeSpelling || previous.readOnly != readOnly || previous.valueOnly != valueOnly || previous.nativeName != nativeName || !self.sameCallContract(previous.callContract, callContract))) { self.state.fail(f"conflicting native declaration '{name}'"); }
 			}
 			return;
 		}
@@ -76,6 +76,7 @@ class NativeTypeImporter {
 		imported.language = self.state.language;
 		imported.resource = resource;
 		imported.valueOnly = valueOnly;
+		imported.nativeName = nativeName;
 		self.state.declarations.push(imported);
 	}
 
@@ -728,6 +729,7 @@ class NativeTypeImporter {
 			var b = right.spanParameters.get(index);
 			if (a.parameterIndex != b.parameterIndex || a.lengthIndex != b.lengthIndex || a.lengthCType != b.lengthCType || a.lengthMax != b.lengthMax || a.isVoidPointer != b.isVoidPointer || a.isConst != b.isConst || a.nonnullData != b.nonnullData) { return false; }
 		}
+		if (left.nativeCallee != right.nativeCallee) { return false; }
 		if (left.recordInputs.length != right.recordInputs.length) { return false; }
 		if (left.recordTypes.length != right.recordTypes.length) { return false; }
 		for name in left.recordTypes.keys() {
@@ -773,7 +775,7 @@ class NativeTypeImporter {
 			string identity = self.state.typeIdentities.get(imported.module + "\x1f" + name);
 			string priorIdentity = self.state.typeIdentities.get(previous.module + "\x1f" + name);
 			bool sharedCRecord = prior.kind == NK_STRUCT_DECL && declaration.kind == NK_STRUCT_DECL && prior.fields().length > 0 && declaration.fields().length > 0 && ((previous.language == "c" && imported.language == "objective-c") || (previous.language == "objective-c" && imported.language == "c"));
-			if (prior.kind != declaration.kind || (previous.language != imported.language && !sharedCRecord) || identity != priorIdentity || previous.typeSpelling != imported.typeSpelling || previous.readOnly != imported.readOnly || previous.valueOnly != imported.valueOnly || !self.sameCallContract(previous.callContract, imported.callContract) || (declaration.kind == NK_STRUCT_DECL && prior.fields().length > 0 && declaration.fields().length > 0 && !self.sameFieldContracts(previous, imported))) { self.state.fail(f"conflicting native declaration '{name}' imported by {previous.module} and {imported.module}"); }
+			if (prior.kind != declaration.kind || (previous.language != imported.language && !sharedCRecord) || identity != priorIdentity || previous.typeSpelling != imported.typeSpelling || previous.readOnly != imported.readOnly || previous.valueOnly != imported.valueOnly || previous.nativeName != imported.nativeName || !self.sameCallContract(previous.callContract, imported.callContract) || (declaration.kind == NK_STRUCT_DECL && prior.fields().length > 0 && declaration.fields().length > 0 && !self.sameFieldContracts(previous, imported))) { self.state.fail(f"conflicting native declaration '{name}' imported by {previous.module} and {imported.module}"); }
 			if (sharedCRecord) {
 				/* Matching complete SDK layouts share C storage, not an ObjC-only projection. */
 				if (imported.language == "c") { previous.coalesced = true; selected.put(name, imported); }

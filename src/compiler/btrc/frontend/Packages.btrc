@@ -298,6 +298,36 @@ class FeNativeRecordSnapshotBinding {
 	public Vector<string> byteSpan = [];
 }
 
+class FeNativeEnumBinding {
+	public string name;
+	public Vector<string> symbols;
+	public string stripPrefix;
+	public string style;
+	public Map<string, string> rename;
+	public FeNativeEnumBinding(string name, Vector<string> symbols, string stripPrefix = "", string style = "preserve") {
+		self.name = name;
+		self.symbols = symbols;
+		self.stripPrefix = stripPrefix;
+		self.style = style;
+		self.rename = {};
+	}
+}
+
+class FeNativeMacroWrapperBinding {
+	public string name;
+	public string macro;
+	public Vector<string> params;
+	public string returns;
+	public bool realtimeSafe;
+	public FeNativeMacroWrapperBinding(string name, string macro, Vector<string> params, string returns, bool realtimeSafe = false) {
+		self.name = name;
+		self.macro = macro;
+		self.params = params;
+		self.returns = returns;
+		self.realtimeSafe = realtimeSafe;
+	}
+}
+
 class FeNativeBinding {
 	/* Raw record-pointer handles released directly by one selected lifetime
 	 * operation, beside managed resources sharing that name. */
@@ -353,6 +383,10 @@ class FeNativeBinding {
 	/* Objective-C NSError** parameters ("<method>.<parameter>") whose non-nil
 	 * error throws after the call (F1). */
 	public Vector<string> errorOutputs = [];
+	public string stripPrefix = "";
+	public Map<string, string> rename = {};
+	public Vector<FeNativeEnumBinding> enums = [];
+	public Vector<FeNativeMacroWrapperBinding> macroWrappers = [];
 	public Vector<string> borrowedParameters;
 
 	public FeNativeBinding(string packageName, string module, string header, string language, string standard, Vector<string> symbols, Vector<string> operatingSystems, Vector<string> architectures) {
@@ -703,6 +737,21 @@ class FeManifestBlock {
 		self.rememberInventoryName("stringViewNames", name);
 	}
 
+	public void declareEnum(string name) {
+		if (self.hasInventoryName("enumNames", name)) { FePackageFailure.fail(f"duplicate enums table '{name}'"); }
+		self.rememberInventoryName("enumNames", name);
+	}
+
+	public void declareEnumRename(string name) {
+		if (!self.hasInventoryName("enumNames", name) || self.hasInventoryName("enumRenameNames", name)) { FePackageFailure.fail("enums rename requires one preceding enum table and may not be duplicated"); }
+		self.rememberInventoryName("enumRenameNames", name);
+	}
+
+	public void declareMacroWrapper(string name) {
+		if (self.hasInventoryName("macroWrapperNames", name)) { FePackageFailure.fail(f"duplicate macro-wrappers table '{name}'"); }
+		self.rememberInventoryName("macroWrapperNames", name);
+	}
+
 	public void set(string key, string raw) {
 		if (self.fields.has(key)) {
 			FePackageFailure.fail(f"package manifest '{self.manifestPath}' {self.tableName} " + f"duplicates field '{key}'");
@@ -723,6 +772,8 @@ class FeManifestBlock {
 			if (key.startsWith("variadic-calls.")) { return true; }
 			if (key.startsWith("string-views.")) { return true; }
 			if (key.startsWith("unmanaged-handles.")) { return true; }
+			if (key.startsWith("rename.") || key.startsWith("enums.") || key.startsWith("macro-wrappers.")) { return true; }
+			if (key == "strip-prefix") { return true; }
 			if (key == "main-thread-globals" || key == "error-outputs") { return true; }
 			if (key.startsWith("callbacks.")) { return true; }
 			if (key.startsWith("resources.") || key.startsWith("borrowed-results.") || key.startsWith("resource-parameters.") || key.startsWith("resource-results.") || key == "owned-results" || key == "borrowed-parameters" || key == "static-globals") { return true; }
@@ -2557,7 +2608,124 @@ class FeManifestBlock {
 			seenSpanPtrs.put(ptrKey, true);
 		}
 		if (binding.spans.length > 0 && language != "c") { FePackageFailure.fail(f"{self.context()}.spans currently requires a C binding"); }
+		self.finishAliasAndMacroProjections(binding);
 		return binding;
+	}
+
+	private void finishAliasAndMacroProjections(FeNativeBinding binding) {
+		if (self.fields.has("strip-prefix")) {
+			if (binding.language != "c") { FePackageFailure.fail(f"{self.context()}.strip-prefix requires a C binding"); }
+			string prefix = self.requiredText("strip-prefix", true);
+			if (!self.identifier(prefix)) { FePackageFailure.fail(f"{self.context()}.strip-prefix must be a non-empty identifier prefix"); }
+			binding.stripPrefix = prefix;
+		}
+		Vector<string> renameKeys = [];
+		for key in self.fields.keys() {
+			if (key.startsWith("rename.")) { renameKeys.push(key); }
+		}
+		renameKeys.sortBy((string left, string right) => Strings.lessThan(left, right));
+		Map<string, bool> seenRenameTargets = {};
+		if (renameKeys.length > 0 && binding.language != "c") { FePackageFailure.fail(f"{self.context()}.rename requires a C binding"); }
+		for key in renameKeys {
+			string sourceName = key.substring(7, key.length - 7);
+			string targetName = self.requiredText(key, true);
+			if (!binding.symbols.contains(sourceName) || !self.identifier(targetName)) { FePackageFailure.fail(f"{self.context()}.rename must map selected symbols to ASCII identifiers"); }
+			if (seenRenameTargets.has(targetName)) { FePackageFailure.fail(f"{self.context()}.rename contains a duplicate target name"); }
+			seenRenameTargets.put(targetName, true);
+			binding.rename.put(sourceName, targetName);
+		}
+		Map<string, bool> claimedEnumSymbols = {};
+		Map<string, bool> enumNamespaceNames = {};
+		if (self.hasInventory("enumNames")) {
+			if (binding.language != "c") { FePackageFailure.fail(f"{self.context()}.enums requires a C binding"); }
+			Vector<string> orderedEnums = self.inventoryNames("enumNames");
+			orderedEnums.sortBy((string left, string right) => Strings.lessThan(left, right));
+			for nsName in orderedEnums {
+				string location = f"{self.context()}.enums.{nsName}";
+				if (!self.identifier(nsName)) { FePackageFailure.fail(f"{self.context()}.enums must map ASCII namespace names to constant tables"); }
+				if (binding.symbols.contains(nsName) || seenRenameTargets.has(nsName)) { FePackageFailure.fail(f"{location} conflicts with another imported name"); }
+				string prefix = "enums." + nsName + ".";
+				string renamePrefix = prefix + "rename.";
+				for key in self.fields.keys() {
+					if (!key.startsWith(prefix) || key.startsWith(renamePrefix)) { continue; }
+					string field = key.substring(prefix.length, key.length - prefix.length);
+					if (field != "symbols" && field != "strip-prefix" && field != "style") { FePackageFailure.fail(f"{location} contains unexpected field '{field}'"); }
+				}
+				if (!self.fields.has(prefix + "symbols")) { FePackageFailure.fail(f"{location}.symbols must name distinct selected symbols"); }
+				Vector<string> nsSymbols = self.stringArray(prefix + "symbols");
+				if (nsSymbols.length == 0) { FePackageFailure.fail(f"{location}.symbols must name distinct selected symbols"); }
+				for sym in nsSymbols {
+					if (!binding.symbols.contains(sym)) { FePackageFailure.fail(f"{location}.symbols must name distinct selected symbols"); }
+					if (claimedEnumSymbols.has(sym)) { FePackageFailure.fail(f"{self.context()}.enums: symbol '{sym}' belongs to multiple namespaces"); }
+					if (binding.rename.has(sym)) { FePackageFailure.fail(f"{self.context()}.enums: symbol '{sym}' cannot also appear in top-level rename"); }
+					claimedEnumSymbols.put(sym, true);
+				}
+				string nsStrip = "";
+				if (self.fields.has(prefix + "strip-prefix")) {
+					nsStrip = self.requiredText(prefix + "strip-prefix", true);
+					if (!self.identifier(nsStrip)) { FePackageFailure.fail(f"{location}.strip-prefix must be a non-empty identifier prefix"); }
+				}
+				string style = "preserve";
+				if (self.fields.has(prefix + "style")) {
+					style = self.requiredText(prefix + "style", true);
+					if (style != "preserve" && style != "camelCase") { FePackageFailure.fail(f"{location}.style must be 'preserve' or 'camelCase'"); }
+				}
+				var enumBinding = FeNativeEnumBinding(nsName, nsSymbols, nsStrip, style);
+				Vector<string> nsRenameKeys = [];
+				for key in self.fields.keys() {
+					if (key.startsWith(renamePrefix)) { nsRenameKeys.push(key); }
+				}
+				nsRenameKeys.sortBy((string left, string right) => Strings.lessThan(left, right));
+				for key in nsRenameKeys {
+					string srcSym = key.substring(renamePrefix.length, key.length - renamePrefix.length);
+					string dstName = self.requiredText(key, true);
+					if (!nsSymbols.contains(srcSym) || !self.identifier(dstName)) { FePackageFailure.fail(f"{location}.rename must map namespace symbols to ASCII identifiers"); }
+					enumBinding.rename.put(srcSym, dstName);
+				}
+				enumNamespaceNames.put(nsName, true);
+				binding.enums.push(enumBinding);
+			}
+		}
+		if (self.hasInventory("macroWrapperNames")) {
+			if (binding.language != "c") { FePackageFailure.fail(f"{self.context()}.macro-wrappers requires a C binding"); }
+			Vector<string> orderedWrappers = self.inventoryNames("macroWrapperNames");
+			orderedWrappers.sortBy((string left, string right) => Strings.lessThan(left, right));
+			Map<string, bool> wrapperNames = {};
+			for wrapperName in orderedWrappers {
+				string location = f"{self.context()}.macro-wrappers.{wrapperName}";
+				if (!self.identifier(wrapperName)) { FePackageFailure.fail(f"{self.context()}.macro-wrappers must map ASCII names to macro tables"); }
+				if (binding.symbols.contains(wrapperName) || seenRenameTargets.has(wrapperName) || enumNamespaceNames.has(wrapperName) || wrapperNames.has(wrapperName)) { FePackageFailure.fail(f"{location} conflicts with another imported name"); }
+				wrapperNames.put(wrapperName, true);
+				string prefix = "macro-wrappers." + wrapperName + ".";
+				for key in self.fields.keys() {
+					if (!key.startsWith(prefix)) { continue; }
+					string field = key.substring(prefix.length, key.length - prefix.length);
+					if (field != "macro" && field != "params" && field != "returns" && field != "realtime-safe") { FePackageFailure.fail(f"{location} contains unexpected field '{field}'"); }
+				}
+				if (!self.fields.has(prefix + "macro")) { FePackageFailure.fail(f"{location}.macro must be an ASCII identifier"); }
+				string macro = self.requiredText(prefix + "macro", true);
+				if (!self.identifier(macro)) { FePackageFailure.fail(f"{location}.macro must be an ASCII identifier"); }
+				if (!self.fields.has(prefix + "returns")) { FePackageFailure.fail(f"{location}.returns must be a non-empty C type spelling"); }
+				string returns = self.requiredText(prefix + "returns", true).trim();
+				if (returns.isEmpty()) { FePackageFailure.fail(f"{location}.returns must be a non-empty C type spelling"); }
+				Vector<string> params = [];
+				if (self.fields.has(prefix + "params")) {
+					Vector<string> rawParams = self.stringArray(prefix + "params", true);
+					for item in rawParams {
+						string trimmed = item.trim();
+						if (trimmed.isEmpty()) { FePackageFailure.fail(f"{location}.params must be an array of '<type> <name>' strings"); }
+						params.push(trimmed);
+					}
+				}
+				bool rtSafe = false;
+				if (self.fields.has(prefix + "realtime-safe")) {
+					string rawBool = self.fields.get(prefix + "realtime-safe").trim();
+					if (rawBool != "true" && rawBool != "false") { FePackageFailure.fail(f"{location}.realtime-safe must be true or false"); }
+					rtSafe = rawBool == "true";
+				}
+				binding.macroWrappers.push(FeNativeMacroWrapperBinding(wrapperName, macro, params, returns, rtSafe));
+			}
+		}
 	}
 
 	/* A `[[native.toolkits]]` entry: a shim toolkit module for Linux or Windows. */
@@ -2959,6 +3127,31 @@ class FePackageManifestParser {
 					section = table;
 					continue;
 				}
+				string enumsPrefix = "native.bindings.enums.";
+				if (table.startsWith(enumsPrefix)) {
+					if (block == null || !block.isBinding()) { FePackageFailure.fail("enums requires a preceding native binding"); }
+					string suffix = table.substring(enumsPrefix.length, table.length - enumsPrefix.length);
+					if (suffix.endsWith(".rename")) {
+						string nsName = TOML.unquote(suffix.substring(0, suffix.length - 7));
+						if (!self.identifier(nsName)) { FePackageFailure.fail("enums requires an ASCII namespace name"); }
+						block.declareEnumRename(nsName);
+						section = enumsPrefix + nsName + ".rename";
+						continue;
+					}
+					string nsName = TOML.unquote(suffix);
+					if (!self.identifier(nsName)) { FePackageFailure.fail("enums requires an ASCII namespace name"); }
+					block.declareEnum(nsName);
+					section = enumsPrefix + nsName;
+					continue;
+				}
+				string macroWrappersPrefix = "native.bindings.macro-wrappers.";
+				if (table.startsWith(macroWrappersPrefix)) {
+					string name = TOML.unquote(table.substring(macroWrappersPrefix.length, table.length - macroWrappersPrefix.length));
+					if (block == null || !block.isBinding() || !self.identifier(name)) { FePackageFailure.fail("macro-wrappers requires a preceding native binding and an ASCII wrapper name"); }
+					block.declareMacroWrapper(name);
+					section = macroWrappersPrefix + name;
+					continue;
+				}
 				if (table.startsWith("native.bindings.resources.")) {
 					string name = table.substring(26, table.length - 26);
 					/* A unique resource may carry its callback table and that table's
@@ -2979,7 +3172,7 @@ class FePackageManifestParser {
 					section = "native.bindings.resources." + name + subsection;
 					continue;
 				}
-				if (table == "native.bindings.object-fields" || table == "native.bindings.borrowed-results" || table == "native.bindings.resource-parameters" || table == "native.bindings.resource-results" || table == "native.bindings.status-results") {
+				if (table == "native.bindings.object-fields" || table == "native.bindings.borrowed-results" || table == "native.bindings.resource-parameters" || table == "native.bindings.resource-results" || table == "native.bindings.status-results" || table == "native.bindings.rename") {
 					if (block == null || !block.isBinding() || section == table) { FePackageFailure.fail("object-fields requires a preceding native binding"); }
 					section = table;
 					continue;
@@ -3049,7 +3242,8 @@ class FePackageManifestParser {
 				if (section.startsWith("native.bindings.record-snapshots.")) { prefix = section.substring(16, section.length - 16) + "."; }
 				if (section.startsWith("native.bindings.initializers.")) { prefix = section.substring(16, section.length - 16) + "."; }
 				if (section.startsWith("native.bindings.copied-inputs.")) { prefix = section.substring(16, section.length - 16) + "."; }
-				if (section.startsWith("native.bindings.copied-outputs.") || section.startsWith("native.bindings.com-sinks.") || section.startsWith("native.bindings.natives.") || section.startsWith("native.bindings.classes.")) { prefix = section.substring(16, section.length - 16) + "."; }
+				if (section.startsWith("native.bindings.copied-outputs.") || section.startsWith("native.bindings.com-sinks.") || section.startsWith("native.bindings.natives.") || section.startsWith("native.bindings.classes.") || section.startsWith("native.bindings.enums.") || section.startsWith("native.bindings.macro-wrappers.")) { prefix = section.substring(16, section.length - 16) + "."; }
+				if (section == "native.bindings.rename") { prefix = "rename."; }
 				if (block == null) { FePackageFailure.fail(f"package manifest '{self.manifestPath}' field '{key}' requires a preceding native binding"); }
 				block.set(prefix + TOML.unquote(key), raw);
 			}

@@ -2071,6 +2071,8 @@ class CNativeImporter:
     def import_declaration(self, declaration):
         if declaration.name in self._state.callback_operations:
             return
+        if declaration.name in self._state.enum_symbols:
+            return
         if (
             self._state.origin.language == "objective-c"
             and isinstance(declaration, NativeFunction)
@@ -2531,12 +2533,6 @@ class CNativeImporter:
                 initializer=None,
             )
         elif isinstance(declaration, NativeConstant):
-            native = declaration.value_type
-            while isinstance(native, (NativeAlias, NativeQualifiedType, NativeEnumType)):
-                native = native.underlying
-            raw = declaration.decimal_value + (
-                "U" if isinstance(native, NativeBuiltin) and native.signedness == "unsigned" else ""
-            )
             imported = ast.VarDeclStmt(
                 type=replace(
                     self._types.abi_scalar(declaration.value_type)
@@ -2545,7 +2541,7 @@ class CNativeImporter:
                     is_const=True,
                 ),
                 name=declaration.name,
-                initializer=ast.IntLiteral(value=int(declaration.decimal_value), raw=raw),
+                initializer=self._constant_literal(declaration),
             )
         elif isinstance(declaration, NativePointerConstant):
             if self._state.origin.language != "c":
@@ -2605,14 +2601,272 @@ class CNativeImporter:
             return
         else:
             raise NativeImportError("selected native records require native-type lowering")
+        projected_name = self._projected_name(declaration)
+        native_name = ""
+        if projected_name != declaration.name:
+            imported.name = projected_name
+            if isinstance(declaration, NativeFunction):
+                contract = replace(contract, native_callee=declaration.name)
+            else:
+                native_name = declaration.name
         self._types.add(
-            declaration.name,
+            projected_name,
             imported,
             self._types.declaration_identity(declaration),
             read_only=isinstance(declaration, (NativeStringConstant, NativePointerConstant))
             or (isinstance(declaration, NativeGlobal) and (declaration.read_only or contract is not None)),
             call_contract=contract,
             value_only=isinstance(declaration, NativePointerConstant),
+            native_name=native_name,
         )
         if isinstance(declaration, NativeFunction):
             self._import_resource_output(declaration, imported)
+
+    @staticmethod
+    def _is_identifier(text: str) -> bool:
+        return bool(text) and (text[0].isalpha() or text[0] == "_") and all(ch.isalnum() or ch == "_" for ch in text)
+
+    def _projected_name(self, declaration) -> str:
+        if self._state.origin.language != "c" or not isinstance(
+            declaration,
+            (NativeFunction, NativeGlobal, NativeConstant, NativeStringConstant, NativePointerConstant),
+        ):
+            return declaration.name
+        if declaration.name in self._state.rename:
+            target = self._state.rename.pop(declaration.name)
+        elif self._state.strip_prefix and declaration.name.startswith(self._state.strip_prefix):
+            target = declaration.name[len(self._state.strip_prefix) :]
+            if not self._is_identifier(target):
+                raise NativeImportError(f"strip-prefix produces an invalid identifier for '{declaration.name}'")
+        else:
+            target = declaration.name
+        previous = self._state.projected_names.get(target)
+        if previous is not None and previous != declaration.name:
+            raise NativeImportError(f"conflicting projected native name '{target}'")
+        self._state.projected_names[target] = declaration.name
+        return target
+
+    @staticmethod
+    def _constant_literal(declaration: NativeConstant):
+        native = declaration.value_type
+        while isinstance(native, (NativeAlias, NativeQualifiedType, NativeEnumType)):
+            native = native.underlying
+        suffix = ""
+        if isinstance(native, NativeBuiltin):
+            if native.name == "unsigned long long":
+                suffix = "ULL"
+            elif native.name == "unsigned long":
+                suffix = "UL"
+            elif native.signedness == "unsigned":
+                suffix = "U"
+            elif native.name == "long long":
+                suffix = "LL"
+            elif native.name == "long":
+                suffix = "L"
+        decimal = declaration.decimal_value
+        if decimal == "-9223372036854775808":
+            return ast.BinaryExpr(
+                left=ast.UnaryExpr(
+                    op="-",
+                    operand=ast.IntLiteral(value=9223372036854775807, raw="9223372036854775807LL"),
+                    prefix=True,
+                ),
+                op="-",
+                right=ast.IntLiteral(value=1, raw="1LL"),
+            )
+        if decimal.startswith("-"):
+            magnitude = decimal[1:]
+            return ast.UnaryExpr(
+                op="-",
+                operand=ast.IntLiteral(value=int(magnitude), raw=magnitude + suffix),
+                prefix=True,
+            )
+        return ast.IntLiteral(value=int(decimal), raw=decimal + suffix)
+
+    @staticmethod
+    def _camel_case(text: str) -> str:
+        parts = [part for part in text.split("_") if part]
+        if not parts:
+            return ""
+        first = parts[0].lower()
+        rest = "".join(part[0].upper() + part[1:].lower() for part in parts[1:])
+        return first + rest
+
+    def project_enums(self, binding):
+        if not binding.enums:
+            return
+        for enum_binding in binding.enums:
+            ns_name = enum_binding.name
+            if any(name == ns_name for _, name in self._state.declarations) or any(
+                item.name == ns_name for item in self._state.input_classes
+            ):
+                raise NativeImportError(f"conflicting native enum namespace '{ns_name}'")
+            rename_map = dict(enum_binding.rename)
+            seen_members: set[str] = set()
+            members = []
+            for symbol in enum_binding.symbols:
+                declaration = self._state.callback_exports.get(symbol)
+                if declaration is None:
+                    raise NativeImportError(f"enums.{ns_name} names an unselected symbol '{symbol}'")
+                if symbol in rename_map:
+                    member_name = rename_map[symbol]
+                else:
+                    stripped = symbol
+                    if enum_binding.strip_prefix and stripped.startswith(enum_binding.strip_prefix):
+                        stripped = stripped[len(enum_binding.strip_prefix) :]
+                    member_name = self._camel_case(stripped) if enum_binding.style == "camelCase" else stripped
+                if not self._is_identifier(member_name):
+                    raise NativeImportError(
+                        f"enums.{ns_name}: symbol '{symbol}' produces invalid member identifier '{member_name}'"
+                    )
+                if member_name in seen_members:
+                    raise NativeImportError(f"enums.{ns_name}: duplicate projected member '{member_name}'")
+                seen_members.add(member_name)
+                if isinstance(declaration, NativeConstant):
+                    field_type = replace(self._types.type(declaration.value_type), is_const=True)
+                    initializer = self._constant_literal(declaration)
+                elif isinstance(declaration, NativeStringConstant):
+                    pointee = (
+                        declaration.value_type.pointee if isinstance(declaration.value_type, NativePointer) else None
+                    )
+                    if (
+                        not isinstance(pointee, NativeBuiltin)
+                        or pointee.name != "char"
+                        or not pointee.qualifiers.is_const
+                        or declaration.value_type.qualifiers.is_const
+                    ):
+                        raise NativeImportError("native string constant requires its literal's const char pointer")
+                    field_type = self._types.type(declaration.value_type)
+                    escaped = (
+                        declaration.string_value.replace("\\", "\\\\")
+                        .replace('"', '\\"')
+                        .replace("\r", "\\r")
+                        .replace("\n", "\\n")
+                        .replace("\t", "\\t")
+                    )
+                    initializer = ast.StringLiteral(value=f'"{escaped}"')
+                elif isinstance(declaration, NativePointerConstant):
+                    field_type = self._types.type(declaration.value_type)
+                    initializer = ast.CastExpr(
+                        target_type=field_type,
+                        expr=ast.CastExpr(
+                            target_type=ast.TypeExpr(base="uintptr_t"),
+                            expr=ast.IntLiteral(
+                                value=int(declaration.decimal_value),
+                                raw=declaration.decimal_value + "ULL",
+                            ),
+                        ),
+                    )
+                else:
+                    raise NativeImportError(f"enums.{ns_name} requires selected C constants (got '{symbol}')")
+                members.append(
+                    ast.FieldDecl(access="class", name=member_name, type=field_type, initializer=initializer)
+                )
+            self._state.input_classes.append(
+                ast.ClassDecl(
+                    name=ns_name,
+                    is_abstract=True,
+                    members=members,
+                    source_file=NativeGeneratedSource(binding.module),
+                )
+            )
+
+    _MACRO_SCALARS = frozenset(
+        {
+            "void",
+            "bool",
+            "char",
+            "signed char",
+            "unsigned char",
+            "short",
+            "unsigned short",
+            "int",
+            "unsigned int",
+            "long",
+            "unsigned long",
+            "long long",
+            "unsigned long long",
+            "float",
+            "double",
+            "int8_t",
+            "uint8_t",
+            "int16_t",
+            "uint16_t",
+            "int32_t",
+            "uint32_t",
+            "int64_t",
+            "uint64_t",
+            "size_t",
+            "ssize_t",
+            "intptr_t",
+            "uintptr_t",
+            "ptrdiff_t",
+        }
+    )
+
+    def _parse_macro_type(self, spelling: str, *, allow_void: bool = False) -> ast.TypeExpr:
+        text = spelling.strip()
+        pointer_depth = 0
+        while text.endswith("*"):
+            pointer_depth += 1
+            text = text[:-1].strip()
+        if pointer_depth > 2:
+            raise NativeImportError(f"macro-wrappers: unsupported C type '{spelling}'")
+        is_const = False
+        if text.startswith("const "):
+            is_const = True
+            text = text[6:].strip()
+        if text.startswith("struct "):
+            text = text[7:].strip()
+        elif text.startswith("union "):
+            text = text[6:].strip()
+        base = " ".join(text.split())
+        if not base:
+            raise NativeImportError(f"macro-wrappers: unsupported C type '{spelling}'")
+        if base == "void" and pointer_depth == 0:
+            if not allow_void or is_const:
+                raise NativeImportError(f"macro-wrappers: unsupported C type '{spelling}'")
+            return ast.TypeExpr(base="void")
+        if base not in self._MACRO_SCALARS:
+            selected = self._state.callback_exports.get(base)
+            if not isinstance(selected, (NativeTypedef, NativeRecordDeclaration)):
+                raise NativeImportError(f"macro-wrappers: unsupported C type '{spelling}'")
+        return ast.TypeExpr(base=base, is_const=is_const, pointer_depth=pointer_depth)
+
+    def project_macro_wrappers(self, binding):
+        if not binding.macro_wrappers:
+            return
+        for wrapper in binding.macro_wrappers:
+            if any(name == wrapper.name for _, name in self._state.declarations) or any(
+                item.name == wrapper.name for item in self._state.input_classes
+            ):
+                raise NativeImportError(f"conflicting macro-wrappers declaration '{wrapper.name}'")
+            return_type = self._parse_macro_type(wrapper.returns, allow_void=True)
+            params: list[ast.Param] = []
+            seen_params: set[str] = set()
+            for raw_param in wrapper.params:
+                split = raw_param.rfind(" ")
+                if split <= 0:
+                    raise NativeImportError(
+                        f"macro-wrappers.{wrapper.name}: parameter '{raw_param}' must be '<type> <name>'"
+                    )
+                type_spelling = raw_param[:split].strip()
+                param_name = raw_param[split + 1 :].strip()
+                if not self._is_identifier(param_name) or param_name in seen_params:
+                    raise NativeImportError(
+                        f"macro-wrappers.{wrapper.name}: invalid or duplicate parameter name '{param_name}'"
+                    )
+                seen_params.add(param_name)
+                params.append(ast.Param(type=self._parse_macro_type(type_spelling, allow_void=False), name=param_name))
+            decl = ast.FunctionDecl(name=wrapper.name, return_type=return_type, params=params, body=None)
+            contract = NativeCallContract(
+                nonnull_parameters=tuple(False for _ in params),
+                nonnull_return=False,
+                read_only_borrows=tuple(False for _ in params),
+                realtime_safe=wrapper.realtime_safe,
+                resource_parameters=tuple("" for _ in params),
+                transparent_parameters=tuple(False for _ in params),
+                native_callee=wrapper.macro,
+            )
+            identity = ("macro-wrapper", wrapper.macro, wrapper.returns, wrapper.params, wrapper.realtime_safe)
+            self._types.add(wrapper.name, decl, identity, call_contract=contract)

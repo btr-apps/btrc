@@ -215,6 +215,8 @@ class NativeMacroConstant {
 		switch (token->getKind()) {
 		case clang::tok::kw_unsigned: case clang::tok::kw_signed: case clang::tok::kw_char: case clang::tok::kw_short:
 		case clang::tok::kw_int: case clang::tok::kw_long: case clang::tok::kw__Bool: case clang::tok::kw_bool:
+		case clang::tok::kw_float: case clang::tok::kw_double:
+		case clang::tok::kw_struct: case clang::tok::kw_union: case clang::tok::kw_enum:
 		case clang::tok::kw_void: case clang::tok::kw_const: case clang::tok::kw_volatile: case clang::tok::kw_restrict:
 			return true;
 		case clang::tok::identifier:
@@ -226,6 +228,28 @@ class NativeMacroConstant {
 
 	clang::QualType unqualifiedTypeName() {
 		if (at(clang::tok::kw_void)) { ++position; return context.VoidTy; }
+		if (at(clang::tok::kw_float)) { ++position; return context.FloatTy; }
+		if (at(clang::tok::kw_struct) || at(clang::tok::kw_union) || at(clang::tok::kw_enum)) {
+			auto tagKind = peek()->getKind();
+			++position;
+			if (!at(clang::tok::identifier)) { refuse("has an unnamed tag in constant expression"); return {}; }
+			const auto* nameToken = peek();
+			++position;
+			const auto* found = sema.LookupSingleName(sema.TUScope, nameToken->getIdentifierInfo(), nameToken->getLocation(), clang::Sema::LookupTagName);
+			const auto* tag = llvm::dyn_cast_or_null<clang::TagDecl>(found);
+			if (!tag) {
+				// Fall back to TU lookup in case C++ mode or typedef-injected tag lives in ordinary scope.
+				tag = llvm::dyn_cast_or_null<clang::TagDecl>(lookup(nameToken->getIdentifierInfo()));
+			}
+			if (!tag) { refuse("names unknown tag " + nameToken->getIdentifierInfo()->getName().str()); return {}; }
+			if ((tagKind == clang::tok::kw_struct && !tag->isStruct())
+				|| (tagKind == clang::tok::kw_union && !tag->isUnion())
+				|| (tagKind == clang::tok::kw_enum && !tag->isEnum())) {
+				refuse("uses mismatched tag keyword for " + nameToken->getIdentifierInfo()->getName().str());
+				return {};
+			}
+			return context.getTagDeclType(tag);
+		}
 		if (at(clang::tok::identifier)) {
 			const auto* alias = llvm::cast<clang::TypedefNameDecl>(lookup(peek()->getIdentifierInfo()));
 			++position;
@@ -240,9 +264,10 @@ class NativeMacroConstant {
 			else if (kind == clang::tok::kw_signed) { isSigned = true; }
 			else if (kind == clang::tok::kw_long) { ++longs; }
 			else if (kind == clang::tok::kw_int) {}
-			else if (kind == clang::tok::kw_char || kind == clang::tok::kw_short || kind == clang::tok::kw__Bool || kind == clang::tok::kw_bool) { base = kind; }
+			else if (kind == clang::tok::kw_char || kind == clang::tok::kw_short || kind == clang::tok::kw__Bool || kind == clang::tok::kw_bool || kind == clang::tok::kw_double) { base = kind; }
 			else { break; }
 		}
+		if (base == clang::tok::kw_double) { return longs > 0 ? context.LongDoubleTy : context.DoubleTy; }
 		if (base == clang::tok::kw__Bool || base == clang::tok::kw_bool) { return context.BoolTy; }
 		if (base == clang::tok::kw_char) { return isUnsigned ? context.UnsignedCharTy : isSigned ? context.SignedCharTy : context.CharTy; }
 		if (base == clang::tok::kw_short) { return isUnsigned ? context.UnsignedShortTy : context.ShortTy; }
@@ -268,6 +293,7 @@ class NativeMacroConstant {
 		auto qualifiers = typeQualifiers();
 		if (!startsTypeName()) { refuse("has an unsupported cast type"); return {}; }
 		auto result = unqualifiedTypeName();
+		if (result.isNull()) { return {}; }
 		qualifiers |= typeQualifiers();
 		result = sema.BuildQualifiedType(result, start, qualifiers);
 		while (!result.isNull() && at(clang::tok::star)) {
@@ -276,6 +302,22 @@ class NativeMacroConstant {
 			result = sema.BuildPointerType(result, pointer, clang::DeclarationName());
 			if (result.isNull()) { break; }
 			result = sema.BuildQualifiedType(result, pointer, typeQualifiers());
+		}
+		std::vector<llvm::APInt> extents;
+		while (!result.isNull() && at(clang::tok::l_square)) {
+			++position;
+			auto* extentExpr = conditional();
+			if (!extentExpr || !at(clang::tok::r_square)) { refuse("has an unsupported array extent in type name"); return {}; }
+			++position;
+			clang::Expr::EvalResult evaluated;
+			if (!extentExpr->EvaluateAsInt(evaluated, context) || evaluated.Val.getInt().isNegative()) {
+				refuse("has a non-constant array extent in type name");
+				return {};
+			}
+			extents.push_back(evaluated.Val.getInt());
+		}
+		for (auto it = extents.rbegin(); it != extents.rend(); ++it) {
+			result = context.getConstantArrayType(result, *it, nullptr, clang::ArraySizeModifier::Normal, 0);
 		}
 		if (result.isNull()) { refuse("has an invalid cast type"); }
 		return result;
@@ -329,10 +371,37 @@ class NativeMacroConstant {
 	}
 
 	clang::Expr* unary() {
+		const auto* token = peek();
+		if (token && (token->is(clang::tok::kw_sizeof) || token->is(clang::tok::kw__Alignof) || token->is(clang::tok::kw_alignof))) {
+			auto kwLoc = token->getLocation();
+			auto trait = token->is(clang::tok::kw_sizeof) ? clang::UETT_SizeOf : clang::UETT_AlignOf;
+			++position;
+			if (at(clang::tok::l_paren)) {
+				auto open = location();
+				++position;
+				if (startsTypeName()) {
+					auto target = typeName();
+					if (target.isNull()) { return nullptr; }
+					if (!at(clang::tok::r_paren)) { refuse("has an unsupported sizeof/alignof type"); return nullptr; }
+					auto close = location();
+					++position;
+					return checked(sema.CreateUnaryExprOrTypeTraitExpr(context.getTrivialTypeSourceInfo(target, open), kwLoc, trait, clang::SourceRange(open, close)), "sizeof/alignof");
+				}
+				if (trait == clang::UETT_AlignOf) { refuse("alignof requires a type name"); return nullptr; }
+				auto* inner = conditional();
+				if (!inner || !at(clang::tok::r_paren)) { refuse("has unbalanced parentheses in sizeof"); return nullptr; }
+				auto close = location();
+				++position;
+				auto* paren = checked(sema.ActOnParenExpr(open, close, inner), "parenthesized expression");
+				return paren ? checked(sema.CreateUnaryExprOrTypeTraitExpr(paren, kwLoc, trait), "sizeof") : nullptr;
+			}
+			if (trait == clang::UETT_AlignOf) { refuse("alignof requires parentheses around a type name"); return nullptr; }
+			auto* operand = unary();
+			return operand ? checked(sema.CreateUnaryExprOrTypeTraitExpr(operand, kwLoc, trait), "sizeof") : nullptr;
+		}
 		static const std::map<clang::tok::TokenKind, clang::UnaryOperatorKind> operators{
 			{clang::tok::plus, clang::UO_Plus}, {clang::tok::minus, clang::UO_Minus},
 			{clang::tok::tilde, clang::UO_Not}, {clang::tok::exclaim, clang::UO_LNot}};
-		const auto* token = peek();
 		auto found = token ? operators.find(token->getKind()) : operators.end();
 		if (found == operators.end()) { return primary(); }
 		++position;
