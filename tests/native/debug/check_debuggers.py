@@ -51,7 +51,7 @@ class DebuggerProof:
         )
         print(result.stdout)
         assert result.returncode == 0
-        frames = re.findall(r"^#0\b.*Trace_Point\.read_value\b.*TraceStep\.btrc:(\d+)", result.stdout, re.M)
+        frames = re.findall(r"^#0\b.*Trace_Point\.readValue\b.*TraceStep\.btrc:(\d+)", result.stdout, re.M)
         assert frames == ["4", "5"], frames
         callers = re.findall(r"^#1\b.*\bmain\b.*Main\.btrc:(\d+)", result.stdout, re.M)
         assert callers == ["4", "4"], callers

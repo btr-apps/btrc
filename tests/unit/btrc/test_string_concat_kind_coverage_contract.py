@@ -43,6 +43,7 @@ PYTHON_SINGLE_LITERAL_SITES = {
     "analyzer/exports.py": "an @export symbol is one literal; a concatenation is refused",
     "analyzer/realtime.py": "records one effect for a concatenation, then stops",
     "ir/lowering/expressions.py": "emits one literal's spelling; the concatenation joins the pieces",
+    "syntax/ast/binary_schema.py": "binary AST wire schema table; StringConcat has its own tag entry",
 }
 
 _BTRC_LITERAL = re.compile(r"\bNK_STRING_LITERAL\b")

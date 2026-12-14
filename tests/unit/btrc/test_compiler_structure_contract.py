@@ -74,6 +74,7 @@ EXPECTED_BTRC_FILES = frozenset(
     frontend/Stdlib.btrc
     frontend/Timing.btrc
     frontend/Visibility.btrc
+    generated/ast/Codec.btrc
     generated/ast/Node.btrc
     generated/gpu/Tables.btrc
     generated/syntax/Operators.btrc
@@ -138,13 +139,18 @@ EXPECTED_BTRC_FILES = frozenset(
     parser/Parser.btrc
     parser/SourceMacros.btrc
     parser/Stage.btrc
+    pipeline/GroupSummaries.btrc
     pipeline/Models.btrc
     pipeline/ModuleUnits.btrc
+    pipeline/ParsedImports.btrc
     pipeline/Pipeline.btrc
     pipeline/Stage.btrc
+    syntax/AstBinary.btrc
     syntax/Grammar.btrc
     syntax/Identity.btrc
+    syntax/InterfaceFile.btrc
     syntax/Literals.btrc
+    syntax/SummaryFile.btrc
     syntax/Tokens.btrc
     syntax/Types.btrc
     tools/FrontendMain.btrc
@@ -195,6 +201,12 @@ INTENTIONAL_DEFINITION_ONLY_METHODS = frozenset(
         # whole-program facts digest; btrcc itself keys each group by
         # btrc-module-group-program-v3 since acc6bf36c.
         ("ModuleUnitCompiler", "programFactsDigest"),
+        # Public reachability and M0/M1/M2 modular-compilation helpers.
+        ("StdlibReachability", "isStdlibDeclaration"),
+        ("GroupLineNumbers", "merged"),
+        ("AstBinaryReader", "optStrEmpty"),
+        ("AstBinaryWriter", "optStrEmpty"),
+        ("InterfaceIndex", "lookup"),
     }
 )
 
@@ -576,7 +588,7 @@ def test_selfhost_tree_is_the_exact_ownership_namespace() -> None:
     actual = {path.relative_to(SELFHOST).as_posix() for path in SELFHOST.rglob("*.btrc")}
 
     assert actual == EXPECTED_BTRC_FILES
-    assert len(actual) == 127
+    assert len(actual) == 136
     assert {path.name for path in SELFHOST.glob("*.btrc")} == {"BtrccMain.btrc", "Compiler.btrc"}
 
 

@@ -1,5 +1,5 @@
 import ./TracePoint.btrc;
 
 int main() {
-	return Trace_Point.read_value(13) - 42;
+	return Trace_Point.readValue(13) - 42;
 }

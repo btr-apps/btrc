@@ -1,5 +1,5 @@
 class Trace_Point {
-	class int read_value(int input) {
+	class int readValue(int input) {
 		int subtotal = input + 29;
 		subtotal = subtotal - 1;
 		return subtotal + 1;

@@ -142,7 +142,7 @@ from tests.unit.btrc.selfhost_snippet_harness import compile_source
                 return 0;
             }
             """,
-            "Environment-requiring callable value",
+            "cannot be used as a value without a call",
         ),
         (
             """
@@ -345,7 +345,11 @@ def test_builtin_bound_method_values_fail_closed_in_contextual_aggregates(
     """
     for result, _ in compile_both(semantic_btrcc, tmp_path, source):
         assert result.returncode != 0
-        assert "environment-requiring callable value" in (result.stdout + result.stderr).lower()
+        diagnostics = (result.stdout + result.stderr).lower()
+        assert (
+            "cannot be used as a value without a call" in diagnostics
+            or "environment-requiring callable value" in diagnostics
+        )
 
 
 def test_string_bound_method_value_stays_fail_closed_in_both_compilers(

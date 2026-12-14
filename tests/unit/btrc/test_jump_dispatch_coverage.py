@@ -187,6 +187,14 @@ NAME_READ_CONTRACTS = {
         {"declaration"},
         "An entry guard exits for every kind except IRK_VAR_DECL; the name becomes the slot's variable.",
     ),
+    "btrc/ir/optimization/ArcElision.btrc:ArcElisionPass.rewriteBorrowedGetterCalls": (
+        {"hLhs"},
+        "An early continue exits unless hLhs is non-null with kind == IRK_VAR; the name is the hoisted local variable.",
+    ),
+    "btrc/ir/optimization/Loops.btrc:BoundsCheckVersioning.plan": (
+        {"initDecl"},
+        "BoundsCheckVersioning.initDecl returns only an IRK_VAR_DECL or null; the name is the loop counter variable.",
+    ),
     "btrc/ir/optimization/Loops.btrc:BoundsCheckVersioning.receiverPath": (
         {"value"},
         "Returns null unless the resolved receiver is an IRK_VAR, checked in the same condition.",

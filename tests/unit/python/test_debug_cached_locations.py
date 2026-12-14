@@ -53,7 +53,7 @@ def _assert_locations(root, units, main_column, method_line, method_column):
     declarations, callers, callees = [], [], []
     for path, data in units.items():
         for code, file, line, column in _locations(data.decode(), str(path)):
-            if "Trace_Point_read_value(" in code:
+            if "Trace_Point_readValue(" in code:
                 if code.endswith(") {"):
                     declarations.append((file, line, column))
                 elif file == main:

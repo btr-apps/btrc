@@ -17,14 +17,14 @@ def test_lldb_backtrace_keeps_columns_and_does_not_select_a_thread():
     source = SimpleNamespace(GetDirectory=lambda: str(SOURCE.parent), GetFilename=lambda: SOURCE.name)
     line = SimpleNamespace(GetFileSpec=lambda: source, GetLine=lambda: 4, GetColumn=lambda: 3)
     frame = SimpleNamespace(
-        GetPC=lambda: 123, GetFunctionName=lambda: "Trace_Point_read_value", GetLineEntry=lambda: line
+        GetPC=lambda: 123, GetFunctionName=lambda: "Trace_Point_readValue", GetLineEntry=lambda: line
     )
     messages = []
     errors = []
     output = SimpleNamespace(AppendMessage=messages.append, SetError=errors.append)
     command = LldbBacktrace(None, {})
     command(None, "", SimpleNamespace(GetThread=lambda: Thread([frame])), output)
-    assert messages == [f"#0 0x7b Trace_Point.read_value at {SOURCE}:4:3"]
+    assert messages == [f"#0 0x7b Trace_Point.readValue at {SOURCE}:4:3"]
     assert errors == []
     command(None, "", SimpleNamespace(GetThread=Thread), output)
     command(None, "extra", None, output)
@@ -51,10 +51,10 @@ def test_gdb_registration_is_program_scoped_and_keeps_existing_frame_data(monkey
     GdbMethodFilter.install()
     assert set(space.frame_filters) == {"existing", "btrc-methods"}
     frames = space.frame_filters["btrc-methods"].filter(
-        iter([("Trace_Point_read_value", str(SOURCE), 4), ("native_callback", "x.c", 10), (None, None, None)])
+        iter([("Trace_Point_readValue", str(SOURCE), 4), ("native_callback", "x.c", 10), (None, None, None)])
     )
     assert [(f.function(), f.filename(), f.line()) for f in frames] == [
-        ("Trace_Point.read_value", str(SOURCE), 4),
+        ("Trace_Point.readValue", str(SOURCE), 4),
         ("native_callback", "x.c", 10),
         (None, None, None),
     ]

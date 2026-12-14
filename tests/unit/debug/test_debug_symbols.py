@@ -18,35 +18,35 @@ def test_lldb_and_linux_share_source_names_and_keep_native_coordinates():
     session = object.__new__(LldbSession)
     file = SimpleNamespace(GetDirectory=lambda: str(SOURCE.parent), GetFilename=lambda: SOURCE.name)
     location = SimpleNamespace(GetFileSpec=lambda: file, GetLine=lambda: 5, GetColumn=lambda: 10)
-    frame = SimpleNamespace(GetFunctionName=lambda: "Trace_Point_read_value", GetLineEntry=lambda: location)
+    frame = SimpleNamespace(GetFunctionName=lambda: "Trace_Point_readValue", GetLineEntry=lambda: location)
     session.process = SimpleNamespace(GetThreadByID=lambda thread: [frame])
     session._frames = {}
     session._next_id = 1
     assert session.stack_frames(1) == [
         {
             "id": 1,
-            "name": "Trace_Point.read_value",
+            "name": "Trace_Point.readValue",
             "line": 5,
             "column": 10,
             "source": {"name": SOURCE.name, "path": str(SOURCE)},
         }
     ]
     saved = TraceFrame(0x1010, frame.GetFunctionName(), str(SOURCE), 5, 10)
-    assert str(saved) == f"0x1010 Trace_Point.read_value at {SOURCE}:5:10"
+    assert str(saved) == f"0x1010 Trace_Point.readValue at {SOURCE}:5:10"
 
 
 def test_method_lookup_uses_real_declarations_and_refreshes_after_an_edit(tmp_path):
     path = tmp_path / "Program.btrc"
-    name = "Trace_Point_read_value"
+    name = "Trace_Point_readValue"
     assert MethodSymbol.display(name, str(path), 5) == name
     path.write_text(SOURCE.read_text() + f"int {name}() {{ return 1; }}\n")
-    assert MethodSymbol.display(name, str(path), 4) == "Trace_Point.read_value"
+    assert MethodSymbol.display(name, str(path), 4) == "Trace_Point.readValue"
     assert MethodSymbol.display(name, str(path), 8) == name
     assert MethodSymbol.display(name, str(path.with_suffix(".c")), 5) == name
     assert MethodSymbol.display(name, str(path), 0) == name
-    path.write_text(SOURCE.read_text().replace("read_value", "different"))
+    path.write_text(SOURCE.read_text().replace("readValue", "different"))
     assert MethodSymbol.display(name, str(path), 5) == name
-    path.write_text("/* class Trace_Point { class int read_value() {} } */\n")
+    path.write_text("/* class Trace_Point { class int readValue() {} } */\n")
     assert MethodSymbol.display(name, str(path), 1) == name
     path.write_text("class Trace_Point {")
     assert MethodSymbol.display(name, str(path), 1) == name

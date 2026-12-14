@@ -84,7 +84,7 @@ def test_cache_is_epoch_scoped_and_bypasses_mutable_contexts() -> None:
     assert first < lower.index("module.gpuModule = self.gpu.lowerModule()") < last
     assert lower.index("self.exceptions.finishErrorFrames(module, self.statements)") < last
     assert last < lower.index("self.gpu.finishModule(")
-    assert "GpuFunctionBuilder(self, info, entry, taken).build()" in gpu_pipeline
+    assert "GpuFunctionBuilder(self, info, entry, taken, precise).build()" in gpu_pipeline
     assert "ExpressionTypeResolver" not in gpu_pipeline
 
 

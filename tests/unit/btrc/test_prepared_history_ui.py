@@ -44,6 +44,7 @@ int main() {
     ):
         assert result.returncode != 0
         diagnostic = result.stderr
-        assert "@ui callable 'deliverPreparedResult' reaches forbidden thread_wait" in diagnostic, diagnostic
-        assert "deliverPreparedResult -> Commands.finishHistory" in diagnostic, diagnostic
-        assert "BadProject.adoptHistory -> Timer.sleepMillis" in diagnostic, diagnostic
+        assert (
+            "declare `@blocking(threadWait)` on `IHistoryPreparation.adoptHistory`, which `BadProject.adoptHistory` requires"
+            in diagnostic
+        ), diagnostic

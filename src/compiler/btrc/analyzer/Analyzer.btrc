@@ -105,6 +105,12 @@ class SemanticAnalyzer {
 		self.managedValues = ManagedValueSemantics(self.analysis);
 		self.cycles = CycleSemantics(self.analysis, self.managedValues);
 		self.registerAndWeave(program);
+		StdlibClassification? wovenStdlibKeys = self.stdlibKeys;
+		if (wovenStdlibKeys != null) {
+			for declaration in program.declarations() {
+				if (hostedAbi.compilerStdlibNode(declaration)) { wovenStdlibKeys.btrcNodes.put(declaration, true); }
+			}
+		}
 		self.generics.useParallelRunner(self.parallelBodyRunner, program);
 		self.expressions.inferGlobals(program);
 		self.selectReachedBodies(program, true);

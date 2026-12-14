@@ -48,6 +48,6 @@ int main() {
     ):
         assert result.returncode != 0
         diagnostic = result.stderr
-        assert "@ui callable 'KeyChordMap.key' reaches forbidden process_spawn" in diagnostic, diagnostic
-        assert "KeyChordMap.key -> CommandKeymap.chord -> Commands.invoke" in diagnostic, diagnostic
-        assert "WorkerHistory.redo -> PipeProcess.wait" in diagnostic, diagnostic
+        assert (
+            "declare `@blocking(spawn)` on `IHistoryAuthority.redo`, which `WorkerHistory.redo` requires" in diagnostic
+        ), diagnostic

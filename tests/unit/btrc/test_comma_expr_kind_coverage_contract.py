@@ -25,6 +25,7 @@ PYTHON = REPO / "src/compiler/python"
 # expression. Files whose ternary sites only classify such values are exempt.
 VALUE_ONLY = "classifies a stored, passed or returned value; a header comma is discarded"
 BTRC_EXEMPT = {
+    "analyzer/validation/Borrows.btrc": "walks children through AstStructure.children; its NK_TERNARY_EXPR sites only classify stored or passed values",
     "analyzer/validation/Calls.btrc": "classifies a source-macro argument; a header comma is no argument",
     "analyzer/validation/Constants.btrc": "folds a constant expression; a header comma is never folded",
     "analyzer/validation/ControlFlow.btrc": "nullable flow narrows a ternary's branches and classifies stored values; a header comma is walked as plain children",
@@ -58,7 +59,6 @@ BTRC_REQUIRED = (
     "analyzer/Generics.btrc",
     "analyzer/GPU.btrc",
     "analyzer/Realtime.btrc",
-    "analyzer/validation/Borrows.btrc",
     "analyzer/validation/Expressions.btrc",
     "ir/lowering/CallableFlow.btrc",
     "ir/lowering/Expressions.btrc",

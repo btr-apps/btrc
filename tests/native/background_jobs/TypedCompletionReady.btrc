@@ -24,7 +24,7 @@ class CompletionSignal implements IBackgroundJobCompletionHandler {
 		if (self.active.exchange(true, MemoryOrder.ACQ_REL)) { self.overlapped.store(true, MemoryOrder.RELEASE); }
 		self.level.store(ready, MemoryOrder.RELEASE);
 		self.calls.fetchAdd(1, MemoryOrder.ACQ_REL);
-		while (ready && self.hold.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+		while (ready && self.hold.load(MemoryOrder.ACQUIRE)) {}
 		self.active.store(false, MemoryOrder.RELEASE);
 	}
 }
@@ -44,7 +44,11 @@ class CloseOnReplay implements IBackgroundJobCompletionHandler {
 
 	public void completionReady(bool ready) {
 		self.calls++;
-		if (self.calls == 1) { self.retry = self.jobs.close().kind == BACKGROUND_JOBS_CLOSE_SYNC_FAILED; }
+		if (self.calls == 1) {
+			BackgroundJobsClose? outcome = null;
+			while (outcome == null) { outcome = self.jobs.pollClose(BACKGROUND_JOBS_CANCEL_PENDING); }
+			self.retry = outcome != null && outcome.kind == BACKGROUND_JOBS_CLOSE_SYNC_FAILED;
+		}
 	}
 }
 

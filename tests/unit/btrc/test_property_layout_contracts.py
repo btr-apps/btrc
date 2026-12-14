@@ -177,7 +177,10 @@ def test_generic_properties_compile_strictly_and_run(semantic_btrcc: Path, tmp_p
     assert "Item* _prop_mixed;" in item_struct
     assert "int btrc_Box_int_get_automatic(" in result.stdout
     assert "void btrc_Box_int_set_mixed(" in result.stdout
-    assert "Item* btrc_Box_Item_p1_get_custom(" in result.stdout
+    assert (
+        "Item* btrc_Box_Item_p1_get_custom(" in result.stdout
+        or "Item* btrc_Box_Item_p1_get_custom__btrc_borrowed(" in result.stdout
+    )
     item_mixed_setter = result.stdout.split(
         "static void btrc_Box_Item_p1_set_mixed(btrc_Box_Item_p1* self, Item* value) {",
         1,

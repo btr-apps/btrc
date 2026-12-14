@@ -72,7 +72,7 @@ class OptimizedTrace:
             print(frame)
         frames = [frame for frame in frames if frame.path.endswith(".btrc")]
         assert [(MethodSymbol.display(f.symbol, f.path, f.line), Path(f.path), f.line) for f in frames] == [
-            ("Trace_Point.read_value", self.leaf, expected[1]),
+            ("Trace_Point.readValue", self.leaf, expected[1]),
             ("main", self.main, 4),
         ]
         assert all(frame.column > 0 for frame in frames)

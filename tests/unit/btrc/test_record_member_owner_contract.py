@@ -196,6 +196,8 @@ PYTHON_ALLOWED = {
     "src/compiler/python/analyzer/gpu.py::GpuBodyTyper.use_struct": (1, GPU_LAYOUT),
     "src/compiler/python/analyzer/gpu.py::GpuBodyTyper.braces": (1, GPU_LAYOUT),
     "src/compiler/python/analyzer/gpu.py::GpuBodyTyper.member": (1, GPU_LAYOUT),
+    "src/compiler/python/ir/lowering/gpu.py::GpuFunctionBuilder.contains_float": (1, GPU_LAYOUT),
+    "src/compiler/python/ir/lowering/gpu.py::GpuFunctionBuilder.precise_store": (1, GPU_LAYOUT),
     "src/compiler/python/ir/lowering/gpu.py::GpuFunctionBuilder.zero": (1, GPU_LAYOUT),
     "src/compiler/python/ir/lowering/gpu.py::GpuModuleBuilder.use_struct": (2, GPU_LAYOUT),
     "src/compiler/python/ir/lowering/gpu.py::GpuModuleBuilder._interface": (3, GPU_LAYOUT),

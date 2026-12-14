@@ -2116,6 +2116,7 @@ class StateAndLambdaLowerer {
 	private Map<string, Node> stateFields = {};
 	private Map<string, string> stateGlobalGetters = {};
 	private Vector<Node> syntheticDecls = [];
+	private string? currentSourceFile = null;
 
 	public StateAndLambdaLowerer(Analyzed analyzed, DeclarationRegistry declarations) {
 		self.analyzed = analyzed;
@@ -2129,6 +2130,7 @@ class StateAndLambdaLowerer {
 		for (int i = 0; i < count; i++) {
 			Node decl = program.declarations().get(i);
 			if (decl.kind == NK_CLASS_DECL && decl.isAspect) { continue; }
+			self.currentSourceFile = decl.sourceFile;
 			if (decl.kind == NK_FUNCTION_DECL && decl.bodyNode != null) {
 				self.lowerCallableBody(decl, null);
 			} else if (decl.kind == NK_CLASS_DECL) {
@@ -2141,6 +2143,7 @@ class StateAndLambdaLowerer {
 					}
 				}
 			}
+			self.currentSourceFile = null;
 		}
 		for synth in self.syntheticDecls {
 			program.declarationsMut().push(synth);
@@ -2340,6 +2343,7 @@ class StateAndLambdaLowerer {
 			fn.name = getterName;
 			fn.bodyNode = fnBody;
 			fn.line = ln; fn.col = cl; fn.nameLine = ln; fn.nameCol = cl;
+			fn.sourceFile = decl.sourceFile;
 			self.syntheticDecls.push(fn);
 		}
 	}
@@ -3841,6 +3845,9 @@ class StateAndLambdaLowerer {
 			if (used) { samClass.genericParamsMut().push(gp); }
 		}
 		for f in fieldDecls { samClass.membersMut().push(f); }
+		ctor.sourceFile = self.currentSourceFile;
+		samMethod.sourceFile = self.currentSourceFile;
+		samClass.sourceFile = self.currentSourceFile;
 		samClass.membersMut().push(ctor);
 		samClass.membersMut().push(samMethod);
 		self.syntheticDecls.push(samClass);

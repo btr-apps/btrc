@@ -507,6 +507,7 @@ typedef struct __btrc_arc_pad_lock {
 #define __BTRC_ARC_BIAS_BLOCKS 2048u
 #define __BTRC_ARC_BIAS_BLOCK_SIZE 256u
 #define __BTRC_ARC_BIAS_MAX_TIDS (__BTRC_ARC_BIAS_BLOCKS * __BTRC_ARC_BIAS_BLOCK_SIZE)
+#define __BTRC_ARC_BIAS_INLINE_SLOTS 64u
 
 typedef struct __btrc_arc_bias_node {
     void* obj;
@@ -515,14 +516,14 @@ typedef struct __btrc_arc_bias_node {
 } __btrc_arc_bias_node;
 
 typedef struct __btrc_arc_bias_ctx {
-    /* Allocated with calloc (max_align_t alignment), so pad rather than
-     * over-aligning with _Alignas(128) to keep UBSan clean while still
-     * isolating merge_head from adjacent heap allocations on 64/128B lines. */
-    char pad_before[128];
+    /* Pad rather than over-aligning with _Alignas(128) so heap overflow slots
+     * allocated with calloc stay UBSan-clean while still isolating merge_head
+     * on its own 64/128B cache line. */
+    char pad_before[64];
     _Atomic(__btrc_arc_bias_node*) merge_head;
     _Atomic int exited;
     unsigned int tid;
-    char pad_after[128];
+    char pad_after[64];
 } __btrc_arc_bias_ctx;
 
 typedef _Atomic(__btrc_arc_bias_ctx*) __btrc_arc_bias_ctx_slot;
@@ -539,6 +540,8 @@ typedef struct __btrc_arc_shared_locks {
     __BTRC_ARC_AT(__btrc_arc_cycle_step_fn) cycle_step;
 #ifdef __BTRC_ARC_BIASED
     _Atomic(__btrc_arc_bias_ctx_slot*) bias_tid_blocks[__BTRC_ARC_BIAS_BLOCKS];
+    __btrc_arc_bias_ctx_slot bias_block0[__BTRC_ARC_BIAS_BLOCK_SIZE];
+    __btrc_arc_bias_ctx bias_inline_ctxs[__BTRC_ARC_BIAS_INLINE_SLOTS];
     _Atomic unsigned int bias_next_tid;
 #if defined(PTHREAD_ONCE_INIT)
     _Atomic int bias_key_state;
@@ -804,23 +807,27 @@ static __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_init_thread(__btrc_tls_
         tls->arc_bias_tag = __BTRC_BIAS_SHARED;
         return __BTRC_BIAS_SHARED;
     }
-    __btrc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)__btrc_safe_calloc(
-        1, sizeof(__btrc_arc_bias_ctx));
+    __btrc_arc_bias_ctx* ctx = tid < __BTRC_ARC_BIAS_INLINE_SLOTS
+        ? &__btrc_arc_shared.bias_inline_ctxs[tid]
+        : (__btrc_arc_bias_ctx*)__btrc_safe_calloc(
+            1, sizeof(__btrc_arc_bias_ctx));
     ctx->tid = tid;
     unsigned int blk = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;
     unsigned int idx = tid % __BTRC_ARC_BIAS_BLOCK_SIZE;
     __btrc_arc_bias_ctx_slot* table = __BTRC_AL(
         &__btrc_arc_shared.bias_tid_blocks[blk], memory_order_acquire);
     if (!table) {
-        __btrc_arc_bias_ctx_slot* fresh = (__btrc_arc_bias_ctx_slot*)__btrc_safe_calloc(
-            __BTRC_ARC_BIAS_BLOCK_SIZE, sizeof(__btrc_arc_bias_ctx_slot));
+        __btrc_arc_bias_ctx_slot* fresh = blk == 0u
+            ? __btrc_arc_shared.bias_block0
+            : (__btrc_arc_bias_ctx_slot*)__btrc_safe_calloc(
+                __BTRC_ARC_BIAS_BLOCK_SIZE, sizeof(__btrc_arc_bias_ctx_slot));
         __btrc_arc_bias_ctx_slot* expected = NULL;
         if (__BTRC_ACASS(
                 &__btrc_arc_shared.bias_tid_blocks[blk], &expected, fresh,
                 memory_order_release, memory_order_acquire)) {
             table = fresh;
         } else {
-            free(fresh);
+            if (blk != 0u) free(fresh);
             table = expected;
         }
     }
@@ -5526,10 +5533,17 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_state_cleanup(void) {
                 free(node);
                 node = next;
             }
-            free(ctx);
+            if (blk == 0u && idx < __BTRC_ARC_BIAS_INLINE_SLOTS) {
+                __BTRC_AS(&ctx->exited, 0, memory_order_release);
+                ctx->tid = 0u;
+            } else {
+                free(ctx);
+            }
         }
-        free(table);
+        if (blk != 0u) free(table);
     }
+    __btrc_tls.arc_bias_ctx = NULL;
+    __btrc_tls.arc_bias_tag = 0u;
     __BTRC_AS(&__btrc_arc_shared.bias_next_tid, 0u, memory_order_release);
 #if defined(PTHREAD_ONCE_INIT)
     if (__BTRC_AX(&__btrc_arc_shared.bias_key_state, 0, memory_order_acq_rel) == 2)
