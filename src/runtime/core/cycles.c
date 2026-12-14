@@ -251,6 +251,9 @@ static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(unsigned long long) __btrc_s_last = 
 static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(unsigned long long) __btrc_cycle_collections_atomic = 0;
 static __BTRC_ARC_BIAS_UNUSED __btrc_visit_fn* __btrc_visit_table = NULL;
 static __BTRC_ARC_BIAS_UNUSED __btrc_destroy_fn* __btrc_destroy_table = NULL;
+#ifndef BTRC_SINGLE_THREADED
+static __BTRC_ARC_BIAS_UNUSED void** __btrc_suspect_owners = NULL;
+#endif
 static __BTRC_ARC_BIAS_UNUSED void** __btrc_suspect_keys = NULL;
 /* Buffer index of the suspect held at each hash slot, so forgetting one never
  * scans the buffer. */
@@ -328,8 +331,11 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_grow_suspect_keys_locked(void) {
     __btrc_suspect_slots = slots;
     __btrc_suspect_key_cap = cap;
 }
-static __BTRC_ARC_BIAS_COLD void __btrc_suspect_locked(void* obj, __btrc_visit_fn visit,
-                           __btrc_destroy_fn destroy) {
+static __BTRC_ARC_BIAS_COLD void __btrc_suspect_locked_owned(void* obj, __btrc_visit_fn visit,
+                           __btrc_destroy_fn destroy, void* owner) {
+#ifdef BTRC_SINGLE_THREADED
+    (void)owner;
+#endif
     if (!obj) return;
     __btrc_arc_validate(obj);
     __btrc_arc_header* header = __btrc_arc_header_of(obj);
@@ -379,11 +385,18 @@ static __BTRC_ARC_BIAS_COLD void __btrc_suspect_locked(void* obj, __btrc_visit_f
             __btrc_visit_table, visit_bytes);
         __btrc_destroy_table = (__btrc_destroy_fn*)__btrc_safe_realloc(
             __btrc_destroy_table, destroy_bytes);
+#ifndef BTRC_SINGLE_THREADED
+        __btrc_suspect_owners = (void**)__btrc_safe_realloc(
+            __btrc_suspect_owners, object_bytes);
+#endif
         __btrc_suspect_cap = new_cap;
     }
     __btrc_suspects[__btrc_suspect_count] = obj;
     __btrc_visit_table[__btrc_suspect_count] = type->visit;
     __btrc_destroy_table[__btrc_suspect_count] = type->destroy;
+#ifndef BTRC_SINGLE_THREADED
+    __btrc_suspect_owners[__btrc_suspect_count] = owner;
+#endif
     __btrc_suspect_keys[key] = obj;
     __btrc_suspect_slots[key] = __btrc_suspect_count;
     __btrc_suspect_count++;
@@ -396,6 +409,10 @@ static __BTRC_ARC_BIAS_COLD void __btrc_suspect_locked(void* obj, __btrc_visit_f
     __BTRC_AS(
         &__btrc_suspect_count_atomic, __btrc_suspect_count, memory_order_release);
 }
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_suspect_locked(
+        void* obj, __btrc_visit_fn visit, __btrc_destroy_fn destroy) {
+    __btrc_suspect_locked_owned(obj, visit, destroy, NULL);
+}
 #endif
 /* btrc-runtime-helper:end __btrc_suspect_locked */
 /* btrc-runtime-helper:begin __btrc_suspect */
@@ -406,13 +423,16 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_suspect(
 #else
     if (!obj) return;
     __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release);
+#ifdef __BTRC_ARC_BIASED
+    void* suspect_owner = __btrc_arc_suspect_owner_self();
+#endif
     size_t stripe = __btrc_arc_my_stripe();
     __btrc_arc_mutator_enter(stripe);
     __btrc_arc_obj_lock(obj);
 #ifdef __BTRC_ARC_BIASED
     if (__btrc_arc_bias_unbias_locked(obj) == __BTRC_BIAS_SHARED) {
         __btrc_arc_suspect_lock();
-        __btrc_suspect_locked(obj, visit, destroy);
+        __btrc_suspect_locked_owned(obj, visit, destroy, suspect_owner);
         __btrc_arc_suspect_unlock();
     }
 #else
@@ -841,6 +861,14 @@ static __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_init_thread(__btrc_tls_
         (void)pthread_setspecific(__btrc_arc_shared.bias_exit_key, ctx);
 #endif
     return tag;
+}
+
+static inline __BTRC_ARC_BIAS_UNUSED void* __btrc_arc_suspect_owner_self(void) {
+    __btrc_tls_record* tls = &__btrc_tls;
+    if (tls->arc_bias_ctx) return tls->arc_bias_ctx;
+    if (tls->arc_bias_tag == __BTRC_BIAS_SHARED) return NULL;
+    (void)__btrc_arc_bias_init_thread(tls);
+    return tls->arc_bias_ctx;
 }
 
 static __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_unbias_locked(void* object) {
@@ -2116,6 +2144,9 @@ static __BTRC_ARC_BIAS_COLD void __btrc_forget_suspect(void* obj) {
     __btrc_suspects[index] = moved;
     __btrc_visit_table[index] = __btrc_visit_table[last];
     __btrc_destroy_table[index] = __btrc_destroy_table[last];
+#ifndef BTRC_SINGLE_THREADED
+    __btrc_suspect_owners[index] = __btrc_suspect_owners[last];
+#endif
     size_t moved_slot = __btrc_ptr_hash(moved) & mask;
     while (__btrc_suspect_keys[moved_slot] != moved) {
         if (!__btrc_suspect_keys[moved_slot]) {
@@ -2464,7 +2495,12 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_maybe_suspect_pinned(
                     && !__btrc_arc_incoming_teardown_pending(object)) {
                 if (!__btrc_arc_reverse_proves_live(object)) {
                     __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release);
+#ifdef __BTRC_ARC_BIASED
+                    __btrc_suspect_locked_owned(
+                        object, type->visit, type->destroy, __btrc_arc_suspect_owner_self());
+#else
                     __btrc_suspect_locked(object, type->visit, type->destroy);
+#endif
                     if (__btrc_tls.arc_draining == 1)
                         __btrc_tls.arc_draining = 2;
                 } else {
@@ -2480,6 +2516,9 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_maybe_suspect_pinned(
         }
         __btrc_arc_mutator_enter(stripe);
     }
+#ifdef __BTRC_ARC_BIASED
+    void* suspect_owner = __btrc_arc_suspect_owner_self();
+#endif
     __btrc_arc_obj_lock(object);
     int st = __BTRC_AL(&root_hdr->state, memory_order_acquire);
     int r = __BTRC_AL(&root_hdr->rc, memory_order_acquire);
@@ -2488,7 +2527,11 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_maybe_suspect_pinned(
             && !__btrc_arc_incoming_teardown_pending(object)) {
         __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release);
         __btrc_arc_suspect_lock();
+#ifdef __BTRC_ARC_BIASED
+        __btrc_suspect_locked_owned(object, type->visit, type->destroy, suspect_owner);
+#else
         __btrc_suspect_locked(object, type->visit, type->destroy);
+#endif
         __btrc_arc_suspect_unlock();
         if (__btrc_tls.arc_topology_depth > 0) {
             __BTRC_AS(
@@ -3986,6 +4029,9 @@ typedef struct {
     unsigned int* slot_marks;
     int slot_cap;
     unsigned int slot_epoch;
+#ifndef BTRC_SINGLE_THREADED
+    void* owner;
+#endif
 } __btrc_cycle_context;
 static __BTRC_ARC_BIAS_UNUSED __btrc_cycle_context __btrc_cycle_scratch;
 static __BTRC_ARC_BIAS_UNUSED int __btrc_collecting = 0;
@@ -4817,12 +4863,54 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_seed(
         __btrc_cycle_push_queue(context, root);
     }
 }
+#ifdef __BTRC_ARC_BIASED
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_suspect_owned_by_other_live(
+        void* owner, void* self_ctx) {
+    if (!owner || owner == self_ctx) return 0;
+    return !__BTRC_AL(&((__btrc_arc_bias_ctx*)owner)->exited, memory_order_acquire);
+}
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_has_collectible_suspect_locked(
+        void* self_ctx) {
+    for (int i = 0; i < __btrc_suspect_count; i++) {
+        if (!__btrc_suspect_owned_by_other_live(__btrc_suspect_owners[i], self_ctx))
+            return 1;
+    }
+    return 0;
+}
+#endif
 static __BTRC_ARC_BIAS_COLD void __btrc_cycle_begin(__btrc_cycle_context* context, int budgeted) {
     __btrc_cycle_reset_context(context);
+#ifdef __BTRC_ARC_BIASED
+    void* self_ctx = __btrc_tls.arc_bias_ctx;
+    context->owner = self_ctx;
+    int skipped_other = 0;
+#endif
     int seeds = __btrc_suspect_count;
     if (budgeted) {
         /* Keep the roots in the suspect table while suspended. A terminal
          * release can still remove them and a restart loses no candidates. */
+#ifdef __BTRC_ARC_BIASED
+        int taken = 0;
+        int i = 0;
+        while (i < __btrc_suspect_count && taken < 32) {
+            void* object = __btrc_suspects[i];
+            if (__btrc_suspect_owned_by_other_live(__btrc_suspect_owners[i], self_ctx)) {
+                skipped_other = 1;
+                i++;
+                continue;
+            }
+            int before = context->vertex_count;
+            __btrc_cycle_seed(context, object,
+                __btrc_visit_table[i], __btrc_destroy_table[i]);
+            taken++;
+            if (context->vertex_count == before)
+                __btrc_forget_suspect(object);
+            else {
+                context->seed_count++;
+                i++;
+            }
+        }
+#else
         int limit = seeds < 32 ? seeds : 32;
         for (int taken = 0; taken < limit; taken++) {
             int i = __btrc_suspect_count - 1 - context->seed_count;
@@ -4833,27 +4921,55 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_begin(__btrc_cycle_context* contex
                 __btrc_forget_suspect(object);
             else context->seed_count++;
         }
+#endif
     } else {
+#ifdef __BTRC_ARC_BIASED
         for (int i = 0; i < seeds; i++) {
-            void* object = __btrc_suspects[i];
-            __BTRC_AS(&__btrc_arc_header_of(object)->in_suspects, 0, memory_order_release);
-            __btrc_cycle_seed(context, object, __btrc_visit_table[i], __btrc_destroy_table[i]);
+            if (__btrc_suspect_owned_by_other_live(__btrc_suspect_owners[i], self_ctx)) {
+                skipped_other = 1;
+                break;
+            }
         }
-        __btrc_suspect_count = 0;
-        __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_release);
+        if (skipped_other) {
+            int i = 0;
+            while (i < __btrc_suspect_count) {
+                void* object = __btrc_suspects[i];
+                if (__btrc_suspect_owned_by_other_live(__btrc_suspect_owners[i], self_ctx)) {
+                    i++;
+                    continue;
+                }
+                __btrc_visit_fn visit = __btrc_visit_table[i];
+                __btrc_destroy_fn destroy = __btrc_destroy_table[i];
+                __btrc_forget_suspect(object);
+                __btrc_cycle_seed(context, object, visit, destroy);
+            }
+        } else
+#endif
+        {
+            for (int i = 0; i < seeds; i++) {
+                void* object = __btrc_suspects[i];
+                __BTRC_AS(&__btrc_arc_header_of(object)->in_suspects, 0, memory_order_release);
+                __btrc_cycle_seed(context, object, __btrc_visit_table[i], __btrc_destroy_table[i]);
+            }
+            __btrc_suspect_count = 0;
+            __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_release);
+            if (__btrc_suspect_keys) {
+                size_t bytes = __btrc_cycle_capacity_bytes(
+                    __btrc_suspect_key_cap, sizeof(void*),
+                    "cycle suspect hash size overflow");
+                memset(__btrc_suspect_keys, 0, bytes);
+            }
+        }
     }
-    __BTRC_AS(&__btrc_s_last, __BTRC_AL(&__btrc_s_adds, memory_order_acquire), memory_order_release);
+#ifdef __BTRC_ARC_BIASED
+    if (!skipped_other)
+#endif
+        __BTRC_AS(&__btrc_s_last, __BTRC_AL(&__btrc_s_adds, memory_order_acquire), memory_order_release);
 #ifdef BTRC_SINGLE_THREADED
     __btrc_cycle_collections_atomic++;
 #else
     __BTRC_AFA(&__btrc_cycle_collections_atomic, 1ULL, memory_order_relaxed);
 #endif
-    if (!budgeted && __btrc_suspect_keys) {
-        size_t bytes = __btrc_cycle_capacity_bytes(
-            __btrc_suspect_key_cap, sizeof(void*),
-            "cycle suspect hash size overflow");
-        memset(__btrc_suspect_keys, 0, bytes);
-    }
 }
 static __BTRC_ARC_BIAS_COLD int __btrc_cycle_snapshot(
         __btrc_cycle_context* context, long long start, long long budget_ns) {
@@ -5073,6 +5189,17 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
             __btrc_arc_unlock_raw();
             return 0;
         }
+#ifdef __BTRC_ARC_BIASED
+        {
+            __btrc_arc_suspect_lock();
+            int has_own = __btrc_has_collectible_suspect_locked(__btrc_tls.arc_bias_ctx);
+            __btrc_arc_suspect_unlock();
+            if (!has_own) {
+                __btrc_arc_unlock_raw();
+                return 0;
+            }
+        }
+#endif
         __BTRC_AS(
             &__btrc_arc_snapshotting, 1, memory_order_seq_cst);
         if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_seq_cst) > 0) {
@@ -5102,7 +5229,11 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
 
     __btrc_cycle_context* context = &__btrc_cycle_scratch;
     int resume = __btrc_arc_shared.candidate_changed
-        && !__BTRC_AL(&__btrc_cycle_dirty, memory_order_acquire);
+        && !__BTRC_AL(&__btrc_cycle_dirty, memory_order_acquire)
+#ifdef __BTRC_ARC_BIASED
+        && !__btrc_suspect_owned_by_other_live(context->owner, __btrc_tls.arc_bias_ctx)
+#endif
+        ;
     __btrc_arc_shared.candidate_changed = NULL;
     int finished = 0;
     int reclaim = 0;
@@ -5117,6 +5248,10 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
 
     __btrc_arc_lock_raw();
     if (reclaim) __btrc_cycle_reclaim(context);
+#ifdef __BTRC_ARC_BIASED
+    if (finished && !reclaim && !__btrc_has_collectible_suspect_locked(__btrc_tls.arc_bias_ctx))
+        finished = 0;
+#endif
     __btrc_collecting = 0;
     __BTRC_AS(
         &__btrc_arc_snapshotting, 0, memory_order_release);
@@ -5475,6 +5610,9 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_state_cleanup(void) {
     free(__btrc_suspects);
     free(__btrc_visit_table);
     free(__btrc_destroy_table);
+#ifndef BTRC_SINGLE_THREADED
+    free(__btrc_suspect_owners);
+#endif
     free(__btrc_suspect_keys);
     free(__btrc_suspect_slots);
     free(__btrc_reverse_queue);
@@ -5496,6 +5634,9 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_state_cleanup(void) {
     __btrc_suspects = NULL;
     __btrc_visit_table = NULL;
     __btrc_destroy_table = NULL;
+#ifndef BTRC_SINGLE_THREADED
+    __btrc_suspect_owners = NULL;
+#endif
     __btrc_suspect_keys = NULL;
     __btrc_suspect_slots = NULL;
     __btrc_reverse_queue = NULL;

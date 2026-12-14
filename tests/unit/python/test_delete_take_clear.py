@@ -173,7 +173,7 @@ def test_effectful_edge_owner_is_one_shared_ir_value_in_ordinary_and_generic_bod
         for node in nodes:
             if not isinstance(node, IRCall):
                 continue
-            if node.callee == "__btrc_arc_replace_edge":
+            if node.callee in {"__btrc_arc_replace_edge", "__btrc_arc_replace_edge_acyclic"}:
                 edge_owners.append(node.args[3].name)
             elif node.callee == "__btrc_arc_destroy_edge":
                 edge_owners.append(node.args[2].name)

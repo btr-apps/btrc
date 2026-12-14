@@ -112,6 +112,68 @@ class IROptimizer {
 		module.errorEffects = solution.lines();
 	}
 
+	class bool isConcurrencyHelper(string name) { return name == "__btrc_arc_thread_state_finalize" || name.startsWith("__btrc_thread_") || name.startsWith("__btrc_mutex_") || name.startsWith("__btrc_cond_") || name.startsWith("__btrc_rwlock_") || name.startsWith("__btrc_parallel_") || name.startsWith("__btrc_spawn_") || name.startsWith("__btrc_channel_") || name.startsWith("__btrc_atomic_"); }
+
+	class bool isThreadSystemHeader(string header) { return header == "pthread.h" || header == "threads.h" || header == "windows.h" || header == "process.h" || header == "dispatch/dispatch.h" || header == "omp.h"; }
+
+	/* Whether this whole-program module provably runs on a single thread. */
+	private bool moduleIsSingleThreaded(IRModule module) {
+		Map<string, bool> definedFns = {};
+		for fn in module.functions {
+			if (fn.body != null) { definedFns.put(fn.name, true); }
+		}
+		if (!definedFns.has("main") && !definedFns.has("btrc_main")) { return false; }
+		IRGpuModule? gpuMod = module.gpuModule;
+		if (module.errorDefinitions.length > 0 || module.archiveErrorClauses.length > 0 || module.nativeUnits.length > 0 || module.objectiveCClasses.length > 0 || module.gpuDescriptors.length > 0 || (gpuMod != null && gpuMod.entries.length > 0)) { return false; }
+		for fn in module.functions {
+			if (fn.role == "foreign_entry" || fn.role == "native_adapter" || fn.cExport) { return false; }
+		}
+		for g in module.globalDecls {
+			if (g.isExtern) { return false; }
+		}
+		for decl in module.preprocessorDecls {
+			if (decl.kind == IR_PREPROCESSOR_INCLUDE) {
+				if (!decl.isSystem || IROptimizer.isThreadSystemHeader(decl.header)) { return false; }
+			}
+		}
+		Map<string, bool> externalDecls = {};
+		for decl in module.functionDecls {
+			if (!definedFns.has(decl.name)) { externalDecls.put(decl.name, true); }
+		}
+		Vector<IRNode> roots = [];
+		for fn in module.functions {
+			if (fn.body != null) { roots.push(fn.body); }
+		}
+		for g in module.globalDecls {
+			IRNode? gInit = g.init;
+			if (gInit != null) { roots.push(gInit); }
+			IRNode? gArr = g.arraySize;
+			if (gArr != null) { roots.push(gArr); }
+		}
+		for root in roots {
+			Vector<IRNode> pending = [root];
+			while (pending.length > 0) {
+				IRNode node = IRNode.nextInPreorder(pending);
+				if (node.kind == IRK_CALL) {
+					string callee = ((IRCallPayload)node.payload).callee;
+					if (!callee.isEmpty()) {
+						if (IROptimizer.isConcurrencyHelper(callee)) { return false; }
+						if (!definedFns.has(callee) && !callee.startsWith("__btrc_") && !ArcElisionPass.isSafeSingleThreadedExternal(callee)) { return false; }
+					}
+				} else if (node.kind == IRK_FUNCTION_REF) {
+					string refName = node.name;
+					if (IROptimizer.isConcurrencyHelper(refName)) { return false; }
+					if (!definedFns.has(refName) && !refName.startsWith("__btrc_") && !ArcElisionPass.isSafeSingleThreadedExternal(refName)) { return false; }
+				} else if (node.kind == IRK_VAR) {
+					string varName = node.name;
+					if (IROptimizer.isConcurrencyHelper(varName)) { return false; }
+					if (externalDecls.has(varName) && !varName.startsWith("__btrc_") && !ArcElisionPass.isSafeSingleThreadedExternal(varName)) { return false; }
+				}
+			}
+		}
+		return true;
+	}
+
 	/* Collapse acyclic ARC edge/abandon calls onto their full siblings when the full sibling is already live. */
 	private void deduplicateAcyclicHelpers(IRModule module) {
 		bool hasCyclicReplace = false;
@@ -201,6 +263,9 @@ class IROptimizer {
 		self.deleteUnneededProgramBoundaries(module, CycleReturnBoundaryLowerer().releasesCyclableValues(module));
 		if (!self.forArchive) {
 			self.deduplicateAcyclicHelpers(module);
+			if (!self.moduleUnit && !module.batchRuntime && self.moduleIsSingleThreaded(module)) {
+				module.singleThreadedRuntime = true;
+			}
 		}
 		if (eliminateDeadCode) {
 			self.eliminateDeadDeclarations(module);

@@ -2156,6 +2156,9 @@ class IRModule {
 	/* --batch-runtime: the program takes the single-threaded batch runtime,
 	 * so its runtime helpers carry that variant's source. Bookkeeping only. */
 	public bool batchRuntime = false;
+	/* Stage 5 proved the whole program single-threaded, so runtime helpers
+	 * carry the single-threaded full-ARC variant without atomics or locks. */
+	public bool singleThreadedRuntime = false;
 	/* The includes Stage 4 added for GPU declarations; Stage 5 removes them
 	 * with the last entry, descriptor and driver type. Bookkeeping only. */
 	public Vector<IRPreprocessorDecl> gpuIncludes = [];

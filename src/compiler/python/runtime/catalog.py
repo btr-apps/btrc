@@ -186,6 +186,8 @@ class RuntimeHelperCatalog:
     def definitions_for(
         self,
         roots: Set[str],
+        *,
+        single_threaded_runtime: bool = False,
     ) -> tuple[GeneratedRuntimeHelperRow, ...]:
         """Return the dependency closure of ``roots`` in canonical catalog order.
 
@@ -210,7 +212,12 @@ class RuntimeHelperCatalog:
                 raise ValueError(f"runtime helper dependency cycle: {cycle}")
             state[name] = 1
             definition = self._index[name]
-            for dependency in definition.depends_on:
+            dependencies = (
+                definition.single_threaded_depends_on
+                if single_threaded_runtime and definition.single_threaded_depends_on is not None
+                else definition.depends_on
+            )
+            for dependency in dependencies:
                 if dependency not in self._index:
                     raise ValueError(f"runtime helper {name} has unknown dependency {dependency}")
                 visit(dependency, (*path, name))

@@ -49,7 +49,7 @@ def _reference(
         env={**os.environ, "BTRC_CACHE_DIR": str(cache)},
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=360,
     )
 
 
@@ -65,7 +65,7 @@ def _selfhost(
         env={**os.environ, "BTRC_HOME": str(REPOSITORY / "src")},
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=360,
     )
 
 

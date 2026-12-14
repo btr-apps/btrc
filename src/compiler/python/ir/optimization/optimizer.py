@@ -57,7 +57,7 @@ from ..nodes import (
     IRWhile,
 )
 from . import FunctionMap
-from .arc_elision import ArcElisionPass
+from .arc_elision import _SAFE_SINGLE_THREADED_EXTERNALS, ArcElisionPass
 from .exceptions.effects import ErrorEffectAnalysis, ErrorEffectSolution
 from .exceptions.guards import ErrorGuardPruner
 from .loops import BoundsCheckVersioning, ElementAccessors
@@ -198,6 +198,8 @@ class IROptimizer:
         self._delete_unneeded_program_boundaries()
         if not (self._module_unit or self._for_archive):
             self._deduplicate_acyclic_helpers()
+            if not self._module.batch_runtime and not self._module.freestanding and self._module_is_single_threaded():
+                self._module.single_threaded_runtime = True
         if self._dce:
             helpers = self._live_helpers(self._rematerialized_helpers())
             self._prune_declarations(helpers)
@@ -214,6 +216,92 @@ class IROptimizer:
             self._remove_generated_preprocessor()
             self._refresh_hosted_runtime_headers()
         return self._module
+
+    _CONCURRENCY_HELPER_PREFIXES = (
+        "__btrc_thread_",
+        "__btrc_mutex_",
+        "__btrc_cond_",
+        "__btrc_rwlock_",
+        "__btrc_parallel_",
+        "__btrc_spawn_",
+        "__btrc_channel_",
+        "__btrc_atomic_",
+    )
+    _THREAD_SYSTEM_HEADERS = frozenset(
+        {"pthread.h", "threads.h", "windows.h", "process.h", "dispatch/dispatch.h", "omp.h"}
+    )
+
+    @classmethod
+    def _is_concurrency_helper(cls, name: str) -> bool:
+        return name == "__btrc_arc_thread_state_finalize" or name.startswith(cls._CONCURRENCY_HELPER_PREFIXES)
+
+    def _module_is_single_threaded(self) -> bool:
+        """Whether this whole-program module provably runs on a single thread."""
+        defined_fns = {fn.name for fn in self._module.function_defs if fn.body is not None}
+        if not any(name in defined_fns for name in _ENTRY_POINTS):
+            return False
+        if (
+            self._module.error_definitions
+            or self._module.archive_error_clauses
+            or self._module.native_units
+            or self._module.objective_c_classes
+            or self._module.gpu_descriptors
+            or (self._module.gpu_module is not None and bool(self._module.gpu_module.entries))
+        ):
+            return False
+        for fn in self._module.function_defs:
+            if fn.role in ("foreign_entry", "native_adapter") or fn.c_export:
+                return False
+        for g in self._module.global_decls:
+            if g.is_extern:
+                return False
+        for decl in self._module.preprocessor_decls:
+            if isinstance(decl, IRInclude):
+                if not decl.is_system or decl.header in self._THREAD_SYSTEM_HEADERS:
+                    return False
+        for root in self._module.runtime_roots:
+            if self._is_concurrency_helper(root):
+                return False
+        external_decls = {decl.name for decl in self._module.function_decls if decl.name not in defined_fns}
+        roots: list[IRNode] = [fn.body for fn in self._module.function_defs if fn.body is not None]
+        for g in self._module.global_decls:
+            if g.init is not None:
+                roots.append(g.init)
+            if g.array_size is not None:
+                roots.append(g.array_size)
+        for root in roots:
+            for node in IRNode.walk_value(root):
+                if isinstance(node, IRCall) and isinstance(node.callee, str):
+                    callee = node.callee
+                    if self._is_concurrency_helper(callee):
+                        return False
+                    if (
+                        callee not in defined_fns
+                        and not callee.startswith("__btrc_")
+                        and callee not in _SAFE_SINGLE_THREADED_EXTERNALS
+                    ):
+                        return False
+                elif isinstance(node, IRFunctionRef):
+                    name = node.name
+                    if self._is_concurrency_helper(name):
+                        return False
+                    if (
+                        name not in defined_fns
+                        and not name.startswith("__btrc_")
+                        and name not in _SAFE_SINGLE_THREADED_EXTERNALS
+                    ):
+                        return False
+                elif isinstance(node, IRVar):
+                    name = node.name
+                    if self._is_concurrency_helper(name):
+                        return False
+                    if (
+                        name in external_decls
+                        and not name.startswith("__btrc_")
+                        and name not in _SAFE_SINGLE_THREADED_EXTERNALS
+                    ):
+                        return False
+        return True
 
     def _deduplicate_acyclic_helpers(self) -> None:
         """Collapse acyclic ARC edge/abandon calls onto their full siblings when the full sibling is already live."""
@@ -987,7 +1075,9 @@ class IROptimizer:
             # their local names do not reference application declarations.
             if self._runtime_catalog.contains(helper.name):
                 definition = self._runtime_catalog.definition(helper.name)
-                if helper.c_source == IRHelperDecl.runtime_source(definition, self._module.batch_runtime):
+                if helper.c_source == IRHelperDecl.runtime_source(
+                    definition, self._module.batch_runtime, self._module.single_threaded_runtime
+                ):
                     continue
             self._scan_identifiers(pattern, helper.c_source, referenced)
         dead = names - referenced
@@ -1654,12 +1744,22 @@ class IROptimizer:
         )
 
         existing = {helper.name: helper for helper in self._module.helper_decls}
-        materialized = [
-            existing[definition.name]
-            if definition.name in existing
-            else IRHelperDecl.from_runtime(definition, self._module.batch_runtime)
-            for definition in self._runtime_catalog.definitions_for(roots)
-        ]
+        materialized = []
+        single_threaded_deps = self._module.batch_runtime or self._module.single_threaded_runtime
+        for definition in self._runtime_catalog.definitions_for(roots, single_threaded_runtime=single_threaded_deps):
+            prev = existing.get(definition.name)
+            if prev is not None and prev.c_source not in (
+                definition.c_source,
+                definition.single_threaded_c_source,
+                definition.batch_c_source,
+            ):
+                materialized.append(prev)
+            else:
+                materialized.append(
+                    IRHelperDecl.from_runtime(
+                        definition, self._module.batch_runtime, self._module.single_threaded_runtime
+                    )
+                )
         materialized_names = {helper.name for helper in materialized}
         return [
             *materialized,

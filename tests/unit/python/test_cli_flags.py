@@ -306,14 +306,20 @@ def test_windows_name_undefs_follow_the_includes(tmp_path, monkeypatch, include,
 # --- --batch-runtime: the runtime variant is chosen when the C is written ---
 
 USES_STRINGS = 'int main() { string s = "a" + Strings.fromInt(7); print(s); return s.length == 2 ? 0 : 1; }\n'
+USES_STRINGS_THREADED = (
+    '@export("btrc_test_variant_probe") @noThrow int probe() { return 0; }\n'
+    'int main() { string s = "a" + Strings.fromInt(7); print(s); return s.length == 2 ? 0 : 1; }\n'
+)
 
 
 def test_runtime_variant_is_chosen_at_transpile_time(tmp_path, monkeypatch):
-    threaded, _ = compile_btrc(tmp_path, monkeypatch, USES_STRINGS, name="threaded")
+    threaded, _ = compile_btrc(tmp_path, monkeypatch, USES_STRINGS_THREADED, name="threaded")
+    single, _ = compile_btrc(tmp_path, monkeypatch, USES_STRINGS, name="single")
     batch, _ = compile_btrc(tmp_path, monkeypatch, USES_STRINGS, "--batch-runtime", name="batch")
-    for text in (threaded, batch):
+    for text in (threaded, single, batch):
         assert "BTRC_SINGLE_THREADED" not in text and "BTRC_BATCH_FAST_RUNTIME" not in text
     assert "_Atomic uintptr_t __btrc_string_addr_bounds" in threaded
+    assert "static uintptr_t __btrc_string_addr_bounds[2];" in single
     assert "__btrc_fast_str_hdr" in batch and "__btrc_string_addr_bounds" not in batch
 
 
