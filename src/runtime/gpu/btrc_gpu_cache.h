@@ -267,12 +267,27 @@ static inline uint64_t btrc_gpu_cache_app_key(void) {
             return hash;
         }
     }
-#elif defined(__linux__)
+#elif defined(__linux__) && (defined(__USE_XOPEN2K) || defined(__USE_XOPEN_EXTENDED) || defined(__USE_MISC) || (!defined(__GLIBC__) && ((defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L) || defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE) || (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 500))))
     ssize_t length = readlink("/proc/self/exe", value, sizeof value - 1u);
     if (length > 0) {
         value[(size_t)length] = '\0';
         uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "exe");
         return btrc_gpu_cache_fnv1a64(hash, value, (size_t)length);
+    }
+#elif defined(__linux__)
+    /* Pure ISO C11 fallback when <unistd.h> hides readlink(2) without POSIX feature macros. */
+    FILE* cmdline = fopen("/proc/self/cmdline", "rb");
+    if (cmdline != NULL) {
+        size_t got = fread(value, 1u, sizeof value - 1u, cmdline);
+        fclose(cmdline);
+        if (got > 0u) {
+            value[got] = '\0';
+            size_t length = strlen(value);
+            if (length > 0u) {
+                uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "exe");
+                return btrc_gpu_cache_fnv1a64(hash, value, length);
+            }
+        }
     }
 #endif
     return btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "default-app");

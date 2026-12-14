@@ -335,6 +335,9 @@ def test_vulkan_and_cuda_owned_shader_and_dynamic_presents_asan(tmp_path: Path) 
     test_c = tmp_path / "vk_present_and_shader_asan.c"
     test_c.write_text(
         """
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -455,6 +458,9 @@ int main(void) {
     cuda_c = tmp_path / "cuda_owned_shader_asan.c"
     cuda_c.write_text(
         """
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
