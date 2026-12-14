@@ -17,7 +17,7 @@ static void test_textures_and_samplers(BtrcGpuDevice* device) {
     REJECT_TEXTURE(bad.width = 0u, "test texture");
     REJECT_TEXTURE(bad.width = 16385u, "between 1 and 16384");
     REJECT_TEXTURE(bad.format = BTRC_GPU_FORMAT_UNDEFINED, "format 0");
-    REJECT_TEXTURE(bad.dimension = 4u, "dimension 4");
+    REJECT_TEXTURE(bad.dimension = 9u, "dimension 9");
     REJECT_TEXTURE(bad.depthOrLayers = 2u, "layers or slices");
     REJECT_TEXTURE(bad.mipLevels = 8u, "allows 1 to 7");
     REJECT_TEXTURE(bad.mipLevels = 0u, "mip levels");
@@ -1087,6 +1087,146 @@ static void test_occlusion_queries(BtrcGpuDevice* device) {
     printf("PASS occlusion queries\n");
 }
 
+/* #351: 32 binding slots, Metal separate buffer/sampler table at slot 0,
+ * 1D/1D_ARRAY/CUBE/CUBE_ARRAY/2D_MS dimensions, and DEPTH32_FLOAT_STENCIL8
+ * independent depth/stencil aspect buffer-texture copies. */
+static void test_dimensions_slots_and_ds_aspects(BtrcGpuDevice* device) {
+    BtrcGpuTextureDescriptor desc;
+    BtrcGpuTexture* t1d = NULL;
+    BtrcGpuTexture* t1da = NULL;
+    BtrcGpuTexture* tcube = NULL;
+    BtrcGpuTexture* tcubea = NULL;
+    BtrcGpuTexture* t2dms = NULL;
+    BtrcGpuTexture* t2dSingle = NULL;
+    BtrcGpuTexture* ds = NULL;
+    BtrcGpuTexture* dOnly = NULL;
+
+    /* Invalid edge cases for new dimensions. */
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_1D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 2u, 1u, BTRC_GPU_TEXTURE_SAMPLED);
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_) != NULL, "height 1");
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_1D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 1u, 2u, BTRC_GPU_TEXTURE_SAMPLED);
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_) != NULL, "layers or slices");
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 4u, 6u, BTRC_GPU_TEXTURE_SAMPLED);
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_) != NULL, "square");
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 5u, BTRC_GPU_TEXTURE_SAMPLED);
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_) != NULL, "layers or slices");
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_CUBE_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 10u, BTRC_GPU_TEXTURE_SAMPLED);
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_) != NULL, "layers or slices");
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_2D_MS, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_SAMPLED);
+    desc.sampleCount = 1u;
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_) != NULL, "sampleCount > 1");
+
+    /* Valid creations for all 5 new dimensions. */
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_1D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 1u, 1u, BTRC_GPU_TEXTURE_SAMPLED);
+    ACCEPTED((t1d = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_1D_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 1u, 4u, BTRC_GPU_TEXTURE_SAMPLED);
+    ACCEPTED((t1da = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 6u, BTRC_GPU_TEXTURE_SAMPLED);
+    ACCEPTED((tcube = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_CUBE_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 12u, BTRC_GPU_TEXTURE_SAMPLED);
+    ACCEPTED((tcubea = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_2D_MS, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_SAMPLED);
+    desc.sampleCount = 4u;
+    ACCEPTED((t2dms = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    t2dSingle = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 1u, BTRC_GPU_TEXTURE_SAMPLED);
+
+    /* High slots 16..22 + Metal slot-0 uniform & slot-0 sampler coexistence. */
+    static const BtrcGpuBindingDescriptor highBindings[] = {
+        {"u", 0u, BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 16u},
+        {"nsmp", 0u, BTRC_GPU_BINDING_SAMPLER, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 0u},
+        {"arena", 1u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ_WRITE, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+        {"nt0", 16u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_1D, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+        {"nt1", 17u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_1D_ARRAY, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+        {"nt3", 19u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+        {"nt5", 21u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_CUBE_ARRAY, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+        {"nt6", 22u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_2D_MS, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+    };
+    static BtrcGpuShaderDescriptor highShader;
+    highShader = front_shader(BTRC_GPU_STAGE_COMPUTE, "nativeTexturesHighSlots", highBindings, 8u, 16u);
+    BtrcGpuSamplerDescriptor smpDesc = {BTRC_GPU_FILTER_LINEAR, BTRC_GPU_FILTER_LINEAR, BTRC_GPU_FILTER_NEAREST, BTRC_GPU_ADDRESS_CLAMP_TO_EDGE, BTRC_GPU_ADDRESS_CLAMP_TO_EDGE, BTRC_GPU_ADDRESS_CLAMP_TO_EDGE, 1u, 0u};
+    BtrcGpuSampler* sampler = NULL;
+    ACCEPTED((sampler = btrc_gpu_sampler_create(device, &smpDesc, &error_)) != NULL);
+    BtrcGpuBuffer* arena = front_new_buffer(device, 64u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_SHARED);
+    unsigned char uniforms[16] = {0};
+    BtrcGpuBoundResource res[7];
+    memset(res, 0, sizeof res);
+    res[0].slot = 0u; res[0].stage = BTRC_GPU_STAGE_COMPUTE; res[0].sampler = sampler;
+    res[1] = front_bound_buffer(1u, BTRC_GPU_STAGE_COMPUTE, arena);
+    res[2] = front_bound_texture(16u, BTRC_GPU_STAGE_COMPUTE, t1d);
+    res[3] = front_bound_texture(17u, BTRC_GPU_STAGE_COMPUTE, t1da);
+    res[4] = front_bound_texture(19u, BTRC_GPU_STAGE_COMPUTE, tcube);
+    res[5] = front_bound_texture(21u, BTRC_GPU_STAGE_COMPUTE, tcubea);
+    res[6] = front_bound_texture(22u, BTRC_GPU_STAGE_COMPUTE, t2dms);
+    BtrcGpuArguments args = front_arguments(&highShader, NULL, uniforms, NULL, res, 7u);
+    BtrcGpuBatch* batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_dispatch_elements(batch, &args, 1u, &error_));
+    /* Single-sample 2D rejected for 2D_MS binding. */
+    res[6] = front_bound_texture(22u, BTRC_GPU_STAGE_COMPUTE, t2dSingle);
+    REJECTED(btrc_gpu_batch_dispatch_elements(batch, &args, 1u, &error_), "multisampled 2D texture");
+    /* Metal sampler slot >= 16 rejected. */
+    static const BtrcGpuBindingDescriptor badSmpBindings[] = {
+        {"nsmp", 16u, BTRC_GPU_BINDING_SAMPLER, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 0u},
+    };
+    static BtrcGpuShaderDescriptor badSmpShader;
+    badSmpShader = front_shader(BTRC_GPU_STAGE_COMPUTE, "badMetalSamplerSlot", badSmpBindings, 1u, 0u);
+    REJECTED(btrc_gpu_device_prepare(device, &badSmpShader, &error_), "sampler slots 0 to 15");
+    btrc_gpu_batch_discard(batch);
+
+    /* DEPTH32_FLOAT_STENCIL8 independent depth (4B) and stencil (1B) aspect copies. */
+    desc = front_texture_descriptor(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8, 4u, 2u, 1u,
+        BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION);
+    ACCEPTED((ds = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    desc.format = BTRC_GPU_FORMAT_DEPTH32_FLOAT;
+    ACCEPTED((dOnly = btrc_gpu_texture_create(device, &desc, &error_)) != NULL);
+    BtrcGpuBuffer* depthIn = front_new_buffer(device, 32u, BTRC_GPU_BUFFER_COPY_SOURCE, BTRC_GPU_STORAGE_UPLOAD);
+    BtrcGpuBuffer* depthOut = front_new_buffer(device, 32u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    BtrcGpuBuffer* stencilIn = front_new_buffer(device, 8u, BTRC_GPU_BUFFER_COPY_SOURCE, BTRC_GPU_STORAGE_UPLOAD);
+    BtrcGpuBuffer* stencilOut = front_new_buffer(device, 8u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    float* dSrc = (float*)btrc_gpu_buffer_contents(depthIn);
+    unsigned char* sSrc = (unsigned char*)btrc_gpu_buffer_contents(stencilIn);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        dSrc[i] = 0.125f * (float)(i + 1u);
+        sSrc[i] = (unsigned char)(0xA0u + i);
+    }
+    BtrcGpuTextureRegion dRegion = {ds, 0u, 0u, 0u, 0u, 4u, 2u, 1u, BTRC_GPU_ASPECT_DEPTH};
+    BtrcGpuTextureRegion sRegion = {ds, 0u, 0u, 0u, 0u, 4u, 2u, 1u, BTRC_GPU_ASPECT_STENCIL};
+    BtrcGpuTexelLayout dLayout = {0u, 16u, 2u};
+    BtrcGpuTexelLayout sLayout = {0u, 4u, 2u};
+    batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_copy_buffer_to_texture(batch, depthIn, &dLayout, &dRegion, &error_));
+    ACCEPTED(btrc_gpu_batch_copy_buffer_to_texture(batch, stencilIn, &sLayout, &sRegion, &error_));
+    ACCEPTED(btrc_gpu_batch_copy_texture_to_buffer(batch, &dRegion, depthOut, &dLayout, &error_));
+    ACCEPTED(btrc_gpu_batch_copy_texture_to_buffer(batch, &sRegion, stencilOut, &sLayout, &error_));
+    /* Invalid aspect checks. */
+    BtrcGpuTextureRegion badAspect = {dOnly, 0u, 0u, 0u, 0u, 4u, 2u, 1u, BTRC_GPU_ASPECT_STENCIL};
+    REJECTED(btrc_gpu_batch_copy_texture_to_buffer(batch, &badAspect, stencilOut, &sLayout, &error_), "no stencil aspect");
+    badAspect.texture = ds; badAspect.aspect = 3u;
+    REJECTED(btrc_gpu_batch_copy_texture_to_buffer(batch, &badAspect, depthOut, &dLayout, &error_), "aspect 3");
+    CHECK(front_run_batch(batch));
+    const float* dDst = (const float*)btrc_gpu_buffer_contents(depthOut);
+    const unsigned char* sDst = (const unsigned char*)btrc_gpu_buffer_contents(stencilOut);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        CHECK(dDst[i] == 0.125f * (float)(i + 1u));
+        CHECK(sDst[i] == (unsigned char)(0xA0u + i));
+    }
+
+    btrc_gpu_buffer_destroy(stencilOut);
+    btrc_gpu_buffer_destroy(stencilIn);
+    btrc_gpu_buffer_destroy(depthOut);
+    btrc_gpu_buffer_destroy(depthIn);
+    btrc_gpu_texture_destroy(dOnly);
+    btrc_gpu_texture_destroy(ds);
+    btrc_gpu_buffer_destroy(arena);
+    btrc_gpu_sampler_destroy(sampler);
+    btrc_gpu_texture_destroy(t2dSingle);
+    btrc_gpu_texture_destroy(t2dms);
+    btrc_gpu_texture_destroy(tcubea);
+    btrc_gpu_texture_destroy(tcube);
+    btrc_gpu_texture_destroy(t1da);
+    btrc_gpu_texture_destroy(t1d);
+    printf("PASS dimensions slots and depth-stencil aspects\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -1130,6 +1270,8 @@ int main(void) {
     test_cross_stage_storage_buffers(device);
     btrc_gpu_fake_reset();
     test_occlusion_queries(device);
+    btrc_gpu_fake_reset();
+    test_dimensions_slots_and_ds_aspects(device);
     btrc_gpu_device_close(device);
     test_dmabuf_import();
     test_shared_texture();

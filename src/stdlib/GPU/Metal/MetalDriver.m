@@ -918,13 +918,36 @@ static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcG
 		texture.width = descriptor->width;
 		texture.height = descriptor->height;
 		texture.mipmapLevelCount = descriptor->mipLevels;
-		if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
+		if (descriptor->dimension == BTRC_GPU_TEXTURE_1D) {
+			if (descriptor->mipLevels > 1u) {
+				BTRC_METAL_DROP(texture);
+				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D textures support 1 mip level only");
+				return NULL;
+			}
+			texture.textureType = MTLTextureType1D;
+			texture.height = 1u;
+		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) {
+			if (descriptor->mipLevels > 1u) {
+				BTRC_METAL_DROP(texture);
+				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D array textures support 1 mip level only");
+				return NULL;
+			}
+			texture.textureType = MTLTextureType1DArray;
+			texture.height = 1u;
+			texture.arrayLength = descriptor->depthOrLayers;
+		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
 			texture.textureType = MTLTextureType3D;
 			texture.depth = descriptor->depthOrLayers;
 		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY) {
 			texture.textureType = MTLTextureType2DArray;
 			texture.arrayLength = descriptor->depthOrLayers;
-		} else if (descriptor->sampleCount > 1u) {
+		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE) {
+			texture.textureType = MTLTextureTypeCube;
+			texture.arrayLength = 1u;
+		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) {
+			texture.textureType = MTLTextureTypeCubeArray;
+			texture.arrayLength = descriptor->depthOrLayers / 6u;
+		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_MS || descriptor->sampleCount > 1u) {
 			texture.textureType = MTLTextureType2DMultisample;
 			texture.sampleCount = descriptor->sampleCount;
 		} else {
@@ -1900,11 +1923,17 @@ static void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, id<MTLSamplerSt
 	}
 }
 
-static const BtrcGpuBindingDescriptor* btrcMetalBinding(const BtrcGpuShaderDescriptor* shader, uint32_t slot) {
+static const BtrcGpuBindingDescriptor* btrcMetalBinding(const BtrcGpuShaderDescriptor* shader, const BtrcGpuBoundResource* resource) {
+	const BtrcGpuBindingDescriptor* fallback = NULL;
 	for (uint32_t index = 0; index < shader->bindingCount; index++) {
-		if (shader->bindings[index].slot == slot) { return &shader->bindings[index]; }
+		const BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
+		if (binding->slot != resource->slot || binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) { continue; }
+		if (resource->buffer != NULL && binding->kind == BTRC_GPU_BINDING_BUFFER) { return binding; }
+		if (resource->texture != NULL && (binding->kind == BTRC_GPU_BINDING_TEXTURE || binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE)) { return binding; }
+		if (resource->sampler != NULL && resource->texture == NULL && binding->kind == BTRC_GPU_BINDING_SAMPLER) { return binding; }
+		if (fallback == NULL) { fallback = binding; }
 	}
-	return NULL;
+	return fallback;
 }
 
 /* Binds one stage of a typed call: its uniform block image and every
@@ -1921,7 +1950,7 @@ static void btrcMetalBind(BtrcGpuBatch* batch, int target, const BtrcGpuShaderDe
 	for (uint32_t index = 0; index < arguments->resourceCount; index++) {
 		const BtrcGpuBoundResource* resource = &arguments->resources[index];
 		if (resource->stage != shader->stage) { continue; }
-		const BtrcGpuBindingDescriptor* binding = btrcMetalBinding(shader, resource->slot);
+		const BtrcGpuBindingDescriptor* binding = btrcMetalBinding(shader, resource);
 		if (binding == NULL) { continue; }
 		if (binding->kind == BTRC_GPU_BINDING_BUFFER) {
 			btrcMetalSetBuffer(batch, target, BTRC_METAL(id<MTLBuffer>, resource->buffer->buffer), resource->offset, resource->slot);
@@ -2007,9 +2036,15 @@ static uint64_t btrcMetalBytesPerImage(const BtrcGpuTexelLayout* layout, uint32_
 	return (uint64_t)layout->bytesPerRow * (layout->rowsPerImage == 0u ? height : layout->rowsPerImage);
 }
 
-static MTLBlitOption btrcMetalBlitOptions(const BtrcGpuTexture* texture) {
-	/* A buffer holds the depth plane of a combined depth and stencil format. */
-	return btrcMetalHasStencil(texture->format) ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone;
+static MTLBlitOption btrcMetalBlitOptions(const BtrcGpuTextureRegion* region) {
+	if (!btrcMetalHasStencil(region->texture->format)) { return MTLBlitOptionNone; }
+	return region->aspect == BTRC_GPU_ASPECT_STENCIL
+		? MTLBlitOptionStencilFromDepthStencil
+		: MTLBlitOptionDepthFromDepthStencil;
+}
+
+static bool btrcMetalIs1D(id<MTLTexture> texture) {
+	return texture.textureType == MTLTextureType1D || texture.textureType == MTLTextureType1DArray;
 }
 
 static bool btrcMetalBatchCopyBufferToTexture(BtrcGpuBatch* batch, BtrcGpuBuffer* source, const BtrcGpuTexelLayout* layout,
@@ -2019,15 +2054,18 @@ static bool btrcMetalBatchCopyBufferToTexture(BtrcGpuBatch* batch, BtrcGpuBuffer
 		id<MTLBlitCommandEncoder> encoder = btrcMetalBlitEncoder(batch);
 		id<MTLTexture> to = BTRC_METAL(id<MTLTexture>, destination->texture->texture);
 		bool volume = btrcMetalIs3D(to);
+		bool is1D = btrcMetalIs1D(to);
 		uint64_t image = btrcMetalBytesPerImage(layout, destination->height);
 		uint32_t copies = volume ? 1u : destination->depth;
+		NSUInteger rowStride = is1D ? 0u : (NSUInteger)layout->bytesPerRow;
+		NSUInteger imageStride = is1D ? 0u : (NSUInteger)image;
 		for (uint32_t index = 0; index < copies; index++) {
 			[encoder copyFromBuffer:BTRC_METAL(id<MTLBuffer>, source->buffer) sourceOffset:(NSUInteger)(layout->offset + image * index)
-				sourceBytesPerRow:layout->bytesPerRow sourceBytesPerImage:(NSUInteger)image
+				sourceBytesPerRow:rowStride sourceBytesPerImage:imageStride
 				sourceSize:MTLSizeMake(destination->width, destination->height, volume ? destination->depth : 1u) toTexture:to
 				destinationSlice:volume ? 0u : destination->z + index destinationLevel:destination->mipLevel
 				destinationOrigin:MTLOriginMake(destination->x, destination->y, volume ? destination->z : 0u)
-				options:btrcMetalBlitOptions(destination->texture)];
+				options:btrcMetalBlitOptions(destination)];
 		}
 		return true;
 	}
@@ -2040,15 +2078,18 @@ static bool btrcMetalBatchCopyTextureToBuffer(BtrcGpuBatch* batch, const BtrcGpu
 		id<MTLBlitCommandEncoder> encoder = btrcMetalBlitEncoder(batch);
 		id<MTLTexture> from = BTRC_METAL(id<MTLTexture>, source->texture->texture);
 		bool volume = btrcMetalIs3D(from);
+		bool is1D = btrcMetalIs1D(from);
 		uint64_t image = btrcMetalBytesPerImage(layout, source->height);
 		uint32_t copies = volume ? 1u : source->depth;
+		NSUInteger rowStride = is1D ? 0u : (NSUInteger)layout->bytesPerRow;
+		NSUInteger imageStride = is1D ? 0u : (NSUInteger)image;
 		for (uint32_t index = 0; index < copies; index++) {
 			[encoder copyFromTexture:from sourceSlice:volume ? 0u : source->z + index sourceLevel:source->mipLevel
 				sourceOrigin:MTLOriginMake(source->x, source->y, volume ? source->z : 0u)
 				sourceSize:MTLSizeMake(source->width, source->height, volume ? source->depth : 1u)
 				toBuffer:BTRC_METAL(id<MTLBuffer>, destination->buffer) destinationOffset:(NSUInteger)(layout->offset + image * index)
-				destinationBytesPerRow:layout->bytesPerRow destinationBytesPerImage:(NSUInteger)image
-				options:btrcMetalBlitOptions(source->texture)];
+				destinationBytesPerRow:rowStride destinationBytesPerImage:imageStride
+				options:btrcMetalBlitOptions(source)];
 		}
 		return true;
 	}
@@ -2922,8 +2963,13 @@ static BtrcGpuPipeline* btrcMetalFusedPipelineCreate(BtrcGpuDevice* device, cons
 					continue;
 				} else {
 					NSString* dim = @"texture2d";
-					if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_3D) { dim = @"texture3d"; }
+					if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_1D) { dim = @"texture1d"; }
+					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_1D_ARRAY) { dim = @"texture1d_array"; }
+					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_3D) { dim = @"texture3d"; }
 					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_2D_ARRAY) { dim = @"texture2d_array"; }
+					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_CUBE) { dim = @"texturecube"; }
+					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) { dim = @"texturecube_array"; }
+					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_2D_MS) { dim = @"texture2d_ms"; }
 					NSString* acc = (st->bindings[b].kind == BTRC_GPU_BINDING_TEXTURE) ? @"access::read" : @"access::sample";
 					[extraParams appendFormat:@", %@<float, %@> %@ [[texture(%u)]]", dim, acc, pname, (unsigned)slot];
 				}

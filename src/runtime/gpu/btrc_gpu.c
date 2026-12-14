@@ -994,13 +994,49 @@ static const BtrcGpuBindingDescriptor* front_find_binding(const BtrcGpuShaderDes
     return NULL;
 }
 
+static bool front_resource_matches_kind(const BtrcGpuBoundResource* resource, uint32_t kind) {
+    if (resource->buffer != NULL && resource->texture == NULL && resource->sampler == NULL) {
+        return kind == BTRC_GPU_BINDING_BUFFER;
+    }
+    if (resource->texture != NULL && resource->buffer == NULL) {
+        return kind == BTRC_GPU_BINDING_TEXTURE || kind == BTRC_GPU_BINDING_STORAGE_TEXTURE || kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE;
+    }
+    if (resource->sampler != NULL && resource->buffer == NULL && resource->texture == NULL) {
+        return kind == BTRC_GPU_BINDING_SAMPLER;
+    }
+    return false;
+}
+
+static const BtrcGpuBindingDescriptor* front_find_binding_for_resource(const BtrcGpuShaderDescriptor* shader, const BtrcGpuBoundResource* resource, uint32_t* outIndex) {
+    const BtrcGpuBindingDescriptor* fallback = NULL;
+    uint32_t fallbackIndex = 0u;
+    for (uint32_t index = 0u; index < shader->bindingCount; index++) {
+        const BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
+        if (binding->slot != resource->slot || binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) { continue; }
+        if (front_resource_matches_kind(resource, binding->kind)) {
+            if (outIndex != NULL) { *outIndex = index; }
+            return binding;
+        }
+        if (fallback == NULL) {
+            fallback = binding;
+            fallbackIndex = index;
+        }
+    }
+    if (fallback != NULL && outIndex != NULL) { *outIndex = fallbackIndex; }
+    return fallback;
+}
+
 /* Everything about a descriptor that does not depend on a call. Run once per
  * pipeline, so a dispatch through a cached pipeline pays for none of it. */
 static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDescriptor* shader, uint32_t stage, BtrcGpuError* error) {
     const char* name;
     bool accepted = false;
     bool hasUniformBlock = false;
-    uint32_t slots = 0u;
+    bool separateTables = device->driver->backend == BTRC_GPU_BACKEND_METAL;
+    uint64_t slots = 0u;
+    uint64_t bufferSlots = 0u;
+    uint64_t textureSlots = 0u;
+    uint64_t samplerSlots = 0u;
     uint32_t missing;
     if (shader == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a %s shader descriptor is required", front_stage_name(stage)); }
     if (shader->abi != BTRC_GPU_DRIVER_ABI) {
@@ -1036,16 +1072,40 @@ static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDes
         const BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
         const char* parameter = front_text(binding->name, "<unnamed>");
         uint32_t width = binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE ? 2u : 1u;
-        uint32_t bits;
         if (!front_in_range(binding->kind, BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_BINDING_SAMPLER) || !front_in_range(binding->access, BTRC_GPU_ACCESS_READ, BTRC_GPU_ACCESS_READ_WRITE)) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' has binding kind %u and access %u, which do not exist", name, parameter, (unsigned)binding->kind, (unsigned)binding->access);
         }
         if (binding->slot >= BTRC_GPU_MAX_BINDING_SLOTS || binding->slot + width > BTRC_GPU_MAX_BINDING_SLOTS) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' uses slot %u; at most %u slots exist", name, parameter, (unsigned)binding->slot, (unsigned)BTRC_GPU_MAX_BINDING_SLOTS);
         }
-        bits = ((1u << width) - 1u) << binding->slot;
-        if ((slots & bits) != 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, (unsigned)binding->slot); }
-        slots |= bits;
+        if (separateTables) {
+            uint64_t bit = (uint64_t)1u << binding->slot;
+            if (binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK || binding->kind == BTRC_GPU_BINDING_BUFFER) {
+                if ((bufferSlots & bit) != 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, (unsigned)binding->slot); }
+                bufferSlots |= bit;
+            } else if (binding->kind == BTRC_GPU_BINDING_SAMPLER) {
+                if (binding->slot >= 16u) {
+                    return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': sampler parameter '%.60s' uses slot %u; Metal supports sampler slots 0 to 15", name, parameter, (unsigned)binding->slot);
+                }
+                if ((samplerSlots & bit) != 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, (unsigned)binding->slot); }
+                samplerSlots |= bit;
+            } else if (binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
+                uint64_t smpBit = (uint64_t)1u << (binding->slot + 1u);
+                if (binding->slot + 1u >= 16u) {
+                    return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': sampled texture '%.60s' uses sampler slot %u; Metal supports sampler slots 0 to 15", name, parameter, (unsigned)(binding->slot + 1u));
+                }
+                if ((textureSlots & bit) != 0u || (samplerSlots & smpBit) != 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, (unsigned)binding->slot); }
+                textureSlots |= bit;
+                samplerSlots |= smpBit;
+            } else {
+                if ((textureSlots & bit) != 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, (unsigned)binding->slot); }
+                textureSlots |= bit;
+            }
+        } else {
+            uint64_t bits = (((uint64_t)1u << width) - 1u) << binding->slot;
+            if ((slots & bits) != 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, (unsigned)binding->slot); }
+            slots |= bits;
+        }
         switch (binding->kind) {
         case BTRC_GPU_BINDING_UNIFORM_BLOCK:
             if (hasUniformBlock || shader->uniformSize == 0u) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' declares a uniform block binding without exactly one uniform block", name); }
@@ -1060,7 +1120,7 @@ static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDes
         case BTRC_GPU_BINDING_TEXTURE:
         case BTRC_GPU_BINDING_STORAGE_TEXTURE:
         case BTRC_GPU_BINDING_SAMPLED_TEXTURE:
-            if (!front_in_range(binding->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_3D) || !front_in_range(binding->sampleType, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_SAMPLE_DEPTH)) {
+            if (!front_in_range(binding->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS) || !front_in_range(binding->sampleType, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_SAMPLE_DEPTH)) {
                 return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture parameter '%.60s' has dimension %u and sample type %u, which do not exist", name, parameter, (unsigned)binding->dimension, (unsigned)binding->sampleType);
             }
             if (binding->format != BTRC_GPU_FORMAT_UNDEFINED && !front_format_valid(binding->format)) {
@@ -1834,7 +1894,7 @@ BtrcGpuTexture* btrc_gpu_texture_create(BtrcGpuDevice* handle, const BtrcGpuText
         return NULL;
     }
     label = front_text(descriptor->label, "");
-    if (!front_in_range(descriptor->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_3D) || !front_format_valid(descriptor->format)) {
+    if (!front_in_range(descriptor->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS) || !front_format_valid(descriptor->format)) {
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' has dimension %u and format %u, which do not exist", label, (unsigned)descriptor->dimension, (unsigned)descriptor->format);
         return NULL;
     }
@@ -1843,7 +1903,19 @@ BtrcGpuTexture* btrc_gpu_texture_create(BtrcGpuDevice* handle, const BtrcGpuText
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' is %u x %u x %u texels; each edge must be between 1 and %u", label, (unsigned)descriptor->width, (unsigned)descriptor->height, (unsigned)descriptor->depthOrLayers, (unsigned)limit);
         return NULL;
     }
-    if ((descriptor->dimension == BTRC_GPU_TEXTURE_2D && descriptor->depthOrLayers != 1u) || (descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY && device->info.maxTextureArrayLayers != 0u && descriptor->depthOrLayers > device->info.maxTextureArrayLayers) || (descriptor->dimension == BTRC_GPU_TEXTURE_3D && limit != 0u && descriptor->depthOrLayers > limit)) {
+    if ((descriptor->dimension == BTRC_GPU_TEXTURE_1D || descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) && descriptor->height != 1u) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "1D GPU texture '%.60s' must have height 1, not %u", label, (unsigned)descriptor->height);
+        return NULL;
+    }
+    if ((descriptor->dimension == BTRC_GPU_TEXTURE_CUBE || descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) && descriptor->width != descriptor->height) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cube GPU texture '%.60s' must be square, not %u x %u", label, (unsigned)descriptor->width, (unsigned)descriptor->height);
+        return NULL;
+    }
+    if (((descriptor->dimension == BTRC_GPU_TEXTURE_2D || descriptor->dimension == BTRC_GPU_TEXTURE_1D || descriptor->dimension == BTRC_GPU_TEXTURE_2D_MS) && descriptor->depthOrLayers != 1u)
+        || (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE && descriptor->depthOrLayers != 6u)
+        || (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY && ((descriptor->depthOrLayers % 6u) != 0u || (device->info.maxTextureArrayLayers != 0u && descriptor->depthOrLayers > device->info.maxTextureArrayLayers)))
+        || ((descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY || descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) && device->info.maxTextureArrayLayers != 0u && descriptor->depthOrLayers > device->info.maxTextureArrayLayers)
+        || (descriptor->dimension == BTRC_GPU_TEXTURE_3D && limit != 0u && descriptor->depthOrLayers > limit)) {
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' has %u layers or slices, which its dimension does not allow on this device", label, (unsigned)descriptor->depthOrLayers);
         return NULL;
     }
@@ -1859,7 +1931,11 @@ BtrcGpuTexture* btrc_gpu_texture_create(BtrcGpuDevice* handle, const BtrcGpuText
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' asks for %u samples; the device allows 1, 2, 4 or 8 up to %u", label, (unsigned)descriptor->sampleCount, (unsigned)device->info.maxSampleCount);
         return NULL;
     }
-    if (descriptor->sampleCount > 1u && (descriptor->dimension != BTRC_GPU_TEXTURE_2D || descriptor->mipLevels != 1u || (descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) == 0u || (descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u)) {
+    if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_MS && descriptor->sampleCount <= 1u) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "multisampled GPU texture '%.60s' needs sampleCount > 1 (2, 4 or 8)", label);
+        return NULL;
+    }
+    if (descriptor->sampleCount > 1u && ((descriptor->dimension != BTRC_GPU_TEXTURE_2D && descriptor->dimension != BTRC_GPU_TEXTURE_2D_MS) || descriptor->mipLevels != 1u || (descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) == 0u || (descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u)) {
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "multisampled GPU texture '%.60s' must be a 2D render target with one mip level and no storage usage", label);
         return NULL;
     }
@@ -2517,7 +2593,13 @@ static bool front_bind_resource(FrontCall* call, const BtrcGpuShaderDescriptor* 
         if ((texture->descriptor.usage & usage) == 0u) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the texture bound to '%.60s' was not created with %s usage", name, parameter, usage == BTRC_GPU_TEXTURE_STORAGE ? "storage" : "sampled");
         }
-        if (texture->descriptor.dimension != binding->dimension || texture->descriptor.sampleCount != 1u) {
+        if (binding->dimension == BTRC_GPU_TEXTURE_2D_MS) {
+            bool validMs = texture->descriptor.sampleCount > 1u
+                && (texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D_MS || texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D);
+            if (!validMs || binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE) {
+                return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': '%.60s' takes a multisampled 2D texture; the bound texture has dimension %u and %u samples", name, parameter, (unsigned)texture->descriptor.dimension, (unsigned)texture->descriptor.sampleCount);
+            }
+        } else if (texture->descriptor.dimension != binding->dimension || texture->descriptor.sampleCount != 1u) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': '%.60s' takes a single-sample texture of dimension %u; the bound texture has dimension %u and %u samples", name, parameter, (unsigned)binding->dimension, (unsigned)texture->descriptor.dimension, (unsigned)texture->descriptor.sampleCount);
         }
         if (front_format_sample_type(texture->descriptor.format) != binding->sampleType) {
@@ -2549,7 +2631,7 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
     bool writes[FRONT_MAX_RESOURCES];
     uint32_t kinds[FRONT_MAX_RESOURCES];
     uint32_t boundStages[FRONT_MAX_RESOURCES];
-    uint32_t seen[2] = {0u, 0u};
+    uint64_t seen[2] = {0u, 0u};
     call->writtenBufferCount = 0u;
     if (arguments->resourceCount > FRONT_MAX_RESOURCES || (arguments->resourceCount != 0u && arguments->resources == NULL)) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the call binds %u resources; at most %u exist", front_shader_name(arguments->shaders[0]), (unsigned)arguments->resourceCount, (unsigned)FRONT_MAX_RESOURCES);
@@ -2564,20 +2646,21 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         const BtrcGpuBoundResource* resource = &arguments->resources[index];
         const BtrcGpuShaderDescriptor* shader;
         const BtrcGpuBindingDescriptor* binding;
+        uint32_t bindingIndex = 0u;
         uint32_t stageIndex = 0u;
         while (stageIndex < call->stageCount && call->stages[stageIndex] != resource->stage) { stageIndex++; }
         if (stageIndex == call->stageCount) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': a resource is bound to stage %u, which this call does not run", front_shader_name(arguments->shaders[0]), (unsigned)resource->stage);
         }
         shader = arguments->shaders[stageIndex];
-        binding = resource->slot < BTRC_GPU_MAX_BINDING_SLOTS ? front_find_binding(shader, resource->slot) : NULL;
+        binding = resource->slot < BTRC_GPU_MAX_BINDING_SLOTS ? front_find_binding_for_resource(shader, resource, &bindingIndex) : NULL;
         if (binding == NULL || binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': a resource is bound to slot %u, where the shader declares no resource parameter", front_shader_name(shader), (unsigned)resource->slot);
         }
-        if ((seen[stageIndex] & (1u << resource->slot)) != 0u) {
+        if ((seen[stageIndex] & ((uint64_t)1u << bindingIndex)) != 0u) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' is bound twice", front_shader_name(shader), front_text(binding->name, "<unnamed>"));
         }
-        seen[stageIndex] |= 1u << resource->slot;
+        seen[stageIndex] |= (uint64_t)1u << bindingIndex;
         if (!front_bind_resource(call, shader, stageIndex, binding, resource, &call->resources[index], &objects[index], error)) { return false; }
         parameters[index] = front_text(binding->name, "<unnamed>");
         writes[index] = binding->access != BTRC_GPU_ACCESS_READ;
@@ -2609,7 +2692,7 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         const BtrcGpuShaderDescriptor* shader = arguments->shaders[stageIndex];
         for (uint32_t index = 0u; index < shader->bindingCount; index++) {
             const BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
-            if (binding->kind != BTRC_GPU_BINDING_UNIFORM_BLOCK && (seen[stageIndex] & (1u << binding->slot)) == 0u) {
+            if (binding->kind != BTRC_GPU_BINDING_UNIFORM_BLOCK && (seen[stageIndex] & ((uint64_t)1u << index)) == 0u) {
                 return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': nothing is bound to parameter '%.60s'", front_shader_name(shader), front_text(binding->name, "<unnamed>"));
             }
         }
@@ -2807,16 +2890,40 @@ bool btrc_gpu_batch_copy_texture(BtrcGpuBatch* handle, const BtrcGpuTextureRegio
     return batch->device->driver->batch_copy_texture(batch->backend, &forwardedSource, &forwardedDestination, error);
 }
 
+static uint32_t front_region_texel_size(uint32_t format, uint32_t aspect, BtrcGpuError* error) {
+    if (aspect > BTRC_GPU_ASPECT_STENCIL) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture copy aspect %u does not exist", (unsigned)aspect);
+        return 0u;
+    }
+    if (format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8) {
+        return aspect == BTRC_GPU_ASPECT_STENCIL ? 1u : 4u;
+    }
+    if (format == BTRC_GPU_FORMAT_DEPTH32_FLOAT) {
+        if (aspect == BTRC_GPU_ASPECT_STENCIL) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "depth-only texture has no stencil aspect");
+            return 0u;
+        }
+        return 4u;
+    }
+    if (aspect != BTRC_GPU_ASPECT_DEFAULT) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "color texture does not have a depth or stencil aspect");
+        return 0u;
+    }
+    return btrc_gpu_format_texel_size(format);
+}
+
 /* The bytes a region occupies in a buffer laid out by `layout`, or false
  * when the layout is too tight for the region. A zero `rowsPerImage` means
  * the region's height. */
 static bool front_check_texel_layout(const FrontTexture* texture, const BtrcGpuTextureRegion* region, const BtrcGpuTexelLayout* layout, const FrontBuffer* buffer, BtrcGpuTexelLayout* resolved, BtrcGpuError* error) {
-    uint64_t texel = btrc_gpu_format_texel_size(texture->descriptor.format);
-    uint64_t rowBytes = (uint64_t)region->width * texel;
+    uint64_t texel;
+    uint64_t rowBytes;
     uint64_t rows;
     uint64_t needed;
     if (layout == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a copy between a buffer and a texture needs the texel layout"); }
-    if (texture->descriptor.format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a combined depth and stencil texture cannot be copied through a buffer"); }
+    texel = front_region_texel_size(texture->descriptor.format, region->aspect, error);
+    if (texel == 0u) { return false; }
+    rowBytes = (uint64_t)region->width * texel;
     *resolved = *layout;
     if (resolved->rowsPerImage == 0u) { resolved->rowsPerImage = region->height; }
     rows = resolved->rowsPerImage;
@@ -3563,9 +3670,8 @@ void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* handle, const BtrcGpuTextur
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reserving a texture upload needs the device, a non-empty region and a layout");
         return NULL;
     }
-    uint64_t texel = btrc_gpu_format_texel_size(front_texture(destination->texture)->descriptor.format);
+    uint64_t texel = front_region_texel_size(front_texture(destination->texture)->descriptor.format, destination->aspect, error);
     if (texel == 0u) {
-        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the texture's format has no texel size to upload");
         return NULL;
     }
     /* Rows 256 bytes apart in images on 512-byte boundaries copy straight
@@ -3585,7 +3691,9 @@ void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* handle, const BtrcGpuTextur
 
 bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error) {
     if (rows == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texture upload needs its rows"); }
-    uint64_t rowBytes = destination != NULL && destination->texture != NULL ? btrc_gpu_format_texel_size(front_texture(destination->texture)->descriptor.format) * destination->width : 0u;
+    uint64_t texel = destination != NULL && destination->texture != NULL ? front_region_texel_size(front_texture(destination->texture)->descriptor.format, destination->aspect, error) : 0u;
+    if (destination != NULL && destination->texture != NULL && texel == 0u) { return false; }
+    uint64_t rowBytes = destination != NULL ? texel * destination->width : 0u;
     if (destination != NULL && (sourceBytesPerRow < rowBytes || (destination->depth > 1u && sourceBytesPerImage < sourceBytesPerRow * destination->height))) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture upload rows of %llu bytes do not hold %u texels", (unsigned long long)sourceBytesPerRow, (unsigned)destination->width);
     }

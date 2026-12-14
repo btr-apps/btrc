@@ -249,6 +249,7 @@ struct BtrcGpuDevice {
     bool independentBlend;
     bool anisotropy;
     bool occlusionQueryPrecise;
+    bool cubeArray;
     bool swapchains;        /* VK_KHR_swapchain is enabled */
     bool incrementalPresent; /* VK_KHR_incremental_present is enabled */
     bool dmabuf;            /* DMA-BUF images can be imported (texture_import_dmabuf) */
@@ -1186,6 +1187,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
             .fullDrawIndexUint32 = offered.features.fullDrawIndexUint32,
             .samplerAnisotropy = offered.features.samplerAnisotropy,
             .occlusionQueryPrecise = offered.features.occlusionQueryPrecise,
+            .imageCubeArray = offered.features.imageCubeArray,
             .vertexPipelineStoresAndAtomics = offered.features.vertexPipelineStoresAndAtomics,
             .fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics,
             .shaderStorageImageExtendedFormats = offered.features.shaderStorageImageExtendedFormats,
@@ -1198,6 +1200,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     device->independentBlend = offered.features.independentBlend == VK_TRUE;
     device->anisotropy = offered.features.samplerAnisotropy == VK_TRUE;
     device->occlusionQueryPrecise = offered.features.occlusionQueryPrecise == VK_TRUE;
+    device->cubeArray = offered.features.imageCubeArray == VK_TRUE;
 
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue = {
@@ -1718,9 +1721,16 @@ static void bvk_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, uint64
 /* ------------------------------------------------------------------ */
 
 static VkImageViewType bvk_view_type(uint32_t dimension) {
-    if (dimension == BTRC_GPU_TEXTURE_2D_ARRAY) { return VK_IMAGE_VIEW_TYPE_2D_ARRAY; }
-    if (dimension == BTRC_GPU_TEXTURE_3D) { return VK_IMAGE_VIEW_TYPE_3D; }
-    return VK_IMAGE_VIEW_TYPE_2D;
+    switch (dimension) {
+        case BTRC_GPU_TEXTURE_1D: return VK_IMAGE_VIEW_TYPE_1D;
+        case BTRC_GPU_TEXTURE_1D_ARRAY: return VK_IMAGE_VIEW_TYPE_1D_ARRAY;
+        case BTRC_GPU_TEXTURE_2D_ARRAY: return VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        case BTRC_GPU_TEXTURE_3D: return VK_IMAGE_VIEW_TYPE_3D;
+        case BTRC_GPU_TEXTURE_CUBE: return VK_IMAGE_VIEW_TYPE_CUBE;
+        case BTRC_GPU_TEXTURE_CUBE_ARRAY: return VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+        case BTRC_GPU_TEXTURE_2D_MS:
+        default: return VK_IMAGE_VIEW_TYPE_2D;
+    }
 }
 
 /* Destroys the cached framebuffers that attach `view`. */
@@ -1794,6 +1804,10 @@ static bool bvk_texture_finish(BtrcGpuTexture* texture, BtrcGpuError* error) {
 }
 
 static BtrcGpuTexture* bvk_texture_create(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuError* error) {
+    if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY && !device->cubeArray) {
+        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the device does not support cube-map array textures");
+        return NULL;
+    }
     const BvkFormat* format = bvk_format(descriptor->format);
     BtrcGpuTexture* texture = calloc(1, sizeof *texture);
     if (texture == NULL) {
@@ -1809,6 +1823,8 @@ static BtrcGpuTexture* bvk_texture_create(BtrcGpuDevice* device, const BtrcGpuTe
     texture->aspect = format->aspect;
     texture->mips = descriptor->mipLevels;
     bool volume = descriptor->dimension == BTRC_GPU_TEXTURE_3D;
+    bool is1D = descriptor->dimension == BTRC_GPU_TEXTURE_1D || descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY;
+    bool isCube = descriptor->dimension == BTRC_GPU_TEXTURE_CUBE || descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY;
     texture->layers = volume ? 1u : descriptor->depthOrLayers;
     bool depth = (format->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
     VkImageUsageFlags usage = 0;
@@ -1819,13 +1835,15 @@ static BtrcGpuTexture* bvk_texture_create(BtrcGpuDevice* device, const BtrcGpuTe
     if ((descriptor->usage & BTRC_GPU_TEXTURE_COPY_DESTINATION) != 0) { usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT; }
     /* Mip generation blits from one level to the next. */
     if (descriptor->mipLevels > 1) { usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; }
+    VkImageCreateFlags flags = 0;
+    if (volume && (descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0) { flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT; }
+    if (isCube) { flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT; }
     VkImageCreateInfo create = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        /* One slice of a 3D render target is attached through a 2D view. */
-        .flags = volume && (descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0 ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0,
-        .imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
+        .flags = flags,
+        .imageType = volume ? VK_IMAGE_TYPE_3D : is1D ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D,
         .format = format->format,
-        .extent = {descriptor->width, descriptor->height, volume ? descriptor->depthOrLayers : 1u},
+        .extent = {descriptor->width, is1D ? 1u : descriptor->height, volume ? descriptor->depthOrLayers : 1u},
         .mipLevels = descriptor->mipLevels,
         .arrayLayers = texture->layers,
         .samples = bvk_samples(descriptor->sampleCount),
@@ -1877,10 +1895,11 @@ static VkImageView bvk_texture_view(BtrcGpuTexture* texture, uint32_t layer, uin
         return VK_NULL_HANDLE;
     }
     texture->views = grown;
+    bool is1D = texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D || texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D_ARRAY;
     VkImageViewCreateInfo create = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = texture->image,
-        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .viewType = is1D ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D,
         .format = texture->format,
         .subresourceRange = {texture->aspect, mip, 1, layer, 1},
     };

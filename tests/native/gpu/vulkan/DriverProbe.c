@@ -2327,6 +2327,109 @@ static void case_occlusion_queries(void) {
     vk->texture_destroy(color);
 }
 
+/* #351: 1D, 1D_ARRAY, CUBE, CUBE_ARRAY, 2D_MS creation + buffer copies, and
+ * DEPTH32_FLOAT_STENCIL8 independent depth (4B) and stencil (1B) aspect blits. */
+static void case_non2d_and_ds_copy(void) {
+    const uint32_t copySampled = BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION;
+    BtrcGpuError error = {0};
+
+    /* 1D upload + readback. */
+    BtrcGpuTexture* t1d = make_texture(BTRC_GPU_TEXTURE_1D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16, 1, 1, 1, 1, copySampled);
+    BtrcGpuBuffer* b1dIn = make_buffer(16u * 4u, BTRC_GPU_BUFFER_COPY_SOURCE, BTRC_GPU_STORAGE_UPLOAD);
+    BtrcGpuBuffer* b1dOut = make_buffer(16u * 4u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    uint8_t* p1d = vk->buffer_contents(b1dIn);
+    for (uint32_t i = 0u; i < 64u; i++) { p1d[i] = (uint8_t)(i + 17u); }
+    vk->buffer_did_modify(b1dIn, 0u, 64u);
+    BtrcGpuTexelLayout lay1d = {0u, 64u, 1u};
+    BtrcGpuTextureRegion reg1d = {t1d, 0u, 0u, 0u, 0u, 16u, 1u, 1u, BTRC_GPU_ASPECT_DEFAULT};
+    BtrcGpuBatch* batch = begin();
+    succeeded(vk->batch_copy_buffer_to_texture(batch, b1dIn, &lay1d, &reg1d, &error), &error, "1D upload");
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &reg1d, b1dOut, &lay1d, &error), &error, "1D readback");
+    submit_and_wait(batch);
+    if (memcmp(p1d, vk->buffer_contents(b1dOut), 64u) != 0) { fail("1D texture readback mismatch"); }
+
+    /* 1D_ARRAY, CUBE, CUBE_ARRAY, 2D_MS creation + cube face round-trip. */
+    BtrcGpuTexture* t1da = make_texture(BTRC_GPU_TEXTURE_1D_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 16, 1, 3, 1, 1, copySampled);
+    BtrcGpuTexture* tcube = make_texture(BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_FORMAT_RGBA8_UNORM, 8, 8, 6, 1, 1, copySampled);
+    BtrcGpuTextureDescriptor caDesc = {BTRC_GPU_TEXTURE_CUBE_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 8, 8, 12, 1, 1, copySampled, "cubeArray"};
+    BtrcGpuTexture* tcubea = vk->texture_create(device, &caDesc, &error);
+    if (tcubea == NULL && error.status != BTRC_GPU_UNSUPPORTED) { succeeded(false, &error, "cube array create"); }
+    BtrcGpuTexture* t2dms = make_texture(BTRC_GPU_TEXTURE_2D_MS, BTRC_GPU_FORMAT_RGBA8_UNORM, 8, 8, 1, 1, 4,
+        BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_SAMPLED);
+
+    BtrcGpuBuffer* faceIn = make_buffer(8u * 8u * 4u, BTRC_GPU_BUFFER_COPY_SOURCE, BTRC_GPU_STORAGE_UPLOAD);
+    BtrcGpuBuffer* faceOut = make_buffer(8u * 8u * 4u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    uint8_t* fp = vk->buffer_contents(faceIn);
+    for (uint32_t i = 0u; i < 256u; i++) { fp[i] = (uint8_t)(i ^ 0x55u); }
+    vk->buffer_did_modify(faceIn, 0u, 256u);
+    BtrcGpuTexelLayout faceLay = {0u, 32u, 8u};
+    BtrcGpuTextureRegion cubeFace = {tcube, 0u, 0u, 0u, 5u, 8u, 8u, 1u, BTRC_GPU_ASPECT_DEFAULT};
+    batch = begin();
+    succeeded(vk->batch_copy_buffer_to_texture(batch, faceIn, &faceLay, &cubeFace, &error), &error, "cube face upload");
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &cubeFace, faceOut, &faceLay, &error), &error, "cube face readback");
+    submit_and_wait(batch);
+    if (memcmp(fp, vk->buffer_contents(faceOut), 256u) != 0) { fail("cube face 5 readback mismatch"); }
+
+    /* DEPTH32_FLOAT_STENCIL8 independent depth (4B) and stencil (1B) aspect copies. */
+    BtrcGpuTexture* ds = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8, 16, 16, 1, 1, 1,
+        BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION);
+    BtrcGpuBuffer* dRead = make_buffer(16u * 16u * 4u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    BtrcGpuBuffer* sRead = make_buffer(16u * 16u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    BtrcGpuRenderPassDescriptor dsPass;
+    memset(&dsPass, 0, sizeof dsPass);
+    dsPass.colorCount = 0u;
+    dsPass.depthStencil = (BtrcGpuDepthStencilAttachment){
+        .texture = ds, .depthLoad = BTRC_GPU_LOAD_CLEAR, .depthStore = BTRC_GPU_STORE_KEEP,
+        .stencilLoad = BTRC_GPU_LOAD_CLEAR, .stencilStore = BTRC_GPU_STORE_KEEP,
+        .clearDepth = 0.375f, .clearStencil = 0x5Au,
+    };
+    BtrcGpuTextureRegion dReg = {ds, 0u, 0u, 0u, 0u, 16u, 16u, 1u, BTRC_GPU_ASPECT_DEPTH};
+    BtrcGpuTextureRegion sReg = {ds, 0u, 0u, 0u, 0u, 16u, 16u, 1u, BTRC_GPU_ASPECT_STENCIL};
+    BtrcGpuTexelLayout dLay = {0u, 16u * 4u, 16u};
+    BtrcGpuTexelLayout sLay = {0u, 16u, 16u};
+    batch = begin();
+    succeeded(vk->batch_render_begin(batch, &dsPass, &error), &error, "ds clear pass");
+    vk->batch_render_end(batch);
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &dReg, dRead, &dLay, &error), &error, "depth readback");
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &sReg, sRead, &sLay, &error), &error, "stencil readback");
+    submit_and_wait(batch);
+    const float* dPx = vk->buffer_contents(dRead);
+    const uint8_t* sPx = vk->buffer_contents(sRead);
+    if (dPx[0] != 0.375f || dPx[255] != 0.375f) { fail("depth aspect expected 0.375, got %g and %g", (double)dPx[0], (double)dPx[255]); }
+    if (sPx[0] != 0x5Au || sPx[255] != 0x5Au) { fail("stencil aspect expected 0x5A, got 0x%x and 0x%x", sPx[0], sPx[255]); }
+
+    BtrcGpuBuffer* dWrite = make_buffer(16u * 16u * 4u, BTRC_GPU_BUFFER_COPY_SOURCE, BTRC_GPU_STORAGE_UPLOAD);
+    BtrcGpuBuffer* sWrite = make_buffer(16u * 16u, BTRC_GPU_BUFFER_COPY_SOURCE, BTRC_GPU_STORAGE_UPLOAD);
+    float* dw = vk->buffer_contents(dWrite);
+    uint8_t* sw = vk->buffer_contents(sWrite);
+    for (uint32_t i = 0u; i < 256u; i++) { dw[i] = 0.625f; sw[i] = 0xC3u; }
+    vk->buffer_did_modify(dWrite, 0u, 16u * 16u * 4u);
+    vk->buffer_did_modify(sWrite, 0u, 16u * 16u);
+    batch = begin();
+    succeeded(vk->batch_copy_buffer_to_texture(batch, dWrite, &dLay, &dReg, &error), &error, "depth upload");
+    succeeded(vk->batch_copy_buffer_to_texture(batch, sWrite, &sLay, &sReg, &error), &error, "stencil upload");
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &dReg, dRead, &dLay, &error), &error, "depth readback 2");
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &sReg, sRead, &sLay, &error), &error, "stencil readback 2");
+    submit_and_wait(batch);
+    if (dPx[0] != 0.625f || dPx[255] != 0.625f) { fail("uploaded depth expected 0.625, got %g", (double)dPx[0]); }
+    if (sPx[0] != 0xC3u || sPx[255] != 0xC3u) { fail("uploaded stencil expected 0xC3, got 0x%x", sPx[0]); }
+
+    vk->buffer_destroy(sWrite);
+    vk->buffer_destroy(dWrite);
+    vk->buffer_destroy(sRead);
+    vk->buffer_destroy(dRead);
+    vk->texture_destroy(ds);
+    vk->buffer_destroy(faceOut);
+    vk->buffer_destroy(faceIn);
+    vk->texture_destroy(t2dms);
+    if (tcubea != NULL) { vk->texture_destroy(tcubea); }
+    vk->texture_destroy(tcube);
+    vk->texture_destroy(t1da);
+    vk->buffer_destroy(b1dOut);
+    vk->buffer_destroy(b1dIn);
+    vk->texture_destroy(t1d);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -2387,6 +2490,8 @@ int main(int argc, char** argv) {
         case_separate_stencil();
     } else if (strcmp(current, "occlusion_queries") == 0) {
         case_occlusion_queries();
+    } else if (strcmp(current, "non2d_and_ds_copy") == 0) {
+        case_non2d_and_ds_copy();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {

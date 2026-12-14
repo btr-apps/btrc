@@ -165,7 +165,7 @@ EM_JS(void, btrcWgInstallDevice, (void), {
 	var G = { objects: [null], free: [], usable: -1 };
 	Module.btrcGpu = G;
 	G.formats = [null, "r8unorm", "rg8unorm", "rgba8unorm", "rgba8unorm-srgb", "bgra8unorm", "bgra8unorm-srgb", "rgb10a2unorm", "r16uint", "r16float", "rg16float", "rgba16float", "r32uint", "r32sint", "r32float", "rg32float", "rgba32float", "depth32float", "depth32float-stencil8"];
-	G.viewDimensions = [null, "2d", "2d-array", "3d"];
+	G.viewDimensions = [null, "2d", "2d-array", "3d", "1d", "2d-array", "cube", "cube-array", "2d"];
 	G.compares = [null, "never", "less", "equal", "less-equal", "greater", "not-equal", "greater-equal", "always"];
 	G.stencilOperations = [null, "keep", "zero", "replace", "increment-clamp", "decrement-clamp", "invert", "increment-wrap", "decrement-wrap"];
 	G.vertexFormats = [null, "float32", "float32x2", "float32x3", "float32x4", "sint32", "sint32x2", "sint32x3", "sint32x4", "uint32", "uint32x2", "uint32x3", "uint32x4"];
@@ -329,6 +329,7 @@ EM_JS(void, btrcWgInstallResources, (void), {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
 		if (samples !== 1 && samples !== 4) { return G.fail(errorPtr, 2, "WebGPU: a texture has 1 or 4 samples, not " + samples); }
+		if (dimension === 5) { return G.fail(errorPtr, 2, "WebGPU: 1D array textures are not supported"); }
 		var flags = 0;
 		if (usage & 1) { flags |= GPUTextureUsage.TEXTURE_BINDING; }
 		if (usage & 2) { flags |= GPUTextureUsage.STORAGE_BINDING; }
@@ -337,11 +338,11 @@ EM_JS(void, btrcWgInstallResources, (void), {
 		if (usage & 16) { flags |= GPUTextureUsage.COPY_DST; }
 		var depthFormat = format >= 17;
 		var integer = format === 8 || format === 12 || format === 13;
-		if (mips > 1 && !depthFormat && !integer) { flags |= GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT; }
+		if (mips > 1 && !depthFormat && !integer && dimension !== 4) { flags |= GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT; }
 		var gpu = null;
 		try {
 			gpu = dev.device.createTexture({
-				label: G.text(labelPtr), dimension: dimension === 3 ? "3d" : "2d", format: G.format(dev, format),
+				label: G.text(labelPtr), dimension: dimension === 3 ? "3d" : dimension === 4 ? "1d" : "2d", format: G.format(dev, format),
 				size: { width: width, height: height, depthOrArrayLayers: depth }, mipLevelCount: mips, sampleCount: samples, usage: flags
 			});
 		} catch (error) { return G.fail(errorPtr, 2, "WebGPU: cannot create the texture: " + G.reason(error)); }
@@ -435,9 +436,9 @@ EM_JS(void, btrcWgInstallPipelines, (void), {
 				/* A texture that is only loaded takes any float format. One
 				 * that is sampled is filtered, which 32-bit float formats
 				 * allow only with the float32-filterable feature. */
-				binding.filtering = binding.kind === 5 && binding.sampleType === 1;
+				binding.filtering = binding.kind === 5 && binding.sampleType === 1 && binding.dimension !== 8;
 				var sampleType = binding.sampleType === 2 ? "sint" : binding.sampleType === 3 ? "uint" : binding.filtering ? "float" : "unfilterable-float";
-				entry.texture = { sampleType: sampleType, viewDimension: G.viewDimensions[binding.dimension] };
+				entry.texture = { sampleType: sampleType, viewDimension: G.viewDimensions[binding.dimension], multisampled: binding.dimension === 8 };
 				if (binding.kind === 5) { entries.push({ binding: binding.slot + 1, visibility: visibility, sampler: { type: binding.filtering ? "filtering" : "non-filtering" } }); }
 			}
 			entries.push(entry);
@@ -823,15 +824,16 @@ EM_JS(void, btrcWgInstallCopies, (void), {
 		});
 		return 1;
 	};
-	/* Region words: texture, mip level, x, y, z, width, height, depth. */
+	/* Region words: texture, mip level, x, y, z, width, height, depth, aspect. */
 	G.region = function(batch, pointer) {
 		var at = pointer >> 2;
 		G.hold(batch, G.get(HEAPU32[at]));
-		return { texture: G.get(HEAPU32[at]), mip: HEAPU32[at + 1], x: HEAPU32[at + 2], y: HEAPU32[at + 3], z: HEAPU32[at + 4], width: HEAPU32[at + 5], height: HEAPU32[at + 6], depth: HEAPU32[at + 7] };
+		return { texture: G.get(HEAPU32[at]), mip: HEAPU32[at + 1], x: HEAPU32[at + 2], y: HEAPU32[at + 3], z: HEAPU32[at + 4], width: HEAPU32[at + 5], height: HEAPU32[at + 6], depth: HEAPU32[at + 7], aspect: HEAPU32[at + 8] };
 	};
 	G.copyTarget = function(region, row, slice) {
 		var target = { texture: G.gpuTexture(region.texture), mipLevel: region.mip, origin: { x: region.x, y: region.y + row, z: region.z + slice } };
-		if (region.texture.depth) { target.aspect = "depth-only"; }
+		if (region.texture.stencil && region.aspect === 2) { target.aspect = "stencil-only"; }
+		else if (region.texture.depth) { target.aspect = "depth-only"; }
 		return target;
 	};
 	G.copyTexture = function(batchId, sourcePtr, destinationPtr) {
@@ -1910,7 +1912,7 @@ static bool wg_batch_copy_buffer(BtrcGpuBatch* batch, BtrcGpuBuffer* source, uin
     return btrcWgCopyBuffer(batch->id, source->id, (double)sourceOffset, destination->id, (double)destinationOffset, (double)size, error) != 0;
 }
 
-static void wg_pack_region(const BtrcGpuTextureRegion* region, uint32_t words[8]) {
+static void wg_pack_region(const BtrcGpuTextureRegion* region, uint32_t words[9]) {
     words[0] = (uint32_t)region->texture->id;
     words[1] = region->mipLevel;
     words[2] = region->x;
@@ -1919,11 +1921,12 @@ static void wg_pack_region(const BtrcGpuTextureRegion* region, uint32_t words[8]
     words[5] = region->width;
     words[6] = region->height;
     words[7] = region->depth;
+    words[8] = region->aspect;
 }
 
 static bool wg_batch_copy_texture(BtrcGpuBatch* batch, const BtrcGpuTextureRegion* source, const BtrcGpuTextureRegion* destination, BtrcGpuError* error) {
-    uint32_t from[8];
-    uint32_t to[8];
+    uint32_t from[9];
+    uint32_t to[9];
     (void)error;
     wg_pack_region(source, from);
     wg_pack_region(destination, to);
@@ -1937,7 +1940,7 @@ static bool wg_batch_copy_texture(BtrcGpuBatch* batch, const BtrcGpuTextureRegio
 static int wg_texel_size(const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* region) { return (int)(layout->bytesPerRow / region->width); }
 
 static bool wg_batch_copy_buffer_to_texture(BtrcGpuBatch* batch, BtrcGpuBuffer* source, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error) {
-    uint32_t region[8];
+    uint32_t region[9];
     (void)error;
     wg_pack_region(destination, region);
     btrcWgCopyTexels(batch->id, source->id, region, (double)layout->offset, (double)layout->bytesPerRow, (double)layout->rowsPerImage, wg_texel_size(layout, destination), 1);
@@ -1945,7 +1948,7 @@ static bool wg_batch_copy_buffer_to_texture(BtrcGpuBatch* batch, BtrcGpuBuffer* 
 }
 
 static bool wg_batch_copy_texture_to_buffer(BtrcGpuBatch* batch, const BtrcGpuTextureRegion* source, BtrcGpuBuffer* destination, const BtrcGpuTexelLayout* layout, BtrcGpuError* error) {
-    uint32_t region[8];
+    uint32_t region[9];
     (void)error;
     wg_pack_region(source, region);
     btrcWgCopyTexels(batch->id, destination->id, region, (double)layout->offset, (double)layout->bytesPerRow, (double)layout->rowsPerImage, wg_texel_size(layout, source), 0);

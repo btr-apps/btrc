@@ -1066,8 +1066,8 @@ static bool bdx_texture_finish(BtrcGpuTexture* texture, BtrcGpuError* error) {
         return false;
     }
     const BtrcGpuTextureDescriptor* descriptor = &texture->descriptor;
-    bool multisampled = descriptor->sampleCount > 1u;
-    texture->hasSrv = (descriptor->usage & BTRC_GPU_TEXTURE_SAMPLED) != 0 && !multisampled;
+    bool multisampled = descriptor->sampleCount > 1u || descriptor->dimension == BTRC_GPU_TEXTURE_2D_MS;
+    texture->hasSrv = (descriptor->usage & BTRC_GPU_TEXTURE_SAMPLED) != 0;
     texture->hasUav = (descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0 && !multisampled && !texture->format->depth;
     if (!texture->hasSrv && !texture->hasUav) { return true; }
     if (!bdx_descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, false, &texture->views, error)) { return false; }
@@ -1077,13 +1077,29 @@ static bool bdx_texture_finish(BtrcGpuTexture* texture, BtrcGpuError* error) {
         memset(&srv, 0, sizeof srv);
         srv.Format = texture->format->srv;
         srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
+        if (descriptor->dimension == BTRC_GPU_TEXTURE_1D) {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+            srv.Texture1D.MipLevels = texture->mips;
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1DARRAY;
+            srv.Texture1DArray.MipLevels = texture->mips;
+            srv.Texture1DArray.ArraySize = texture->layers;
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
             srv.Texture3D.MipLevels = texture->mips;
         } else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY) {
             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             srv.Texture2DArray.MipLevels = texture->mips;
             srv.Texture2DArray.ArraySize = texture->layers;
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE) {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            srv.TextureCube.MipLevels = texture->mips;
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            srv.TextureCubeArray.MipLevels = texture->mips;
+            srv.TextureCubeArray.NumCubes = texture->layers / 6u;
+        } else if (multisampled) {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
         } else {
             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             srv.Texture2D.MipLevels = texture->mips;
@@ -1095,10 +1111,15 @@ static bool bdx_texture_finish(BtrcGpuTexture* texture, BtrcGpuError* error) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC uav;
         memset(&uav, 0, sizeof uav);
         uav.Format = texture->format->uav;
-        if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
+        if (descriptor->dimension == BTRC_GPU_TEXTURE_1D) {
+            uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) {
+            uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1DARRAY;
+            uav.Texture1DArray.ArraySize = texture->layers;
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
             uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
             uav.Texture3D.WSize = descriptor->depthOrLayers;
-        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY) {
+        } else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY || descriptor->dimension == BTRC_GPU_TEXTURE_CUBE || descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) {
             uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
             uav.Texture2DArray.ArraySize = texture->layers;
         } else {
@@ -1134,6 +1155,7 @@ static BtrcGpuTexture* bdx_texture_create(BtrcGpuDevice* device, const BtrcGpuTe
     texture->format = format;
     texture->mips = descriptor->mipLevels;
     bool volume = descriptor->dimension == BTRC_GPU_TEXTURE_3D;
+    bool is1D = descriptor->dimension == BTRC_GPU_TEXTURE_1D || descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY;
     texture->layers = volume ? 1u : descriptor->depthOrLayers;
     texture->planes = format->stencil ? 2u : 1u;
     bool storage = (descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0;
@@ -1142,11 +1164,11 @@ static BtrcGpuTexture* bdx_texture_create(BtrcGpuDevice* device, const BtrcGpuTe
     if ((descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0) { flags |= format->depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; }
     if (storage && !format->depth && descriptor->sampleCount <= 1u) { flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS; }
     /* batch_generate_mipmaps renders each level from the one above it. */
-    if (descriptor->mipLevels > 1u && !format->depth && descriptor->sampleCount <= 1u) { flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; }
+    if (descriptor->mipLevels > 1u && !format->depth && descriptor->sampleCount <= 1u && !is1D) { flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; }
     D3D12_RESOURCE_DESC desc = {
-        .Dimension = volume ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        .Dimension = volume ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : is1D ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         .Width = descriptor->width,
-        .Height = descriptor->height,
+        .Height = is1D ? 1u : descriptor->height,
         .DepthOrArraySize = (UINT16)descriptor->depthOrLayers,
         .MipLevels = (UINT16)descriptor->mipLevels,
         .Format = texture->resourceFormat,
@@ -1195,13 +1217,23 @@ static bool bdx_texture_target(BtrcGpuTexture* texture, uint32_t layer, uint32_t
     ID3D12DescriptorHeap* heap = NULL;
     if (!bdx_descriptor_heap(device, depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false, &heap, error)) { return false; }
     *handle = bdx_heap_cpu(heap);
-    bool multisampled = texture->descriptor.sampleCount > 1u;
-    bool array = texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D_ARRAY;
+    bool multisampled = texture->descriptor.sampleCount > 1u || texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D_MS;
+    bool is1D = texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D;
+    bool is1DArray = texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D_ARRAY;
+    bool array = texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D_ARRAY || texture->descriptor.dimension == BTRC_GPU_TEXTURE_CUBE || texture->descriptor.dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY;
     if (depth) {
         D3D12_DEPTH_STENCIL_VIEW_DESC dsv;
         memset(&dsv, 0, sizeof dsv);
         dsv.Format = texture->format->typed;
-        if (multisampled && array) {
+        if (is1D) {
+            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
+            dsv.Texture1D.MipSlice = mip;
+        } else if (is1DArray) {
+            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1DARRAY;
+            dsv.Texture1DArray.MipSlice = mip;
+            dsv.Texture1DArray.FirstArraySlice = layer;
+            dsv.Texture1DArray.ArraySize = 1;
+        } else if (multisampled && array) {
             dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY;
             dsv.Texture2DMSArray.FirstArraySlice = layer;
             dsv.Texture2DMSArray.ArraySize = 1;
@@ -1221,7 +1253,15 @@ static bool bdx_texture_target(BtrcGpuTexture* texture, uint32_t layer, uint32_t
         D3D12_RENDER_TARGET_VIEW_DESC rtv;
         memset(&rtv, 0, sizeof rtv);
         rtv.Format = texture->format->typed;
-        if (bdx_volume(texture)) {
+        if (is1D) {
+            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
+            rtv.Texture1D.MipSlice = mip;
+        } else if (is1DArray) {
+            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1DARRAY;
+            rtv.Texture1DArray.MipSlice = mip;
+            rtv.Texture1DArray.FirstArraySlice = layer;
+            rtv.Texture1DArray.ArraySize = 1;
+        } else if (bdx_volume(texture)) {
             rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
             rtv.Texture3D.MipSlice = mip;
             rtv.Texture3D.FirstWSlice = layer;
@@ -1968,7 +2008,7 @@ static ID3D12PipelineState* bdx_mip_pipeline(BtrcGpuDevice* device, const BtrcGp
     desc.VS = (D3D12_SHADER_BYTECODE){bdx_mip_vertex, sizeof bdx_mip_vertex};
     if (dimension == BTRC_GPU_TEXTURE_3D) {
         desc.PS = (D3D12_SHADER_BYTECODE){bdx_mip_pixel_3d, sizeof bdx_mip_pixel_3d};
-    } else if (dimension == BTRC_GPU_TEXTURE_2D_ARRAY) {
+    } else if (dimension == BTRC_GPU_TEXTURE_2D_ARRAY || dimension == BTRC_GPU_TEXTURE_CUBE || dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) {
         desc.PS = (D3D12_SHADER_BYTECODE){bdx_mip_pixel_array, sizeof bdx_mip_pixel_array};
     } else {
         desc.PS = (D3D12_SHADER_BYTECODE){bdx_mip_pixel_2d, sizeof bdx_mip_pixel_2d};

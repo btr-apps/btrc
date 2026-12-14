@@ -183,6 +183,7 @@ typedef struct FakeRegion {
     uint32_t width;
     uint32_t height;
     uint32_t depth;
+    uint32_t aspect;
 } FakeRegion;
 
 typedef struct FakeCommand {
@@ -610,12 +611,22 @@ static void fake_execute(const FakeCommand* command) {
     case FAKE_COMMAND_BUFFER_TO_TEXTURE:
     case FAKE_COMMAND_TEXTURE_TO_BUFFER: {
         const FakeRegion* region = command->kind == FAKE_COMMAND_BUFFER_TO_TEXTURE ? &command->target : &command->source;
+        bool combinedDS = region->texture->descriptor.format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8;
         texel = fake_texel_size(region->texture->descriptor.format);
         for (uint32_t layer = 0u; layer < region->depth; layer++) {
             for (uint32_t row = 0u; row < region->height; row++) {
                 unsigned char* inBuffer = command->buffer->bytes + command->layout.offset + ((uint64_t)layer * command->layout.rowsPerImage + row) * command->layout.bytesPerRow;
                 unsigned char* inTexture = fake_texel(region->texture, region->mipLevel, region->x, region->y + row, region->z + layer);
-                if (command->kind == FAKE_COMMAND_BUFFER_TO_TEXTURE) {
+                if (combinedDS) {
+                    bool stencil = region->aspect == BTRC_GPU_ASPECT_STENCIL;
+                    size_t planeSize = stencil ? 1u : 4u;
+                    size_t planeOffset = stencil ? 4u : 0u;
+                    for (uint32_t col = 0u; col < region->width; col++) {
+                        unsigned char* dst = command->kind == FAKE_COMMAND_BUFFER_TO_TEXTURE ? inTexture + (size_t)col * 8u + planeOffset : inBuffer + (size_t)col * planeSize;
+                        const unsigned char* src = command->kind == FAKE_COMMAND_BUFFER_TO_TEXTURE ? inBuffer + (size_t)col * planeSize : inTexture + (size_t)col * 8u + planeOffset;
+                        memcpy(dst, src, planeSize);
+                    }
+                } else if (command->kind == FAKE_COMMAND_BUFFER_TO_TEXTURE) {
                     memcpy(inTexture, inBuffer, (size_t)(region->width * texel));
                 } else {
                     memcpy(inBuffer, inTexture, (size_t)(region->width * texel));
@@ -719,6 +730,7 @@ static FakeRegion fake_region(const BtrcGpuTextureRegion* region) {
     copy.width = region->width;
     copy.height = region->height;
     copy.depth = region->depth;
+    copy.aspect = region->aspect;
     return copy;
 }
 

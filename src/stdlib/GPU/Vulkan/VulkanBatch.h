@@ -1199,12 +1199,12 @@ static bool bvk_descriptor_set(BvkEncoder* encoder, VkDescriptorSetLayout layout
             pool = device->freeDescriptorPools[--device->freeDescriptorPoolCount];
         } else {
             const VkDescriptorPoolSize sizes[] = {
-                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4u * BVK_POOL_SETS},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8u * BVK_POOL_SETS},
                 {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, BVK_POOL_SETS},
-                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, BVK_POOL_SETS},
-                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, BVK_POOL_SETS},
-                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BVK_POOL_SETS},
-                {VK_DESCRIPTOR_TYPE_SAMPLER, BVK_POOL_SETS},
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16u * BVK_POOL_SETS},
+                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8u * BVK_POOL_SETS},
+                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8u * BVK_POOL_SETS},
+                {VK_DESCRIPTOR_TYPE_SAMPLER, 4u * BVK_POOL_SETS},
             };
             VkDescriptorPoolCreateInfo create = {
                 .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -1259,9 +1259,9 @@ static bool bvk_descriptor_cache_ready(BtrcGpuDevice* device, BtrcGpuError* erro
         const VkDescriptorPoolSize sizes[] = {
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8u * BVK_DESCRIPTOR_CACHE},
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, BVK_DESCRIPTOR_CACHE},
-            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4u * BVK_DESCRIPTOR_CACHE},
-            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4u * BVK_DESCRIPTOR_CACHE},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8u * BVK_DESCRIPTOR_CACHE},
             {VK_DESCRIPTOR_TYPE_SAMPLER, 4u * BVK_DESCRIPTOR_CACHE},
         };
         VkDescriptorPoolCreateInfo create = {
@@ -1469,9 +1469,15 @@ static void bvk_use_region(BvkEncoder* encoder, const BtrcGpuTextureRegion* regi
 
 static VkBufferImageCopy bvk_texel_copy(const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* region) {
     BtrcGpuTexture* texture = region->texture;
+    VkImageAspectFlags aspect = texture->aspect;
     uint32_t texel = bvk_format(texture->descriptor.format)->texelSize;
-    /* Depth-stencil texels are copied through the depth aspect. */
-    VkImageAspectFlags aspect = (texture->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 ? VK_IMAGE_ASPECT_DEPTH_BIT : texture->aspect;
+    if ((texture->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && region->aspect == BTRC_GPU_ASPECT_STENCIL) {
+        aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
+        texel = 1u;
+    } else if ((texture->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
+        aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+        texel = 4u;
+    }
     return (VkBufferImageCopy){
         .bufferOffset = layout->offset,
         .bufferRowLength = texel != 0 ? layout->bytesPerRow / texel : 0,

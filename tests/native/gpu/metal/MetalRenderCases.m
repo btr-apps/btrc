@@ -1110,6 +1110,182 @@ static void caseOcclusionQueries(void) {
 	sceneDestroy(&scene);
 }
 
+/* #351: 1D, 1D_ARRAY, CUBE, CUBE_ARRAY, 2D_MS creation/copies/sampling,
+ * 32 binding slots + slot-0 uniform & slot-0 sampler coexistence, and
+ * DEPTH32_FLOAT_STENCIL8 bit-exact depth + stencil aspect blits. */
+static void caseNon2DAndDepthStencilCopy(void) {
+	const uint32_t copySampled = BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION;
+
+	/* 1. 1D texture upload + readback (16x1 RGBA8). */
+	BtrcGpuTexture* t1d = harnessTexture(BTRC_GPU_TEXTURE_1D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 1u, 1u, 1u, 1u, copySampled);
+	BtrcGpuBuffer* buf1dIn = harnessBuffer(16u * 4u, BTRC_GPU_STORAGE_UPLOAD, BTRC_GPU_BUFFER_COPY_SOURCE);
+	BtrcGpuBuffer* buf1dOut = harnessBuffer(16u * 4u, BTRC_GPU_STORAGE_READBACK, BTRC_GPU_BUFFER_COPY_DESTINATION);
+	unsigned char* p1d = harnessDriver->buffer_contents(buf1dIn);
+	for (uint32_t i = 0u; i < 16u; i++) {
+		p1d[i * 4u + 0u] = (unsigned char)(10u + i);
+		p1d[i * 4u + 1u] = (unsigned char)(50u + i);
+		p1d[i * 4u + 2u] = (unsigned char)(90u + i);
+		p1d[i * 4u + 3u] = 255u;
+	}
+	BtrcGpuTexelLayout lay1d = {0u, 16u * 4u, 1u};
+	BtrcGpuTextureRegion reg1d = {t1d, 0u, 0u, 0u, 0u, 16u, 1u, 1u, BTRC_GPU_ASPECT_DEFAULT};
+	BtrcGpuBatch* batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, buf1dIn, &lay1d, &reg1d, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &reg1d, buf1dOut, &lay1d, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+	HARNESS_CHECK(memcmp(p1d, harnessDriver->buffer_contents(buf1dOut), 16u * 4u) == 0, "1D texture readback mismatch");
+
+	/* 2. 1D_ARRAY (16x1x3), CUBE (8x8x6), CUBE_ARRAY (8x8x12), 2D_MS (8x8 4x). */
+	BtrcGpuTexture* t1da = harnessTexture(BTRC_GPU_TEXTURE_1D_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 1u, 3u, 1u, 1u, copySampled);
+	BtrcGpuTexture* tcube = harnessTexture(BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 6u, 1u, 1u, copySampled);
+	BtrcGpuTexture* tcubea = harnessTexture(BTRC_GPU_TEXTURE_CUBE_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 12u, 1u, 1u, copySampled);
+	BtrcGpuTexture* t2dms = harnessTexture(BTRC_GPU_TEXTURE_2D_MS, BTRC_GPU_FORMAT_RGBA8_UNORM, 8u, 8u, 1u, 1u, 4u,
+		BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_SAMPLED);
+
+	/* Upload distinct face 5 of CUBE and face 11 of CUBE_ARRAY and read back. */
+	BtrcGpuBuffer* faceIn = harnessBuffer(8u * 8u * 4u, BTRC_GPU_STORAGE_UPLOAD, BTRC_GPU_BUFFER_COPY_SOURCE);
+	BtrcGpuBuffer* faceOut = harnessBuffer(8u * 8u * 4u, BTRC_GPU_STORAGE_READBACK, BTRC_GPU_BUFFER_COPY_DESTINATION);
+	unsigned char* fp = harnessDriver->buffer_contents(faceIn);
+	for (uint32_t i = 0u; i < 64u; i++) {
+		fp[i * 4u + 0u] = 200u; fp[i * 4u + 1u] = 100u; fp[i * 4u + 2u] = 50u; fp[i * 4u + 3u] = 255u;
+	}
+	BtrcGpuTexelLayout faceLay = {0u, 8u * 4u, 8u};
+	BtrcGpuTextureRegion cubeFace = {tcube, 0u, 0u, 0u, 5u, 8u, 8u, 1u, BTRC_GPU_ASPECT_DEFAULT};
+	BtrcGpuTextureRegion cubeArrFace = {tcubea, 0u, 0u, 0u, 11u, 8u, 8u, 1u, BTRC_GPU_ASPECT_DEFAULT};
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, faceIn, &faceLay, &cubeFace, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, faceIn, &faceLay, &cubeArrFace, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &cubeArrFace, faceOut, &faceLay, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+	HARNESS_CHECK(memcmp(fp, harnessDriver->buffer_contents(faceOut), 8u * 8u * 4u) == 0, "cube array face 11 readback mismatch");
+
+	/* 3. Compute shader with high slots 16, 19, 22 + [[buffer(0)]] + [[sampler(0)]] coexistence! */
+	static const char sampleMsl[] =
+		"#include <metal_stdlib>\n"
+		"using namespace metal;\n"
+		"kernel void probeNative(constant uint* u [[buffer(0)]], device uint* out [[buffer(1)]],\n"
+		"  texture1d<float, access::sample> nt0 [[texture(16)]],\n"
+		"  texturecube<float, access::sample> nt3 [[texture(19)]],\n"
+		"  texture2d_ms<float, access::read> nt6 [[texture(22)]],\n"
+		"  sampler nsmp [[sampler(0)]], uint gid [[thread_position_in_grid]]) {\n"
+		"  if (gid != 0u) return;\n"
+		"  float4 c1d = nt0.sample(nsmp, 0.03125f);\n"
+		"  float4 ccube = nt3.sample(nsmp, float3(0.0f, 0.0f, -1.0f));\n"
+		"  out[0] = uint(round(c1d.r * 255.0f)) + u[0];\n"
+		"  out[1] = uint(round(ccube.r * 255.0f));\n"
+		"  out[2] = nt6.get_num_samples();\n"
+		"}\n";
+	static const BtrcGpuShaderPayload samplePayload = {BTRC_GPU_PAYLOAD_MSL_SOURCE, 0u, sampleMsl, sizeof sampleMsl, "probeNative"};
+	static const BtrcGpuBindingDescriptor sampleBindings[] = {
+		{"u", 0u, BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 16u},
+		{"nsmp", 0u, BTRC_GPU_BINDING_SAMPLER, BTRC_GPU_ACCESS_READ, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 0u},
+		{"out", 1u, BTRC_GPU_BINDING_BUFFER, BTRC_GPU_ACCESS_READ_WRITE, 0u, 0u, 0u, 0u, BTRC_GPU_NO_LENGTH, 4u},
+		{"nt0", 16u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_1D, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+		{"nt3", 19u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_CUBE, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+		{"nt6", 22u, BTRC_GPU_BINDING_TEXTURE, BTRC_GPU_ACCESS_READ, 0u, BTRC_GPU_TEXTURE_2D_MS, BTRC_GPU_SAMPLE_FLOAT, 0u, BTRC_GPU_NO_LENGTH, 0u},
+	};
+	BtrcGpuShaderDescriptor sampleShader = {
+		.abi = BTRC_GPU_DRIVER_ABI,
+		.stage = BTRC_GPU_STAGE_COMPUTE,
+		.name = "probeNative",
+		.payloads = &samplePayload,
+		.payloadCount = 1u,
+		.bindings = sampleBindings,
+		.bindingCount = 6u,
+		.uniformSize = 16u,
+		.dispatchShape = BTRC_GPU_DISPATCH_GROUPS,
+		.workgroupSize = {1u, 1u, 1u},
+	};
+	BtrcGpuPipeline* samplePipe = harnessDriver->compute_pipeline_create(harnessDevice, &sampleShader, &harnessError);
+	HARNESS_CHECK(samplePipe != NULL, "%s", harnessError.message);
+	BtrcGpuSamplerDescriptor smpDesc = {BTRC_GPU_FILTER_NEAREST, BTRC_GPU_FILTER_NEAREST, BTRC_GPU_FILTER_NEAREST,
+		BTRC_GPU_ADDRESS_CLAMP_TO_EDGE, BTRC_GPU_ADDRESS_CLAMP_TO_EDGE, BTRC_GPU_ADDRESS_CLAMP_TO_EDGE, 1u, 0u};
+	BtrcGpuSampler* smp = harnessDriver->sampler_create(harnessDevice, &smpDesc, &harnessError);
+	HARNESS_CHECK(smp != NULL, "%s", harnessError.message);
+	BtrcGpuBuffer* outBuf = harnessBuffer(16u, BTRC_GPU_STORAGE_SHARED, BTRC_GPU_BUFFER_STORAGE);
+	uint32_t uWords[4] = {100u, 0u, 0u, 0u};
+	BtrcGpuBoundResource bindRes[5];
+	memset(bindRes, 0, sizeof bindRes);
+	bindRes[0].slot = 0u; bindRes[0].stage = BTRC_GPU_STAGE_COMPUTE; bindRes[0].sampler = smp;
+	bindRes[1].slot = 1u; bindRes[1].stage = BTRC_GPU_STAGE_COMPUTE; bindRes[1].buffer = outBuf;
+	bindRes[2].slot = 16u; bindRes[2].stage = BTRC_GPU_STAGE_COMPUTE; bindRes[2].texture = t1d;
+	bindRes[3].slot = 19u; bindRes[3].stage = BTRC_GPU_STAGE_COMPUTE; bindRes[3].texture = tcube;
+	bindRes[4].slot = 22u; bindRes[4].stage = BTRC_GPU_STAGE_COMPUTE; bindRes[4].texture = t2dms;
+	BtrcGpuArguments sampleArgs = {.shaders = {&sampleShader, NULL}, .uniforms = {uWords, NULL}, .resources = bindRes, .resourceCount = 5u};
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_dispatch(batch, samplePipe, &sampleArgs, 1u, 1u, 1u, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+	const uint32_t* got = harnessDriver->buffer_contents(outBuf);
+	HARNESS_CHECK(got[0] == 110u, "1D sample + u[0] expected 110, got %u", got[0]);
+	HARNESS_CHECK(got[1] == 200u, "cube -Z (face 5) sample expected 200, got %u", got[1]);
+	HARNESS_CHECK(got[2] == 4u, "2D_MS sample count expected 4, got %u", got[2]);
+
+	/* 4. DEPTH32_FLOAT_STENCIL8 depth-aspect (4B) and stencil-aspect (1B) hardware blits. */
+	BtrcGpuTexture* ds = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8, 16u, 16u, 1u, 1u, 1u,
+		BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION);
+	BtrcGpuBuffer* dRead = harnessBuffer(16u * 16u * 4u, BTRC_GPU_STORAGE_READBACK, BTRC_GPU_BUFFER_COPY_DESTINATION);
+	BtrcGpuBuffer* sRead = harnessBuffer(16u * 16u, BTRC_GPU_STORAGE_READBACK, BTRC_GPU_BUFFER_COPY_DESTINATION);
+	BtrcGpuRenderPassDescriptor dsPass = {
+		.colorCount = 0u,
+		.depthStencil = {
+			.texture = ds,
+			.depthLoad = BTRC_GPU_LOAD_CLEAR,
+			.depthStore = BTRC_GPU_STORE_KEEP,
+			.stencilLoad = BTRC_GPU_LOAD_CLEAR,
+			.stencilStore = BTRC_GPU_STORE_KEEP,
+			.clearDepth = 0.375f,
+			.clearStencil = 0x5Au,
+		},
+	};
+	BtrcGpuTextureRegion dReg = {ds, 0u, 0u, 0u, 0u, 16u, 16u, 1u, BTRC_GPU_ASPECT_DEPTH};
+	BtrcGpuTextureRegion sReg = {ds, 0u, 0u, 0u, 0u, 16u, 16u, 1u, BTRC_GPU_ASPECT_STENCIL};
+	BtrcGpuTexelLayout dLay = {0u, 16u * 4u, 16u};
+	BtrcGpuTexelLayout sLay = {0u, 16u, 16u};
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &dsPass, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &dReg, dRead, &dLay, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &sReg, sRead, &sLay, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+	const float* dPx = harnessDriver->buffer_contents(dRead);
+	const unsigned char* sPx = harnessDriver->buffer_contents(sRead);
+	HARNESS_CHECK(dPx[0] == 0.375f && dPx[255] == 0.375f, "depth readback expected 0.375, got %g and %g", (double)dPx[0], (double)dPx[255]);
+	HARNESS_CHECK(sPx[0] == 0x5Au && sPx[255] == 0x5Au, "stencil readback expected 0x5A, got 0x%x and 0x%x", sPx[0], sPx[255]);
+
+	/* Upload new depth + stencil planes and verify readback. */
+	BtrcGpuBuffer* dWrite = harnessBuffer(16u * 16u * 4u, BTRC_GPU_STORAGE_UPLOAD, BTRC_GPU_BUFFER_COPY_SOURCE);
+	BtrcGpuBuffer* sWrite = harnessBuffer(16u * 16u, BTRC_GPU_STORAGE_UPLOAD, BTRC_GPU_BUFFER_COPY_SOURCE);
+	float* dw = harnessDriver->buffer_contents(dWrite);
+	unsigned char* sw = harnessDriver->buffer_contents(sWrite);
+	for (uint32_t i = 0u; i < 256u; i++) { dw[i] = 0.625f; sw[i] = 0xC3u; }
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, dWrite, &dLay, &dReg, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, sWrite, &sLay, &sReg, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &dReg, dRead, &dLay, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &sReg, sRead, &sLay, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+	HARNESS_CHECK(dPx[0] == 0.625f && dPx[255] == 0.625f, "uploaded depth readback expected 0.625, got %g", (double)dPx[0]);
+	HARNESS_CHECK(sPx[0] == 0xC3u && sPx[255] == 0xC3u, "uploaded stencil readback expected 0xC3, got 0x%x", sPx[0]);
+
+	harnessDriver->buffer_destroy(sWrite);
+	harnessDriver->buffer_destroy(dWrite);
+	harnessDriver->buffer_destroy(sRead);
+	harnessDriver->buffer_destroy(dRead);
+	harnessDriver->texture_destroy(ds);
+	harnessDriver->buffer_destroy(outBuf);
+	harnessDriver->sampler_destroy(smp);
+	harnessDriver->pipeline_destroy(samplePipe);
+	harnessDriver->buffer_destroy(faceOut);
+	harnessDriver->buffer_destroy(faceIn);
+	harnessDriver->texture_destroy(t2dms);
+	harnessDriver->texture_destroy(tcubea);
+	harnessDriver->texture_destroy(tcube);
+	harnessDriver->texture_destroy(t1da);
+	harnessDriver->buffer_destroy(buf1dOut);
+	harnessDriver->buffer_destroy(buf1dIn);
+	harnessDriver->texture_destroy(t1d);
+}
+
 int main(int argc, char** argv) {
 	static const HarnessCase cases[] = {
 		{"instanced_draw", caseInstanced},
@@ -1125,6 +1301,7 @@ int main(int argc, char** argv) {
 		{"shared_texture", caseSharedTexture},
 		{"general_blend_and_depth_only", caseGeneralBlendAndDepthOnly},
 		{"occlusion_queries", caseOcclusionQueries},
+		{"non2d_and_ds_copy", caseNon2DAndDepthStencilCopy},
 	};
 	@autoreleasepool {
 		return harnessMain(argc, argv, cases, sizeof cases / sizeof cases[0]);

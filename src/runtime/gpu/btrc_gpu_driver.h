@@ -72,9 +72,12 @@ extern "C" {
  * (`BtrcGpuOcclusionPool`, `BtrcGpuRenderPassDescriptor.occlusionPool`, and
  * `btrc_gpu_occlusion_pool_*` / `btrc_gpu_batch_occlusion_*`). */
 #define BTRC_GPU_OCCLUSION_QUERY_API 1u
+/* Feature-detection macro for 32 binding slots, 1D/Cube/CubeArray/2DMS texture
+ * dimensions, and depth/stencil aspect buffer-texture copies. */
+#define BTRC_GPU_TEXTURE_DIMENSIONS_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
-#define BTRC_GPU_MAX_BINDING_SLOTS 16u
+#define BTRC_GPU_MAX_BINDING_SLOTS 32u
 #define BTRC_GPU_MAX_COLOR_TARGETS 8u
 #define BTRC_GPU_MAX_VERTEX_BUFFERS 8u
 #define BTRC_GPU_MAX_VERTEX_ATTRIBUTES 16u
@@ -200,8 +203,22 @@ typedef enum BtrcGpuBindingFlag {
 typedef enum BtrcGpuTextureDimension {
     BTRC_GPU_TEXTURE_2D = 1,
     BTRC_GPU_TEXTURE_2D_ARRAY = 2,
-    BTRC_GPU_TEXTURE_3D = 3
+    BTRC_GPU_TEXTURE_3D = 3,
+    BTRC_GPU_TEXTURE_1D = 4,
+    BTRC_GPU_TEXTURE_1D_ARRAY = 5,
+    BTRC_GPU_TEXTURE_CUBE = 6,
+    BTRC_GPU_TEXTURE_CUBE_ARRAY = 7,
+    BTRC_GPU_TEXTURE_2D_MS = 8
 } BtrcGpuTextureDimension;
+
+/* Which plane of a texture a buffer-texture copy addresses. Zero selects
+ * color for color textures and the 32-bit float depth plane for depth or
+ * combined depth-stencil textures. */
+typedef enum BtrcGpuTextureAspect {
+    BTRC_GPU_ASPECT_DEFAULT = 0,
+    BTRC_GPU_ASPECT_DEPTH = 1,
+    BTRC_GPU_ASPECT_STENCIL = 2
+} BtrcGpuTextureAspect;
 
 /* What a shader reads from a texture: the component type of its texels. */
 typedef enum BtrcGpuSampleType {
@@ -845,11 +862,11 @@ typedef struct BtrcGpuTextureRegion {
     uint32_t mipLevel;
     uint32_t x;
     uint32_t y;
-    uint32_t z;      /* array layer or 3D slice */
+    uint32_t z;      /* array layer, cube face or 3D slice */
     uint32_t width;
     uint32_t height;
-    uint32_t depth;  /* layers or slices; 1 for 2D */
-    uint32_t reserved;
+    uint32_t depth;  /* layers, faces or slices; 1 for 1D/2D */
+    uint32_t aspect; /* BtrcGpuTextureAspect (0 = default/depth, 1 = depth, 2 = stencil) */
 } BtrcGpuTextureRegion;
 
 /* Row layout of texel bytes held in a buffer or in host memory. */

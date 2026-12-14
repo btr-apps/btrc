@@ -677,6 +677,10 @@ static bool bdx_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeli
  * one above it (D3D12Shaders.h). The pipeline and every level's
  * render-target views are made here, so encoding cannot fail. */
 static bool bdx_batch_generate_mipmaps(BtrcGpuBatch* batch, BtrcGpuTexture* texture, BtrcGpuError* error) {
+    if (texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D || texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D_ARRAY) {
+        bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: 1D mipmap generation is not supported");
+        return false;
+    }
     ID3D12PipelineState* state = bdx_mip_pipeline(batch->device, texture, error);
     if (state == NULL) { return false; }
     bool volume = bdx_volume(texture);
@@ -1114,8 +1118,9 @@ static bool bdx_encode_copy_texture(BdxEncoder* encoder, const BdxCommand* comma
     return true;
 }
 
-/* The format a buffer footprint of the texture's first plane names. */
-static DXGI_FORMAT bdx_footprint_format(const BtrcGpuTexture* texture) {
+/* The format a buffer footprint of the texture's addressed plane names. */
+static DXGI_FORMAT bdx_footprint_format(const BtrcGpuTexture* texture, uint32_t aspect) {
+    if (texture->format->stencil && aspect == BTRC_GPU_ASPECT_STENCIL) { return DXGI_FORMAT_R8_TYPELESS; }
     if (texture->format->depth) { return DXGI_FORMAT_R32_TYPELESS; }
     return texture->resourceFormat;
 }
@@ -1130,13 +1135,16 @@ static bool bdx_encode_texels(BdxEncoder* encoder, const BdxCommand* command, Bt
     const BtrcGpuTextureRegion* region = &command->u.texels.region;
     BtrcGpuTexture* texture = region->texture;
     bool volume = bdx_volume(texture);
+    bool stencilPlane = texture->format->stencil && region->aspect == BTRC_GPU_ASPECT_STENCIL;
+    uint32_t plane = stencilPlane ? 1u : 0u;
+    uint32_t texelSize = stencilPlane ? 1u : (texture->format->depth ? 4u : texture->format->texelSize);
     uint32_t depth = region->depth > 0u ? region->depth : 1u;
     uint32_t layer = 0;
     uint32_t layers = 0;
     bdx_region_layers(region, &layer, &layers);
-    uint64_t rowBytes = (uint64_t)region->width * texture->format->texelSize;
+    uint64_t rowBytes = (uint64_t)region->width * texelSize;
     uint64_t image = (uint64_t)layout->bytesPerRow * layout->rowsPerImage;
-    DXGI_FORMAT format = bdx_footprint_format(texture);
+    DXGI_FORMAT format = bdx_footprint_format(texture, region->aspect);
     bool direct = layout->bytesPerRow % BDX_PITCH_ALIGNMENT == 0 && layout->offset % BDX_PLACEMENT_ALIGNMENT == 0 && (volume || depth == 1u || image % BDX_PLACEMENT_ALIGNMENT == 0);
 
     ID3D12Resource* staged = buffer->resource;
@@ -1174,7 +1182,7 @@ static bool bdx_encode_texels(BdxEncoder* encoder, const BdxCommand* command, Bt
     bdx_barriers_flush(encoder);
     uint32_t copies = volume ? 1u : depth;
     for (uint32_t index = 0; index < copies; index++) {
-        UINT subresource = bdx_subresource(texture, region->mipLevel, volume ? 0u : region->z + index, 0);
+        UINT subresource = bdx_subresource(texture, region->mipLevel, volume ? 0u : region->z + index, plane);
         D3D12_TEXTURE_COPY_LOCATION texels = bdx_location_subresource(texture, subresource);
         D3D12_TEXTURE_COPY_LOCATION footprint = bdx_location_footprint(staged, base + index * stride, format, region->width, volume ? rows : region->height, volume ? depth : 1u, pitch);
         if (upload) {
@@ -1330,7 +1338,7 @@ static bool bdx_encode_mipmaps(BdxEncoder* encoder, const BdxCommand* command, B
     BtrcGpuDevice* device = encoder->device;
     ID3D12GraphicsCommandList* list = encoder->list;
     bool volume = bdx_volume(texture);
-    bool array = texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D_ARRAY;
+    bool array = texture->descriptor.dimension == BTRC_GPU_TEXTURE_2D_ARRAY || texture->descriptor.dimension == BTRC_GPU_TEXTURE_CUBE || texture->descriptor.dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY;
     for (uint32_t mip = 1; mip < texture->mips; mip++) {
         uint32_t width = bdx_mip_extent(texture->descriptor.width, mip);
         uint32_t height = bdx_mip_extent(texture->descriptor.height, mip);

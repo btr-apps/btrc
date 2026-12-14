@@ -47,6 +47,7 @@ RENDER_CASES = (
     "shared_texture",
     "general_blend_and_depth_only",
     "occlusion_queries",
+    "non2d_and_ds_copy",
 )
 
 
