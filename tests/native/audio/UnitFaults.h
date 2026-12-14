@@ -15,6 +15,7 @@ OSStatus unitStop(AudioUnit unit);
 OSStatus unitRender(AudioUnit unit, AudioUnitRenderActionFlags* flags, const AudioTimeStamp* timestamp, UInt32 bus, UInt32 frames, AudioBufferList* buffers);
 
 void unitReset(int failure);
+void unitConfigureChannels(int input_channels, int output_channels);
 void unitFail(int failure);
 int pendingSessions(void);
 void allowSessionCleanup(void);

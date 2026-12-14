@@ -13,70 +13,96 @@ FIXTURE = ROOT / "tests" / "native" / "audio"
 # Each fault program reads its probe controls through the header that declares
 # them, bound by the package manifest its harness writes.
 FAULT_BINDINGS = {
-    "CoreAudioUnitConformance.btrc": (
-        "UnitFaults.h",
-        [
-            "unitReset",
-            "unitFail",
-            "pendingSessions",
-            "unitDeliver",
-            "unitOutput",
-            "unitHost",
-            "unitProbeFlags",
-            "unitUninitializations",
-            "unitDisposals",
-            "unitRegistrations",
-            "unitStops",
-            "unitRenders",
-        ],
-    ),
-    "CoreAudioInventoryConformance.btrc": (
-        "HardwareFaults.h",
-        ["inventoryScenario", "inventoryRetainedValues", "inventoryPropertyReads", "inventoryVerifyForeignRelease"],
-    ),
-    "CoreAudioResourcesConformance.btrc": (
-        "ResourceFaults.h",
-        [
-            "resourceScenario",
-            "resourceExternalChange",
-            "resourceReleasePending",
-            "resourceWrites",
-            "resourceAggregates",
-            "resourceOriginal",
-        ],
-    ),
-    "CoreAudioAggregateAllocations.btrc": (
-        "AggregateAllocationFaults.h",
-        ["aggregateAllocationFailure", "aggregateAllocationCalls", "aggregateOwnedReferences"],
-    ),
-    "CoreAudioPendingSession.btrc": (
-        "UnitFaults.h",
-        [
-            "pendingSessions",
-            "allowSessionCleanup",
-            "unitReset",
-            "unitFail",
-            "unitDisposals",
-            "unitRegistrations",
-            "unitDeliver",
-            "unitOutput",
-        ],
-    ),
+    "CoreAudioUnitConformance.btrc": [
+        (
+            "UnitFaults.h",
+            [
+                "unitReset",
+                "unitConfigureChannels",
+                "unitFail",
+                "pendingSessions",
+                "unitDeliver",
+                "unitOutput",
+                "unitHost",
+                "unitProbeFlags",
+                "unitUninitializations",
+                "unitDisposals",
+                "unitRegistrations",
+                "unitStops",
+                "unitRenders",
+            ],
+        ),
+    ],
+    "CoreAudioInventoryConformance.btrc": [
+        (
+            "HardwareFaults.h",
+            ["inventoryScenario", "inventoryRetainedValues", "inventoryPropertyReads", "inventoryVerifyForeignRelease"],
+        ),
+    ],
+    "CoreAudioResourcesConformance.btrc": [
+        (
+            "ResourceFaults.h",
+            [
+                "resourceScenario",
+                "resourceExternalChange",
+                "resourceReleasePending",
+                "resourceSetCrossDeviceChannels",
+                "resourceWrites",
+                "resourceAggregates",
+                "resourceOriginal",
+                "resourceOutputOriginal",
+                "resourceDestroyedAggregateReads",
+            ],
+        ),
+        (
+            "UnitFaults.h",
+            [
+                "unitReset",
+                "unitConfigureChannels",
+                "pendingSessions",
+                "unitDeliver",
+                "unitOutput",
+            ],
+        ),
+    ],
+    "CoreAudioAggregateAllocations.btrc": [
+        (
+            "AggregateAllocationFaults.h",
+            ["aggregateAllocationFailure", "aggregateAllocationCalls", "aggregateOwnedReferences"],
+        ),
+    ],
+    "CoreAudioPendingSession.btrc": [
+        (
+            "UnitFaults.h",
+            [
+                "pendingSessions",
+                "allowSessionCleanup",
+                "unitReset",
+                "unitFail",
+                "unitDisposals",
+                "unitRegistrations",
+                "unitDeliver",
+                "unitOutput",
+            ],
+        ),
+    ],
 }
 
 
 def fault_package(root: Path, fixture_name: str) -> Path:
-    """Copy one fault program beside its probe header under a manifest binding it."""
+    """Copy one fault program beside its probe headers under a manifest binding them."""
 
-    header, symbols = FAULT_BINDINGS[fixture_name]
+    bindings = FAULT_BINDINGS[fixture_name]
     root.mkdir()
-    for name in (fixture_name, header):
-        shutil.copyfile(FIXTURE / name, root / name)
-    (root / "btrc.toml").write_text(
-        f'manifest-version = 1\n[package]\nname = "coreAudioFaults"\n'
-        f'[[native.bindings]]\nmodule = "{Path(fixture_name).stem}"\nheader = "{header}"\n'
-        f'language = "c"\nstandard = "c11"\nos = ["macos"]\nsymbols = {json.dumps(symbols)}\n'
-    )
+    shutil.copyfile(FIXTURE / fixture_name, root / fixture_name)
+    sections = ['manifest-version = 1\n[package]\nname = "coreAudioFaults"\n']
+    for header, symbols in bindings:
+        shutil.copyfile(FIXTURE / header, root / header)
+        sections.append(
+            f'[[native.bindings]]\nmodule = "{Path(fixture_name).stem}"\nheader = "{header}"\n'
+            f'language = "c"\nstandard = "c11"\nos = ["macos"]\nsymbols = {json.dumps(symbols)}\n'
+        )
+    (root / "btrc.toml").write_text("".join(sections))
     return root / fixture_name
 
 

@@ -703,7 +703,9 @@ class CoreAudioDeviceConfiguration {
 		var identity = self._device.matchesIdentity(self._uid);
 		if (identity == AUDIO_DEVICE_NOT_FOUND) { self._hogOwned = false; return AUDIO_DEVICE_OK; }
 		if (identity != AUDIO_DEVICE_OK) { return identity; }
-		return self.updateHog(false);
+		var status = self.updateHog(false);
+		if (status == AUDIO_DEVICE_NOT_FOUND) { self._hogOwned = false; return AUDIO_DEVICE_OK; }
+		return status;
 	}
 
 	public AudioDeviceStatus configure(int sampleRate, int bufferFrames, bool exclusive = false) {
@@ -767,6 +769,12 @@ class CoreAudioDeviceConfiguration {
 		return status;
 	}
 
+	public void discard() {
+		self._rateState = CORE_AUDIO_SETTING_IDLE;
+		self._bufferState = CORE_AUDIO_SETTING_IDLE;
+		self._hogOwned = false;
+	}
+
 	public AudioDeviceStatus close() {
 		// Setter success means accepted, not observed. Retain pending ownership
 		// through both asynchronous application and asynchronous restoration.
@@ -774,19 +782,25 @@ class CoreAudioDeviceConfiguration {
 			if (self._rateState == CORE_AUDIO_SETTING_IDLE && self._bufferState == CORE_AUDIO_SETTING_IDLE) { return self.releaseHog(); }
 			AudioDeviceStatus identity = self._device.matchesIdentity(self._uid);
 			if (identity == AUDIO_DEVICE_NOT_FOUND) {
-				self._rateState = CORE_AUDIO_SETTING_IDLE;
-				self._bufferState = CORE_AUDIO_SETTING_IDLE;
-				self._hogOwned = false;
+				self.discard();
 				return AUDIO_DEVICE_OK;
 			}
 			if (identity != AUDIO_DEVICE_OK) { return identity; }
 			Float64 rate = 0.0;
 			UInt32 frames = 0u;
 			var status = self.read(&rate, &frames);
+			if (status == AUDIO_DEVICE_NOT_FOUND) {
+				self.discard();
+				return AUDIO_DEVICE_OK;
+			}
 			if (status != AUDIO_DEVICE_OK) { return status; }
 			self.observe(rate, frames);
 			var bufferStatus = self.restoreBuffer(frames);
 			var rateStatus = self.restoreRate(rate);
+			if (bufferStatus == AUDIO_DEVICE_NOT_FOUND || rateStatus == AUDIO_DEVICE_NOT_FOUND) {
+				self.discard();
+				return AUDIO_DEVICE_OK;
+			}
 			if (bufferStatus != AUDIO_DEVICE_OK) { return bufferStatus; }
 			if (rateStatus != AUDIO_DEVICE_OK) { return rateStatus; }
 			if (self._rateState == CORE_AUDIO_SETTING_IDLE && self._bufferState == CORE_AUDIO_SETTING_IDLE) { return self.releaseHog(); }
@@ -875,7 +889,8 @@ class CoreAudioAggregateDescription {
 		if (!self.put(inputDictionary, kAudioSubDeviceUIDKey, inputUid) || !self.put(inputDictionary, kAudioSubDeviceDriftCompensationKey, oneValue) || !self.put(outputDictionary, kAudioSubDeviceUIDKey, outputUid) || !self.put(outputDictionary, kAudioSubDeviceDriftCompensationKey, zeroValue)) { return false; }
 		CFArrayAppendValue(subdevices, inputDictionary);
 		CFArrayAppendValue(subdevices, outputDictionary);
-		return self.put(description, kAudioAggregateDeviceUIDKey, aggregateUid) && self.put(description, kAudioAggregateDeviceNameKey, name) && self.put(description, kAudioAggregateDeviceSubDeviceListKey, subdevices) && self.put(description, kAudioAggregateDeviceMainSubDeviceKey, outputUid) && self.put(description, kAudioAggregateDeviceIsPrivateKey, oneValue) && self.put(description, kAudioAggregateDeviceIsStackedKey, oneValue);
+		// IsStacked=0 creates a channel-concatenated aggregate (IsStacked=1 is Multi-Output and drops all inputs).
+		return self.put(description, kAudioAggregateDeviceUIDKey, aggregateUid) && self.put(description, kAudioAggregateDeviceNameKey, name) && self.put(description, kAudioAggregateDeviceSubDeviceListKey, subdevices) && self.put(description, kAudioAggregateDeviceMainSubDeviceKey, outputUid) && self.put(description, kAudioAggregateDeviceIsPrivateKey, oneValue) && self.put(description, kAudioAggregateDeviceIsStackedKey, zeroValue);
 	}
 
 	public CFDictionaryRef dictionary() {
@@ -1035,8 +1050,10 @@ class CoreAudioSessionResources implements IAudioSessionBackend {
 		keep device;
 		int outputOffset = 0;
 		if (input != null && separate) {
+			int inputPhysical = input.channels(kAudioDevicePropertyScopeInput);
 			outputOffset = input.channels(kAudioDevicePropertyScopeOutput);
-			if (outputOffset < 0) { return AUDIO_DEVICE_UNAVAILABLE; }
+			if (inputPhysical < 0 || outputOffset < 0) { return AUDIO_DEVICE_UNAVAILABLE; }
+			if (!request.inputChannels().fits(inputPhysical)) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
 			var aggregate = CoreAudioAggregateDevice();
 			self._aggregate = aggregate;
 			var created = aggregate.create(request.inputDeviceId(), request.outputDeviceId());
@@ -1069,6 +1086,12 @@ class CoreAudioSessionResources implements IAudioSessionBackend {
 			var closed = self._aggregate.close();
 			if (closed != AUDIO_DEVICE_OK) { return closed; }
 			self._aggregate = null;
+			// Once the private aggregate is destroyed, do not poll or restore its
+			// transient configuration against CoreAudio's async HAL teardown.
+			if (self._aggregateConfiguration != null) {
+				self._aggregateConfiguration.discard();
+				self._aggregateConfiguration = null;
+			}
 		}
 		if (self._aggregateConfiguration != null) {
 			var closed = self._aggregateConfiguration.close();

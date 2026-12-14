@@ -1,7 +1,16 @@
 import Library.Testing.Expect;
 import Library.Media.Audio.MacOS.MacOSAudioDevice;
 import Library.Media.Audio.AudioDevice;
+import Library.Media.Audio.RealtimeAudio;
 
+
+@realtime void resourceCrossDeviceProcess(void* context, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+	int frames = block.frameCount;
+	for (int frame = 0; frame < frames; frame++) {
+		outputs.trySet((size_t)frame * (size_t)2, (float)(frame + 1));
+		outputs.trySet((size_t)frame * (size_t)2 + (size_t)1, -(float)(frame + 1));
+	}
+}
 
 void unchanged() {
 	var configuration = CoreAudioDeviceConfiguration(CoreAudioHardwareDevice(11u), "device-a");
@@ -111,6 +120,66 @@ void exclusiveOwnership() {
 	Expect.isTrue(first.close() == AUDIO_DEVICE_OK && resourceWrites() == before + 2);
 }
 
+void hotUnplugMidClose() {
+	var configuration = CoreAudioDeviceConfiguration(CoreAudioHardwareDevice(11u), "device-a");
+	Expect.isTrue(configuration.configure(44100, 256) == AUDIO_DEVICE_OK);
+	// Cached UID still matches while reading NominalSampleRate hits BadObjectError.
+	resourceScenario(15);
+	Expect.isTrue(configuration.close() == AUDIO_DEVICE_OK);
+	resourceScenario(0);
+	var reset = CoreAudioDeviceConfiguration(CoreAudioHardwareDevice(11u), "device-a");
+	Expect.isTrue(reset.configure(48000, 128) == AUDIO_DEVICE_OK);
+	resourceScenario(6);
+	Expect.isTrue(reset.close() == AUDIO_DEVICE_OK);
+	resourceScenario(0);
+}
+
+void crossDeviceDuplexSession() {
+	resourceScenario(0);
+	resourceSetCrossDeviceChannels(8, 8, 0, 2, 8, 10);
+	unitReset(0);
+	unitConfigureChannels(8, 10);
+	var resources = CoreAudioSessionResources();
+	var request = DuplexAudioOpenRequest.duplex(1ULL, "device-a", AudioChannelSelection.leading(2), "device-b", AudioChannelSelection.leading(2), AudioStreamRequest(48000, 128));
+	var program = RealtimeAudioProgram(resourceCrossDeviceProcess, null);
+	Expect.isTrue(resources.prepare(CoreAudioHardwareDevice(11u), CoreAudioHardwareDevice(22u), request, program) == AUDIO_DEVICE_OK);
+	Expect.isTrue(resourceAggregates() == 1);
+	Expect.isTrue(resources.start() == AUDIO_DEVICE_OK);
+	unitDeliver(16, 1, 0);
+	for (int frame = 0; frame < 16; frame++) {
+		for (int ch = 0; ch < 8; ch++) { Expect.isTrue(unitOutput(frame * 10 + ch) == 0.0f); }
+		Expect.isTrue(unitOutput(frame * 10 + 8) == (float)(frame + 1));
+		Expect.isTrue(unitOutput(frame * 10 + 9) == -(float)(frame + 1));
+	}
+	Expect.isTrue(resources.suspend() == AUDIO_DEVICE_OK && resources.drain() == AUDIO_DEVICE_OK);
+	Expect.isTrue(resources.close() == AUDIO_DEVICE_OK);
+	Expect.isTrue(resourceAggregates() == 0 && resourceDestroyedAggregateReads() == 0);
+	Expect.isTrue(resourceOriginal() != 0 && resourceOutputOriginal() != 0 && pendingSessions() == 0);
+}
+
+void crossDeviceErrorCases() {
+	// Zero-input aggregate (as CoreAudio produces when IsStacked=1) must fail and roll back cleanly.
+	resourceScenario(0);
+	resourceSetCrossDeviceChannels(8, 8, 0, 2, 0, 10);
+	unitReset(0);
+	var stacked = CoreAudioSessionResources();
+	var request = DuplexAudioOpenRequest.duplex(1ULL, "device-a", AudioChannelSelection.leading(2), "device-b", AudioChannelSelection.leading(2), AudioStreamRequest(48000, 128));
+	var program = RealtimeAudioProgram(resourceCrossDeviceProcess, null);
+	Expect.isTrue(stacked.prepare(CoreAudioHardwareDevice(11u), CoreAudioHardwareDevice(22u), request, program) == AUDIO_DEVICE_UNSUPPORTED_FORMAT);
+	Expect.isTrue(stacked.close() == AUDIO_DEVICE_OK);
+	Expect.isTrue(resourceAggregates() == 0 && resourceDestroyedAggregateReads() == 0);
+	Expect.isTrue(resourceOriginal() != 0 && resourceOutputOriginal() != 0);
+
+	// Input selection exceeding the input device's own channels must never spill into the output device's inputs.
+	resourceSetCrossDeviceChannels(1, 0, 8, 2, 9, 2);
+	unitReset(0);
+	var spillover = CoreAudioSessionResources();
+	Expect.isTrue(spillover.prepare(CoreAudioHardwareDevice(11u), CoreAudioHardwareDevice(22u), request, program) == AUDIO_DEVICE_UNSUPPORTED_FORMAT);
+	Expect.isTrue(resourceAggregates() == 0);
+	Expect.isTrue(spillover.close() == AUDIO_DEVICE_OK);
+	Expect.isTrue(resourceOriginal() != 0 && resourceOutputOriginal() != 0);
+}
+
 int main() {
 	exclusiveOwnership();
 	var description = CoreAudioAggregateDescription();
@@ -133,6 +202,9 @@ int main() {
 	asynchronousConfiguration(11);
 	asynchronousRestoration(12);
 	asynchronousRestoration(13);
+	hotUnplugMidClose();
+	crossDeviceDuplexSession();
+	crossDeviceErrorCases();
 	print("PASS: CoreAudio resource ownership and rollback");
 	return 0;
 }
