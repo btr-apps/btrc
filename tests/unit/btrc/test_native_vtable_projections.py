@@ -129,9 +129,7 @@ def _vtable_manifest() -> str:
     )
 
 
-def test_direct_self_passing_and_indirect_vtables_parity_and_execution(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_direct_self_passing_and_indirect_vtables_parity_and_execution(semantic_btrcc: Path, tmp_path: Path) -> None:
     root = tmp_path / "project"
     _manifest(root, "vtableProjections", native=_vtable_manifest())
     _write_vtable_header(root)
@@ -205,9 +203,7 @@ def test_direct_self_passing_and_indirect_vtables_parity_and_execution(
 
     executable = tmp_path / "vtable_exec"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
-    completed = subprocess.run(
-        [str(executable)], capture_output=True, timeout=RUN_TIMEOUT
-    )
+    completed = subprocess.run([str(executable)], capture_output=True, timeout=RUN_TIMEOUT)
     assert completed.returncode == 0, completed.stderr
 
 
@@ -272,9 +268,7 @@ def test_native_vtable_runtime_null_guards(
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
     executable = tmp_path / "vtable_guard"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
-    ran = subprocess.run(
-        [str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT
-    )
+    ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert ran.returncode != 0
     if expected_stderr:
         assert expected_stderr in ran.stderr
@@ -356,6 +350,4 @@ def test_native_vtable_validation_parity(
             env=environment,
         )
         assert result.returncode != 0, f"{name} unexpectedly succeeded"
-        assert expected in result.stderr, (
-            f"{name} stderr did not contain {expected!r}: {result.stderr}"
-        )
+        assert expected in result.stderr, f"{name} stderr did not contain {expected!r}: {result.stderr}"

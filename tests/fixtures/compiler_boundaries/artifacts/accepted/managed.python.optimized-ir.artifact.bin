@@ -117,6 +117,18 @@
         [
           "atomic_store_explicit",
           "Atomic.store"
+        ],
+        [
+          "memcmp",
+          "Span.compare"
+        ],
+        [
+          "memmove",
+          "Span.copyFrom"
+        ],
+        [
+          "memset",
+          "Span.fill"
         ]
       ]
     },
@@ -173,7 +185,7 @@
         "$type": "IRHelperDecl",
         "category": "string_ownership",
         "name": "__btrc_string_registry_lock_state",
-        "c_source": "#ifndef __BTRC_STRING_SHARD_COUNT\n#define __BTRC_STRING_SHARD_COUNT 256\n#endif\ntypedef struct __btrc_string_shard_lock {\n    _Alignas(128) _Atomic int word;\n    _Atomic size_t count;\n} __btrc_string_shard_lock;\n\nstatic __btrc_string_shard_lock __btrc_string_shard_locks[__BTRC_STRING_SHARD_COUNT];\n#if defined(__GNUC__) && !defined(__clang__)\n#define __BTRC_STR_LOAD(p, mo) __atomic_load_n((p), (mo))\n#define __BTRC_STR_STORE(p, v, mo) __atomic_store_n((p), (v), (mo))\n#else\n#define __BTRC_STR_LOAD(p, mo) atomic_load_explicit((p), (mo))\n#define __BTRC_STR_STORE(p, v, mo) atomic_store_explicit((p), (v), (mo))\n#endif",
+        "c_source": "#ifndef __BTRC_STRING_SHARD_COUNT\n#define __BTRC_STRING_SHARD_COUNT 256\n#endif\ntypedef struct __btrc_string_shard_lock {\n    size_t count;\n} __btrc_string_shard_lock;\n\nstatic __btrc_string_shard_lock __btrc_string_shard_locks[__BTRC_STRING_SHARD_COUNT];\n#define __BTRC_STR_LOAD(p, mo) (*(p))\n#define __BTRC_STR_STORE(p, v, mo) ((void)(*(p) = (v)))",
         "depends_on": [],
         "required_headers": [
           "stdatomic.h",
@@ -184,7 +196,7 @@
         "$type": "IRHelperDecl",
         "category": "string_ownership",
         "name": "__btrc_string_registry_lock",
-        "c_source": "/* The address bounds belong with the lock: every helper that reads them\n * takes it, and a program that roots only the lock state leaves them out. */\nstatic _Atomic uintptr_t __btrc_string_addr_bounds[2];\nstatic inline void __btrc_string_lock_relax(void) {\n#if defined(__aarch64__) || defined(__arm__)\n    __asm__ __volatile__(\"yield\" ::: \"memory\");\n#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))\n    __asm__ __volatile__(\"pause\" ::: \"memory\");\n#else\n    atomic_signal_fence(memory_order_seq_cst);\n#endif\n}\n\nstatic inline void __btrc_string_shard_acquire(size_t shard) {\n    (void)__btrc_string_addr_bounds;\n    _Atomic int* word = &__btrc_string_shard_locks[shard].word;\n    for (;;) {\n        if (!atomic_exchange_explicit(word, 1, memory_order_acquire))\n            return;\n        while (atomic_load_explicit(word, memory_order_relaxed))\n            __btrc_string_lock_relax();\n    }\n}\n\nstatic inline void __btrc_string_shard_release(size_t shard) {\n    atomic_store_explicit(\n        &__btrc_string_shard_locks[shard].word, 0, memory_order_release);\n}",
+        "c_source": "/* The address bounds belong with the lock: every helper that reads them\n * takes it, and a program that roots only the lock state leaves them out. */\nstatic uintptr_t __btrc_string_addr_bounds[2];\n#define __btrc_string_lock_relax() ((void)0)\n#define __btrc_string_shard_acquire(shard) ((void)(shard), (void)__btrc_string_addr_bounds)\n#define __btrc_string_shard_release(shard) ((void)(shard))",
         "depends_on": [
           "__btrc_string_registry_lock_state"
         ],
@@ -233,7 +245,7 @@
         "$type": "IRHelperDecl",
         "category": "string_ownership",
         "name": "__btrc_string_adopt",
-        "c_source": "static inline char* __btrc_string_adopt(char* value) {\n    if (!value) return NULL;\n    __btrc_string_entry* candidate = (__btrc_string_entry*)\n        __btrc_safe_realloc(NULL, sizeof(__btrc_string_entry));\n    candidate->value = value;\n    candidate->references = 1;\n    candidate->length = 0;\n    candidate->next = NULL;\n\n    size_t shard_index = __btrc_string_shard_index(value);\n    __btrc_string_shard* shard = &__btrc_string_shards[shard_index];\n    __btrc_string_shard_acquire(shard_index);\n    __btrc_string_entry** slot = __btrc_string_slot(value);\n    if (*slot) {\n        __btrc_string_shard_release(shard_index);\n        free(candidate);\n        return value;\n    }\n    size_t bucket_count = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;\n    size_t count = __BTRC_STR_LOAD(\n        &__btrc_string_shard_locks[shard_index].count, memory_order_relaxed);\n    if (count >= bucket_count - bucket_count / 4) {\n        if (bucket_count > SIZE_MAX / 2) {\n            __btrc_string_shard_release(shard_index);\n            fprintf(stderr, \"btrc: string registry overflow\\n\");\n            exit(1);\n        }\n        __btrc_string_shard_resize(shard_index, bucket_count * 2);\n        slot = __btrc_string_slot(value);\n    }\n    candidate->next = *slot;\n    *slot = candidate;\n    uintptr_t addr = (uintptr_t)(const void*)value;\n    uintptr_t inv = ~addr;\n    uintptr_t cur_max = atomic_load_explicit(&__btrc_string_addr_bounds[0], memory_order_relaxed);\n    while (addr > cur_max && !atomic_compare_exchange_weak_explicit(\n            &__btrc_string_addr_bounds[0], &cur_max, addr,\n            memory_order_release, memory_order_relaxed)) {}\n    uintptr_t cur_inv = atomic_load_explicit(&__btrc_string_addr_bounds[1], memory_order_relaxed);\n    while (inv > cur_inv && !atomic_compare_exchange_weak_explicit(\n            &__btrc_string_addr_bounds[1], &cur_inv, inv,\n            memory_order_release, memory_order_relaxed)) {}\n    __BTRC_STR_STORE(\n        &__btrc_string_shard_locks[shard_index].count, count + 1, memory_order_release);\n    __btrc_string_shard_release(shard_index);\n    return value;\n}",
+        "c_source": "static inline char* __btrc_string_adopt(char* value) {\n    if (!value) return NULL;\n    __btrc_string_entry* candidate = (__btrc_string_entry*)\n        __btrc_safe_realloc(NULL, sizeof(__btrc_string_entry));\n    candidate->value = value;\n    candidate->references = 1;\n    candidate->length = 0;\n    candidate->next = NULL;\n\n    size_t shard_index = __btrc_string_shard_index(value);\n    __btrc_string_shard* shard = &__btrc_string_shards[shard_index];\n    __btrc_string_shard_acquire(shard_index);\n    __btrc_string_entry** slot = __btrc_string_slot(value);\n    if (*slot) {\n        __btrc_string_shard_release(shard_index);\n        free(candidate);\n        return value;\n    }\n    size_t bucket_count = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;\n    size_t count = __BTRC_STR_LOAD(\n        &__btrc_string_shard_locks[shard_index].count, memory_order_relaxed);\n    if (count >= bucket_count - bucket_count / 4) {\n        if (bucket_count > SIZE_MAX / 2) {\n            __btrc_string_shard_release(shard_index);\n            fprintf(stderr, \"btrc: string registry overflow\\n\");\n            exit(1);\n        }\n        __btrc_string_shard_resize(shard_index, bucket_count * 2);\n        slot = __btrc_string_slot(value);\n    }\n    candidate->next = *slot;\n    *slot = candidate;\n    uintptr_t addr = (uintptr_t)(const void*)value;\n    uintptr_t inv = ~addr;\n    if (addr > __btrc_string_addr_bounds[0]) __btrc_string_addr_bounds[0] = addr;\n    if (inv > __btrc_string_addr_bounds[1]) __btrc_string_addr_bounds[1] = inv;\n    __BTRC_STR_STORE(\n        &__btrc_string_shard_locks[shard_index].count, count + 1, memory_order_release);\n    __btrc_string_shard_release(shard_index);\n    return value;\n}",
         "depends_on": [
           "__btrc_string_registry_resize",
           "__btrc_string_registry_slot",

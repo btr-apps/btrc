@@ -41,12 +41,8 @@ REFUSALS = [
         id="exported-twice",
     ),
     pytest.param("@export " + SIGNATURE, (ONE_LITERAL, 1, 1), id="no-argument"),
-    pytest.param(
-        '@export("a", "b") ' + SIGNATURE, (ONE_LITERAL, 1, 1), id="two-arguments"
-    ),
-    pytest.param(
-        "@export(f) " + SIGNATURE, (ONE_LITERAL, 1, 1), id="identifier-argument"
-    ),
+    pytest.param('@export("a", "b") ' + SIGNATURE, (ONE_LITERAL, 1, 1), id="two-arguments"),
+    pytest.param("@export(f) " + SIGNATURE, (ONE_LITERAL, 1, 1), id="identifier-argument"),
     pytest.param(
         '@export("vk_" "icd") ' + SIGNATURE,
         ("@export symbol must be one string literal, not a concatenation", 1, 9),
@@ -296,9 +292,7 @@ def test_export_compiles_to_the_same_strict_c_in_both_compilers(
     assert built.returncode == 0, built.stderr
 
 
-def test_program_without_exports_has_no_export_macro(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_program_without_exports_has_no_export_macro(semantic_btrcc: Path, tmp_path: Path) -> None:
     source = "int helper(int x) { return x; }\nint main() { return helper(0); }\n"
     selfhost, selfhost_c = compile_source(semantic_btrcc, tmp_path, source)
     reference, reference_c = compile_reference_source(tmp_path, source)
@@ -307,9 +301,7 @@ def test_program_without_exports_has_no_export_macro(
     assert "__BTRC_EXPORT" not in reference_c.read_text()
 
 
-def test_export_c_abi_realtime_shared_library_dlopen_proof(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_export_c_abi_realtime_shared_library_dlopen_proof(semantic_btrcc: Path, tmp_path: Path) -> None:
     """A shared library built from `@export("C", name = "...")` `@realtime` BTRC loads via dlopen/dlsym."""
     import sys
 
@@ -404,7 +396,5 @@ def test_export_c_abi_realtime_shared_library_dlopen_proof(
         timeout=120,
     )
     assert built_host.returncode == 0, built_host.stderr
-    ran = subprocess.run(
-        [str(host_bin), str(lib_path)], capture_output=True, text=True, timeout=60
-    )
+    ran = subprocess.run([str(host_bin), str(lib_path)], capture_output=True, text=True, timeout=60)
     assert ran.returncode == 0, ran.stderr

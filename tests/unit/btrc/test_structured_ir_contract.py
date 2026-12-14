@@ -392,11 +392,12 @@ def test_type_declarations_follow_the_reference_plan() -> None:
     assert forwards < planned < prototypes < globals_
     # One plan per emitter entry, as the reference emits the module's one recorded
     # plan in each: emit, emitRuntimeUnit, emitUnits (once for every unit) and
-    # emitHeader (the precompiled archive header, Python's emit_header). A module
-    # unit's plan is canonical, as the reference refreshes it with
-    # canonical=True before emit_module_unit.
+    # emitHeader (the precompiled archive header, Python's emit_header). Module
+    # unit and template fragment entries use a canonical plan, matching the
+    # reference refreshing it with canonical=True before emit_module_unit and
+    # emit_fragment.
     assert emitter.count("IRTypeDeclarationPlanner.plan(m)") == 4
-    assert emitter.count("IRTypeDeclarationPlanner.plan(m, true)") == 1
+    assert emitter.count("IRTypeDeclarationPlanner.plan(m, true)") == 2
     module_unit = emitter[
         emitter.index("public string emitModuleUnit(") : emitter.index("public string emitRuntimeUnit(")
     ]

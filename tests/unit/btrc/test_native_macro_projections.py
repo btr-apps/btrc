@@ -223,9 +223,7 @@ def test_ioctl_sizeof_enum_namespaces_rename_and_macro_wrappers_parity_and_execu
 
     executable = tmp_path / "macro_proj"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
-    completed = subprocess.run(
-        [str(executable)], capture_output=True, timeout=RUN_TIMEOUT
-    )
+    completed = subprocess.run([str(executable)], capture_output=True, timeout=RUN_TIMEOUT)
     assert completed.returncode == 0, completed.stderr
 
 
@@ -294,8 +292,7 @@ def test_native_macro_projection_validation_parity(
         native=(
             '\n[[native.bindings]]\nmodule = "KvmVkApi"\nheader = "KvmVkApi.h"\n'
             'language = "c"\nstandard = "c11"\n'
-            'symbols = ["kvm_userspace_memory_region", "PROT_READ", "kvm_read_counter"]\n'
-            + extra_toml
+            'symbols = ["kvm_userspace_memory_region", "PROT_READ", "kvm_read_counter"]\n' + extra_toml
         ),
     )
     _write_kvm_vk_header(root)
@@ -327,6 +324,4 @@ def test_native_macro_projection_validation_parity(
             env=environment,
         )
         assert result.returncode != 0, f"{name} unexpectedly succeeded"
-        assert expected in result.stderr, (
-            f"{name} stderr did not contain {expected!r}: {result.stderr}"
-        )
+        assert expected in result.stderr, f"{name} stderr did not contain {expected!r}: {result.stderr}"

@@ -51,7 +51,7 @@ from src.compiler.python.syntax.ast.generated import (
 )
 
 from .calls import CallableProvenance, CallableSignatureLowerer
-from .session import instance_shard
+from .session import ProgramLoweringFacts
 from .types import CodegenError, CTypeLowerer
 
 if TYPE_CHECKING:
@@ -204,8 +204,12 @@ class TranslationUnitLowerer:
                 if self._session.shard_count > 1:
                     shard_idx = self._session.shard_index
                     shard_cnt = self._session.shard_count
-                    class_views = tuple(v for v in class_views if instance_shard(v.symbol, shard_cnt) == shard_idx)
-                    method_views = tuple(v for v in method_views if instance_shard(v.symbol, shard_cnt) == shard_idx)
+                    class_views = tuple(
+                        v for v in class_views if ProgramLoweringFacts.instance_shard(v.symbol, shard_cnt) == shard_idx
+                    )
+                    method_views = tuple(
+                        v for v in method_views if ProgramLoweringFacts.instance_shard(v.symbol, shard_cnt) == shard_idx
+                    )
         self._emit_includes()
         if not shared:
             self._emit_forward_decls()

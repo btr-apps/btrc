@@ -20,9 +20,7 @@ def _compile_pair(
     source: str,
     *,
     stdlib: bool = False,
-) -> tuple[
-    subprocess.CompletedProcess[str], Path, subprocess.CompletedProcess[str], Path
-]:
+) -> tuple[subprocess.CompletedProcess[str], Path, subprocess.CompletedProcess[str], Path]:
     program = tmp_path / "program.btrc"
     reference_c = tmp_path / "reference.c"
     selfhost_c = tmp_path / "selfhost.c"
@@ -266,9 +264,7 @@ def test_invalid_contract_diagnostics_are_exactly_equal(
     assert selfhost_identity == reference_identity
 
 
-@pytest.mark.parametrize(
-    "c_compiler", HOST_C_COMPILERS, ids=lambda compiler: Path(compiler).name
-)
+@pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda compiler: Path(compiler).name)
 def test_valid_primitives_have_strict_c11_runtime_parity(
     semantic_btrcc: Path,
     tmp_path: Path,
@@ -367,14 +363,10 @@ int main() {
 """
 
 
-def test_read_only_span_is_the_spelling_of_a_span_of_const(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_read_only_span_is_the_spelling_of_a_span_of_const(semantic_btrcc: Path, tmp_path: Path) -> None:
     spelled = tmp_path / "spelled"
     spelled.mkdir()
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(
-        semantic_btrcc, spelled, READ_ONLY_SPAN
-    )
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, spelled, READ_ONLY_SPAN)
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert selfhost_c.read_text() == reference_c.read_text()
@@ -448,12 +440,8 @@ int main() {
 """
 
 
-def test_a_span_over_an_array_borrows_its_slots(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(
-        semantic_btrcc, tmp_path, ARRAY_SPAN, stdlib=True
-    )
+def test_a_span_over_an_array_borrows_its_slots(semantic_btrcc: Path, tmp_path: Path) -> None:
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, tmp_path, ARRAY_SPAN, stdlib=True)
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert selfhost_c.read_text() == reference_c.read_text()
@@ -527,8 +515,7 @@ def test_a_span_over_an_array_borrows_its_slots(
             "Span() backing must be a fixed array, a raw pointer, or an Array<T>",
         ),
         (
-            "import Library.Core.Bytes;\n"
-            "int main() { var view = Bytes.zeros(4).asSpan(); return (int)view.length; }",
+            "import Library.Core.Bytes;\nint main() { var view = Bytes.zeros(4).asSpan(); return (int)view.length; }",
             "Borrowed Span<T> local cannot borrow from a temporary managed owner; bind the owner to a local first",
         ),
         (
@@ -561,9 +548,7 @@ def test_a_span_over_an_array_borrows_its_slots(
 def test_array_span_refusals_are_exactly_equal(
     semantic_btrcc: Path, tmp_path: Path, source: str, diagnostic: str
 ) -> None:
-    reference, _reference_c, selfhost, _selfhost_c = _compile_pair(
-        semantic_btrcc, tmp_path, source, stdlib=True
-    )
+    reference, _reference_c, selfhost, _selfhost_c = _compile_pair(semantic_btrcc, tmp_path, source, stdlib=True)
     assert reference.returncode == 1
     assert selfhost.returncode == 1
     reference_identity = diagnostic_identity(reference.stderr)
@@ -572,21 +557,15 @@ def test_array_span_refusals_are_exactly_equal(
 
 
 @pytest.mark.parametrize("misses", [1, 3, 4])
-def test_bank_switch_rechecks_a_reopened_bank(
-    semantic_btrcc: Path, tmp_path: Path, misses: int
-) -> None:
+def test_bank_switch_rechecks_a_reopened_bank(semantic_btrcc: Path, tmp_path: Path, misses: int) -> None:
     """A delayed reader remembers bank 0 while the writer publishes 1 and starts reopening 0."""
     if not HOST_C_COMPILERS:
         pytest.skip("needs a C compiler")
-    source = (REPO / "src/stdlib/Media/Realtime/BankSwitch.btrc").read_text(
-        encoding="utf-8"
-    )
+    source = (REPO / "src/stdlib/Media/Realtime/BankSwitch.btrc").read_text(encoding="utf-8")
     # Supply only the remembered selector. The real pin, recheck, rollback and retry run unmodified.
     selection = "int bank = (int)(banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE) & 1u);"
     assert source.count(selection) == 1
-    source = source.replace(
-        selection, selection + f"\n\t\t\tif (attempt < {misses}) {{ bank = 0; }}"
-    )
+    source = source.replace(selection, selection + f"\n\t\t\tif (attempt < {misses}) {{ bank = 0; }}")
     source += """
 int main() {
     struct BankSwitchStorage* raw = null;
@@ -606,9 +585,7 @@ int main() {
     return 0;
 }
 """.replace("EXPECTED_BANK", "1" if misses < 4 else "-1")
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(
-        semantic_btrcc, tmp_path, source, stdlib=True
-    )
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, tmp_path, source, stdlib=True)
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert reference_c.read_bytes() == selfhost_c.read_bytes()
@@ -616,9 +593,7 @@ int main() {
     strict_c11_matrix(("selfhost", selfhost_c), tmp_path)
 
 
-def test_span_nothrow_and_realtime_operations_have_strict_c11_parity(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_span_nothrow_and_realtime_operations_have_strict_c11_parity(semantic_btrcc: Path, tmp_path: Path) -> None:
     if not HOST_C_COMPILERS:
         pytest.skip("needs a C compiler")
     source = """
@@ -654,9 +629,7 @@ int main() {
     return 0;
 }
 """
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(
-        semantic_btrcc, tmp_path, source
-    )
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, tmp_path, source)
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert reference_c.read_bytes() == selfhost_c.read_bytes()

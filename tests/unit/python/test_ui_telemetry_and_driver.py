@@ -1283,4 +1283,3 @@ int main() {
         assert proc.returncode == 0, f"iter={iteration} rc={proc.returncode} stdout={stdout!r} stderr={stderr!r}"
         assert "PASS_DRIVER_QUIT_LIFECYCLE" in stdout
         assert "Callback scope" not in stderr
-

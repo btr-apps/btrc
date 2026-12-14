@@ -51,19 +51,19 @@ _ARITHMETIC_TYPE_WORDS = frozenset(
 )
 
 
-def _zero_value(c_type: str) -> IRExpr:
-    text = c_type.strip()
-    if text.endswith("*"):
-        return IRLiteral(text="NULL")
-    if all(word in _ARITHMETIC_TYPE_WORDS for word in text.split()):
-        return IRLiteral(text="0")
-    return IRCompoundLiteral(c_type=CType(text=text), fields=[])
-
-
 class SpanHelperRegistry:
     """Register and deterministically emit static C11 helpers for Span<T> operations."""
 
     _ERR_EXIT = "__btrc_span_err_exit"
+
+    @staticmethod
+    def _zero_value(c_type: str) -> IRExpr:
+        text = c_type.strip()
+        if text.endswith("*"):
+            return IRLiteral(text="NULL")
+        if all(word in _ARITHMETIC_TYPE_WORDS for word in text.split()):
+            return IRLiteral(text="0")
+        return IRCompoundLiteral(c_type=CType(text=text), fields=[])
 
     def __init__(self, session: LoweringSession, types: CTypeLowerer) -> None:
         self._session = session
@@ -181,7 +181,7 @@ class SpanHelperRegistry:
             stmts.extend(
                 [
                     IRLabel(name=self._ERR_EXIT),
-                    IRReturn(value=_zero_value(elem_c)),
+                    IRReturn(value=self._zero_value(elem_c)),
                 ]
             )
         ret = CType(text=elem_c)

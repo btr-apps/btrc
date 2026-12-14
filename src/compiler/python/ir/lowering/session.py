@@ -24,19 +24,6 @@ if TYPE_CHECKING:
 _MISSING = object()
 
 
-def instance_shard(symbol: str, shard_count: int) -> int:
-    """Deterministic hash-based shard assignment for a generic instance symbol.
-
-    Uses the first 8 hex digits of SHA-256(utf8(symbol)) modulo ``shard_count``
-    so adding or removing one generic instance affects only its own shard.
-    Matches ``BtrccFastDigest.instanceShard`` in the self-hosted compiler.
-    """
-    if shard_count <= 1:
-        return 0
-    digest = hashlib.sha256(symbol.encode("utf-8", errors="surrogatepass")).hexdigest()
-    return int(digest[:8], 16) % shard_count
-
-
 @dataclass(slots=True)
 class TemporaryNames:
     """Monotonic C temporary-name state."""
@@ -56,6 +43,19 @@ class ProgramLoweringFacts:
     session that needs it and then only read, so per-group sessions do not
     repeat whole-program walks.
     """
+
+    @staticmethod
+    def instance_shard(symbol: str, shard_count: int) -> int:
+        """Deterministic hash-based shard assignment for a generic instance symbol.
+
+        Uses the first 8 hex digits of SHA-256(utf8(symbol)) modulo ``shard_count``
+        so adding or removing one generic instance affects only its own shard.
+        Matches ``BtrccFastDigest.instanceShard`` in the self-hosted compiler.
+        """
+        if shard_count <= 1:
+            return 0
+        digest = hashlib.sha256(symbol.encode("utf-8", errors="surrogatepass")).hexdigest()
+        return int(digest[:8], 16) % shard_count
 
     error_definitions: dict[str, IRFunctionDef] = field(default_factory=dict)
     stdlib_reachability: StdlibReachabilityPlan | None = None

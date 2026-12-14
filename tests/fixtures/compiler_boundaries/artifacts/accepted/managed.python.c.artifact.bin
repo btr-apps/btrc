@@ -60,47 +60,19 @@ static __btrc_string_shard __btrc_string_shards[__BTRC_STRING_SHARD_COUNT];
 #define __BTRC_STRING_SHARD_COUNT 256
 #endif
 typedef struct __btrc_string_shard_lock {
-    _Alignas(128) _Atomic int word;
-    _Atomic size_t count;
+    size_t count;
 } __btrc_string_shard_lock;
 
 static __btrc_string_shard_lock __btrc_string_shard_locks[__BTRC_STRING_SHARD_COUNT];
-#if defined(__GNUC__) && !defined(__clang__)
-#define __BTRC_STR_LOAD(p, mo) __atomic_load_n((p), (mo))
-#define __BTRC_STR_STORE(p, v, mo) __atomic_store_n((p), (v), (mo))
-#else
-#define __BTRC_STR_LOAD(p, mo) atomic_load_explicit((p), (mo))
-#define __BTRC_STR_STORE(p, v, mo) atomic_store_explicit((p), (v), (mo))
-#endif
+#define __BTRC_STR_LOAD(p, mo) (*(p))
+#define __BTRC_STR_STORE(p, v, mo) ((void)(*(p) = (v)))
 
 /* The address bounds belong with the lock: every helper that reads them
  * takes it, and a program that roots only the lock state leaves them out. */
-static _Atomic uintptr_t __btrc_string_addr_bounds[2];
-static inline void __btrc_string_lock_relax(void) {
-#if defined(__aarch64__) || defined(__arm__)
-    __asm__ __volatile__("yield" ::: "memory");
-#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-    __asm__ __volatile__("pause" ::: "memory");
-#else
-    atomic_signal_fence(memory_order_seq_cst);
-#endif
-}
-
-static inline void __btrc_string_shard_acquire(size_t shard) {
-    (void)__btrc_string_addr_bounds;
-    _Atomic int* word = &__btrc_string_shard_locks[shard].word;
-    for (;;) {
-        if (!atomic_exchange_explicit(word, 1, memory_order_acquire))
-            return;
-        while (atomic_load_explicit(word, memory_order_relaxed))
-            __btrc_string_lock_relax();
-    }
-}
-
-static inline void __btrc_string_shard_release(size_t shard) {
-    atomic_store_explicit(
-        &__btrc_string_shard_locks[shard].word, 0, memory_order_release);
-}
+static uintptr_t __btrc_string_addr_bounds[2];
+#define __btrc_string_lock_relax() ((void)0)
+#define __btrc_string_shard_acquire(shard) ((void)(shard), (void)__btrc_string_addr_bounds)
+#define __btrc_string_shard_release(shard) ((void)(shard))
 
 /* A string's bucket within its shard. Bits 6 to 13 of the mixed pointer pick
  * the shard (__btrc_string_shard_index), so every string in a shard shares
@@ -194,14 +166,8 @@ static inline char* __btrc_string_adopt(char* value) {
     *slot = candidate;
     uintptr_t addr = (uintptr_t)(const void*)value;
     uintptr_t inv = ~addr;
-    uintptr_t cur_max = atomic_load_explicit(&__btrc_string_addr_bounds[0], memory_order_relaxed);
-    while (addr > cur_max && !atomic_compare_exchange_weak_explicit(
-            &__btrc_string_addr_bounds[0], &cur_max, addr,
-            memory_order_release, memory_order_relaxed)) {}
-    uintptr_t cur_inv = atomic_load_explicit(&__btrc_string_addr_bounds[1], memory_order_relaxed);
-    while (inv > cur_inv && !atomic_compare_exchange_weak_explicit(
-            &__btrc_string_addr_bounds[1], &cur_inv, inv,
-            memory_order_release, memory_order_relaxed)) {}
+    if (addr > __btrc_string_addr_bounds[0]) __btrc_string_addr_bounds[0] = addr;
+    if (inv > __btrc_string_addr_bounds[1]) __btrc_string_addr_bounds[1] = inv;
     __BTRC_STR_STORE(
         &__btrc_string_shard_locks[shard_index].count, count + 1, memory_order_release);
     __btrc_string_shard_release(shard_index);

@@ -30,7 +30,7 @@ from ..frontend.native.models import NativeHeaderSource
 from ..frontend.packages import NativeLinkPlan
 from ..frontend.sources import CompilationGroups, ResolvedSource, SourceDependencyGraph
 from ..ir.lowering.classes import ClassLowerer
-from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts, instance_shard
+from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
 from ..ir.lowering.types import CodegenError
 from ..ir.nodes import (
     CType,
@@ -624,172 +624,176 @@ _LOCAL_STRUCT_PREFIXES = ("__btrc_lambda_", "__btrc_spawn_env_")
 _LOCAL_GLOBAL_PREFIXES = ("__btrc_fb_",)
 
 
-def _qualify_name(name: str, prefixes: tuple[str, ...], tag: str) -> str | None:
-    for prefix in prefixes:
-        if name.startswith(prefix):
-            return f"{prefix}i_{tag}_{name[len(prefix) :]}"
-    return None
+class FragmentLocalQualifier:
+    """Rename session-numbered unit-local helpers, structs, and hoisted globals per fragment."""
 
+    @staticmethod
+    def _qualify_name(name: str, prefixes: tuple[str, ...], tag: str) -> str | None:
+        for prefix in prefixes:
+            if name.startswith(prefix):
+                return f"{prefix}i_{tag}_{name[len(prefix) :]}"
+        return None
 
-def _replace_c_identifiers(text: str, mapping: Mapping[str, str]) -> str:
-    if not mapping or not text:
-        return text
-    length = len(text)
-    index = 0
-    out: list[str] = []
-    changed = False
-    while index < length:
-        ch = text[index]
-        if ch.isalpha() or ch == "_":
-            start = index
-            index += 1
-            while index < length and (text[index].isalnum() or text[index] == "_"):
+    @staticmethod
+    def _replace_c_identifiers(text: str, mapping: Mapping[str, str]) -> str:
+        if not mapping or not text:
+            return text
+        length = len(text)
+        index = 0
+        out: list[str] = []
+        changed = False
+        while index < length:
+            ch = text[index]
+            if ch.isalpha() or ch == "_":
+                start = index
                 index += 1
-            token = text[start:index]
-            replacement = mapping.get(token)
-            if replacement is not None:
-                out.append(replacement)
-                changed = True
+                while index < length and (text[index].isalnum() or text[index] == "_"):
+                    index += 1
+                token = text[start:index]
+                replacement = mapping.get(token)
+                if replacement is not None:
+                    out.append(replacement)
+                    changed = True
+                else:
+                    out.append(token)
             else:
-                out.append(token)
-        else:
-            start = index
-            index += 1
-            while index < length and not (text[index].isalpha() or text[index] == "_"):
+                start = index
                 index += 1
-            out.append(text[start:index])
-    return "".join(out) if changed else text
+                while index < length and not (text[index].isalpha() or text[index] == "_"):
+                    index += 1
+                out.append(text[start:index])
+        return "".join(out) if changed else text
 
-
-def qualify_fragment_locals(unit: IRModule, tag: str) -> None:
-    """Rename session-numbered unit-local helpers, structs, and hoisted globals
-    in ``unit`` with fragment ``tag`` so assembled fragments never collide."""
-    fn_map: dict[str, str] = {}
-    struct_map: dict[str, str] = {}
-    global_map: dict[str, str] = {}
-    for fn in unit.function_defs:
-        if fn.is_static:
-            renamed = _qualify_name(fn.name, _LOCAL_FN_PREFIXES, tag)
+    @classmethod
+    def qualify(cls, unit: IRModule, tag: str) -> None:
+        """Rename session-numbered unit-local helpers, structs, and hoisted globals
+        in ``unit`` with fragment ``tag`` so assembled fragments never collide."""
+        fn_map: dict[str, str] = {}
+        struct_map: dict[str, str] = {}
+        global_map: dict[str, str] = {}
+        for fn in unit.function_defs:
+            if fn.is_static:
+                renamed = cls._qualify_name(fn.name, _LOCAL_FN_PREFIXES, tag)
+                if renamed is not None:
+                    fn_map[fn.name] = renamed
+        for decl in unit.function_decls:
+            if decl.is_static and decl.name not in fn_map:
+                renamed = cls._qualify_name(decl.name, _LOCAL_FN_PREFIXES, tag)
+                if renamed is not None:
+                    fn_map[decl.name] = renamed
+        for fwd in unit.struct_forwards:
+            renamed = cls._qualify_name(fwd.name, _LOCAL_STRUCT_PREFIXES, tag)
             if renamed is not None:
-                fn_map[fn.name] = renamed
-    for decl in unit.function_decls:
-        if decl.is_static and decl.name not in fn_map:
-            renamed = _qualify_name(decl.name, _LOCAL_FN_PREFIXES, tag)
+                struct_map[fwd.name] = renamed
+        for sd in unit.struct_defs:
+            renamed = cls._qualify_name(sd.name, _LOCAL_STRUCT_PREFIXES, tag)
             if renamed is not None:
-                fn_map[decl.name] = renamed
-    for fwd in unit.struct_forwards:
-        renamed = _qualify_name(fwd.name, _LOCAL_STRUCT_PREFIXES, tag)
-        if renamed is not None:
-            struct_map[fwd.name] = renamed
-    for sd in unit.struct_defs:
-        renamed = _qualify_name(sd.name, _LOCAL_STRUCT_PREFIXES, tag)
-        if renamed is not None:
-            struct_map[sd.name] = renamed
-    for gdecl in unit.global_decls:
-        if gdecl.is_static and not gdecl.is_extern:
-            renamed = _qualify_name(gdecl.name, _LOCAL_GLOBAL_PREFIXES, tag)
-            if renamed is not None:
-                global_map[gdecl.name] = renamed
-    if not fn_map and not struct_map and not global_map:
-        return
-    var_map = {**fn_map, **global_map}
-
-    def rewrite_ctype(ct: CType) -> CType:
-        if not struct_map:
-            return ct
-        updated = _replace_c_identifiers(ct.text, struct_map)
-        return CType(text=updated) if updated != ct.text else ct
-
-    def rewrite_tree(root: object) -> None:
-        if root is None:
+                struct_map[sd.name] = renamed
+        for gdecl in unit.global_decls:
+            if gdecl.is_static and not gdecl.is_extern:
+                renamed = cls._qualify_name(gdecl.name, _LOCAL_GLOBAL_PREFIXES, tag)
+                if renamed is not None:
+                    global_map[gdecl.name] = renamed
+        if not fn_map and not struct_map and not global_map:
             return
-        for node in IRNode.walk_value(root):
-            if isinstance(node, IRCall):
-                if isinstance(node.callee, str) and node.callee in fn_map:
-                    node.callee = fn_map[node.callee]
-            elif isinstance(node, IRFunctionRef):
-                if node.name in fn_map:
-                    node.name = fn_map[node.name]
-            elif isinstance(node, IRVar):
-                if node.name in var_map:
-                    node.name = var_map[node.name]
-            elif struct_map:
-                if isinstance(node, IRCast):
-                    node.target_type = rewrite_ctype(node.target_type)
-                elif isinstance(node, IRCompoundLiteral):
-                    node.c_type = rewrite_ctype(node.c_type)
-                elif isinstance(node, IRSizeof) and isinstance(node.operand, CType):
-                    node.operand = rewrite_ctype(node.operand)
-                elif isinstance(node, IRVarDecl):
-                    node.c_type = rewrite_ctype(node.c_type)
-                elif isinstance(node, IRCxxNew):
-                    node.value_type = _replace_c_identifiers(node.value_type, struct_map)
-                elif isinstance(node, IRObjectiveCBlock):
-                    node.return_type = rewrite_ctype(node.return_type)
-                    for param in node.params:
-                        param.c_type = rewrite_ctype(param.c_type)
+        var_map = {**fn_map, **global_map}
 
-    def rewrite_field(fld: IRStructField) -> None:
-        if struct_map:
-            fld.c_type = rewrite_ctype(fld.c_type)
-        rewrite_tree(fld.array_size)
-        for sub in fld.record_fields or ():
-            rewrite_field(sub)
+        def rewrite_ctype(ct: CType) -> CType:
+            if not struct_map:
+                return ct
+            updated = cls._replace_c_identifiers(ct.text, struct_map)
+            return CType(text=updated) if updated != ct.text else ct
 
-    for fwd in unit.struct_forwards:
-        if fwd.name in struct_map:
-            fwd.name = struct_map[fwd.name]
-    for sd in unit.struct_defs:
-        if sd.name in struct_map:
-            sd.name = struct_map[sd.name]
-        for fld in sd.fields:
-            rewrite_field(fld)
-    if struct_map:
-        for fp in unit.function_pointer_typedefs:
-            fp.return_type = rewrite_ctype(fp.return_type)
-            fp.param_types = [rewrite_ctype(pt) for pt in fp.param_types]
-        for td in unit.typedef_defs:
-            td.target_type = rewrite_ctype(td.target_type)
-            rewrite_tree(td.array_size)
-        for tu in unit.tagged_union_defs:
-            tu.tag_type = rewrite_ctype(tu.tag_type)
-            for variant in tu.variants:
-                for fld in variant.fields:
-                    rewrite_field(fld)
-    for ed in unit.enum_defs:
-        for val in ed.values:
-            rewrite_tree(val.value)
-    for decl in unit.function_decls:
-        if decl.name in fn_map:
-            decl.name = fn_map[decl.name]
-        if struct_map:
-            decl.return_type = rewrite_ctype(decl.return_type)
-            for param in decl.params:
-                param.c_type = rewrite_ctype(param.c_type)
-    for gdecl in unit.global_decls:
-        if gdecl.name in global_map:
-            gdecl.name = global_map[gdecl.name]
-        if struct_map:
-            gdecl.c_type = rewrite_ctype(gdecl.c_type)
-        rewrite_tree(gdecl.init)
-        rewrite_tree(gdecl.array_size)
-    for fn in unit.function_defs:
-        if fn.name in fn_map:
-            fn.name = fn_map[fn.name]
-        if struct_map:
-            fn.return_type = rewrite_ctype(fn.return_type)
-            for param in fn.params:
-                param.c_type = rewrite_ctype(param.c_type)
-        rewrite_tree(fn.body)
-    for oc in unit.objective_c_classes:
-        for fld in oc.fields:
-            rewrite_field(fld)
-        for method in oc.methods:
+        def rewrite_tree(root: object) -> None:
+            if root is None:
+                return
+            for node in IRNode.walk_value(root):
+                if isinstance(node, IRCall):
+                    if isinstance(node.callee, str) and node.callee in fn_map:
+                        node.callee = fn_map[node.callee]
+                elif isinstance(node, IRFunctionRef):
+                    if node.name in fn_map:
+                        node.name = fn_map[node.name]
+                elif isinstance(node, IRVar):
+                    if node.name in var_map:
+                        node.name = var_map[node.name]
+                elif struct_map:
+                    if isinstance(node, IRCast):
+                        node.target_type = rewrite_ctype(node.target_type)
+                    elif isinstance(node, IRCompoundLiteral):
+                        node.c_type = rewrite_ctype(node.c_type)
+                    elif isinstance(node, IRSizeof) and isinstance(node.operand, CType):
+                        node.operand = rewrite_ctype(node.operand)
+                    elif isinstance(node, IRVarDecl):
+                        node.c_type = rewrite_ctype(node.c_type)
+                    elif isinstance(node, IRCxxNew):
+                        node.value_type = cls._replace_c_identifiers(node.value_type, struct_map)
+                    elif isinstance(node, IRObjectiveCBlock):
+                        node.return_type = rewrite_ctype(node.return_type)
+                        for param in node.params:
+                            param.c_type = rewrite_ctype(param.c_type)
+
+        def rewrite_field(fld: IRStructField) -> None:
             if struct_map:
-                method.return_type = rewrite_ctype(method.return_type)
-                for param in method.params:
+                fld.c_type = rewrite_ctype(fld.c_type)
+            rewrite_tree(fld.array_size)
+            for sub in fld.record_fields or ():
+                rewrite_field(sub)
+
+        for fwd in unit.struct_forwards:
+            if fwd.name in struct_map:
+                fwd.name = struct_map[fwd.name]
+        for sd in unit.struct_defs:
+            if sd.name in struct_map:
+                sd.name = struct_map[sd.name]
+            for fld in sd.fields:
+                rewrite_field(fld)
+        if struct_map:
+            for fp in unit.function_pointer_typedefs:
+                fp.return_type = rewrite_ctype(fp.return_type)
+                fp.param_types = [rewrite_ctype(pt) for pt in fp.param_types]
+            for td in unit.typedef_defs:
+                td.target_type = rewrite_ctype(td.target_type)
+                rewrite_tree(td.array_size)
+            for tu in unit.tagged_union_defs:
+                tu.tag_type = rewrite_ctype(tu.tag_type)
+                for variant in tu.variants:
+                    for fld in variant.fields:
+                        rewrite_field(fld)
+        for ed in unit.enum_defs:
+            for val in ed.values:
+                rewrite_tree(val.value)
+        for decl in unit.function_decls:
+            if decl.name in fn_map:
+                decl.name = fn_map[decl.name]
+            if struct_map:
+                decl.return_type = rewrite_ctype(decl.return_type)
+                for param in decl.params:
                     param.c_type = rewrite_ctype(param.c_type)
-            rewrite_tree(method.body)
+        for gdecl in unit.global_decls:
+            if gdecl.name in global_map:
+                gdecl.name = global_map[gdecl.name]
+            if struct_map:
+                gdecl.c_type = rewrite_ctype(gdecl.c_type)
+            rewrite_tree(gdecl.init)
+            rewrite_tree(gdecl.array_size)
+        for fn in unit.function_defs:
+            if fn.name in fn_map:
+                fn.name = fn_map[fn.name]
+            if struct_map:
+                fn.return_type = rewrite_ctype(fn.return_type)
+                for param in fn.params:
+                    param.c_type = rewrite_ctype(param.c_type)
+            rewrite_tree(fn.body)
+        for oc in unit.objective_c_classes:
+            for fld in oc.fields:
+                rewrite_field(fld)
+            for method in oc.methods:
+                if struct_map:
+                    method.return_type = rewrite_ctype(method.return_type)
+                    for param in method.params:
+                        param.c_type = rewrite_ctype(param.c_type)
+                rewrite_tree(method.body)
 
 
 @dataclass
@@ -2429,7 +2433,7 @@ class ModuleUnitCompiler:
             if not owner:
                 continue
             shards = group_shards.get(owner, 1)
-            shard = instance_shard(view.symbol, shards)
+            shard = ProgramLoweringFacts.instance_shard(view.symbol, shards)
             shard_class_views.setdefault((owner, shard), []).append(view)
             class_fact_by_symbol[view.symbol] = cls._fact_row([view.base_name, *arguments(view.type_arguments)])
             if view.base_name not in weak_detach_by_base:
@@ -2440,7 +2444,7 @@ class ModuleUnitCompiler:
             if not owner:
                 continue
             shards = group_shards.get(owner, 1)
-            shard = instance_shard(view.symbol, shards)
+            shard = ProgramLoweringFacts.instance_shard(view.symbol, shards)
             shard_method_views.setdefault((owner, shard), []).append(view)
             split = len(view.type_arguments) - len(view.declaration.generic_params)
             class_args = view.type_arguments[:split]
@@ -4059,7 +4063,7 @@ class ModuleUnitWorker:
             helpers = tuple(sorted(helper.name for helper in unit.helper_decls))
         is_fragment = bool(request.get("fragment", False))
         if is_fragment:
-            qualify_fragment_locals(unit, request.get("fragment_tag", ""))
+            FragmentLocalQualifier.qualify(unit, request.get("fragment_tag", ""))
         self._compiler.finalize_unit(unit)
         # Imported C implementations define symbols outside the btrc AST.
         # Their owning unit must survive even without btrc definitions, and so

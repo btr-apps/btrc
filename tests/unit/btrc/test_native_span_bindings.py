@@ -25,9 +25,7 @@ def _transpile_both(
     semantic_btrcc: Path,
     tmp_path: Path,
     source: Path,
-) -> tuple[
-    subprocess.CompletedProcess[bytes], subprocess.CompletedProcess[bytes], Path, Path
-]:
+) -> tuple[subprocess.CompletedProcess[bytes], subprocess.CompletedProcess[bytes], Path, Path]:
     target = _host_target()
     environment = cross_target_environment(tmp_path, target, _environment())
     results: dict[str, subprocess.CompletedProcess[bytes]] = {}
@@ -63,9 +61,7 @@ def _transpile_both(
     )
 
 
-def test_native_span_projection_parity_and_execution(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_native_span_projection_parity_and_execution(semantic_btrcc: Path, tmp_path: Path) -> None:
     root = tmp_path / "project"
     _manifest(
         root,
@@ -144,9 +140,7 @@ def test_native_span_projection_parity_and_execution(
         "}\n",
         encoding="utf-8",
     )
-    reference, selfhost, plan, generated = _transpile_both(
-        semantic_btrcc, tmp_path, source
-    )
+    reference, selfhost, plan, generated = _transpile_both(semantic_btrcc, tmp_path, source)
     assert reference.returncode == 0, reference.stderr.decode("utf-8", errors="replace")
     assert selfhost.returncode == 0, selfhost.stderr.decode("utf-8", errors="replace")
     assert plan.read_bytes() == (tmp_path / "reference.json").read_bytes()
@@ -162,9 +156,7 @@ def test_native_span_projection_parity_and_execution(
 
     executable = tmp_path / "native_span"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
-    completed = subprocess.run(
-        [str(executable)], capture_output=True, timeout=RUN_TIMEOUT
-    )
+    completed = subprocess.run([str(executable)], capture_output=True, timeout=RUN_TIMEOUT)
     assert completed.returncode == 0, completed.stderr
 
     clang = sanitizer_clang()
@@ -201,9 +193,7 @@ def test_native_span_projection_parity_and_execution(
             timeout=RUN_TIMEOUT,
         )
         assert built.returncode == 0, built.stderr
-        ran = subprocess.run(
-            [str(san_bin)], capture_output=True, text=True, env=env, timeout=RUN_TIMEOUT
-        )
+        ran = subprocess.run([str(san_bin)], capture_output=True, text=True, env=env, timeout=RUN_TIMEOUT)
         assert ran.returncode == 0, ran.stderr
 
 
@@ -217,8 +207,7 @@ def test_native_span_projection_parity_and_execution(
             "",
         ),
         (
-            "Span<const int> empty = Span((const int*)null, 0);\n"
-            "return sumNonnull(empty);\n",
+            "Span<const int> empty = Span((const int*)null, 0);\nreturn sumNonnull(empty);\n",
             "Native call sumNonnull: invalid span argument values",
         ),
         (
@@ -228,9 +217,7 @@ def test_native_span_projection_parity_and_execution(
             "Native call xorSmall: span length out of range for data",
         ),
         (
-            "Span<float> bogus = Span((float*)null, 2);\n"
-            "scaleBuffer(bogus, 2.0f);\n"
-            "return 0;\n",
+            "Span<float> bogus = Span((float*)null, 2);\nscaleBuffer(bogus, 2.0f);\nreturn 0;\n",
             "",
         ),
     ],
@@ -241,9 +228,7 @@ def test_native_span_projection_parity_and_execution(
         "realtime-invalid-span",
     ],
 )
-def test_native_span_runtime_guards(
-    semantic_btrcc: Path, tmp_path: Path, body: str, expected_stderr: str
-) -> None:
+def test_native_span_runtime_guards(semantic_btrcc: Path, tmp_path: Path, body: str, expected_stderr: str) -> None:
     root = tmp_path / "project"
     _manifest(
         root,
@@ -289,21 +274,15 @@ def test_native_span_runtime_guards(
     )
     (root / "src/GuardApi.btrc").write_text("", encoding="utf-8")
     source = root / "src/Main.btrc"
-    source.write_text(
-        f"import ./GuardApi.btrc;\nint main() {{\n{body}}}\n", encoding="utf-8"
-    )
-    reference, selfhost, plan, generated = _transpile_both(
-        semantic_btrcc, tmp_path, source
-    )
+    source.write_text(f"import ./GuardApi.btrc;\nint main() {{\n{body}}}\n", encoding="utf-8")
+    reference, selfhost, plan, generated = _transpile_both(semantic_btrcc, tmp_path, source)
     assert reference.returncode == 0, reference.stderr.decode("utf-8", errors="replace")
     assert selfhost.returncode == 0, selfhost.stderr.decode("utf-8", errors="replace")
     assert generated.read_bytes() == (tmp_path / "reference.c").read_bytes()
 
     executable = tmp_path / "guard"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
-    completed = subprocess.run(
-        [str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT
-    )
+    completed = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert completed.returncode != 0
     if expected_stderr:
         assert expected_stderr in completed.stderr
@@ -401,12 +380,8 @@ def test_native_span_constness_and_validation_parity(
     )
     (root / "src/Api.btrc").write_text("", encoding="utf-8")
     source = root / "src/Main.btrc"
-    source.write_text(
-        f"import ./Api.btrc;\nint main() {{ {main_body} }}\n", encoding="utf-8"
-    )
-    reference, selfhost, _plan, _generated = _transpile_both(
-        semantic_btrcc, tmp_path, source
-    )
+    source.write_text(f"import ./Api.btrc;\nint main() {{ {main_body} }}\n", encoding="utf-8")
+    reference, selfhost, _plan, _generated = _transpile_both(semantic_btrcc, tmp_path, source)
     assert reference.returncode == 1, reference.stderr
     assert selfhost.returncode == 1, selfhost.stderr
     ref_stderr = reference.stderr.decode("utf-8", errors="replace")

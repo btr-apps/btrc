@@ -112,6 +112,18 @@
         [
           "atomic_store_explicit",
           "Atomic.store"
+        ],
+        [
+          "memcmp",
+          "Span.compare"
+        ],
+        [
+          "memmove",
+          "Span.copyFrom"
+        ],
+        [
+          "memset",
+          "Span.fill"
         ]
       ]
     },

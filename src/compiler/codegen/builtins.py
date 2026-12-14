@@ -243,12 +243,8 @@ class BuiltinMemberDocumentation:
 
     @classmethod
     def load(cls, repository_root: Path) -> BuiltinMemberDocumentation:
-        stdlib = cls._read(
-            repository_root / cls.STDLIB_PATH, cls._STDLIB_SCHEMA, required=False
-        )
-        language = cls._read(
-            repository_root / cls.INTRINSIC_PATH, cls._LANGUAGE_SCHEMA, required=True
-        )
+        stdlib = cls._read(repository_root / cls.STDLIB_PATH, cls._STDLIB_SCHEMA, required=False)
+        language = cls._read(repository_root / cls.INTRINSIC_PATH, cls._LANGUAGE_SCHEMA, required=True)
         return cls(
             stdlib.get("members", {}),
             language.get("members", {}),
@@ -257,41 +253,31 @@ class BuiltinMemberDocumentation:
         )
 
     @staticmethod
-    def _read(
-        path: Path, schema: tuple, *, required: bool
-    ) -> dict[str, dict[tuple[str, ...], str]]:
+    def _read(path: Path, schema: tuple, *, required: bool) -> dict[str, dict[tuple[str, ...], str]]:
         version, tables = schema
         if not path.exists() and not required:
             return {}
         try:
             document = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
-            raise BuiltinCatalogGenerationError(
-                f"cannot read member documentation {path}: {error}"
-            ) from error
+            raise BuiltinCatalogGenerationError(f"cannot read member documentation {path}: {error}") from error
         if document.get("schema-version") != version or set(document) - {
             "schema-version",
             *tables,
         }:
             names = " and ".join(f"[[{table}]]" for table in tables)
-            raise BuiltinCatalogGenerationError(
-                f"{path} must hold schema-version = {version} and {names} tables only"
-            )
+            raise BuiltinCatalogGenerationError(f"{path} must hold schema-version = {version} and {names} tables only")
         result: dict[str, dict[tuple[str, ...], str]] = {}
         for table, keys in tables.items():
             entries: dict[tuple[str, ...], str] = {}
             for row in document.get(table, ()):
-                if set(row) != set(keys) or not all(
-                    isinstance(value, str) for value in row.values()
-                ):
+                if set(row) != set(keys) or not all(isinstance(value, str) for value in row.values()):
                     raise BuiltinCatalogGenerationError(
                         f"{path}: a [[{table}]] table holds the strings {', '.join(keys[:-1])} and {keys[-1]}"
                     )
                 key = tuple(row[name] for name in keys[:-1])
                 if key in entries or not row["doc"].strip():
-                    raise BuiltinCatalogGenerationError(
-                        f"{path}: {'.'.join(key)} is documented twice or with no text"
-                    )
+                    raise BuiltinCatalogGenerationError(f"{path}: {'.'.join(key)} is documented twice or with no text")
                 entries[key] = row["doc"]
             result[table] = entries
         return result
@@ -315,9 +301,7 @@ class BuiltinMemberDocumentation:
         try:
             return self._keywords[name]
         except KeyError:
-            raise BuiltinCatalogGenerationError(
-                f"{self.INTRINSIC_PATH} does not document the keyword {name}"
-            ) from None
+            raise BuiltinCatalogGenerationError(f"{self.INTRINSIC_PATH} does not document the keyword {name}") from None
 
     def function(self, name: str) -> str:
         try:
@@ -335,18 +319,11 @@ class BuiltinMemberDocumentation:
     ) -> None:
         """Reject a hand-written entry that names no built-in awaiting its text."""
 
-        stale = [
-            f"{type_name}.{member_name}"
-            for type_name, member_name in sorted(set(self._intrinsic) - members)
-        ]
+        stale = [f"{type_name}.{member_name}" for type_name, member_name in sorted(set(self._intrinsic) - members)]
         if keywords is not None:
-            stale.extend(
-                f"keyword {name}" for name in sorted(set(self._keywords) - keywords)
-            )
+            stale.extend(f"keyword {name}" for name in sorted(set(self._keywords) - keywords))
         if functions is not None:
-            stale.extend(
-                f"function {name}" for name in sorted(set(self._functions) - functions)
-            )
+            stale.extend(f"function {name}" for name in sorted(set(self._functions) - functions))
         if stale:
             raise BuiltinCatalogGenerationError(
                 f"{self.INTRINSIC_PATH} documents {', '.join(stale)}: not a built-in whose text this file owns"
@@ -369,9 +346,7 @@ class BuiltinStdlibScanner:
 
     def scan(self) -> BuiltinCatalogSpec:
         if not self._stdlib_directory.is_dir():
-            raise BuiltinCatalogGenerationError(
-                f"stdlib directory is missing: {self._stdlib_directory}"
-            )
+            raise BuiltinCatalogGenerationError(f"stdlib directory is missing: {self._stdlib_directory}")
 
         collections: dict[str, BuiltinClassSpec] = {}
         static_classes: dict[str, BuiltinClassSpec] = {}
@@ -384,9 +359,7 @@ class BuiltinStdlibScanner:
             for environment in environments:
                 text = self._conditioned(source_path, environment)
                 if text not in parsed:
-                    parsed[text] = self._selected_classes(
-                        self._parse_file(source_path, text)
-                    )
+                    parsed[text] = self._selected_classes(self._parse_file(source_path, text))
                 per_target[environment.label] = parsed[text]
             merged = self._union.merge(str(source_path), per_target)
             for class_name, (static, class_spec) in merged.items():
@@ -397,26 +370,16 @@ class BuiltinStdlibScanner:
             static_classes=tuple(static_classes.values()),
         )
 
-    def _selected_classes(
-        self, declarations: dict[str, ClassDecl]
-    ) -> dict[str, tuple[bool, BuiltinClassSpec]]:
+    def _selected_classes(self, declarations: dict[str, ClassDecl]) -> dict[str, tuple[bool, BuiltinClassSpec]]:
         """The file's collection classes and static-only classes, keyed by name; True marks a static class."""
 
         selected: dict[str, tuple[bool, BuiltinClassSpec]] = {}
         for class_name, declaration in declarations.items():
             declared_methods = [
-                member
-                for member in declaration.members
-                if isinstance(member, MethodDecl) and member.name != class_name
+                member for member in declaration.members if isinstance(member, MethodDecl) and member.name != class_name
             ]
-            static_methods = [
-                member for member in declared_methods if member.access == "class"
-            ]
-            instance_methods = [
-                member
-                for member in declared_methods
-                if member.access in {"public", "private"}
-            ]
+            static_methods = [member for member in declared_methods if member.access == "class"]
+            instance_methods = [member for member in declared_methods if member.access in {"public", "private"}]
             if declaration.generic_params and instance_methods:
                 fields, methods = self._extract_members(declaration)
                 selected[class_name] = (
@@ -424,9 +387,7 @@ class BuiltinStdlibScanner:
                     BuiltinClassSpec(
                         name=class_name,
                         fields=fields,
-                        methods=tuple(
-                            method for method in methods if not method.is_static
-                        ),
+                        methods=tuple(method for method in methods if not method.is_static),
                     ),
                 )
             elif static_methods and not instance_methods:
@@ -468,20 +429,14 @@ class BuiltinStdlibScanner:
                 modules = validator.exported_modules(manifest, str(manifest_path))
                 dependencies = validator.dependencies(manifest, str(manifest_path))
             except (OSError, ValueError) as error:
-                raise BuiltinCatalogGenerationError(
-                    f"cannot read stdlib manifest {manifest_path}: {error}"
-                ) from error
+                raise BuiltinCatalogGenerationError(f"cannot read stdlib manifest {manifest_path}: {error}") from error
             if modules is None:
                 exported.extend(sorted(manifest_path.parent.rglob("*.btrc")))
             else:
                 exported.extend(Path(path) for path in modules)
             for specification in dependencies.values():
                 if "path" in specification:
-                    pending.append(
-                        (
-                            manifest_path.parent / specification["path"] / "btrc.toml"
-                        ).resolve()
-                    )
+                    pending.append((manifest_path.parent / specification["path"] / "btrc.toml").resolve())
         return [path for path in exported if not policy.executable_entry(str(path))]
 
     @staticmethod
@@ -493,29 +448,18 @@ class BuiltinStdlibScanner:
     def _conditioned(source_path: Path, environment: ConditionalEnvironment) -> str:
         try:
             source = source_path.read_text(encoding="utf-8")
-            return (
-                SourceConditionals(environment).condition(source, str(source_path)).text
-            )
+            return SourceConditionals(environment).condition(source, str(source_path)).text
         except (OSError, UnicodeError, PreprocessorConditionalError) as error:
-            raise BuiltinCatalogGenerationError(
-                f"cannot scan stdlib source {source_path}: {error}"
-            ) from error
+            raise BuiltinCatalogGenerationError(f"cannot scan stdlib source {source_path}: {error}") from error
 
     def _parse_file(self, source_path: Path, source: str) -> dict[str, ClassDecl]:
         try:
-            source = "\n".join(
-                "" if line.strip().startswith("import ") else line
-                for line in source.splitlines()
-            )
+            source = "\n".join("" if line.strip().startswith("import ") else line for line in source.splitlines())
             program = Parser(Lexer(source, source_path.name).tokenize()).parse()
         except (LexerError, ParseError) as error:
-            raise BuiltinCatalogGenerationError(
-                f"cannot scan stdlib source {source_path}: {error}"
-            ) from error
+            raise BuiltinCatalogGenerationError(f"cannot scan stdlib source {source_path}: {error}") from error
         return {
-            declaration.name: declaration
-            for declaration in program.declarations
-            if isinstance(declaration, ClassDecl)
+            declaration.name: declaration for declaration in program.declarations if isinstance(declaration, ClassDecl)
         }
 
     def _extract_members(
@@ -527,9 +471,7 @@ class BuiltinStdlibScanner:
         for member in declaration.members:
             if isinstance(member, FieldDecl) and member.access == "public":
                 if not self._is_hidden_field(member):
-                    fields.append(
-                        BuiltinFieldSpec(member.name, self._type_name(member.type))
-                    )
+                    fields.append(BuiltinFieldSpec(member.name, self._type_name(member.type)))
                 continue
             if isinstance(member, MethodDecl):
                 if (
@@ -545,8 +487,7 @@ class BuiltinStdlibScanner:
                         name=member.name,
                         return_type=self._type_name(member.return_type),
                         parameters=tuple(
-                            (self._type_name(parameter.type), parameter.name)
-                            for parameter in member.params
+                            (self._type_name(parameter.type), parameter.name) for parameter in member.params
                         ),
                         is_static=member.access == "class",
                     )
@@ -557,24 +498,16 @@ class BuiltinStdlibScanner:
                 and member.access == "public"
                 and member.name not in self._ALWAYS_HIDDEN_FIELDS
             ):
-                fields.append(
-                    BuiltinFieldSpec(member.name, self._type_name(member.type))
-                )
+                fields.append(BuiltinFieldSpec(member.name, self._type_name(member.type)))
         return tuple(fields), tuple(methods)
 
     def _is_hidden_field(self, member: FieldDecl) -> bool:
-        return member.name in self._ALWAYS_HIDDEN_FIELDS or bool(
-            member.type and self._raw_depth(member.type) > 0
-        )
+        return member.name in self._ALWAYS_HIDDEN_FIELDS or bool(member.type and self._raw_depth(member.type) > 0)
 
     @staticmethod
     def _raw_depth(type_expression: TypeExpr) -> int:
         """Raw pointer levels: a nullable reference (`T?`) spends one level on its nullability."""
-        nullable = (
-            1
-            if type_expression.is_nullable and type_expression.pointer_depth > 0
-            else 0
-        )
+        nullable = 1 if type_expression.is_nullable and type_expression.pointer_depth > 0 else 0
         return type_expression.pointer_depth - nullable
 
     def _type_name(self, type_expression: TypeExpr | None) -> str:
@@ -582,9 +515,7 @@ class BuiltinStdlibScanner:
             return "void"
         result = type_expression.base
         if type_expression.generic_args:
-            arguments = ", ".join(
-                self._type_name(argument) for argument in type_expression.generic_args
-            )
+            arguments = ", ".join(self._type_name(argument) for argument in type_expression.generic_args)
             result += f"<{arguments}>"
         result += "*" * self._raw_depth(type_expression)
         if type_expression.is_nullable:
@@ -667,10 +598,7 @@ class BuiltinCatalogRenderer:
             "",
             "# Every operator of src/language/grammar.ebnf and its editor role: (operator, role)",
             "OPERATORS: tuple[tuple[str, str], ...] = (",
-            *(
-                f'    ("{self._escape(symbol.text)}", "{symbol.role}"),'
-                for symbol in self._operators
-            ),
+            *(f'    ("{self._escape(symbol.text)}", "{symbol.role}"),' for symbol in self._operators),
             ")",
             "",
             "",
@@ -686,9 +614,7 @@ class BuiltinCatalogRenderer:
             lines.extend(
                 (
                     f"# {type_name} is a compiler intrinsic (not defined in stdlib source)",
-                    self._intrinsic_members(
-                        f"{type_name.upper()}_MEMBERS", members, type_name
-                    ),
+                    self._intrinsic_members(f"{type_name.upper()}_MEMBERS", members, type_name),
                     "",
                 )
             )
@@ -712,13 +638,9 @@ class BuiltinCatalogRenderer:
                 '    ("string", STRING_MEMBERS),',
             )
         )
+        lines.extend(f'    ("{type_name}", {type_name.upper()}_MEMBERS),' for type_name in INTRINSIC_TYPE_MEMBERS)
         lines.extend(
-            f'    ("{type_name}", {type_name.upper()}_MEMBERS),'
-            for type_name in INTRINSIC_TYPE_MEMBERS
-        )
-        lines.extend(
-            f'    ("{collection.name}", {collection.name.upper()}_MEMBERS),'
-            for collection in catalog.collections
+            f'    ("{collection.name}", {collection.name.upper()}_MEMBERS),' for collection in catalog.collections
         )
         lines.extend(
             (
@@ -733,9 +655,7 @@ class BuiltinCatalogRenderer:
                 "STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (",
             )
         )
-        lines.extend(
-            self._static_methods(class_spec) for class_spec in catalog.static_classes
-        )
+        lines.extend(self._static_methods(class_spec) for class_spec in catalog.static_classes)
         lines.extend(
             (
                 ")",
@@ -764,10 +684,7 @@ class BuiltinCatalogRenderer:
             f'doc="{self._escape(self._documentation.member(collection.name, field.name))}"),'
             for field in collection.fields
         )
-        lines.extend(
-            self._method_row(collection.name, method, indent="    ")
-            for method in collection.methods
-        )
+        lines.extend(self._method_row(collection.name, method, indent="    ") for method in collection.methods)
         for name, return_type, _kind, parameters in intrinsics:
             lines.append(
                 self._raw_method_row(
@@ -796,16 +713,12 @@ class BuiltinCatalogRenderer:
         for name, method in methods.items():
             kind, parameter_names = STRING_MEMBER_PARAMETERS[name]
             if len(parameter_names) != len(method.argument_types):
-                raise BuiltinCatalogGenerationError(
-                    f"string member {name} names the wrong parameter count"
-                )
+                raise BuiltinCatalogGenerationError(f"string member {name} names the wrong parameter count")
             parameters = tuple(zip(method.argument_types, parameter_names, strict=True))
             entries.append((name, method.return_type, kind, parameters))
         return tuple(entries)
 
-    def _intrinsic_members(
-        self, variable_name: str, entries: tuple, type_name: str = "string"
-    ) -> str:
+    def _intrinsic_members(self, variable_name: str, entries: tuple, type_name: str = "string") -> str:
         lines = [f"{variable_name}: tuple[BuiltinMemberSpec, ...] = ("]
         for name, return_type, kind, parameters in entries:
             escaped = self._escape(self._documentation.intrinsic(type_name, name))
@@ -818,16 +731,11 @@ class BuiltinCatalogRenderer:
 
     def _static_methods(self, class_spec: BuiltinClassSpec) -> str:
         lines = [f'    ("{class_spec.name}", (']
-        lines.extend(
-            self._method_row(class_spec.name, method, indent="        ")
-            for method in class_spec.methods
-        )
+        lines.extend(self._method_row(class_spec.name, method, indent="        ") for method in class_spec.methods)
         lines.append("    )),")
         return "\n".join(lines)
 
-    def _method_row(
-        self, type_name: str, method: BuiltinMethodSpec, *, indent: str
-    ) -> str:
+    def _method_row(self, type_name: str, method: BuiltinMethodSpec, *, indent: str) -> str:
         return self._raw_method_row(
             method.name,
             method.return_type,
@@ -855,9 +763,7 @@ class BuiltinCatalogRenderer:
     def _format_parameters(parameters: tuple[tuple[str, str], ...]) -> str:
         if not parameters:
             return "()"
-        items = ", ".join(
-            f'("{type_name}", "{name}")' for type_name, name in parameters
-        )
+        items = ", ".join(f'("{type_name}", "{name}")' for type_name, name in parameters)
         return f"({items},)"
 
     @staticmethod

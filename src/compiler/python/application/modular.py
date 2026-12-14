@@ -79,16 +79,16 @@ from .results import CompilerDiagnostic, CompilerFailure, CompilerOptions, Compi
 from .summaries import GroupSummaries
 
 
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
-
-
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 class ModularTextWriter:
     """Fast UTF-8 byte-length-prefixed flat-text encoder matching ModularAnalysis.btrc."""
+
+    @staticmethod
+    def sha256_text(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+    @staticmethod
+    def sha256_bytes(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
 
     def __init__(self) -> None:
         self._parts: list[bytes] = []
@@ -345,63 +345,6 @@ class ModularGenNativeUnitRow:
     digest: str
 
 
-def _encode_preproc(w: ModularTextWriter, decls: Sequence[object]) -> None:
-    w.write_int(len(decls))
-    for decl in decls:
-        if isinstance(decl, IRInclude):
-            w.write_int(1)
-            w.write_bool(decl.is_system)
-            w.write_str(decl.header)
-            w.write_str("")
-            w.write_bool(False)
-            w.write_strings(())
-            w.write_str("")
-        elif isinstance(decl, IRMacroDef):
-            w.write_int(2)
-            w.write_bool(True)
-            w.write_str("")
-            w.write_str(decl.name)
-            w.write_bool(decl.params is not None)
-            w.write_strings(decl.params or ())
-            w.write_str(decl.replacement)
-        elif isinstance(decl, IRMacroUndef):
-            w.write_int(3)
-            w.write_bool(True)
-            w.write_str("")
-            w.write_str(decl.name)
-            w.write_bool(False)
-            w.write_strings(())
-            w.write_str("")
-        else:
-            raise ValueError(f"unsupported preprocessor decl: {type(decl).__name__}")
-
-
-def _decode_preproc(r: ModularTextReader) -> list[object] | None:
-    count = r.read_int()
-    if not r.ok or count < 0:
-        return None
-    out: list[object] = []
-    for _ in range(count):
-        kind = r.read_int()
-        is_system = r.read_bool()
-        header = r.read_str()
-        name = r.read_str()
-        function_like = r.read_bool()
-        params = r.read_strings()
-        replacement = r.read_str()
-        if not r.ok:
-            return None
-        if kind == 1:
-            out.append(IRInclude(header=header, is_system=is_system))
-        elif kind == 2:
-            out.append(IRMacroDef(name=name, params=list(params) if function_like else None, replacement=replacement))
-        elif kind == 3:
-            out.append(IRMacroUndef(name=name))
-        else:
-            return None
-    return out
-
-
 @dataclass
 class ModularGenerationRecord:
     """Compact whole-program generation snapshot for M2 modular analysis and scoped incremental lowering."""
@@ -409,6 +352,65 @@ class ModularGenerationRecord:
     RECORD_KIND = "modular-generation-v2"
     LATEST_KIND = "modular-latest-v2"
     BLOB_KIND = "modular-text-blob-v1"
+
+    @staticmethod
+    def _encode_preproc(w: ModularTextWriter, decls: Sequence[object]) -> None:
+        w.write_int(len(decls))
+        for decl in decls:
+            if isinstance(decl, IRInclude):
+                w.write_int(1)
+                w.write_bool(decl.is_system)
+                w.write_str(decl.header)
+                w.write_str("")
+                w.write_bool(False)
+                w.write_strings(())
+                w.write_str("")
+            elif isinstance(decl, IRMacroDef):
+                w.write_int(2)
+                w.write_bool(True)
+                w.write_str("")
+                w.write_str(decl.name)
+                w.write_bool(decl.params is not None)
+                w.write_strings(decl.params or ())
+                w.write_str(decl.replacement)
+            elif isinstance(decl, IRMacroUndef):
+                w.write_int(3)
+                w.write_bool(True)
+                w.write_str("")
+                w.write_str(decl.name)
+                w.write_bool(False)
+                w.write_strings(())
+                w.write_str("")
+            else:
+                raise ValueError(f"unsupported preprocessor decl: {type(decl).__name__}")
+
+    @staticmethod
+    def _decode_preproc(r: ModularTextReader) -> list[object] | None:
+        count = r.read_int()
+        if not r.ok or count < 0:
+            return None
+        out: list[object] = []
+        for _ in range(count):
+            kind = r.read_int()
+            is_system = r.read_bool()
+            header = r.read_str()
+            name = r.read_str()
+            function_like = r.read_bool()
+            params = r.read_strings()
+            replacement = r.read_str()
+            if not r.ok:
+                return None
+            if kind == 1:
+                out.append(IRInclude(header=header, is_system=is_system))
+            elif kind == 2:
+                out.append(
+                    IRMacroDef(name=name, params=list(params) if function_like else None, replacement=replacement)
+                )
+            elif kind == 3:
+                out.append(IRMacroUndef(name=name))
+            else:
+                return None
+        return out
 
     context: str = ""
     stdlib_source_digest: str = ""
@@ -488,8 +490,8 @@ class ModularGenerationRecord:
             w.write_strings(row.instance_refs)
             w.write_strings(row.helpers)
             w.write_strings(row.consulted_sources)
-        _encode_preproc(w, self.program_preprocessor)
-        _encode_preproc(w, self.program_unit_preprocessor)
+        self._encode_preproc(w, self.program_preprocessor)
+        self._encode_preproc(w, self.program_unit_preprocessor)
         w.write_strings(self.program_error_atoms)
         okeys = sorted(self.program_owned_entries)
         w.write_int(len(okeys))
@@ -601,11 +603,11 @@ class ModularGenerationRecord:
             if not r.ok:
                 return None
             rec.unit_rows.append(urow)
-        pp = _decode_preproc(r)
+        pp = cls._decode_preproc(r)
         if pp is None:
             return None
         rec.program_preprocessor = pp
-        upp = _decode_preproc(r)
+        upp = cls._decode_preproc(r)
         if upp is None:
             return None
         rec.program_unit_preprocessor = upp
@@ -713,7 +715,7 @@ class ModularGroupScan:
         self.reached: dict[str, set[str]] = {}
         self.import_edge_digests: dict[str, str] = {}
         self.line_spans_by_group: dict[str, list[tuple[int, int]]] = {}
-        self.stdlib_source_digest = _sha256_text(source.stdlib_source) if source.stdlib_source else ""
+        self.stdlib_source_digest = ModularTextWriter.sha256_text(source.stdlib_source) if source.stdlib_source else ""
 
         user_lines = source.user_source.split("\n") if source.user_source else []
         stdlib_lines = source.stdlib_source.count("\n") + 1 if source.stdlib_source else 0
@@ -759,12 +761,12 @@ class ModularGroupScan:
                 )
         if prev_group and span_start >= 0:
             self.line_spans_by_group.setdefault(prev_group, []).append((span_start, len(user_lines)))
-        self.file_order_digest = _sha256_text("\n".join(file_order))
+        self.file_order_digest = ModularTextWriter.sha256_text("\n".join(file_order))
 
-        empty_digest = _sha256_bytes(b"")
+        empty_digest = ModularTextWriter.sha256_bytes(b"")
         for grp in self.groups.names():
             chunks = buffers.get(grp)
-            self.source_digests[grp] = _sha256_bytes(b"".join(chunks)) if chunks else empty_digest
+            self.source_digests[grp] = ModularTextWriter.sha256_bytes(b"".join(chunks)) if chunks else empty_digest
 
         native_by_group: dict[str, list[tuple[str, str]]] = {}
         for mod_path, digest in source.module_native_digests:
@@ -793,7 +795,7 @@ class ModularGroupScan:
 
         for grp in self.groups.names():
             rows = sorted(edge_rows.get(grp, ()))
-            self.import_edge_digests[grp] = _sha256_text("\n".join(rows))
+            self.import_edge_digests[grp] = ModularTextWriter.sha256_text("\n".join(rows))
             closed = {grp}
             pending = [grp]
             while pending:
@@ -817,46 +819,46 @@ class ModularGroupScan:
         self.topo_order.append(grp)
 
 
-def _declaration_symbol_names(declaration: Any) -> list[str]:
-    names: list[str] = []
-    if isinstance(declaration, TypedefDecl):
-        if declaration.alias:
-            names.append(declaration.alias)
-    elif isinstance(declaration, EnumDecl):
-        if declaration.name:
-            names.append(declaration.name)
-        for val in declaration.values:
-            if val.name:
-                names.append(val.name)
-    elif isinstance(declaration, RichEnumDecl):
-        if declaration.name:
-            names.append(declaration.name)
-        for var in declaration.variants:
-            if var.name:
-                names.append(var.name)
-    else:
-        name = getattr(declaration, "name", "")
-        if isinstance(name, str) and name:
-            names.append(name)
-    return names
-
-
-def _group_type_name(declaration: Any) -> str:
-    if isinstance(declaration, (ClassDecl, InterfaceDecl)) and declaration.generic_params:
-        return ""
-    if isinstance(declaration, (ClassDecl, InterfaceDecl, StructDecl, EnumDecl, RichEnumDecl)):
-        return declaration.name
-    if isinstance(declaration, TypedefDecl):
-        return declaration.alias
-    return ""
-
-
-def _is_qualifiable(declaration: Any) -> bool:
-    return isinstance(declaration, (ClassDecl, InterfaceDecl, RichEnumDecl)) and bool(declaration.name)
-
-
 class ModularCompiler:
     """Orchestrates M2 modular compilation: cache persistence, bottom-up DAG analysis, and scoped lowering."""
+
+    @staticmethod
+    def _declaration_symbol_names(declaration: Any) -> list[str]:
+        names: list[str] = []
+        if isinstance(declaration, TypedefDecl):
+            if declaration.alias:
+                names.append(declaration.alias)
+        elif isinstance(declaration, EnumDecl):
+            if declaration.name:
+                names.append(declaration.name)
+            for val in declaration.values:
+                if val.name:
+                    names.append(val.name)
+        elif isinstance(declaration, RichEnumDecl):
+            if declaration.name:
+                names.append(declaration.name)
+            for var in declaration.variants:
+                if var.name:
+                    names.append(var.name)
+        else:
+            name = getattr(declaration, "name", "")
+            if isinstance(name, str) and name:
+                names.append(name)
+        return names
+
+    @staticmethod
+    def _group_type_name(declaration: Any) -> str:
+        if isinstance(declaration, (ClassDecl, InterfaceDecl)) and declaration.generic_params:
+            return ""
+        if isinstance(declaration, (ClassDecl, InterfaceDecl, StructDecl, EnumDecl, RichEnumDecl)):
+            return declaration.name
+        if isinstance(declaration, TypedefDecl):
+            return declaration.alias
+        return ""
+
+    @staticmethod
+    def _is_qualifiable(declaration: Any) -> bool:
+        return isinstance(declaration, (ClassDecl, InterfaceDecl, RichEnumDecl)) and bool(declaration.name)
 
     def __init__(
         self,
@@ -912,7 +914,7 @@ class ModularCompiler:
 
     @staticmethod
     def store_text_blob(store: ModuleUnitStore, tag: str, text: str, input_path: str | None) -> str:
-        digest = _sha256_text(text)
+        digest = ModularTextWriter.sha256_text(text)
         key = ProgramInterface.cache_key(ModularGenerationRecord.BLOB_KIND, tag, digest)
         prior = store.load_module_unit(key, input_path)
         if prior is None or prior[0] != ModularGenerationRecord.BLOB_KIND or prior[1] != text:
@@ -924,7 +926,7 @@ class ModularCompiler:
         loaded = store.load_module_unit(key, input_path)
         if loaded is None or loaded[0] != ModularGenerationRecord.BLOB_KIND:
             return None
-        if _sha256_text(loaded[1]) != expected_digest:
+        if ModularTextWriter.sha256_text(loaded[1]) != expected_digest:
             return None
         return loaded[1]
 
@@ -954,15 +956,15 @@ class ModularCompiler:
         for decl in declarations:
             rendered = iface_renderer.render(decl)
             header_parts.append(f"{len(rendered.encode('utf-8', errors='surrogatepass'))}:{rendered}")
-            hdr_digests.append(_sha256_text(rendered))
+            hdr_digests.append(ModularTextWriter.sha256_text(rendered))
             if isinstance(decl, FunctionDecl):
                 if decl.body is not None and (
                     getattr(decl, "generic_value_params", None) or decl.gpu is not None or decl.dsp_mode
                 ):
-                    extra_bodies.append(_sha256_text(body_renderer.render(decl.body)))
+                    extra_bodies.append(ModularTextWriter.sha256_text(body_renderer.render(decl.body)))
             elif isinstance(decl, ClassDecl) and not decl.is_aspect and not decl.generic_params:
                 if getattr(decl, "generic_value_params", None):
-                    extra_bodies.append(_sha256_text(body_renderer.render(decl)))
+                    extra_bodies.append(ModularTextWriter.sha256_text(body_renderer.render(decl)))
                 else:
                     for m in decl.members:
                         if (
@@ -975,11 +977,11 @@ class ModularCompiler:
                                 or m.dsp_mode
                             )
                         ):
-                            extra_bodies.append(_sha256_text(body_renderer.render(m.body)))
+                            extra_bodies.append(ModularTextWriter.sha256_text(body_renderer.render(m.body)))
         header = "".join(header_parts)
-        hdr_digest = _sha256_text("".join(hdr_digests))
+        hdr_digest = ModularTextWriter.sha256_text("".join(hdr_digests))
         extra = "".join(extra_bodies)
-        mod_hash = _sha256_text(f"{hdr_digest}\n{extra}") if extra else hdr_digest
+        mod_hash = ModularTextWriter.sha256_text(f"{hdr_digest}\n{extra}") if extra else hdr_digest
         return header, hdr_digest, mod_hash
 
     @staticmethod
@@ -1038,7 +1040,7 @@ class ModularCompiler:
             line_map=line_numbers.relative,
             modular_bodies=True,
         )
-        return ModularPreparedInterface(header, hdr_hash, mod_hash, btri, _sha256_bytes(btri))
+        return ModularPreparedInterface(header, hdr_hash, mod_hash, btri, ModularTextWriter.sha256_bytes(btri))
 
     @classmethod
     def prepare_whole_program_interfaces(
@@ -1083,7 +1085,7 @@ class ModularCompiler:
         rec.btri_digest = prepared.btri_digest
         sum_entries = cls.summaries_for_declarations(declarations, analyzed)
         btrs = SummaryFile.write(sum_entries)
-        rec.btrs_digest = _sha256_bytes(btrs)
+        rec.btrs_digest = ModularTextWriter.sha256_bytes(btrs)
         rec.needs_foreign_bodies = cls.declarations_need_foreign_bodies(declarations)
         rec.has_realtime_safe = False
         unreached = analyzed.unreached_stdlib_bodies
@@ -1122,14 +1124,14 @@ class ModularCompiler:
                 rec.preproc_files.append(fid)
                 rec.preproc_texts.append(decl.text)
             if fid:
-                for sym in _declaration_symbol_names(decl):
+                for sym in ModularCompiler._declaration_symbol_names(decl):
                     rec.symbol_names.append(sym)
                     rec.symbol_files.append(fid)
-                tname = _group_type_name(decl)
+                tname = ModularCompiler._group_type_name(decl)
                 if tname:
                     rec.type_names.append(tname)
                     rec.type_files.append(fid)
-                if _is_qualifiable(decl):
+                if ModularCompiler._is_qualifiable(decl):
                     rec.qualifiable_names.append(decl.name)
                     rec.qualifiable_files.append(fid)
 
@@ -1350,7 +1352,7 @@ class ModularCompiler:
         loaded = store.load_module_unit(gen_key, input_path)
         if loaded is None or loaded[0] != ModularGenerationRecord.RECORD_KIND:
             return None
-        if _sha256_text(loaded[1]) != gen_digest:
+        if ModularTextWriter.sha256_text(loaded[1]) != gen_digest:
             return None
         gen = ModularGenerationRecord.from_text(loaded[1])
         if gen is None or gen.context != context:
@@ -1444,10 +1446,10 @@ class ModularCompiler:
         gen.native_identity = (source.native_cache_identity or "") if source.native_plan.bindings else ""
         gen.qualified_names = source.qualified_names
         gen.primary_key = self.store_text_blob(store, "primary", build.primary, input_path)
-        gen.primary_digest = _sha256_text(build.primary)
+        gen.primary_digest = ModularTextWriter.sha256_text(build.primary)
         if snap.runtime_unit_text:
             gen.runtime_key = self.store_text_blob(store, "runtime", snap.runtime_unit_text, input_path)
-            gen.runtime_digest = _sha256_text(snap.runtime_unit_text)
+            gen.runtime_digest = ModularTextWriter.sha256_text(snap.runtime_unit_text)
         gen.program_releases_cyclable = snap.program_releases_cyclable
         gen.releases_cyclable_count = snap.releases_cyclable_count
         gen.group_order = list(scan.groups.names())
@@ -1501,7 +1503,7 @@ class ModularCompiler:
                     gunit.standard,
                     gunit.memory_management,
                     gkey,
-                    _sha256_text(gunit.source),
+                    ModularTextWriter.sha256_text(gunit.source),
                 )
             )
         gen.program_exports = list(native_plan.exports)
@@ -1511,7 +1513,7 @@ class ModularCompiler:
         gen.program_declaration_table = snap.program_declaration_table
 
         gen_text = gen.to_text()
-        gen_digest = _sha256_text(gen_text)
+        gen_digest = ModularTextWriter.sha256_text(gen_text)
         gen_key = ProgramInterface.cache_key(ModularGenerationRecord.RECORD_KIND, source.root_source_path, gen_digest)
         store.store_module_unit(gen_key, ModularGenerationRecord.RECORD_KIND, gen_text, input_path)
         ptr_key = self.latest_pointer_key(context, source.root_source_path)
@@ -2135,7 +2137,7 @@ class ModularCompiler:
                 base_group=grp,
                 unit_name=old_row.unit_name,
                 unit_key=rev_key,
-                text_digest=_sha256_text(rev_rec.text),
+                text_digest=ModularTextWriter.sha256_text(rev_rec.text),
                 kept=rev_rec.kept,
                 scoped_program_identity=old_row.scoped_program_identity,
                 has_raise=rev_rec.has_raise,
@@ -2286,7 +2288,7 @@ class ModularCompiler:
                     unit.debug_cfile = f"{NativeLinkPlan.output_prefix(options.units_prefix)}.{error_group}.c"
                 shared.trim_native_includes(unit)
                 text = CEmitter().emit_module_unit(unit)
-            text_digest = _sha256_text(text)
+            text_digest = ModularTextWriter.sha256_text(text)
             unit_key = ModuleUnitCompiler._cache_key(
                 unit_context, grp, scan.source_digests[grp], old_row.scoped_program_identity
             )
@@ -2379,7 +2381,7 @@ class ModularCompiler:
             if not active.unit_key:
                 return None
             loaded_payload = store.load_module_unit(active.unit_key, input_path)
-            if loaded_payload is None or _sha256_text(loaded_payload[1]) != active.text_digest:
+            if loaded_payload is None or ModularTextWriter.sha256_text(loaded_payload[1]) != active.text_digest:
                 return None
             out_units.append(loaded_payload[1])
             out_unit_names.append(active.unit_name)
@@ -2448,7 +2450,7 @@ class ModularCompiler:
             prior_gen.group_rows = next_group_rows
             prior_gen.group_records = next_group_records
             next_gen_text = prior_gen.to_text()
-            next_gen_digest = _sha256_text(next_gen_text)
+            next_gen_digest = ModularTextWriter.sha256_text(next_gen_text)
             next_gen_key = ProgramInterface.cache_key(
                 ModularGenerationRecord.RECORD_KIND, source.root_source_path, next_gen_digest
             )

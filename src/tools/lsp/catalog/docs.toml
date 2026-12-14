@@ -2253,6 +2253,16 @@ doc = "Opens the device provider for the platform the program was compiled for a
 
 [[members]]
 type = "AudioBlockPool"
+name = "asConstSpan"
+doc = "Returns a read-only zero-copy view of one channel's samples in a block."
+
+[[members]]
+type = "AudioBlockPool"
+name = "asSpan"
+doc = "Returns a mutable zero-copy view of one channel's samples in a block."
+
+[[members]]
+type = "AudioBlockPool"
 name = "blockCount"
 doc = "How many blocks the pool holds, or 0 after `close`."
 
@@ -4820,6 +4830,16 @@ doc = "Appends `value` as eight bytes, most significant first."
 type = "Bytes"
 name = "appendU64LE"
 doc = "Appends `value` as eight bytes, least significant first."
+
+[[members]]
+type = "Bytes"
+name = "asConstSpan"
+doc = "Returns a read-only zero-copy view of the buffer's bytes."
+
+[[members]]
+type = "Bytes"
+name = "asSpan"
+doc = "Returns a mutable zero-copy view of the buffer's bytes."
 
 [[members]]
 type = "Bytes"
@@ -17803,6 +17823,11 @@ doc = "Which raw touch streams IView.onTouch delivers on this target, and why th
 
 [[members]]
 type = "GUIBackgroundDispatcher"
+name = "beforeClose"
+doc = "Drains and joins worker threads before the owning application closes."
+
+[[members]]
+type = "GUIBackgroundDispatcher"
 name = "deliver"
 doc = "Drains completed background jobs on the UI executor and invokes their `@ui` completion callbacks."
 
@@ -28945,6 +28970,16 @@ doc = "Uses the float master weights when present. Throws if a reduced-precision
 type = "OptimizerWeights"
 name = "writeBack"
 doc = "Records conversion of updated float master weights into the parameter's forward-pass storage type."
+
+[[members]]
+type = "OwnedBuffer"
+name = "asConstSpan"
+doc = "Returns a read-only zero-copy view of the buffer's elements."
+
+[[members]]
+type = "OwnedBuffer"
+name = "asSpan"
+doc = "Returns a mutable zero-copy view of the buffer's elements."
 
 [[members]]
 type = "OwnedBuffer"

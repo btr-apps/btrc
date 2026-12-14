@@ -105,9 +105,7 @@ def test_layout_decorator_refusals_match_in_both_compilers(
     assert diagnostic_identity(reference.stderr) == expected
 
 
-def test_packed_aligned_union_volatile_bitfields_strict_c11_parity(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_packed_aligned_union_volatile_bitfields_strict_c11_parity(semantic_btrcc: Path, tmp_path: Path) -> None:
     source = """\
 #include <stddef.h>
 #include <stdint.h>
@@ -238,15 +236,11 @@ int main() {
             timeout=120,
         )
         assert built_san.returncode == 0, built_san.stderr
-        ran_san = subprocess.run(
-            [str(san_bin)], capture_output=True, text=True, env=env, timeout=60
-        )
+        ran_san = subprocess.run([str(san_bin)], capture_output=True, text=True, env=env, timeout=60)
         assert ran_san.returncode == 0, ran_san.stderr
 
 
-def test_native_c_bitfield_and_union_projection_parity(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_native_c_bitfield_and_union_projection_parity(semantic_btrcc: Path, tmp_path: Path) -> None:
     root = tmp_path / "project"
     _manifest(
         root,
@@ -339,9 +333,7 @@ def test_native_c_bitfield_and_union_projection_parity(
 
     executable = tmp_path / "hw"
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
-    completed = subprocess.run(
-        [str(executable)], capture_output=True, timeout=RUN_TIMEOUT
-    )
+    completed = subprocess.run([str(executable)], capture_output=True, timeout=RUN_TIMEOUT)
     assert completed.returncode == 0, completed.stderr
 
     # Taking the address of a projected C bit-field must fail identically in both compilers.
