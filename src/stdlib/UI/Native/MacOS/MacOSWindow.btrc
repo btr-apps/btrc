@@ -1011,6 +1011,13 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		finally { self._mutating = false; }
 		self._requestedVisible = true;
 		self.refreshViewState();
+		/* Run initial subtree layout during show() so cold AppKit/CoreUI control
+		 * setup (e.g. NSButtonAppearanceBasedVisualProvider) does not stall the
+		 * first live setContentSize() resize frame (#367). */
+		if (self.isOpen()) {
+			var content = window.contentView();
+			if (content != null) { content.layoutSubtreeIfNeeded(); }
+		}
 	}
 
 	public void presentSheet(IWindow parent) {

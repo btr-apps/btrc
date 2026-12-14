@@ -12,6 +12,10 @@
 	NSInteger kind;
 	/* The row it shows, or -1. */
 	NSInteger row;
+	/* YES while stored in BTRCRecycledTable's per-kind idle pool. */
+	BOOL pooled;
+	/* Not retained: the NSTableRowView currently hosting this cell, if any. */
+	NSTableRowView *hostRowView;
 	/* Not retained: the table outlives its cells' use. */
 	BTRCRecycledTable *table;
 }
@@ -38,6 +42,8 @@
 	NSTableColumn *_column;
 	/* Every cell made, by number - 1. */
 	NSMutableArray<BTRCRecycledCell *> *_cells;
+	/* Per-kind idle pools of unbound cells reused across reloadData and scrolling. */
+	NSMutableDictionary<NSNumber *, NSMutableArray<BTRCRecycledCell *> *> *_idleByKind;
 	NSInteger _rows;
 	NSInteger _request;
 	NSInteger _requestCell;
@@ -107,6 +113,7 @@
 	self = [super init];
 	if (self == nil) return nil;
 	_cells = [[NSMutableArray alloc] init];
+	_idleByKind = [[NSMutableDictionary alloc] init];
 	_changedHeights = [[NSMutableIndexSet alloc] init];
 	_scroll = [[BTRCRecycledScrollView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 480.0)];
 	_scroll->owner = self;
@@ -137,7 +144,11 @@
 	_scroll->owner = nil;
 	[_table setDataSource:nil];
 	[_table setDelegate:nil];
-	for (BTRCRecycledCell *cell in _cells) cell->table = nil;
+	for (BTRCRecycledCell *cell in _cells) {
+		cell->table = nil;
+		cell->hostRowView = nil;
+	}
+	[_idleByKind release];
 	[_cells release];
 	[_changedHeights release];
 	[_column release];
@@ -188,6 +199,37 @@
 	[self send:BtrcRecycledRequestUnbind cell:cell->number row:-1 kind:cell->kind width:0.0 height:0.0];
 }
 
+- (void)poolCell:(BTRCRecycledCell *)cell {
+	if (_closed || cell == nil || cell->pooled) return;
+	cell->hostRowView = nil;
+	[self unbindCell:cell];
+	/* Detach from the NSTableRowView immediately so AppKit never reuses a
+	 * pooled NSTableRowView with a stale column-0 cell still attached (which
+	 * would skip tableView:viewForTableColumn:row: on scroll/reload). */
+	if ([cell superview] != nil) [cell removeFromSuperview];
+	NSNumber *key = [NSNumber numberWithInteger:cell->kind];
+	NSMutableArray<BTRCRecycledCell *> *bucket = [_idleByKind objectForKey:key];
+	if (bucket == nil) {
+		bucket = [[NSMutableArray alloc] init];
+		[_idleByKind setObject:bucket forKey:key];
+		[bucket release];
+	}
+	cell->pooled = YES;
+	[bucket addObject:cell];
+}
+
+- (nullable BTRCRecycledCell *)popPooledCellForKind:(NSInteger)kind {
+	NSNumber *key = [NSNumber numberWithInteger:kind];
+	NSMutableArray<BTRCRecycledCell *> *bucket = [_idleByKind objectForKey:key];
+	if (bucket == nil || [bucket count] == 0) return nil;
+	BTRCRecycledCell *cell = [[[bucket lastObject] retain] autorelease];
+	[bucket removeLastObject];
+	cell->pooled = NO;
+	cell->hostRowView = nil;
+	if ([cell superview] != nil) [cell removeFromSuperview];
+	return cell;
+}
+
 - (void)cell:(BTRCRecycledCell *)cell resizedTo:(NSSize)size {
 	[self send:BtrcRecycledRequestLayout cell:cell->number row:cell->row kind:cell->kind width:size.width height:size.height];
 }
@@ -207,21 +249,29 @@
 - (nullable NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(nullable NSTableColumn *)tableColumn row:(NSInteger)row {
 	(void)tableColumn;
 	NSInteger kind = [self kindOfRow:row];
-	/* The cell the row shows now, when it is replaced. */
+	/* The cell the row shows now, when it is replaced in-place by reloadRowsFrom:. */
 	BTRCRecycledCell *shown = (BTRCRecycledCell *)[tableView viewAtColumn:0 row:row makeIfNecessary:NO];
-	NSString *identifier = [NSString stringWithFormat:@"btrc.kind.%ld", (long)kind];
-	BTRCRecycledCell *cell = [tableView makeViewWithIdentifier:identifier owner:self];
+	BTRCRecycledCell *cell = [self popPooledCellForKind:kind];
 	if (cell == nil) {
 		cell = [[[BTRCRecycledCell alloc] initWithFrame:NSMakeRect(0.0, 0.0, [_column width], [tableView rectOfRow:row].size.height)] autorelease];
-		[cell setIdentifier:identifier];
+		/* Omit NSUserInterfaceItemIdentifier so BTRCRecycledTable owns cell
+		 * pooling exclusively in _idleByKind across reloadData and scrolling
+		 * without colliding with AppKit's private reuse queue (#367). */
 		cell->kind = kind;
 		cell->row = -1;
+		cell->pooled = NO;
+		cell->hostRowView = nil;
 		cell->table = self;
 		[_cells addObject:cell];
 		cell->number = (NSInteger)[_cells count];
 		[self send:BtrcRecycledRequestCreate cell:cell->number row:row kind:kind width:0.0 height:0.0];
 	}
-	if (shown != nil && shown != cell && [shown isKindOfClass:[BTRCRecycledCell class]]) [self unbindCell:shown];
+	if (shown != nil && shown != cell && [shown isKindOfClass:[BTRCRecycledCell class]] && shown->row == row) {
+		NSView *shownSuper = [shown superview];
+		NSTableRowView *existingRowView = [shownSuper isKindOfClass:[NSTableRowView class]] ? (NSTableRowView *)shownSuper : nil;
+		[self poolCell:shown];
+		cell->hostRowView = existingRowView;
+	}
 	[self unbindCell:cell];
 	NSRect frame = [tableView rectOfRow:row];
 	if (!NSEqualSizes([cell frame].size, frame.size)) [cell setFrameSize:frame.size];
@@ -230,11 +280,25 @@
 	return cell;
 }
 
+- (void)tableView:(NSTableView *)tableView didAddRowView:(NSTableRowView *)rowView forRow:(NSInteger)row {
+	(void)tableView;
+	(void)row;
+	NSView *view = [rowView numberOfColumns] > 0 ? [rowView viewAtColumn:0] : nil;
+	if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]]) {
+		((BTRCRecycledCell *)view)->hostRowView = rowView;
+	}
+}
+
 - (void)tableView:(NSTableView *)tableView didRemoveRowView:(NSTableRowView *)rowView forRow:(NSInteger)row {
 	(void)tableView;
 	(void)row;
 	NSView *view = [rowView numberOfColumns] > 0 ? [rowView viewAtColumn:0] : nil;
-	if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]]) [self unbindCell:(BTRCRecycledCell *)view];
+	if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]]) {
+		BTRCRecycledCell *cell = (BTRCRecycledCell *)view;
+		if ([cell superview] == rowView || ([cell superview] == nil && cell->hostRowView == rowView)) {
+			[self poolCell:cell];
+		}
+	}
 }
 
 /* Rows that kept their views moved: each cell learns its row again. */
@@ -276,6 +340,9 @@
 - (void)setRowCount:(NSInteger)count {
 	_rows = count < 0 ? 0 : count;
 	[_changedHeights removeAllIndexes];
+	/* Unbind, detach, and pool every existing cell before reloadData discards
+	 * the previous row views so the next layout reuses slots in place (#367). */
+	for (BTRCRecycledCell *cell in _cells) [self poolCell:cell];
 	[_table reloadData];
 }
 
@@ -468,7 +535,12 @@
 
 - (void)close {
 	if (_closed) return;
-	for (BTRCRecycledCell *cell in _cells) [self unbindCell:cell];
+	for (BTRCRecycledCell *cell in _cells) {
+		cell->hostRowView = nil;
+		cell->pooled = NO;
+		[self unbindCell:cell];
+	}
+	[_idleByKind removeAllObjects];
 	_closed = YES;
 	_scroll->owner = nil;
 	[NSObject cancelPreviousPerformRequestsWithTarget:self];

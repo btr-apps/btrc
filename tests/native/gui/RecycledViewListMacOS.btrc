@@ -3,13 +3,99 @@
 // every bound slot shows its row's text, and reads the row count VoiceOver
 // sees through the table's accessibility, in process.
 import Library.Interop.Callback;
+import Library.Media.Image.Pixels;
 import Library.Testing.Expect;
 import Library.UI.Native;
+import Library.UI.Native.IButton;
 import Library.UI.Native.ILabel;
+import Library.UI.Native.IPanel;
 import Library.UI.Native.IRecycledRows;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.RecycledViewList;
+
+/* Composite row (panel + label + button) used to verify cell recycling across
+ * reload(true) + setContentSize (#367). */
+class ReloadCompositeSlot {
+	public IPanel panel;
+	public ILabel label;
+	public IButton action;
+	public bool bound = false;
+
+	public ReloadCompositeSlot(IPanel panel, ILabel label, IButton action) {
+		self.panel = panel;
+		self.label = label;
+		self.action = action;
+	}
+}
+
+class ReloadCompositeRows implements IRecycledRows {
+	public int total = 4;
+	public int creates = 0;
+	public int binds = 0;
+	public int unbinds = 0;
+	public int failures = 0;
+	public string firstFailure = "";
+	private Vector<ReloadCompositeSlot> _slots = [];
+
+	private void fail(string message) {
+		if (self.failures == 0) { self.firstFailure = message; }
+		self.failures++;
+	}
+
+	private ReloadCompositeSlot? findSlot(IView view) {
+		for s in self._slots {
+			IView candidate = s.panel;
+			if (candidate == view) { return s; }
+		}
+		return null;
+	}
+
+	public int count() { return self.total; }
+
+	public int kind(int index) { (void)index; return 0; }
+
+	public double height(int index) { (void)index; return 56.0; }
+
+	public long long key(int index) { return (long long)index; }
+
+	public IView create(int kind) {
+		(void)kind;
+		var panel = GUI.createPanel(RGBA(34, 38, 46, 255), 8.0);
+		var label = GUI.createLabel("");
+		var btn = GUI.createButton("Run");
+		panel.attach(label);
+		panel.attach(btn);
+		label.arrange(12.0, 14.0, 200.0, 24.0);
+		btn.arrange(230.0, 10.0, 96.0, 32.0);
+		self._slots.push(ReloadCompositeSlot(panel, label, btn));
+		self.creates++;
+		return panel;
+	}
+
+	@ui
+	public void bind(IView slot, int kind, int index) {
+		(void)kind;
+		var s = self.findSlot(slot);
+		if (s == null) { self.fail("unknown slot in bind"); return; }
+		if (s.bound) { self.fail(f"slot bound to row {index} while still bound"); }
+		s.bound = true;
+		s.label.setText(f"VM {index}");
+		s.action.setTitle(f"Start {index}");
+		self.binds++;
+	}
+
+	@ui
+	public void unbind(IView slot, int kind, int index) {
+		(void)kind;
+		var s = self.findSlot(slot);
+		if (s == null) { self.fail("unknown slot in unbind"); return; }
+		if (!s.bound) { self.fail(f"slot unbound for row {index} while already unbound"); }
+		s.bound = false;
+		s.label.setText("");
+		self.unbinds++;
+	}
+}
 
 /* Every tenth row a section header that measures itself, the rest rows of
  * a fixed height. */
@@ -149,6 +235,38 @@ int main() {
 	Expect.isTrue(list.close() == CALLBACK_CANCELLATION_COMPLETE);
 	Expect.intEq(rows.unbinds, rows.binds);
 	Expect.intEq(rows.failures, 0);
+
+	/* btrc#367: alternating reload(true) + setContentSize across 20 cycles on a
+	 * 4-row composite list must recycle cells from _idleByKind (creates <= 4)
+	 * rather than leaking new cells and recreating NSBox/NSButton subtrees. */
+	var reloadRows = ReloadCompositeRows();
+	var reloadList = RecycledViewList(reloadRows);
+	window.attachRoot(reloadList.root());
+	reloadList.arrange(0.0, 0.0, 360.0, 480.0);
+	reloadList.update();
+	double maxReloadResizeMs = 0.0;
+	for (int iter = 0; iter < 20; iter++) {
+		reloadRows.total = (iter % 2 == 0) ? 1 : 4;
+		reloadList.reload(true);
+		var stepTimer = Timer();
+		stepTimer.start();
+		double w = 360.0 + (double)(iter % 5) * 16.0;
+		window.setContentSize(w, 480.0);
+		double resizeMs = (double)stepTimer.elapsed() * 1000.0;
+		if (resizeMs > maxReloadResizeMs) { maxReloadResizeMs = resizeMs; }
+		reloadList.arrange(0.0, 0.0, w, 480.0);
+		reloadList.update();
+		Expect.intEq(reloadList.accessibleRowCount(), reloadRows.total);
+	}
+	print(f"INFO: #367 20 reload+resize cycles: creates={reloadRows.creates} binds={reloadRows.binds} maxResizeMs={maxReloadResizeMs}");
+	Expect.isTrue(reloadRows.creates <= 4, f"reload(true) leaked cells: creates={reloadRows.creates}, binds={reloadRows.binds}");
+	Expect.isTrue(reloadRows.binds >= 40, f"expected >= 40 binds across 20 reloads, got {reloadRows.binds}");
+	Expect.isTrue(reloadRows.failures == 0, f"reload recycling invariant failure: {reloadRows.firstFailure}");
+	window.detachRoot();
+	Expect.isTrue(reloadList.close() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.intEq(reloadRows.unbinds, reloadRows.binds);
+	Expect.intEq(reloadRows.failures, 0);
+
 	print("PASS: closing the list unbinds every bound row");
 	window.close();
 	return 0;

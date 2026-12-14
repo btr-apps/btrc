@@ -263,6 +263,38 @@ int main() {
 	Expect.intEq((long long)ephemeralHandler.calls, 1LL, "ephemeral window received synchronous resize");
 	Expect.isTrue(!ephemeral.isOpen(), "ephemeral window entered closing state");
 
+	/* 5b. btrc#367: MacOSWindow.show() completes cold NSButton/CoreUI layout
+	 * upfront so the very first setContentSize() resize frame stays well under
+	 * the 120 Hz (8.33 ms) budget instead of stalling 10-13 ms. */
+	var coldWindow = app.createWindow("Cold button prewarm #367", 640.0, 480.0);
+	var coldRoot = app.createContainer();
+	for (int i = 0; i < 20; i++) {
+		double rowY = (double)(i / 2) * 44.0 + 8.0;
+		double colX = (double)(i % 2) * 310.0 + 10.0;
+		var card = app.createPanel(RGBA(34, 38, 46), 6.0);
+		var lbl = app.createLabel(f"Control {i}");
+		var btn = app.createButton(f"Action {i}");
+		card.attach(lbl);
+		card.attach(btn);
+		lbl.arrange(8.0, 8.0, 140.0, 22.0);
+		btn.arrange(156.0, 5.0, 128.0, 28.0);
+		coldRoot.attach(card);
+		card.arrange(colX, rowY, 296.0, 38.0);
+	}
+	coldWindow.attachRoot(coldRoot);
+	coldWindow.show();
+	var r0Timer = Timer();
+	r0Timer.start();
+	coldWindow.setContentSize(700.0, 500.0);
+	double r0Ms = (double)r0Timer.elapsed() * 1000.0;
+	var r1Timer = Timer();
+	r1Timer.start();
+	coldWindow.setContentSize(760.0, 520.0);
+	double r1Ms = (double)r1Timer.elapsed() * 1000.0;
+	print(f"INFO: #367 20-button first setContentSize after show(): r0={r0Ms}ms r1={r1Ms}ms");
+	Expect.isTrue(r0Ms < 5.0, f"first setContentSize after show() stalled ({r0Ms}ms >= 5.0ms)");
+	Expect.isTrue(coldWindow.close() == CALLBACK_CANCELLATION_COMPLETE);
+
 	/* 5. Active UI turn and quit deferral, plus clean drain of closed window. */
 	app.post(TurnGuardStep(app, window, layout, ephemeral, ephemeralHandler));
 	app.run();
