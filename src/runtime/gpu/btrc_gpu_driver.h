@@ -1214,6 +1214,10 @@ bool btrc_gpu_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* 
 bool btrc_gpu_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error);
 /* Bytes per texel of a format; zero for UNDEFINED. Any thread. */
 uint32_t btrc_gpu_format_texel_size(uint32_t format);
+/* Copies `pixelCount` 4-byte pixels from `source` to `destination`, swapping
+ * channels 0 and 2 (BGRA8 <-> RGBA8). Supports disjoint buffers and exact
+ * in-place (`destination == source`). Any thread. */
+void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount);
 
 BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_pipeline_destroy(BtrcGpuPipeline* pipeline);

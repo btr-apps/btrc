@@ -66,6 +66,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSSE3__)
+#include <immintrin.h>
+#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #define BTRC_GPU_THREADS_WIN32 1
@@ -621,6 +629,106 @@ uint32_t btrc_gpu_format_texel_size(uint32_t format) {
     case BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8: return 8u;
     case BTRC_GPU_FORMAT_RGBA32_FLOAT: return 16u;
     default: return 0u;
+    }
+}
+
+void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount) {
+    if (destination == NULL || source == NULL || pixelCount == 0u) { return; }
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    while (pixelCount >= 16u) {
+        uint8x16x4_t pixels = vld4q_u8(source);
+        uint8x16_t blue = pixels.val[0];
+        pixels.val[0] = pixels.val[2];
+        pixels.val[2] = blue;
+        vst4q_u8(destination, pixels);
+        source += 64;
+        destination += 64;
+        pixelCount -= 16u;
+    }
+    if (pixelCount >= 4u) {
+        static const uint8_t kShuffle[16] = {
+            2u, 1u, 0u, 3u,
+            6u, 5u, 4u, 7u,
+            10u, 9u, 8u, 11u,
+            14u, 13u, 12u, 15u,
+        };
+        const uint8x16_t mask = vld1q_u8(kShuffle);
+        while (pixelCount >= 4u) {
+            uint8x16_t chunk = vld1q_u8(source);
+            vst1q_u8(destination, vqtbl1q_u8(chunk, mask));
+            source += 16;
+            destination += 16;
+            pixelCount -= 4u;
+        }
+    }
+#elif defined(__SSSE3__)
+    if (pixelCount >= 4u) {
+        const __m128i mask = _mm_setr_epi8(
+            2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+        while (pixelCount >= 16u) {
+            __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(source));
+            __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(source + 16));
+            __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(source + 32));
+            __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(source + 48));
+            _mm_storeu_si128((__m128i*)(void*)(destination),      _mm_shuffle_epi8(v0, mask));
+            _mm_storeu_si128((__m128i*)(void*)(destination + 16), _mm_shuffle_epi8(v1, mask));
+            _mm_storeu_si128((__m128i*)(void*)(destination + 32), _mm_shuffle_epi8(v2, mask));
+            _mm_storeu_si128((__m128i*)(void*)(destination + 48), _mm_shuffle_epi8(v3, mask));
+            source += 64;
+            destination += 64;
+            pixelCount -= 16u;
+        }
+        while (pixelCount >= 4u) {
+            __m128i v = _mm_loadu_si128((const __m128i*)(const void*)source);
+            _mm_storeu_si128((__m128i*)(void*)destination, _mm_shuffle_epi8(v, mask));
+            source += 16;
+            destination += 16;
+            pixelCount -= 4u;
+        }
+    }
+#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    if (pixelCount >= 4u) {
+        const __m128i agMask = _mm_set1_epi32((int)0xFF00FF00u);
+        const __m128i rbMask = _mm_set1_epi32(0x00FF00FF);
+        while (pixelCount >= 4u) {
+            __m128i v = _mm_loadu_si128((const __m128i*)(const void*)source);
+            __m128i ag = _mm_and_si128(v, agMask);
+            __m128i rb = _mm_and_si128(v, rbMask);
+            rb = _mm_shufflelo_epi16(rb, _MM_SHUFFLE(2, 3, 0, 1));
+            rb = _mm_shufflehi_epi16(rb, _MM_SHUFFLE(2, 3, 0, 1));
+            _mm_storeu_si128((__m128i*)(void*)destination, _mm_or_si128(ag, rb));
+            source += 16;
+            destination += 16;
+            pixelCount -= 4u;
+        }
+    }
+#endif
+#if !(defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    while (pixelCount >= 2u) {
+        uint64_t pair;
+        memcpy(&pair, source, sizeof pair);
+        uint64_t ag = pair & UINT64_C(0xFF00FF00FF00FF00);
+        uint64_t r  = (pair & UINT64_C(0x00FF000000FF0000)) >> 16;
+        uint64_t b  = (pair & UINT64_C(0x000000FF000000FF)) << 16;
+        uint64_t swapped = ag | r | b;
+        memcpy(destination, &swapped, sizeof swapped);
+        source += 8;
+        destination += 8;
+        pixelCount -= 2u;
+    }
+#endif
+    while (pixelCount > 0u) {
+        unsigned char b = source[0];
+        unsigned char g = source[1];
+        unsigned char r = source[2];
+        unsigned char a = source[3];
+        destination[0] = r;
+        destination[1] = g;
+        destination[2] = b;
+        destination[3] = a;
+        source += 4;
+        destination += 4;
+        pixelCount--;
     }
 }
 

@@ -377,14 +377,7 @@ class GPUStagingPool {
 		if (!GPUTextureFormats.isBGRA(format)) {
 			memcpy(dstPtr, pixels.data, (size_t)byteCount);
 		} else {
-			size_t count = (size_t)pixels.width * (size_t)pixels.height;
-			for (size_t pixel = (size_t)0; pixel < count; pixel++) {
-				size_t off = pixel * (size_t)4;
-				dstPtr[off] = pixels.data[off + (size_t)2];
-				dstPtr[off + (size_t)1] = pixels.data[off + (size_t)1];
-				dstPtr[off + (size_t)2] = pixels.data[off];
-				dstPtr[off + (size_t)3] = pixels.data[off + (size_t)3];
-			}
+			btrc_gpu_swizzle_rb_u8(dstPtr, pixels.data, (size_t)pixels.width * (size_t)pixels.height);
 		}
 
 		btrc_gpu_buffer_did_modify(srcDriver, srcOffset, byteCount);

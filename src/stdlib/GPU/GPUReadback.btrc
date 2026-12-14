@@ -245,13 +245,7 @@ class GPUReadback implements ICallbackRegistration {
 			if (!GPUTextureFormats.isBGRA(self._format)) {
 				memcpy(image.data, bytes, count * (size_t)4);
 			} else {
-				for (size_t pixel = (size_t)0; pixel < count; pixel++) {
-					size_t offset = pixel * (size_t)4;
-					image.data[offset] = bytes[offset + (size_t)2];
-					image.data[offset + (size_t)1] = bytes[offset + (size_t)1];
-					image.data[offset + (size_t)2] = bytes[offset];
-					image.data[offset + (size_t)3] = bytes[offset + (size_t)3];
-				}
+				btrc_gpu_swizzle_rb_u8(image.data, bytes, count);
 			}
 			return image;
 		} finally {

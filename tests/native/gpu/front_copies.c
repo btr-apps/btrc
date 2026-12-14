@@ -338,6 +338,57 @@ static void test_blas(BtrcGpuDevice* plain) {
     printf("PASS blas\n");
 }
 
+static void test_swizzle_rb_u8(void) {
+    static const size_t counts[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 15u, 16u, 17u, 19u, 31u, 32u, 33u, 63u, 64u, 65u, 127u};
+    unsigned char srcBuf[130u * 4u + 16u];
+    unsigned char dstBuf[130u * 4u + 16u];
+    unsigned char inPlaceBuf[130u * 4u + 16u];
+
+    /* NULL / zero-count no-op safety. */
+    btrc_gpu_swizzle_rb_u8(NULL, srcBuf, 4u);
+    btrc_gpu_swizzle_rb_u8(dstBuf, NULL, 4u);
+    dstBuf[0] = 0xAAu;
+    btrc_gpu_swizzle_rb_u8(dstBuf, srcBuf, 0u);
+    CHECK(dstBuf[0] == 0xAAu);
+
+    for (size_t c = 0u; c < sizeof counts / sizeof counts[0]; c++) {
+        size_t n = counts[c];
+        for (size_t align = 0u; align < 4u; align++) {
+            unsigned char* src = srcBuf + 4u + align;
+            unsigned char* dst = dstBuf + 4u + ((align + 1u) & 3u);
+            unsigned char* inplace = inPlaceBuf + 4u + align;
+            memset(dstBuf, 0x5Au, sizeof dstBuf);
+            for (size_t p = 0u; p < n; p++) {
+                src[p * 4u + 0u] = (unsigned char)((p * 13u + 1u + align) & 0xFFu);
+                src[p * 4u + 1u] = (unsigned char)((p * 29u + 2u + align) & 0xFFu);
+                src[p * 4u + 2u] = (unsigned char)((p * 47u + 3u + align) & 0xFFu);
+                src[p * 4u + 3u] = (unsigned char)((p * 61u + 4u + align) & 0xFFu);
+            }
+            if (n > 0u) { memcpy(inplace, src, n * 4u); }
+
+            btrc_gpu_swizzle_rb_u8(dst, src, n);
+            btrc_gpu_swizzle_rb_u8(inplace, inplace, n);
+
+            /* Guard bytes immediately before and after destination remain untouched. */
+            CHECK(dst[-1] == 0x5Au && dst[n * 4u] == 0x5Au);
+            for (size_t p = 0u; p < n; p++) {
+                CHECK(dst[p * 4u + 0u] == src[p * 4u + 2u]);
+                CHECK(dst[p * 4u + 1u] == src[p * 4u + 1u]);
+                CHECK(dst[p * 4u + 2u] == src[p * 4u + 0u]);
+                CHECK(dst[p * 4u + 3u] == src[p * 4u + 3u]);
+                CHECK(inplace[p * 4u + 0u] == src[p * 4u + 2u]);
+                CHECK(inplace[p * 4u + 1u] == src[p * 4u + 1u]);
+                CHECK(inplace[p * 4u + 2u] == src[p * 4u + 0u]);
+                CHECK(inplace[p * 4u + 3u] == src[p * 4u + 3u]);
+            }
+            /* Involution: swizzling twice restores the original bytes identically. */
+            btrc_gpu_swizzle_rb_u8(inplace, inplace, n);
+            if (n > 0u) { CHECK(memcmp(inplace, src, n * 4u) == 0); }
+        }
+    }
+    printf("PASS swizzle rb u8\n");
+}
+
 int main(int argumentCount, char** arguments) {
     BtrcGpuDevice* plain;
     BtrcGpuDevice* sharing;
@@ -355,6 +406,7 @@ int main(int argumentCount, char** arguments) {
     test_wrap_host(plain, sharing);
     test_map_file(plain, sharing, arguments[1]);
     test_blas(plain);
+    test_swizzle_rb_u8();
     btrc_gpu_device_close(sharing);
     btrc_gpu_device_close(plain);
     return front_finish("front_copies");

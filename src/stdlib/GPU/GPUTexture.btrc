@@ -389,14 +389,13 @@ class GPUTextureStorage {
 		BtrcGpuTexelLayout layout;
 		unsigned char* bytes = self.reserveUpload(&region, &span, &layout);
 		size_t pitch = (size_t)layout.bytesPerRow;
-		for (int row = 0; row < image.height; row++) {
-			unsigned char* to = bytes + (size_t)row * pitch;
-			unsigned char* from = image.data + (size_t)row * (size_t)rowBytes;
-			for (size_t offset = (size_t)0; offset < (size_t)rowBytes; offset += (size_t)4) {
-				to[offset] = from[offset + (size_t)2];
-				to[offset + (size_t)1] = from[offset + (size_t)1];
-				to[offset + (size_t)2] = from[offset];
-				to[offset + (size_t)3] = from[offset + (size_t)3];
+		if (pitch == (size_t)rowBytes) {
+			btrc_gpu_swizzle_rb_u8(bytes, image.data, (size_t)image.width * (size_t)image.height);
+		} else {
+			for (int row = 0; row < image.height; row++) {
+				unsigned char* to = bytes + (size_t)row * pitch;
+				unsigned char* from = image.data + (size_t)row * (size_t)rowBytes;
+				btrc_gpu_swizzle_rb_u8(to, from, (size_t)image.width);
 			}
 		}
 		self.commitUpload(&region, &span, &layout);
@@ -482,13 +481,7 @@ class GPUTextureStorage {
 			if (!GPUTextureFormats.isBGRA(self.format)) {
 				memcpy(image.data, bytes, count * (size_t)4);
 			} else {
-				for (size_t pixel = (size_t)0; pixel < count; pixel++) {
-					size_t offset = pixel * (size_t)4;
-					image.data[offset] = bytes[offset + (size_t)2];
-					image.data[offset + (size_t)1] = bytes[offset + (size_t)1];
-					image.data[offset + (size_t)2] = bytes[offset];
-					image.data[offset + (size_t)3] = bytes[offset + (size_t)3];
-				}
+				btrc_gpu_swizzle_rb_u8(image.data, bytes, count);
 			}
 		} finally {
 			self._device.driverReleaseReadback(staging);
