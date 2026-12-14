@@ -981,11 +981,18 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	public void setContentSize(double width, double height) {
 		self.requireSize(width, height);
 		var window = self.mutationWindow();
-		var frame = window.frame();
-		frame.size.width = width;
-		frame.size.height = height;
+		var oldFrame = window.frame();
+		var contentRect = window.contentRectForFrameRect(oldFrame);
+		contentRect.size.width = width;
+		contentRect.size.height = height;
+		var newFrame = window.frameRectForContentRect(contentRect);
+		newFrame.origin.x = oldFrame.origin.x;
+		newFrame.origin.y = oldFrame.origin.y + (oldFrame.size.height - newFrame.size.height);
 		self._mutating = true;
-		try { window.setContentSize(frame.size); } catch (string error) { self._mutating = false; throw error; }
+		/* Use setFrame:display:NO instead of setContentSize: (which passes display:YES
+		 * and forces a 11-14 ms synchronous displayIfNeeded rasterization stall on dirty
+		 * windows, dropping a 120 Hz frame; #359). CoreAnimation composites on commit. */
+		try { window.setFrame(newFrame, false); } catch (string error) { self._mutating = false; throw error; }
 		self._mutating = false; self.refreshViewState();
 	}
 

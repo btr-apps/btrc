@@ -480,6 +480,8 @@ bool btrcWebTelemetryStart(void);
 void btrcWebTelemetryStop(void);
 bool btrcWebTelemetryIsRunning(void);
 void btrcWebTelemetryReset(void);
+void btrcWebTelemetryPauseWatchdog(void);
+void btrcWebTelemetryResumeWatchdog(void);
 void btrcWebTelemetryRecordInputEvent(uint64_t count);
 void btrcWebTelemetryUpdateDisplayRefresh(double hz);
 void btrcWebTelemetryRecordRafFrame(uint64_t timestampNs, double intervalMs, int refreshRateMillihertz);

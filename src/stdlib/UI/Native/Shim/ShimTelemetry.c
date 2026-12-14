@@ -455,6 +455,9 @@ typedef struct BtrcShimTelemetryState {
 	atomic_uint_fast64_t pingSentNs;
 	atomic_int pingInFlight;
 	atomic_int hitchSampled;
+	int watchdogPauseDepth;
+	uint64_t watchdogPausedAtNs;
+	uint64_t pingPausedNs;
 
 	uint64_t hitches8Ms;
 	uint64_t hitches16Ms;
@@ -1349,62 +1352,84 @@ static void btrcShimRecordCompletedHitchLocked(double delayMs) {
 	}
 }
 
+static double btrcShimLivePendingHitchMsLocked(void) {
+	if (atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire) == 0) {
+		return 0.0;
+	}
+	uint64_t endNs = gTel.watchdogPauseDepth > 0 ? gTel.watchdogPausedAtNs : btrcShimNowNs();
+	uint64_t sentNs = atomic_load_explicit(&gTel.pingSentNs, memory_order_acquire);
+	uint64_t rawNs = endNs >= sentNs ? (endNs - sentNs) : 0ULL;
+	uint64_t netNs = rawNs >= gTel.pingPausedNs ? (rawNs - gTel.pingPausedNs) : 0ULL;
+	return (double)netNs / 1e6;
+}
+
 static void btrcShimTelWatchdogAck(void* context) {
+	uintptr_t expectedSeq = (uintptr_t)context;
+	bool shouldSample = false;
+	double delayMs = 0.0;
+	btrcShimMutexLock(&gTel.lock);
 	if (atomic_load_explicit(&gTel.active, memory_order_acquire) == 0) {
 		atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
+		btrcShimMutexUnlock(&gTel.lock);
 		return;
 	}
-	uintptr_t expectedSeq = (uintptr_t)context;
 	uintptr_t curSeq = (uintptr_t)atomic_load_explicit(&gTel.pingSeq, memory_order_acquire);
 	if (curSeq != expectedSeq) {
+		btrcShimMutexUnlock(&gTel.lock);
 		return;
 	}
-	uint64_t ackNs = btrcShimNowNs();
-	uint64_t sentNs = atomic_load_explicit(&gTel.pingSentNs, memory_order_acquire);
-	double delayMs = ackNs >= sentNs ? (double)(ackNs - sentNs) / 1e6 : 0.0;
-	bool shouldSample = false;
-	btrcShimMutexLock(&gTel.lock);
+	delayMs = btrcShimLivePendingHitchMsLocked();
 	btrcShimRecordCompletedHitchLocked(delayMs);
 	if (delayMs >= 100.0 && atomic_exchange_explicit(&gTel.hitchSampled, 1, memory_order_acq_rel) == 0) {
 		gTel.hitchSampleInFlight++;
 		shouldSample = true;
 	}
+	atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
 	btrcShimMutexUnlock(&gTel.lock);
 
 	if (shouldSample) {
 		btrcShimCaptureHitchSample(delayMs, true);
 	}
-	atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
 }
 
 static void btrcShimWatchdogStep(void) {
-	uint64_t nowNs = btrcShimNowNs();
-	int inFlight = atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire);
-	if (inFlight == 0) {
-		uint64_t seq = atomic_fetch_add_explicit(&gTel.pingSeq, 1ULL, memory_order_relaxed) + 1ULL;
-		atomic_store_explicit(&gTel.pingSentNs, nowNs, memory_order_release);
-		atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_relaxed);
-		atomic_store_explicit(&gTel.pingInFlight, 1, memory_order_release);
-		if (!btrcShimPost(btrcShimTelWatchdogAck, (void*)(uintptr_t)seq)) {
-			atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
+	bool sendPing = false;
+	bool shouldSample = false;
+	uint64_t seq = 0ULL;
+	double elapsedMs = 0.0;
+	btrcShimMutexLock(&gTel.lock);
+	if (gTel.watchdogPauseDepth == 0) {
+		int inFlight = atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire);
+		if (inFlight == 0) {
+			seq = atomic_fetch_add_explicit(&gTel.pingSeq, 1ULL, memory_order_relaxed) + 1ULL;
+			atomic_store_explicit(&gTel.pingSentNs, btrcShimNowNs(), memory_order_release);
+			gTel.pingPausedNs = 0ULL;
+			atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_relaxed);
+			atomic_store_explicit(&gTel.pingInFlight, 1, memory_order_release);
+			sendPing = true;
+		} else {
+			elapsedMs = btrcShimLivePendingHitchMsLocked();
+			if (elapsedMs > gTel.maxHitchMs) {
+				gTel.maxHitchMs = elapsedMs;
+			}
+			if (elapsedMs >= 100.0 && atomic_exchange_explicit(&gTel.hitchSampled, 1, memory_order_acq_rel) == 0) {
+				gTel.hitchSampleInFlight++;
+				shouldSample = true;
+			}
 		}
-	} else {
-		uint64_t sentNs = atomic_load_explicit(&gTel.pingSentNs, memory_order_acquire);
-		double elapsedMs = nowNs >= sentNs ? (double)(nowNs - sentNs) / 1e6 : 0.0;
-		bool shouldSample = false;
-		btrcShimMutexLock(&gTel.lock);
-		if (elapsedMs > gTel.maxHitchMs) {
-			gTel.maxHitchMs = elapsedMs;
-		}
-		if (elapsedMs >= 100.0 && atomic_exchange_explicit(&gTel.hitchSampled, 1, memory_order_acq_rel) == 0) {
-			gTel.hitchSampleInFlight++;
-			shouldSample = true;
-		}
-		btrcShimMutexUnlock(&gTel.lock);
+	}
+	btrcShimMutexUnlock(&gTel.lock);
 
-		if (shouldSample) {
-			btrcShimCaptureHitchSample(elapsedMs, false);
+	if (sendPing) {
+		if (!btrcShimPost(btrcShimTelWatchdogAck, (void*)(uintptr_t)seq)) {
+			btrcShimMutexLock(&gTel.lock);
+			if (atomic_load_explicit(&gTel.pingSeq, memory_order_acquire) == seq) {
+				atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
+			}
+			btrcShimMutexUnlock(&gTel.lock);
 		}
+	} else if (shouldSample) {
+		btrcShimCaptureHitchSample(elapsedMs, false);
 	}
 }
 
@@ -1499,6 +1524,10 @@ bool btrcShimTelemetryStart(void) {
 	}
 	if (isfinite(hz) && hz > 0.0) {
 		gTel.displayRefreshHz = hz;
+	}
+	gTel.pingPausedNs = 0ULL;
+	if (gTel.watchdogPauseDepth > 0) {
+		gTel.watchdogPausedAtNs = btrcShimNowNs();
 	}
 	atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
 	atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_release);
@@ -1607,10 +1636,39 @@ void btrcShimTelemetryReset(void) {
 	atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
 	atomic_fetch_add_explicit(&gTel.pingSeq, 1ULL, memory_order_acq_rel);
 	atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_relaxed);
+	gTel.pingPausedNs = 0ULL;
+	if (gTel.watchdogPauseDepth > 0) {
+		gTel.watchdogPausedAtNs = gTel.startNs;
+	}
 	if (isfinite(hz) && hz > 0.0) {
 		gTel.displayRefreshHz = hz;
 	}
 	btrcShimCondBroadcast(&gTel.stopCond);
+	btrcShimMutexUnlock(&gTel.lock);
+}
+
+void btrcShimTelemetryPauseWatchdog(void) {
+	btrcShimMutexLock(&gTel.lock);
+	if (gTel.watchdogPauseDepth == 0) {
+		gTel.watchdogPausedAtNs = btrcShimNowNs();
+	}
+	gTel.watchdogPauseDepth++;
+	btrcShimMutexUnlock(&gTel.lock);
+}
+
+void btrcShimTelemetryResumeWatchdog(void) {
+	btrcShimMutexLock(&gTel.lock);
+	if (gTel.watchdogPauseDepth > 0) {
+		gTel.watchdogPauseDepth--;
+		if (gTel.watchdogPauseDepth == 0) {
+			uint64_t nowNs = btrcShimNowNs();
+			uint64_t pausedDelta = nowNs >= gTel.watchdogPausedAtNs ? (nowNs - gTel.watchdogPausedAtNs) : 0ULL;
+			if (atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire) != 0) {
+				gTel.pingPausedNs += pausedDelta;
+			}
+			gTel.watchdogPausedAtNs = 0ULL;
+		}
+	}
 	btrcShimMutexUnlock(&gTel.lock);
 }
 
@@ -1865,15 +1923,6 @@ static void btrcShimQueryVmAndCpu(
 #endif
 }
 
-static double btrcShimLivePendingHitchMs(void) {
-	if (atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire) == 0) {
-		return 0.0;
-	}
-	uint64_t nowNs = btrcShimNowNs();
-	uint64_t sentNs = atomic_load_explicit(&gTel.pingSentNs, memory_order_acquire);
-	return nowNs >= sentNs ? (double)(nowNs - sentNs) / 1e6 : 0.0;
-}
-
 BtrcShimTelemetryBuffer* btrcShimTelemetrySnapshotJson(void) {
 	double presentCopy[BTRC_SHIM_TEL_RING_CAP];
 	double gpuExecCopy[BTRC_SHIM_TEL_RING_CAP];
@@ -1922,9 +1971,9 @@ BtrcShimTelemetryBuffer* btrcShimTelemetrySnapshotJson(void) {
 	for (size_t i = 0u; i < sampleCount; i++) {
 		sampleCopy[i] = gTel.hitchSamples[(sampleStart + i) % BTRC_SHIM_TEL_MAX_HITCH_SAMPLES];
 	}
+	double pendingMs = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
 
-	double pendingMs = btrcShimLivePendingHitchMs();
 	if (pendingMs > maxHitch) {
 		maxHitch = pendingMs;
 	}
@@ -2105,44 +2154,49 @@ bool btrcShimTelemetryWriteText(const char* path, const char* text) {
 double btrcShimTelemetryMaxHitchMs(void) {
 	btrcShimMutexLock(&gTel.lock);
 	double v = gTel.maxHitchMs;
+	double pending = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
-	double pending = btrcShimLivePendingHitchMs();
 	return pending > v ? pending : v;
 }
 
 uint64_t btrcShimTelemetryHitches8Ms(void) {
 	btrcShimMutexLock(&gTel.lock);
 	uint64_t v = gTel.hitches8Ms;
+	double pending = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
-	return v + (btrcShimLivePendingHitchMs() >= (1000.0 / 120.0) ? 1ULL : 0ULL);
+	return v + (pending >= (1000.0 / 120.0) ? 1ULL : 0ULL);
 }
 
 uint64_t btrcShimTelemetryHitches16Ms(void) {
 	btrcShimMutexLock(&gTel.lock);
 	uint64_t v = gTel.hitches16Ms;
+	double pending = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
-	return v + (btrcShimLivePendingHitchMs() >= 16.67 ? 1ULL : 0ULL);
+	return v + (pending >= 16.67 ? 1ULL : 0ULL);
 }
 
 uint64_t btrcShimTelemetryHitches33Ms(void) {
 	btrcShimMutexLock(&gTel.lock);
 	uint64_t v = gTel.hitches33Ms;
+	double pending = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
-	return v + (btrcShimLivePendingHitchMs() >= 33.33 ? 1ULL : 0ULL);
+	return v + (pending >= 33.33 ? 1ULL : 0ULL);
 }
 
 uint64_t btrcShimTelemetryHitches100Ms(void) {
 	btrcShimMutexLock(&gTel.lock);
 	uint64_t v = gTel.hitches100Ms;
+	double pending = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
-	return v + (btrcShimLivePendingHitchMs() >= 100.0 ? 1ULL : 0ULL);
+	return v + (pending >= 100.0 ? 1ULL : 0ULL);
 }
 
 uint64_t btrcShimTelemetryHitches500Ms(void) {
 	btrcShimMutexLock(&gTel.lock);
 	uint64_t v = gTel.hitches500Ms;
+	double pending = btrcShimLivePendingHitchMsLocked();
 	btrcShimMutexUnlock(&gTel.lock);
-	return v + (btrcShimLivePendingHitchMs() >= 500.0 ? 1ULL : 0ULL);
+	return v + (pending >= 500.0 ? 1ULL : 0ULL);
 }
 
 uint64_t btrcShimTelemetryFrameCount(void) {

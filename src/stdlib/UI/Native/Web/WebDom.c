@@ -6961,6 +6961,9 @@ typedef struct BtrcWebTelemetryState {
 	uint64_t startNs;
 	uint64_t lastRafNs;
 	double displayRefreshHz;
+	int watchdogPauseDepth;
+	uint64_t watchdogPausedAtNs;
+	uint64_t rafPausedNs;
 
 	uint64_t hitches8Ms;
 	uint64_t hitches16Ms;
@@ -7135,6 +7138,29 @@ void btrcWebTelemetryReset(void) {
 	gWebTel.nextDrawableWaitMaxNs = 0ULL;
 	gWebTel.drawableRetries = 0ULL;
 	gWebTel.inputEventsReceived = 0ULL;
+	gWebTel.rafPausedNs = 0ULL;
+	if (gWebTel.watchdogPauseDepth > 0) {
+		gWebTel.watchdogPausedAtNs = gWebTel.startNs;
+	}
+}
+
+void btrcWebTelemetryPauseWatchdog(void) {
+	if (gWebTel.watchdogPauseDepth == 0) {
+		gWebTel.watchdogPausedAtNs = btrcWebDomMonotonicNowNs();
+	}
+	gWebTel.watchdogPauseDepth++;
+}
+
+void btrcWebTelemetryResumeWatchdog(void) {
+	if (gWebTel.watchdogPauseDepth > 0) {
+		gWebTel.watchdogPauseDepth--;
+		if (gWebTel.watchdogPauseDepth == 0) {
+			uint64_t nowNs = btrcWebDomMonotonicNowNs();
+			uint64_t pausedDelta = nowNs >= gWebTel.watchdogPausedAtNs ? (nowNs - gWebTel.watchdogPausedAtNs) : 0ULL;
+			gWebTel.rafPausedNs += pausedDelta;
+			gWebTel.watchdogPausedAtNs = 0ULL;
+		}
+	}
 }
 
 void btrcWebTelemetryRecordInputEvent(uint64_t count) {
@@ -7164,6 +7190,14 @@ void btrcWebTelemetryRecordRafFrame(uint64_t timestampNs, double intervalMs, int
 		deltaMs = (double)(tsNs - gWebTel.lastRafNs) / 1e6;
 	}
 	gWebTel.lastRafNs = tsNs;
+	if (gWebTel.watchdogPauseDepth > 0) {
+		return;
+	}
+	if (gWebTel.rafPausedNs > 0ULL) {
+		double pausedMs = (double)gWebTel.rafPausedNs / 1e6;
+		gWebTel.rafPausedNs = 0ULL;
+		deltaMs = deltaMs > pausedMs ? (deltaMs - pausedMs) : 0.0;
+	}
 	if (deltaMs > 0.0 && deltaMs < 60000.0) {
 		double hz = btrcWebTelemetryDisplayRefreshHz();
 		double budgetMs = 1000.0 / hz;

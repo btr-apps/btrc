@@ -224,6 +224,40 @@ class UITelemetry {
 #endif
 	}
 
+	/// Pauses the background hitch watchdog so harness-only work (such as test screenshot readback) is excluded from app hitch counts.
+	///
+	/// Calls are reference-counted; pair every `pauseWatchdog` with a matching `resumeWatchdog`.
+	class void pauseWatchdog() {
+		var bridge = UITelemetryBridgeSlot.current();
+		if (bridge != null) {
+			bridge.pauseWatchdog();
+			return;
+		}
+#if defined(__APPLE__) && TARGET_OS_OSX
+		btrcTelemetryPauseWatchdog();
+#elif defined(__EMSCRIPTEN__)
+		return;
+#else
+		btrcShimTelemetryPauseWatchdog();
+#endif
+	}
+
+	/// Resumes the background hitch watchdog after a matching `pauseWatchdog` call.
+	class void resumeWatchdog() {
+		var bridge = UITelemetryBridgeSlot.current();
+		if (bridge != null) {
+			bridge.resumeWatchdog();
+			return;
+		}
+#if defined(__APPLE__) && TARGET_OS_OSX
+		btrcTelemetryResumeWatchdog();
+#elif defined(__EMSCRIPTEN__)
+		return;
+#else
+		btrcShimTelemetryResumeWatchdog();
+#endif
+	}
+
 	/// Records `count` delivered pointer, scroll, touch, or keyboard input events for coalescing telemetry.
 	///
 	/// @param count number of input samples received

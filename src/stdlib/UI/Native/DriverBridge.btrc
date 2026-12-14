@@ -12,6 +12,10 @@ interface IUITelemetryBridge {
 	bool isRunning();
 	/// Resets all telemetry hitch, frame pacing, and input counters.
 	void reset();
+	/// Pauses background hitch-watchdog accounting across intentional harness work (such as screenshot capture).
+	void pauseWatchdog();
+	/// Resumes background hitch-watchdog accounting previously paused by `pauseWatchdog`.
+	void resumeWatchdog();
 	/// Records `count` delivered input events.
 	void recordInputEvent(unsigned long long count);
 	/// Updates the live display refresh rate in Hertz.

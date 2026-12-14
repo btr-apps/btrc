@@ -15,6 +15,8 @@ bool btrcTelemetryStart(void);
 void btrcTelemetryStop(void);
 bool btrcTelemetryIsRunning(void);
 void btrcTelemetryReset(void);
+void btrcTelemetryPauseWatchdog(void);
+void btrcTelemetryResumeWatchdog(void);
 void btrcTelemetryRecordInputEvent(uint64_t count);
 void btrcTelemetryUpdateDisplayRefresh(double hz);
 BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void);

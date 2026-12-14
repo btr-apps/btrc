@@ -2692,6 +2692,12 @@ class WebTelemetryBridge implements IUITelemetryBridge {
 	/// Resets Web telemetry hitch, pacing, and input counters.
 	public void reset() { btrcWebTelemetryReset(); }
 
+	/// Pauses Web hitch-watchdog accounting across harness-only work.
+	public void pauseWatchdog() { btrcWebTelemetryPauseWatchdog(); }
+
+	/// Resumes Web hitch-watchdog accounting after a matching `pauseWatchdog` call.
+	public void resumeWatchdog() { btrcWebTelemetryResumeWatchdog(); }
+
 	/// Records `count` delivered DOM input events.
 	public void recordInputEvent(unsigned long long count) { btrcWebTelemetryRecordInputEvent((uint64_t)count); }
 

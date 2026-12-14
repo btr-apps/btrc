@@ -49,6 +49,7 @@ import Library.UI.Native.IApplication;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.UITelemetry;
+import Library.UI.Native.UIWatchdog;
 
 /// Supplies optional composed GPU readback layers when `UIAppDriver` captures a window screenshot.
 interface IUIAppDriverCaptureProvider {
@@ -953,28 +954,52 @@ class UIAppDriver {
 			}
 			int idx = winIdx >= 0 && winIdx < windows.length ? winIdx : 0;
 			var targetWin = windows.get(idx);
-			Vector<GUICaptureLayer> layers = [];
-			var provider = UIAppDriver._captureProvider;
-			if (provider != null) {
-				layers = provider.captureLayersForWindow(targetWin);
+			Image? captured = null;
+			bool asyncDispatched = false;
+			bool writeFailed = false;
+			/* Pause telemetry and turn watchdogs around synchronous harness capture so
+			 * OS window bitmap readback does not pollute the app's own hitch budgets (#354). */
+			UITelemetry.pauseWatchdog();
+			UIWatchdog.pause();
+			UIWatchdog.enterBlocking();
+			try {
+				Vector<GUICaptureLayer> layers = [];
+				var provider = UIAppDriver._captureProvider;
+				if (provider != null) {
+					layers = provider.captureLayersForWindow(targetWin);
+				}
+				captured = host.captureWindow(idx, layers);
+				if (captured != null && !captured.isEmpty() && captured.data != null) {
+					if (asyncAllowed && !UIAppDriver._webActive) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+						btrcDriverCompleteScreenshotResponse(reqId, hasId, path, captured.data, captured.width, captured.height);
+						asyncDispatched = true;
+#elif defined(__EMSCRIPTEN__)
+						/* Web encodes synchronously below. */
+#else
+						btrcShimDriverCompleteScreenshotResponse(reqId, hasId, path, captured.data, captured.width, captured.height);
+						asyncDispatched = true;
+#endif
+					}
+					if (!asyncDispatched) {
+						var native = UIAppDriver.nativeHost();
+						if (native != null && !native.writeScreenshotPng(path, captured)) {
+							writeFailed = true;
+						}
+					}
+				}
+			} finally {
+				UIWatchdog.leaveBlocking();
+				UIWatchdog.resume();
+				UITelemetry.resumeWatchdog();
 			}
-			Image? captured = host.captureWindow(idx, layers);
 			if (captured == null || captured.isEmpty() || captured.data == null) {
 				return UIAppDriver.makeErrorReply(reqId, hasId, "failed to capture window pixels");
 			}
-			if (asyncAllowed && !UIAppDriver._webActive) {
-#if defined(__APPLE__) && TARGET_OS_OSX
-				btrcDriverCompleteScreenshotResponse(reqId, hasId, path, captured.data, captured.width, captured.height);
+			if (asyncDispatched) {
 				return "";
-#elif defined(__EMSCRIPTEN__)
-				/* Web encodes synchronously below. */
-#else
-				btrcShimDriverCompleteScreenshotResponse(reqId, hasId, path, captured.data, captured.width, captured.height);
-				return "";
-#endif
 			}
-			var native = UIAppDriver.nativeHost();
-			if (native != null && !native.writeScreenshotPng(path, captured)) {
+			if (writeFailed) {
 				return UIAppDriver.makeErrorReply(reqId, hasId, "failed to write screenshot PNG");
 			}
 			var reply = UIAppDriver.makeOkReply(reqId, hasId);

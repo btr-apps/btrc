@@ -213,9 +213,15 @@ int main() {
 	themeWindow.inheritAppearance();
 	Expect.isTrue(themeWindow.close() == CALLBACK_CANCELLATION_COMPLETE);
 
-	/* 1. Programmatic setContentSize keeps deferred UI2 semantics. */
+	/* 1. Programmatic setContentSize keeps deferred UI2 semantics and pins top-left origin (#359). */
+	var frameBefore = nativeWindowHandle(window).frame();
+	double topBefore = frameBefore.origin.y + frameBefore.size.height;
 	window.setContentSize(520.0, 360.0);
+	var frameAfter = nativeWindowHandle(window).frame();
+	double topAfter = frameAfter.origin.y + frameAfter.size.height;
 	Expect.intEq((long long)layout.calls, 0LL, "programmatic setContentSize must not synchronously re-enter onStateChanged");
+	Expect.isTrue(Math.absDouble(window.contentWidth() - 520.0) <= 0.5 && Math.absDouble(window.contentHeight() - 360.0) <= 0.5, "setContentSize updated content dimensions cleanly");
+	Expect.isTrue(Math.absDouble(frameAfter.origin.x - frameBefore.origin.x) <= 1.0 && Math.absDouble(topAfter - topBefore) <= 1.0, "setContentSize preserved top-left window origin");
 
 	/* 2. Native OS/border resize delivers onStateChanged synchronously inside windowDidResize:. */
 	for (int step = 0; step < 10; step++) {

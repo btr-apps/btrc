@@ -59,6 +59,9 @@ static Atomic<uint> btrcUiWatchdogThreadTokenHi;
 class UIWatchdog {
 	private class long long _budgetNanos = 0LL;
 	private class long long _maxElapsedNanos = 0LL;
+	private class long long _pausedTotalNanos = 0LL;
+	private class long long _pauseStartNanos = 0LL;
+	private class int _pauseDepth = 0;
 	private class string _lastStallLabel = "";
 	private class string _activeLabel = "";
 
@@ -101,6 +104,9 @@ class UIWatchdog {
 			return;
 		}
 		UIWatchdog._budgetNanos = (long long)nanos;
+		if (UIWatchdog._pauseDepth > 0 && UIWatchdog._pauseStartNanos == 0LL) {
+			UIWatchdog._pauseStartNanos = MonotonicClock.nanoseconds();
+		}
 		btrcUiWatchdogFailOnStall.store(failOnStall, MemoryOrder.RELEASE);
 	}
 
@@ -141,6 +147,41 @@ class UIWatchdog {
 		if (depth > 0) {
 			btrcUiWatchdogAllowBlockingDepth.store(depth - 1, MemoryOrder.RELEASE);
 		}
+	}
+
+	/// Pauses wall-clock stall timing on the UI thread across harness-only work such as screenshot readback.
+	///
+	/// Calls are reference-counted; pair every `pause` with a matching `resume`.
+	@noThrow
+	@alloc(none)
+	class void pause() {
+		if (UIWatchdog._pauseDepth == 0 && UIWatchdog._budgetNanos > 0LL) {
+			UIWatchdog._pauseStartNanos = MonotonicClock.nanoseconds();
+		}
+		UIWatchdog._pauseDepth = UIWatchdog._pauseDepth + 1;
+	}
+
+	/// Resumes wall-clock stall timing after a matching `pause` call.
+	@noThrow
+	@alloc(none)
+	class void resume() {
+		if (UIWatchdog._pauseDepth <= 0) { return; }
+		UIWatchdog._pauseDepth = UIWatchdog._pauseDepth - 1;
+		if (UIWatchdog._pauseDepth == 0 && UIWatchdog._budgetNanos > 0LL && UIWatchdog._pauseStartNanos > 0LL) {
+			long long now = MonotonicClock.nanoseconds();
+			if (now > UIWatchdog._pauseStartNanos) {
+				UIWatchdog._pausedTotalNanos = UIWatchdog._pausedTotalNanos + (now - UIWatchdog._pauseStartNanos);
+			}
+			UIWatchdog._pauseStartNanos = 0LL;
+		}
+	}
+
+	@noThrow
+	@alloc(none)
+	private class long long activeClockNanos() {
+		long long raw = (UIWatchdog._pauseDepth > 0 && UIWatchdog._pauseStartNanos > 0LL) ? UIWatchdog._pauseStartNanos : MonotonicClock.nanoseconds();
+		long long adjusted = raw - UIWatchdog._pausedTotalNanos;
+		return adjusted > 0LL ? adjusted : 1LL;
 	}
 
 	/// Returns the current nesting depth of intentional blocking scopes.
@@ -209,8 +250,7 @@ class UIWatchdog {
 		}
 		btrcUiWatchdogDispatchDepth.store(depth + 1, MemoryOrder.RELEASE);
 		if (UIWatchdog._budgetNanos <= 0LL) { return 0LL; }
-		long long now = MonotonicClock.nanoseconds();
-		return now > 0LL ? now : 0LL;
+		return UIWatchdog.activeClockNanos();
 	}
 
 	/// Decrements UI dispatch depth after a callback exits via an exception without masking it.
@@ -243,7 +283,7 @@ class UIWatchdog {
 			UIWatchdog._activeLabel = "";
 		}
 		if (startNanos <= 0LL || UIWatchdog._budgetNanos <= 0LL) { return; }
-		long long endNanos = MonotonicClock.nanoseconds();
+		long long endNanos = UIWatchdog.activeClockNanos();
 		if (endNanos <= startNanos) { return; }
 		long long elapsed = endNanos - startNanos;
 		if (elapsed > UIWatchdog._maxElapsedNanos) {

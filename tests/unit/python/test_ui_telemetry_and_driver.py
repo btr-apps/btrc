@@ -938,3 +938,167 @@ int main() {
     proc = subprocess.run([str(executable)], env=env, capture_output=True, text=True, check=False, timeout=30)
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "MACOS_UI_DESTRUCTOR_AFFINITY_OK" in proc.stdout
+
+
+@pytest.mark.macos_gui
+def test_telemetry_watchdog_pause_excludes_screenshot_capture_and_catches_real_hitch(
+    native_project, native_compile, tmp_path: Path
+) -> None:
+    """Verify UIAppDriver screenshot pauses UITelemetry/UIWatchdog while real unpaused stalls still trigger (#354)."""
+    shot_path = tmp_path / "paused_shot.png"
+    sock_path = Path(f"/tmp/btrc-wp-{os.getpid()}.sock")
+    if sock_path.exists():
+        sock_path.unlink()
+    source_code = f"""import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Timer;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.GUICaptureLayer;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.UIAppDriver;
+import Library.UI.Native.UITelemetry;
+import Library.UI.Native.UIWatchdog;
+
+@ui void spinMillis(long long ms) {{
+	long long until = MonotonicClock.nanoseconds() + ms * 1000000LL;
+	while (MonotonicClock.nanoseconds() < until) {{}}
+}}
+
+class SlowCaptureProvider implements IUIAppDriverCaptureProvider {{
+	public int calls = 0;
+
+	public SlowCaptureProvider() {{}}
+
+	@ui public Vector<GUICaptureLayer> captureLayersForWindow(IWindow window) {{
+		(void)window;
+		self.calls = self.calls + 1;
+		/* Simulate slow synchronous harness capture work (65 ms) on @ui. */
+		spinMillis(65LL);
+		return [];
+	}}
+}}
+
+class PauseVerificationWork implements IApplicationWork {{
+	private int _step = 0;
+	private string _shotPath;
+	private SlowCaptureProvider _provider;
+	public bool passed = false;
+
+	public PauseVerificationWork(string shotPath, SlowCaptureProvider provider) {{
+		self._shotPath = shotPath;
+		self._provider = provider;
+	}}
+
+	public void run() {{
+		if (self._step == 0) {{
+			UITelemetry.reset();
+			UIWatchdog.resetMetrics();
+			self._step = 1;
+			GUI.postAfter(0.02, self);
+			return;
+		}}
+		if (self._step == 1) {{
+			var reqObj = JSONValue.makeObject();
+			reqObj.set("id", JSONValue.makeInt(1));
+			reqObj.set("method", JSONValue.makeString("screenshot"));
+			var paramsObj = JSONValue.makeObject();
+			paramsObj.set("path", JSONValue.makeString(self._shotPath));
+			reqObj.set("params", paramsObj);
+			string reply = UIAppDriver.executeJsonCommand(reqObj.stringify());
+			var doc = JSONValue.parse(reply);
+			Expect.isTrue(!doc.isError() && doc.get("ok").asBool(), f"screenshot command succeeded: {{reply}}");
+			Expect.isTrue(doc.get("width").asInt() > 0 && doc.get("height").asInt() > 0, f"screenshot captured window pixels: {{reply}}");
+			Expect.isTrue(self._provider.calls == 1, "capture provider ran once");
+			self._step = 2;
+			GUI.postAfter(0.04, self);
+			return;
+		}}
+		if (self._step == 2) {{
+			unsigned long long h33 = UITelemetry.hitches33ms();
+			unsigned long long h100 = UITelemetry.hitches100ms();
+			double maxMs = UITelemetry.maxHitchMillis();
+			int stalls = UIWatchdog.stallCount();
+			Expect.isTrue(h33 == 0ULL, f"screenshot capture must not add hitches_33ms (got {{h33}}, max={{maxMs}} ms)");
+			Expect.isTrue(h100 == 0ULL, f"screenshot capture must not add hitches_100ms (got {{h100}}, max={{maxMs}} ms)");
+			Expect.isTrue(maxMs < 25.0, f"screenshot capture must keep max_hitch_ms < 25 ms (got {{maxMs}} ms)");
+			Expect.isTrue(stalls == 0, f"screenshot capture must not add UIWatchdog stalls (got {{stalls}})");
+			/* Now trigger an unpaused 65 ms stall to prove both watchdogs still enforce real app hitches. */
+			spinMillis(65LL);
+			self._step = 3;
+			GUI.postAfter(0.04, self);
+			return;
+		}}
+		unsigned long long h33After = UITelemetry.hitches33ms();
+		double maxAfter = UITelemetry.maxHitchMillis();
+		int stallsAfter = UIWatchdog.stallCount();
+		Expect.isTrue(h33After >= 1ULL, f"unpaused 65 ms stall must record hitches_33ms >= 1 (got {{h33After}}, max={{maxAfter}} ms)");
+		Expect.isTrue(maxAfter >= 45.0, f"unpaused 65 ms stall must record max_hitch_ms >= 45 ms (got {{maxAfter}} ms)");
+		Expect.isTrue(stallsAfter >= 1, f"unpaused 65 ms stall must record UIWatchdog stall >= 1 (got {{stallsAfter}})");
+		self.passed = true;
+		GUI.requestQuit();
+	}}
+}}
+
+int main() {{
+	GUI.initialize();
+	var win = GUI.createWindow("Watchdog Pause Verification", 320.0, 200.0);
+	var root = GUI.createContainer();
+	var label = GUI.createLabel("Paused Capture");
+	root.attach(label);
+	win.attachRoot(root);
+	label.arrange(16.0, 16.0, 200.0, 24.0);
+	win.show();
+
+	var provider = SlowCaptureProvider();
+	UIAppDriver.setCaptureProvider(provider);
+	Expect.isTrue(UITelemetry.start(), "telemetry watchdog started");
+	UIWatchdog.setBudgetMillis(20.0, false);
+
+	var work = PauseVerificationWork("{shot_path.as_posix()}", provider);
+	GUI.postAfter(0.03, work);
+	GUI.run();
+
+	UIAppDriver.setCaptureProvider(null);
+	UIWatchdog.setBudgetMillis(0.0, false);
+	UITelemetry.stop();
+	win.close();
+	GUI.close();
+	Expect.isTrue(work.passed, "watchdog pause verification completed");
+	print("PASS_WATCHDOG_PAUSE_SCREENSHOT\\n");
+	return 0;
+}}
+"""
+    source, _sdk, _triple = native_project
+    root = source.parent.parent
+    source.write_text(source_code, encoding="utf-8")
+    plan = root / "WatchdogPause.link.json"
+    compiled = native_compile(source, plan_path=plan)
+    assert compiled.successful, (compiled.failure, [str(d) for d in compiled.diagnostics])
+    generated = root / "WatchdogPause.c"
+    generated.write_text(compiled.c_source, encoding="utf-8")
+
+    def runner(command, **kwargs):
+        flags = ["-O2"] if Path(command[0]).name in {"clang", "clang++"} else []
+        return subprocess.run([command[0], *flags, *command[1:]], env=apple_environment(), **kwargs)
+
+    executable = root / "watchdog_pause_app"
+    NativePlanBuilder(runner=runner).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=executable,
+        cc="/usr/bin/clang",
+        cxx="/usr/bin/clang++",
+    )
+    env = apple_environment()
+    env["BTRC_GUI_BACKGROUND"] = "1"
+    env["BTRC_DRIVER_SOCK"] = str(sock_path)
+    try:
+        proc = subprocess.run([str(executable)], env=env, capture_output=True, text=True, check=False, timeout=30)
+    finally:
+        if sock_path.exists():
+            sock_path.unlink()
+    assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    assert "PASS_WATCHDOG_PAUSE_SCREENSHOT" in proc.stdout
+

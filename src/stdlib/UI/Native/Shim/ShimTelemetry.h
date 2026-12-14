@@ -36,6 +36,8 @@ bool btrcShimTelemetryStart(void);
 void btrcShimTelemetryStop(void);
 bool btrcShimTelemetryIsRunning(void);
 void btrcShimTelemetryReset(void);
+void btrcShimTelemetryPauseWatchdog(void);
+void btrcShimTelemetryResumeWatchdog(void);
 void btrcShimTelemetryRecordInputEvent(uint64_t count);
 void btrcShimTelemetryUpdateDisplayRefresh(double hz);
 BtrcShimTelemetryBuffer* btrcShimTelemetrySnapshotJson(void);
