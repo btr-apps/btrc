@@ -451,6 +451,7 @@ class CTypeLowerer:
                         ),
                         IRStructField(c_type=CType(text="size_t"), name="length"),
                     ],
+                    is_structural=True,
                 )
                 module.struct_defs.insert(layout_pos + offset, definition)
                 existing_defs.add(symbol)
@@ -608,6 +609,7 @@ class CTypeLowerer:
             proofs.append(
                 IREnumDef(
                     name=None,
+                    is_private=True,
                     values=[
                         IREnumValue(
                             name=f"__btrc_atomic_lock_free_{symbol}",

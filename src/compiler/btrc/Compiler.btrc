@@ -79,6 +79,11 @@ class Compiler {
 			if (restored != null) {
 				cached.inputPaths = input.inputPaths;
 				cached.unitPaths = restored.emittedUnits;
+				if (cached.headerNames.length > 0 && !options.unitsPrefix.isEmpty()) {
+					string hdrDir = PathTools.dirname(FeNativeLinkPlan.outputPrefix(options.unitsPrefix));
+					cached.headerPaths = [];
+					for hname in cached.headerNames { cached.headerPaths.push(PathTools.join(hdrDir, hname)); }
+				}
 				BtrccPhaseTimer.mark("artifact-hit");
 				BtrccPhaseTimer.print();
 				return cached;

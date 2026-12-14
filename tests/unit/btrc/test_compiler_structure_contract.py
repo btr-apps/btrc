@@ -201,8 +201,11 @@ INTENTIONAL_DEFINITION_ONLY_METHODS = frozenset(
         ("GpuType", "matrixOf"),
         # Exercised by fixtures/ModuleRecordDriver.btrc against the reference's
         # whole-program facts digest; btrcc itself keys each group by
-        # btrc-module-group-program-v3 since acc6bf36c.
+        # btrc-module-group-program-v3 since acc6bf36c and emits modular headers
+        # without a declarations-only lowering session since Stage M4.
         ("ModuleUnitCompiler", "programFactsDigest"),
+        ("ModuleUnitDeclarations", "dependencyDigest"),
+        ("ModuleUnitDeclarations", "tableDigest"),
         # Exercised by fixtures/DesignatorFactsDriver.btrc and JumpValidationDriver.btrc.
         ("SemanticAnalyzer", "configureValidationRecords"),
         # Public reachability and M0/M1/M2 modular-compilation helpers.

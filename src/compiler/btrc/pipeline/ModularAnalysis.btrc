@@ -186,7 +186,7 @@ class ModularGroupRecord {
 
 	class string btriKind() { return "group-interface-v2"; }
 
-	class string btrsKind() { return "summary-file-v5"; }
+	class string btrsKind() { return "group-summary-v2"; }
 
 	public void writeTo(ModularTextWriter w) {
 		w.writeStr(self.group);
@@ -355,6 +355,13 @@ class ModularGenerationRecord {
 	public Vector<string> programLexicalTypeNames = [];
 	public string fileOrderDigest = "";
 	public string programDeclarationTable = "";
+	public string runtimeHeaderKey = "";
+	public string runtimeHeaderDigest = "";
+	public string programHeaderKey = "";
+	public string programHeaderDigest = "";
+	public Vector<string> programHeaderSymbols = [];
+	public Map<string, Vector<string>> packageHeaders = {};
+	public Map<string, string> groupPackages = {};
 
 	public ModularGenerationRecord() {}
 
@@ -367,7 +374,7 @@ class ModularGenerationRecord {
 	/// Serializes this generation record as fast length-prefixed flat text.
 	public string toText() {
 		ModularTextWriter w = ModularTextWriter();
-		w.writeStr("btrc-modgen-v3");
+		w.writeStr("btrc-modgen-v4");
 		w.writeStr(self.context);
 		w.writeStr(self.stdlibSourceDigest);
 		w.writeStr(self.nativeIdentity);
@@ -410,6 +417,15 @@ class ModularGenerationRecord {
 			w.writeStrings(row.instanceRefs);
 			w.writeStrings(row.helpers);
 			w.writeStrings(row.consultedSources);
+			w.writeInt(row.headers.length);
+			for h in row.headers {
+				w.writeStr(h.name);
+				w.writeStr(h.digest);
+				w.writeStr(h.key);
+				w.writeBool(h.pure);
+			}
+			w.writeStrings(row.pkgHeaders);
+			w.writeBool(row.usesProgramHeader);
 		}
 		w.writeInt(self.programPreprocessor.length);
 		for decl in self.programPreprocessor {
@@ -473,13 +489,32 @@ class ModularGenerationRecord {
 		w.writeStrings(self.programLexicalTypeNames);
 		w.writeStr(self.fileOrderDigest);
 		w.writeStr(self.programDeclarationTable);
+		w.writeStr(self.runtimeHeaderKey);
+		w.writeStr(self.runtimeHeaderDigest);
+		w.writeStr(self.programHeaderKey);
+		w.writeStr(self.programHeaderDigest);
+		w.writeStrings(self.programHeaderSymbols);
+		Vector<string> phkeys = self.packageHeaders.keys();
+		phkeys.sort();
+		w.writeInt(phkeys.length);
+		for k in phkeys {
+			w.writeStr(k);
+			w.writeStrings(self.packageHeaders.get(k));
+		}
+		Vector<string> gpkeys = self.groupPackages.keys();
+		gpkeys.sort();
+		w.writeInt(gpkeys.length);
+		for k in gpkeys {
+			w.writeStr(k);
+			w.writeStr(self.groupPackages.get(k));
+		}
 		return w.finish();
 	}
 
 	/// Decodes a `ModularGenerationRecord` from flat text, or returns null when malformed.
 	class ModularGenerationRecord? fromText(string text) {
 		ModularTextReader r = ModularTextReader(text);
-		if (r.readStr() != "btrc-modgen-v3" || !r.ok) { return null; }
+		if (r.readStr() != "btrc-modgen-v4" || !r.ok) { return null; }
 		ModularGenerationRecord rec = ModularGenerationRecord();
 		rec.context = r.readStr();
 		rec.stdlibSourceDigest = r.readStr();
@@ -533,6 +568,18 @@ class ModularGenerationRecord {
 			r.readStrings(row.instanceRefs);
 			r.readStrings(row.helpers);
 			r.readStrings(row.consultedSources);
+			int hcount = r.readInt();
+			if (!r.ok || hcount < 0) { return null; }
+			for (int hi = 0; hi < hcount; hi++) {
+				string hname = r.readStr();
+				string hdig = r.readStr();
+				string hkey = r.readStr();
+				bool hpure = r.readBool();
+				if (!r.ok) { return null; }
+				row.headers.push(ModuleHeaderRef(hname, hdig, hkey, hpure));
+			}
+			r.readStrings(row.pkgHeaders);
+			row.usesProgramHeader = r.readBool();
 			if (!r.ok) { return null; }
 			rec.unitRows.push(row);
 		}
@@ -614,6 +661,28 @@ class ModularGenerationRecord {
 		r.readStrings(rec.programLexicalTypeNames);
 		rec.fileOrderDigest = r.readStr();
 		rec.programDeclarationTable = r.readStr();
+		rec.runtimeHeaderKey = r.readStr();
+		rec.runtimeHeaderDigest = r.readStr();
+		rec.programHeaderKey = r.readStr();
+		rec.programHeaderDigest = r.readStr();
+		r.readStrings(rec.programHeaderSymbols);
+		int phn = r.readInt();
+		if (!r.ok || phn < 0) { return null; }
+		for (int i = 0; i < phn; i++) {
+			string k = r.readStr();
+			Vector<string> vals = [];
+			r.readStrings(vals);
+			if (!r.ok) { return null; }
+			rec.packageHeaders.put(k, vals);
+		}
+		int gpn = r.readInt();
+		if (!r.ok || gpn < 0) { return null; }
+		for (int i = 0; i < gpn; i++) {
+			string k = r.readStr();
+			string v = r.readStr();
+			if (!r.ok) { return null; }
+			rec.groupPackages.put(k, v);
+		}
 		return r.atEnd() ? rec : null;
 	}
 }
@@ -1219,6 +1288,19 @@ class ModularCompiler {
 		gen.programLexicalTypeNames = ModularCompiler.collectLexicalTypeNames(program, analyzed);
 		gen.fileOrderDigest = scan.fileOrderDigest;
 		gen.programDeclarationTable = snap.programDeclarationTable;
+		if (!snap.runtimeHeaderText.isEmpty()) {
+			ModuleHeaderRef rtRef = ModularHeaderIndex.storeHeaderBlob(store, ModularHeaderIndex.runtimeHeader(), snap.runtimeHeaderText, false);
+			gen.runtimeHeaderKey = rtRef.key;
+			gen.runtimeHeaderDigest = rtRef.digest;
+		}
+		if (!snap.programHeaderText.isEmpty()) {
+			ModuleHeaderRef progRef = ModularHeaderIndex.storeHeaderBlob(store, ModularHeaderIndex.programHeader(), snap.programHeaderText, false);
+			gen.programHeaderKey = progRef.key;
+			gen.programHeaderDigest = progRef.digest;
+		}
+		gen.programHeaderSymbols = snap.programHeaderSymbols;
+		gen.packageHeaders = snap.packageHeaders;
+		gen.groupPackages = snap.groupPackages;
 		string genText = gen.toText();
 		string genDigest = BtrccFastDigest.digest(genText);
 		string genKey = ModuleUnitInterfaces.cacheKey(ModularGenerationRecord.recordKind(), rootId, genDigest);
@@ -1797,6 +1879,43 @@ class ModularCompiler {
 		return miss;
 	}
 
+	private bool sameHeaderRefs(Vector<ModuleHeaderRef> left, Vector<ModuleHeaderRef> right) {
+		if (left.length != right.length) { return false; }
+		for (int i = 0; i < left.length; i++) {
+			ModuleHeaderRef a = left.get(i);
+			ModuleHeaderRef b = right.get(i);
+			if (a.name != b.name || a.digest != b.digest || a.key != b.key || a.pure != b.pure) { return false; }
+		}
+		return true;
+	}
+
+	private bool sameStrings(Vector<string> left, Vector<string> right) {
+		if (left.length != right.length) { return false; }
+		for (int i = 0; i < left.length; i++) { if (left.get(i) != right.get(i)) { return false; } }
+		return true;
+	}
+
+	private bool loadOrDeferHeader(IBtrccArtifactCache store, BtrccOptions options, string hname, string hdigest, string hkey, Map<string, string> outTexts, Map<string, string> outDigests, Map<string, string> outKeys, Map<string, bool> outDeferred) {
+		if (outDigests.has(hname) && outDigests.get(hname) == hdigest) { return true; }
+		if (options.heldHeaderOutputs.has(hname) && options.heldHeaderOutputs.get(hname) == hdigest) {
+			BtrccModuleUnitPayload? recOnly = store.loadModuleUnitRecord(hkey);
+			if (recOnly != null && recOnly.record == ModularHeaderIndex.headerBlobKind() && recOnly.textDigest == hdigest) {
+				outTexts.put(hname, "");
+				outDigests.put(hname, hdigest);
+				outKeys.put(hname, hkey);
+				outDeferred.put(hname, true);
+				return true;
+			}
+		}
+		BtrccModuleUnitPayload? loaded = store.loadModuleUnit(hkey);
+		if (loaded == null || loaded.record != ModularHeaderIndex.headerBlobKind() || BtrccFastDigest.digest(loaded.text) != hdigest) { return false; }
+		outTexts.put(hname, loaded.text);
+		outDigests.put(hname, hdigest);
+		outKeys.put(hname, hkey);
+		outDeferred.put(hname, false);
+		return true;
+	}
+
 	private BtrccCompilationResult? tryScopedLowering(IBtrccArtifactCache store, string context, BtrccResolvedCompilation input, BtrccOptions options, ModularGroupScan scan, ModularGenerationRecord priorGen, Map<string, ModularGenGroupRow> priorGroupRows, Map<string, ModularGroupRecord> priorGroupRecords, Map<string, ModularGroupRecord> records, Map<string, ModularAnalyzedGroup> analyzedGroups, Map<string, string> revertedGroups, StdlibArchivePartition? stdlibArchive, GpuTargetSelection gpuPayloads, int analyzedCount, int reusedCount, int earlyCutoffCount) {
 		FeResolvedSource resolved = input.source;
 		FeResolvedPackages packages = input.packages;
@@ -1876,6 +1995,22 @@ class ModularCompiler {
 
 		Map<string, ModularGenUnitRow> updatedUnitRows = {};
 		Map<string, string> updatedUnitTexts = {};
+		Map<string, string> updatedHeaderTexts = {};
+		Map<string, string> updatedHeaderDigests = {};
+		Map<string, string> updatedHeaderKeys = {};
+		Map<string, bool> updatedHeaderDeferred = {};
+		Map<string, bool> groupsWithHeader = {};
+		for urow in priorGen.unitRows {
+			if (urow.stateName != urow.baseGroup) { continue; }
+			string expectedHdr = ModularHeaderIndex.groupHeaderName(urow.baseGroup);
+			for h in urow.headers {
+				if (h.name == expectedHdr) { groupsWithHeader.put(urow.baseGroup, true); break; }
+			}
+		}
+		Map<string, bool> emptyGroups = {};
+		for g in priorGen.groupOrder {
+			if (!groupsWithHeader.has(g)) { emptyGroups.put(g, true); }
+		}
 		int releasesDelta = 0;
 
 		for grp in revertedGroups.keys() {
@@ -1897,6 +2032,9 @@ class ModularCompiler {
 			if (ModuleUnitCompiler.realtimeDigest(revRec.realtimeRoots, revRec.realtimeProofs) != oldRow.realtimeDigest) { return null; }
 			if (revRec.programRelease != priorGen.programReleasesCyclable || revRec.definesEntry != oldRow.definesEntry) { return null; }
 			if (!priorGen.programDeclarationTable.isEmpty() && revRec.declarationTable != priorGen.programDeclarationTable) { return null; }
+			if (!self.sameHeaderRefs(revRec.headers, oldRow.headers) || !self.sameStrings(revRec.pkgHeaders, oldRow.pkgHeaders)) { return null; }
+			if (revRec.usesProgramHeader != oldRow.usesProgramHeader) { return null; }
+			if (!ModularHeaderIndex.loadCachedHeaders(revRec, store, options.heldHeaderOutputs, updatedHeaderTexts, updatedHeaderDigests, updatedHeaderKeys, updatedHeaderDeferred)) { return null; }
 			Map<string, bool> revHelperMap = {};
 			for h in revRec.helpers {
 				if (!priorGen.programHelperCounts.has(h)) { return null; }
@@ -1926,6 +2064,9 @@ class ModularCompiler {
 			revRow.helpers = revRec.helpers;
 			revRow.consultedSources = revRec.consultedSources.keys();
 			revRow.consultedSources.sort();
+			revRow.headers = revRec.headers;
+			revRow.pkgHeaders = revRec.pkgHeaders;
+			revRow.usesProgramHeader = revRec.usesProgramHeader;
 			updatedUnitRows.put(grp, revRow);
 			updatedUnitTexts.put(grp, revRec.text);
 		}
@@ -1937,7 +2078,7 @@ class ModularCompiler {
 			for wt in priorGen.programWeakTargets { ag.analyzed.weakTargetBases.put(wt, true); }
 			for tn in priorGen.programLexicalTypeNames { ag.analyzed.externalLexicalTypeNames.put(tn, true); }
 
-			/* Scoped declarations-only lowering over P_G's closure ONLY. */
+			/* Lower ONLY `grp` in modular-header mode (ZERO `<declarations>` session). */
 			Map<Node, bool> lowerStdlibNatives = {};
 			Map<Node, bool> lowerStdlibHeaders = {};
 			for imp in ag.analyzed.nativeDeclarations {
@@ -1948,35 +2089,15 @@ class ModularCompiler {
 			}
 			StdlibClassification? subStdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(ag.subProgram.declarations(), self.hostedAbi, lowerStdlibNatives, lowerStdlibHeaders) : null;
 			LoweringProgramFacts facts = LoweringProgramFacts();
-			IRLowerer declLowerer = IRLowerer(ag.analyzed, self.hostedAbi, ag.declarationRegistry, ag.operatorSemantics, ag.expressionTypes, ag.gpuProgram, ag.managedValueSemantics, ag.cycleSemantics, runtimeHelpers, input.sourcePath, resolved.stdlibLineCount, resolved.userLines);
-			declLowerer.shareProgramFacts(facts);
-			if (options.runDce) { declLowerer.setStdlibKeys(subStdlibKeys); }
-			declLowerer.setNativeDefines(packages.linkPlan.preprocessorDefinitions());
-			declLowerer.setDebug(options.debug);
-			declLowerer.setGpuUnchecked(options.gpuUnchecked);
-			declLowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
-			declLowerer.configureModuleUnit("<declarations>", scan.groupOfFile, false, 0, 1, "", "");
-			IRModule declarations = declLowerer.lower(ag.subProgram);
-			keep declLowerer;
-			if (stdlibArchive != null) { stdlibArchive.partition(declarations); }
-			/* Inject whole-program preprocessor directives so emitted preamble is 100% byte-identical. */
-			declarations.preprocessorDecls = [];
-			for pdecl in priorGen.programPreprocessor { declarations.preprocessorDecls.push(pdecl); }
-			ModuleUnitDeclarations shared = ModuleUnitDeclarations(declarations);
-			shared.gpuMetallibCompiler = self.gpuMetallibCompiler;
-			shared.seedNativeHeaders(priorGen.programNativeHeaders);
-			shared.configureNativeHeaders(ag.analyzed.nativeDeclarations);
-
-			/* Lower ONLY `grp`. */
-			Vector<FeLine> noLines = [];
-			IRLowerer unitLowerer = IRLowerer(ag.analyzed, self.hostedAbi, ag.declarationRegistry, ag.operatorSemantics, ag.expressionTypes, ag.gpuProgram, ag.managedValueSemantics, ag.cycleSemantics, runtimeHelpers, input.sourcePath, resolved.stdlibLineCount, facts.sourceConfigured ? noLines : resolved.userLines);
+			IRLowerer unitLowerer = IRLowerer(ag.analyzed, self.hostedAbi, ag.declarationRegistry, ag.operatorSemantics, ag.expressionTypes, ag.gpuProgram, ag.managedValueSemantics, ag.cycleSemantics, runtimeHelpers, input.sourcePath, resolved.stdlibLineCount, resolved.userLines);
 			unitLowerer.shareProgramFacts(facts);
 			if (options.runDce) { unitLowerer.setStdlibKeys(subStdlibKeys); }
 			unitLowerer.setNativeDefines(packages.linkPlan.preprocessorDefinitions());
 			unitLowerer.setDebug(options.debug);
 			unitLowerer.setGpuUnchecked(options.gpuUnchecked);
 			unitLowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
-			unitLowerer.configureModuleUnit(grp, scan.groupOfFile, true, 0, 1, "", "");
+			unitLowerer.configureModuleUnit(grp, scan.groupOfFile, true, 0, 1, "", "", true);
+			unitLowerer.prepareProgramFacts(ag.subProgram, facts);
 			IRModule unit = unitLowerer.lower(ag.subProgram);
 			Map<string, bool> instDefs = unitLowerer.instanceDefinitions();
 			Map<string, bool> consultedFiles = unitLowerer.consultedSources();
@@ -1984,24 +2105,17 @@ class ModularCompiler {
 			if (unit.nativeUnits.length > 0) { return null; }
 			unit.debug = options.debug;
 			unit.batchRuntime = options.batchRuntime;
-			/* Restore whole-program unit directive ordering before merging shared declarations so include order is byte-identical. */
-			Vector<IRPreprocessorDecl> mergedPreproc = [];
-			for pdecl in priorGen.programUnitPreprocessor { mergedPreproc.push(pdecl); }
-			for existing in unit.preprocessorDecls {
-				bool dup = false;
-				if (existing.kind == IR_PREPROCESSOR_INCLUDE) {
-					for prev in mergedPreproc {
-						if (prev.kind == existing.kind && prev.header == existing.header && prev.isSystem == existing.isSystem && prev.name == existing.name && prev.replacement == existing.replacement) { dup = true; break; }
-					}
-				} else {
-					for prev in mergedPreproc {
-						if (prev.kind == existing.kind && prev.name == existing.name && prev.replacement == existing.replacement && prev.functionLike == existing.functionLike) { dup = true; break; }
-					}
-				}
-				if (!dup) { mergedPreproc.push(existing); }
+
+			ModularHeaderIndex headerIndex = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
+			ModularExtractedHeader extHdr = headerIndex.extractHeaderIR(unit, grp);
+			if (stdlibArchive != null && !extHdr.isEmpty) {
+				stdlibArchive.partition(extHdr.module);
+				extHdr.isEmpty = ModularHeaderIndex.headerModuleIsEmpty(extHdr.module);
 			}
-			unit.preprocessorDecls = mergedPreproc;
-			Vector<string> declRoots = shared.mergeInto(unit);
+			bool headerPure = headerIndex.headerIsPure(extHdr.module, extHdr.isEmpty);
+			string ownHdr = !extHdr.isEmpty ? ModularHeaderIndex.groupHeaderName(grp) : "";
+			Vector<string> depHdrs = headerIndex.resolveDepHeaders(grp, emptyGroups);
+
 			for imp in ag.analyzed.nativeDeclarations {
 				var contract = imp.callContract;
 				if (contract != null && contract.realtimeSafe) {
@@ -2100,18 +2214,61 @@ class ModularCompiler {
 				}
 			}
 
+			string headerText = "";
+			Vector<ModuleHeaderRef> recHeaders = [];
+			if (!ownHdr.isEmpty()) {
+				headerText = headerIndex.emitHeader(extHdr.module, ownHdr, depHdrs, extHdr.exported);
+				string hdig = BtrccFastDigest.digest(headerText);
+				string hkey = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), ownHdr, hdig);
+				recHeaders.push(ModuleHeaderRef(ownHdr, hdig, hkey, headerPure));
+			}
+			if (!self.sameHeaderRefs(recHeaders, oldRow.headers)) { return null; }
+			if (!ownHdr.isEmpty() && !headerText.isEmpty()) {
+				ModuleHeaderRef storedH = recHeaders.get(0);
+				updatedHeaderTexts.put(ownHdr, headerText);
+				updatedHeaderDigests.put(ownHdr, storedH.digest);
+				updatedHeaderKeys.put(ownHdr, storedH.key);
+				updatedHeaderDeferred.put(ownHdr, false);
+			}
+
 			string text = "";
+			bool usesProgramHeader = false;
+			Vector<string> pkgHeaders = [];
+			for p in oldRow.pkgHeaders { pkgHeaders.push(p); }
 			if (kept) {
 				if (options.debug) { unit.debugCfile = FeNativeLinkPlan.outputPrefix(options.unitsPrefix) + "." + errorGroup + ".c"; }
+				/* Restore whole-program user directive ordering so emitted prologues match clean builds byte-for-byte. */
+				Vector<IRPreprocessorDecl> mergedPreproc = [];
+				for pdecl in priorGen.programUnitPreprocessor { mergedPreproc.push(pdecl); }
+				for existing in unit.preprocessorDecls {
+					bool dup = false;
+					if (existing.kind == IR_PREPROCESSOR_INCLUDE) {
+						for prev in mergedPreproc {
+							if (prev.kind == existing.kind && prev.header == existing.header && prev.isSystem == existing.isSystem && prev.name == existing.name && prev.replacement == existing.replacement) { dup = true; break; }
+						}
+					} else {
+						for prev in mergedPreproc {
+							if (prev.kind == existing.kind && prev.name == existing.name && prev.replacement == existing.replacement && prev.functionLike == existing.functionLike) { dup = true; break; }
+						}
+					}
+					if (!dup) { mergedPreproc.push(existing); }
+				}
+				unit.preprocessorDecls = mergedPreproc;
 				CEmitter emitter = CEmitter();
 				emitter.useMetallibCompiler(self.gpuMetallibCompiler);
-				text = shared.emitModuleUnitTrimmed(unit, emitter);
+				Vector<string> noInst = [];
+				ModularUnitEmission emitted = headerIndex.emitModularUnit(unit, grp, ownHdr, depHdrs, pkgHeaders, emptyGroups, extHdr.provided, false, noInst, null, "", emitter);
+				text = emitted.text;
+				usesProgramHeader = emitted.usesProgramHeader;
+			} else {
+				pkgHeaders = [];
 			}
+			if (usesProgramHeader != oldRow.usesProgramHeader) { return null; }
 			string textDigest = BtrccFastDigest.digest(text);
 			string unitKey = ModuleUnitCompiler.cacheKey(unitContext, grp, scan.sourceDigests.get(grp), oldRow.scopedProgramIdentity);
 			string linkPlanFragment = FeNativeLinkPlan.moduleFragment(errorGroup, text, kept, textDigest);
 
-			/* Persist exact M3-B ModuleUnitRecord under `unitKey`. */
+			/* Persist exact ModuleUnitRecord under `unitKey`. */
 			ModuleUnitRecord urec = ModuleUnitRecord();
 			urec.group = grp;
 			urec.text = text;
@@ -2130,9 +2287,10 @@ class ModularCompiler {
 			urec.graph = graph;
 			urec.keptInstances = [];
 			urec.consultedSources = consultedGroups;
-			urec.declarationRoots = declRoots;
-			urec.declarationDigest = shared.dependencyDigest(declRoots);
-			urec.declarationTable = priorGen.programDeclarationTable.isEmpty() ? shared.tableDigest() : priorGen.programDeclarationTable;
+			urec.declarationTable = priorGen.programDeclarationTable.isEmpty() ? headerIndex.prologueDigest() : priorGen.programDeclarationTable;
+			urec.headers = recHeaders;
+			urec.pkgHeaders = pkgHeaders;
+			urec.usesProgramHeader = usesProgramHeader;
 			string recText = urec.toText();
 			if (!recText.isEmpty()) {
 				BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recText, text, ag.header, linkPlanFragment);
@@ -2150,10 +2308,12 @@ class ModularCompiler {
 			newRow.helpers = helpers;
 			newRow.consultedSources = consultedGroups.keys();
 			newRow.consultedSources.sort();
+			newRow.headers = recHeaders;
+			newRow.pkgHeaders = pkgHeaders;
+			newRow.usesProgramHeader = usesProgramHeader;
 			updatedUnitRows.put(grp, newRow);
 			updatedUnitTexts.put(grp, text);
-			keep shared;
-			keep declarations;
+			keep headerIndex;
 		}
 
 		/* Ensure program-wide releasesCyclable flag did not flip. */
@@ -2161,7 +2321,7 @@ class ModularCompiler {
 		bool nextProgramReleases = nextReleasesCount > 0;
 		if (nextProgramReleases != priorGen.programReleasesCyclable) { return null; }
 
-		/* Load cached primary, runtime, and any generated ObjC/C++ units, verifying SHA-256 digests. */
+		/* Load cached primary, runtime, headers, and any generated ObjC/C++ units, verifying SHA-256 digests. */
 		string? primaryText = ModularCompiler.loadTextBlob(store, priorGen.primaryKey, priorGen.primaryDigest);
 		if (primaryText == null) { return null; }
 		string runtimeText = "";
@@ -2170,6 +2330,29 @@ class ModularCompiler {
 			if (rtLoaded == null) { return null; }
 			runtimeText = rtLoaded;
 		}
+		Map<string, string> outHeaderTexts = {};
+		Map<string, string> outHeaderDigests = {};
+		Map<string, string> outHeaderKeys = {};
+		Map<string, bool> outHeaderDeferred = {};
+		for hname in updatedHeaderTexts.keys() {
+			outHeaderTexts.put(hname, updatedHeaderTexts.get(hname));
+			outHeaderDigests.put(hname, updatedHeaderDigests.get(hname));
+			outHeaderKeys.put(hname, updatedHeaderKeys.get(hname));
+			outHeaderDeferred.put(hname, updatedHeaderDeferred.get(hname));
+		}
+		if (!priorGen.runtimeHeaderKey.isEmpty()) {
+			if (!self.loadOrDeferHeader(store, options, ModularHeaderIndex.runtimeHeader(), priorGen.runtimeHeaderDigest, priorGen.runtimeHeaderKey, outHeaderTexts, outHeaderDigests, outHeaderKeys, outHeaderDeferred)) { return null; }
+		}
+		if (!priorGen.programHeaderKey.isEmpty()) {
+			if (!self.loadOrDeferHeader(store, options, ModularHeaderIndex.programHeader(), priorGen.programHeaderDigest, priorGen.programHeaderKey, outHeaderTexts, outHeaderDigests, outHeaderKeys, outHeaderDeferred)) { return null; }
+		}
+		for pkgHdr in priorGen.packageHeaders.keys() {
+			string pkgText = CEmitter().emitPackageHeader(ModularHeaderIndex.guardFromFilename(pkgHdr), priorGen.packageHeaders.get(pkgHdr));
+			outHeaderTexts.put(pkgHdr, pkgText);
+			outHeaderDigests.put(pkgHdr, BtrccFastDigest.digest(pkgText));
+			outHeaderKeys.put(pkgHdr, "");
+			outHeaderDeferred.put(pkgHdr, false);
+		}
 		Vector<FeNativeGeneratedUnit> restoredGenUnits = [];
 		for gunit in priorGen.programGeneratedUnits {
 			string? gtext = ModularCompiler.loadTextBlob(store, gunit.key, gunit.digest);
@@ -2177,7 +2360,7 @@ class ModularCompiler {
 			restoredGenUnits.push(FeNativeGeneratedUnit(gunit.name, gunit.language, gunit.std, gunit.mode, gtext));
 		}
 
-		/* Assemble final unit list, deferring unchanged units whose output matches `options.heldUnitOutputs`. */
+		/* Assemble final unit and header lists, deferring unchanged outputs matching `heldUnitOutputs` / `heldHeaderOutputs`. */
 		Vector<string> outUnits = [];
 		Vector<string> outUnitNames = [];
 		Vector<string> outUnitDigests = [];
@@ -2194,6 +2377,9 @@ class ModularCompiler {
 		for urow in priorGen.unitRows {
 			ModularGenUnitRow active = updatedUnitRows.has(urow.stateName) ? updatedUnitRows.get(urow.stateName) : urow;
 			nextUnitRows.push(active);
+			for h in active.headers {
+				if (!self.loadOrDeferHeader(store, options, h.name, h.digest, h.key, outHeaderTexts, outHeaderDigests, outHeaderKeys, outHeaderDeferred)) { return null; }
+			}
 			if (!active.kept) { continue; }
 			if (updatedUnitTexts.has(active.stateName)) {
 				outUnits.push(updatedUnitTexts.get(active.stateName));
@@ -2292,6 +2478,19 @@ class ModularCompiler {
 		res.unitDeferred = outUnitDeferred;
 		res.unitPaths = packages.linkPlan.emittedUnits;
 		res.unitDigests = packages.linkPlan.emittedUnitDigests;
+		Vector<string> sortedHeaderNames = outHeaderTexts.keys();
+		sortedHeaderNames.sort();
+		if (sortedHeaderNames.length > 0) {
+			string headerDir = PathTools.dirname(modulePrefix);
+			for hname in sortedHeaderNames {
+				res.headerNames.push(hname);
+				res.headers.push(outHeaderTexts.get(hname));
+				res.headerDigests.push(outHeaderDigests.get(hname));
+				res.headerKeys.push(outHeaderKeys.get(hname));
+				res.headerDeferred.push(outHeaderDeferred.get(hname));
+				res.headerPaths.push(PathTools.join(headerDir, hname));
+			}
+		}
 		res.inputPaths = input.inputPaths;
 		res.moduleUnitsLowered = loweredList;
 		res.moduleUnitsReused = reusedList;

@@ -1030,6 +1030,26 @@ class CompilationPipeline:
         self._add_native_realtime_externals(module, analyzed)
         return module
 
+    def _prepare_program_facts(self, analyzed, filename, options, source_map, groups, facts, *, native_defines=()):
+        """Prepare program lowering facts, cycle visitor names, and native sidecars without a declarations session."""
+        lowerer = self._lowerer(
+            analyzed,
+            filename,
+            options,
+            source_map,
+            groups=groups,
+            owned_group="",
+            program_facts=facts,
+            modular_headers=True,
+            native_defines=native_defines,
+        )
+        lowerer.prepare_program_facts()
+        visitors = lowerer.collect_visitor_names()
+        sidecars, native_defs = lowerer.lower_native_sidecars()
+        if native_defs:
+            facts.error_definitions.update(native_defs)
+        return visitors, sidecars
+
     def _lowerer(
         self,
         analyzed,
@@ -1041,6 +1061,7 @@ class CompilationPipeline:
         program_facts=None,
         unit_facts: ModuleLoweringFacts | None = None,
         declarations_elsewhere=False,
+        modular_headers=False,
         shard_index=0,
         shard_count=1,
         fragment_kind="",
@@ -1067,6 +1088,7 @@ class CompilationPipeline:
             program_facts=program_facts,
             unit_facts=unit_facts,
             declarations_elsewhere=declarations_elsewhere,
+            modular_headers=modular_headers,
             shard_index=shard_index,
             shard_count=shard_count,
             fragment_kind=fragment_kind,
@@ -1249,6 +1271,7 @@ class CompilationPipeline:
             and options.use_cache
             and module_store is not None
             and source.strict_imports
+            and options.summaries_dir is None
             and not uses_archive
             and not source.stdlib_source
         ):
@@ -1262,6 +1285,7 @@ class CompilationPipeline:
                 self._result,
                 self.failure_for,
                 self.gpu_payloads,
+                self.freestanding_runtime,
             )
             modular_context = ModularCompiler.context_digest(
                 options,
@@ -1417,6 +1441,7 @@ class CompilationPipeline:
                     self._finalize_module_unit_ir,
                     self.runtime_catalog,
                     self.freestanding_runtime,
+                    prepare_facts=self._prepare_program_facts,
                 ).compile(
                     analyzed,
                     source,
@@ -1457,6 +1482,8 @@ class CompilationPipeline:
                 c_source=build.primary,
                 c_units=build.units,
                 c_unit_names=build.unit_names,
+                c_headers=build.headers,
+                c_header_names=build.header_names,
                 module_units_lowered=build.lowered,
                 module_units_reused=build.reused,
                 worker_profiles=build.worker_profiles,

@@ -165,7 +165,75 @@ class IRLowerer {
 	public Map<string, bool> consultedSources() { return self.context.consultedSources; }
 
 	/* Lower one compilation group's module unit (see LoweringContext). */
-	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") { self.context.configureModuleUnit(ownedGroup, groupOfFile, declarationsElsewhere, shardIndex, shardCount, fragmentKind, fragmentSymbol); }
+	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "", bool modularHeaders = false) { self.context.configureModuleUnit(ownedGroup, groupOfFile, declarationsElsewhere, shardIndex, shardCount, fragmentKind, fragmentSymbol, modularHeaders); }
+
+	/// Populates `facts` (generic plans, stdlib reachability, pack alignments, module index, and program error definitions) without running a declarations-only lowering session.
+	public void prepareProgramFacts(Node program, LoweringProgramFacts facts) {
+		self.context.program = program;
+		self.expressionTypes.disableMemo();
+		self.slotAdapters.reset();
+		StdlibClassification? stdlibKeys = self.stdlibKeys;
+		self.ensureGenericPlans(facts);
+		Vector<GenericClassLoweringPlan> classPlans = facts.classPlans;
+		Vector<GenericMethodLoweringPlan> methodPlans = facts.methodPlans;
+		if (!facts.reachabilityComputed) {
+			if (stdlibKeys == null) {
+				self.context.reachability = null;
+			} else {
+				Vector<Node> instantiated = [];
+				Vector<Node> instantiatedTypes = [];
+				for classPlan in classPlans {
+					instantiated.push(classPlan.declaration);
+					for argument in classPlan.instance.args { instantiatedTypes.push(argument); }
+				}
+				for methodPlan in methodPlans {
+					instantiated.push(methodPlan.owner);
+					instantiated.push(methodPlan.method);
+					for argument in methodPlan.instance.classArgs { instantiatedTypes.push(argument); }
+					for argument in methodPlan.instance.methodArgs { instantiatedTypes.push(argument); }
+				}
+				self.context.reachability = StdlibReachability(program.declarations(), stdlibKeys, instantiated, instantiatedTypes, self.analyzed.stdlibMentions);
+			}
+			if (self.analyzed.unreachedStdlibBodies.length > 0) {
+				StdlibReachability? reachability = self.context.reachability;
+				if (reachability == null) { throw "Stdlib lowering requires semantic body coverage"; }
+				Map<Node, bool> excluded = reachability.unreachedBodies(program.declarations());
+				for body in self.analyzed.unreachedStdlibBodies.keys() {
+					if (!excluded.has(body)) { throw "Stdlib lowering selected a body that semantic analysis did not check"; }
+				}
+			}
+			facts.reachability = self.context.reachability;
+			facts.reachabilityComputed = true;
+		} else {
+			self.context.reachability = facts.reachability;
+		}
+		if (!facts.alignmentsComputed) {
+			facts.packAlignments = self.declarations.packAlignments(program);
+			facts.alignmentsComputed = true;
+		}
+		if (self.context.moduleUnits && !facts.moduleIndexComputed) {
+			self.buildModuleIndex(program, facts);
+		}
+		if (facts.errorDefinitions.length == 0) {
+			IRModule scratch = IRModule();
+			self.context.bindModule(scratch);
+			self.declarations.collectProgramErrorDefinitions(program, classPlans, methodPlans, facts.errorDefinitions);
+		}
+	}
+
+	/// Computes program-wide `__btrc_arc_visit_<Class>` names without a declarations-only session.
+	public Map<string, bool> collectVisitorNames(Node program) { return self.declarations.collectVisitorNames(program); }
+
+	/// Lowers only native-binding declarations to collect ObjC/C++ sidecar units and native error definitions.
+	public Map<string, IRModule> lowerNativeSidecars(Node program, LoweringProgramFacts facts) {
+		if (self.analyzed.nativeDeclarations.length == 0) { return {}; }
+		IRModule scratch = IRModule();
+		self.context.bindModule(scratch);
+		self.context.packAlignments = facts.packAlignments;
+		self.context.reachability = facts.reachability;
+		self.declarations.lowerNativeSidecars(program, scratch, facts.errorDefinitions);
+		return scratch.nativeUnits;
+	}
 
 	private void ensureGenericPlans(LoweringProgramFacts? facts) {
 		if (facts != null && facts.genericPlansComputed) { return; }
@@ -251,7 +319,23 @@ class IRLowerer {
 		 * declarations lowers only what its own group defines, plus every
 		 * group's directives. */
 		bool shared = self.context.declarationsElsewhere;
+		bool modular = self.context.modularHeaders;
+		string fragKind = self.context.fragmentKind;
+		string fragSymbol = self.context.fragmentSymbol;
+		bool instanceFragment = fragKind == "class" || fragKind == "method";
 		if (!shared) { self.declarations.emitForwardDecls(program, module); }
+		else if (modular) {
+			if (!instanceFragment && self.context.shardIndex == 0) { self.declarations.emitForwardDecls(program, module); }
+			else if (fragKind == "class") {
+				if (facts != null && facts.classPlanBySymbol.has(fragSymbol)) {
+					GenericClassLoweringPlan cp = facts.classPlanBySymbol.get(fragSymbol);
+					if (self.context.groupOfLine(cp.declaration.line) == self.context.ownedGroup) {
+						module.structForwards.push(IRStructForward(cp.instance.mangled));
+					}
+				}
+			}
+			self.declarations.emitTupleStructs(program, module);
+		}
 		/* Span shapes are registered throughout lowering. Preserve their
 		 * declaration phase after tuples and before ordinary class layouts. */
 		int spanForwardPosition = module.structForwards.length;
@@ -259,12 +343,11 @@ class IRLowerer {
 		if (!shared) {
 			self.declarations.emitTypedefs(program, module);
 			self.declarations.emitStructDefinitions(program, module);
+		} else if (modular && !instanceFragment && self.context.shardIndex == 0) {
+			self.declarations.emitStructDefinitions(program, module);
 		}
 		/* The entry points this unit defines (module-unit lowering gives each
 		 * to the unit of the file that declares it). */
-		string fragKind = self.context.fragmentKind;
-		string fragSymbol = self.context.fragmentSymbol;
-		bool instanceFragment = fragKind == "class" || fragKind == "method";
 		if (!instanceFragment) {
 			module.gpuModule = self.gpu.lowerModule();
 			GpuModuleVerifier.validate(module.gpuModule);
@@ -392,7 +475,7 @@ class IRLowerer {
 		self.functions.materializeDeferredClosure();
 		if (self.context.declarationsElsewhere) { self.declarations.emitReferencedInterfaces(program, module, self.exceptions.pendingNativeHandlerBodies()); }
 		self.cTypes.appendFunctionPointerTypedefs(module);
-		if (!shared) { self.cTypes.emitSpanTypeDeclarations(module, spanForwardPosition, spanLayoutPosition); }
+		if (!shared || modular) { self.cTypes.emitSpanTypeDeclarations(module, spanForwardPosition, spanLayoutPosition); }
 		self.spanHelpers.emitInto(module);
 		self.cTypes.emitAtomicLockFreeProofs(module);
 		self.slotAdapters.finalize(module);
@@ -442,6 +525,7 @@ class IRLowerer {
 				facts.nativeDeclsByGroup.get(owner).push(imported);
 			}
 		}
+		Map<string, bool> gpuTypes = (self.context.modularHeaders && reachability != null) ? self.declarations.gpuReferencedTypeNames(program) : {};
 		for d in program.declarations() {
 			if (d.kind == NK_INTERFACE_DECL) { facts.interfaceDecls.push(d); }
 			if (d.kind == NK_VAR_DECL_STMT && d.type != null && d.type.isExtern && self.analyzed.globalHasDefinition.has(d.name)) {
@@ -453,7 +537,7 @@ class IRLowerer {
 				continue;
 			}
 			if (d.kind == NK_ENUM_DECL || d.kind == NK_RICH_ENUM_DECL) {
-				if (reachability != null && !reachability.reaches(d)) { continue; }
+				if (reachability != null && !reachability.reaches(d) && !(self.context.modularHeaders && d.kind == NK_ENUM_DECL && gpuTypes.has(d.name))) { continue; }
 				string owner = self.context.groupOfLine(d.line);
 				if (!facts.enumsByGroup.has(owner)) { facts.enumsByGroup.put(owner, []); }
 				facts.enumsByGroup.get(owner).push(d);
@@ -489,9 +573,10 @@ class IRLowerer {
 		Map<string, string> owners = self.context.definitionOwners;
 		string owned = self.context.ownedGroup;
 		Map<string, bool> declared = {};
+		bool modularPrimary = self.context.modularHeaders && self.context.shardIndex == 0 && self.context.fragmentKind != "class" && self.context.fragmentKind != "method";
 		for declaration in module.functionDecls {
 			declared.put(declaration.name, true);
-			if (owners.has(declaration.name)) { declaration.isStatic = false; }
+			if (owners.has(declaration.name) || (modularPrimary && !declaration.name.startsWith("__btrc_") && !self.declarations.isInterfaceDispatcherName(declaration.name))) { declaration.isStatic = false; }
 		}
 		Vector<IRFunction> definitions = [];
 		for definition in module.functions {

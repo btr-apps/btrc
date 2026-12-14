@@ -67,13 +67,13 @@ from .modules import (
     DisabledModuleUnitStore,
     GroupLineNumbers,
     ModularGenUnitRow,
+    ModularHeaderIndex,
     ModuleUnitBuild,
     ModuleUnitCompiler,
     ModuleUnitGraph,
     ModuleUnitRecord,
     ModuleUnitStore,
     ProgramInterface,
-    SharedDeclarations,
 )
 from .results import CompilerDiagnostic, CompilerFailure, CompilerOptions, CompilerOutput, CompilerResult
 from .summaries import GroupSummaries
@@ -204,7 +204,7 @@ class ModularGroupRecord:
 
     RECORD_KIND = "group-analysis-v2"
     BTRI_KIND = "group-interface-v2"
-    BTRS_KIND = "summary-file-v5"
+    BTRS_KIND = "group-summary-v2"
 
     group: str = ""
     source_digest: str = ""
@@ -444,10 +444,17 @@ class ModularGenerationRecord:
     program_lexical_type_names: list[str] = field(default_factory=list)
     file_order_digest: str = ""
     program_declaration_table: str = ""
+    runtime_header_key: str = ""
+    runtime_header_digest: str = ""
+    program_header_key: str = ""
+    program_header_digest: str = ""
+    program_header_symbols: list[str] = field(default_factory=list)
+    package_headers: dict[str, list[str]] = field(default_factory=dict)
+    group_packages: dict[str, str] = field(default_factory=dict)
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgen-v3")
+        w.write_str("btrc-modgen-v4")
         w.write_str(self.context)
         w.write_str(self.stdlib_source_digest)
         w.write_str(self.native_identity)
@@ -490,6 +497,14 @@ class ModularGenerationRecord:
             w.write_strings(row.instance_refs)
             w.write_strings(row.helpers)
             w.write_strings(row.consulted_sources)
+            w.write_int(len(row.headers))
+            for hname, hdigest, hkey, hpure in row.headers:
+                w.write_str(hname)
+                w.write_str(hdigest)
+                w.write_str(hkey)
+                w.write_bool(hpure)
+            w.write_strings(row.pkg_headers)
+            w.write_bool(row.uses_program_header)
         self._encode_preproc(w, self.program_preprocessor)
         self._encode_preproc(w, self.program_unit_preprocessor)
         w.write_strings(self.program_error_atoms)
@@ -527,12 +542,27 @@ class ModularGenerationRecord:
         w.write_strings(self.program_lexical_type_names)
         w.write_str(self.file_order_digest)
         w.write_str(self.program_declaration_table)
+        w.write_str(self.runtime_header_key)
+        w.write_str(self.runtime_header_digest)
+        w.write_str(self.program_header_key)
+        w.write_str(self.program_header_digest)
+        w.write_strings(self.program_header_symbols)
+        phkeys = sorted(self.package_headers)
+        w.write_int(len(phkeys))
+        for k in phkeys:
+            w.write_str(k)
+            w.write_strings(self.package_headers[k])
+        gpkeys = sorted(self.group_packages)
+        w.write_int(len(gpkeys))
+        for k in gpkeys:
+            w.write_str(k)
+            w.write_str(self.group_packages[k])
         return w.finish()
 
     @classmethod
     def from_text(cls, text: str) -> ModularGenerationRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgen-v3" or not r.ok:
+        if r.read_str() != "btrc-modgen-v4" or not r.ok:
             return None
         rec = cls()
         rec.context = r.read_str()
@@ -583,26 +613,46 @@ class ModularGenerationRecord:
             td = r.read_str()
             kept = r.read_bool()
             sp = r.read_str()
-            urow = ModularGenUnitRow(
-                state_name=sn,
-                base_group=bg,
-                unit_name=uname,
-                unit_key=uk,
-                text_digest=td,
-                kept=kept,
-                scoped_program_identity=sp,
-                has_raise=r.read_bool(),
-                clauses_digest=r.read_str(),
-                releases_cyclable=r.read_bool(),
-                defines_entry=r.read_bool(),
-                realtime_digest=r.read_str(),
-                instance_refs=tuple(r.read_strings()),
-                helpers=tuple(r.read_strings()),
-                consulted_sources=tuple(r.read_strings()),
-            )
+            hr = r.read_bool()
+            cd = r.read_str()
+            rc = r.read_bool()
+            de = r.read_bool()
+            rtd = r.read_str()
+            irefs = tuple(r.read_strings())
+            hlps = tuple(r.read_strings())
+            csrcs = tuple(r.read_strings())
+            hn = r.read_int()
+            if not r.ok or hn < 0:
+                return None
+            hdrs: list[tuple[str, str, str, bool]] = []
+            for _ in range(hn):
+                hdrs.append((r.read_str(), r.read_str(), r.read_str(), r.read_bool()))
+            pkghs = tuple(r.read_strings())
+            uph = r.read_bool()
             if not r.ok:
                 return None
-            rec.unit_rows.append(urow)
+            rec.unit_rows.append(
+                ModularGenUnitRow(
+                    state_name=sn,
+                    base_group=bg,
+                    unit_name=uname,
+                    unit_key=uk,
+                    text_digest=td,
+                    kept=kept,
+                    scoped_program_identity=sp,
+                    has_raise=hr,
+                    clauses_digest=cd,
+                    releases_cyclable=rc,
+                    defines_entry=de,
+                    realtime_digest=rtd,
+                    instance_refs=irefs,
+                    helpers=hlps,
+                    consulted_sources=csrcs,
+                    headers=tuple(hdrs),
+                    pkg_headers=pkghs,
+                    uses_program_header=uph,
+                )
+            )
         pp = cls._decode_preproc(r)
         if pp is None:
             return None
@@ -665,6 +715,29 @@ class ModularGenerationRecord:
         rec.program_lexical_type_names = r.read_strings()
         rec.file_order_digest = r.read_str()
         rec.program_declaration_table = r.read_str()
+        rec.runtime_header_key = r.read_str()
+        rec.runtime_header_digest = r.read_str()
+        rec.program_header_key = r.read_str()
+        rec.program_header_digest = r.read_str()
+        rec.program_header_symbols = r.read_strings()
+        phn = r.read_int()
+        if not r.ok or phn < 0:
+            return None
+        for _ in range(phn):
+            k = r.read_str()
+            vals = r.read_strings()
+            if not r.ok:
+                return None
+            rec.package_headers[k] = vals
+        gpn = r.read_int()
+        if not r.ok or gpn < 0:
+            return None
+        for _ in range(gpn):
+            k = r.read_str()
+            v = r.read_str()
+            if not r.ok:
+                return None
+            rec.group_packages[k] = v
         return rec if r.at_end() else None
 
 
@@ -871,6 +944,7 @@ class ModularCompiler:
         result_fn: Callable[..., CompilerResult],
         failure_for_fn: Callable[[Exception], CompilerFailure],
         gpu_payloads_fn: Callable[[CompilerOptions], tuple[tuple[str, ...], tuple[str, ...], bool]],
+        freestanding_runtime: Any = None,
     ) -> None:
         self.frontend = frontend
         self.type_identity = type_identity
@@ -881,6 +955,7 @@ class ModularCompiler:
         self._result = result_fn
         self._failure_for = failure_for_fn
         self._gpu_payloads = gpu_payloads_fn
+        self._freestanding_runtime = freestanding_runtime
 
     @staticmethod
     def context_digest(
@@ -1513,6 +1588,17 @@ class ModularCompiler:
         gen.program_lexical_type_names = self.collect_lexical_type_names(analyzed)
         gen.file_order_digest = scan.file_order_digest
         gen.program_declaration_table = snap.program_declaration_table
+        if snap.runtime_header_text:
+            gen.runtime_header_digest, gen.runtime_header_key = ModularHeaderIndex.store_header_blob(
+                store, ModularHeaderIndex.RUNTIME_HEADER, snap.runtime_header_text, input_path
+            )
+        if snap.program_header_text:
+            gen.program_header_digest, gen.program_header_key = ModularHeaderIndex.store_header_blob(
+                store, ModularHeaderIndex.PROGRAM_HEADER, snap.program_header_text, input_path
+            )
+        gen.program_header_symbols = list(snap.program_header_symbols)
+        gen.package_headers = {k: list(v) for k, v in snap.package_headers.items()}
+        gen.group_packages = dict(snap.group_packages)
 
         gen_text = gen.to_text()
         gen_digest = ModularTextWriter.sha256_text(gen_text)
@@ -2063,7 +2149,17 @@ class ModularCompiler:
 
         updated_unit_rows: dict[str, ModularGenUnitRow] = {}
         updated_unit_texts: dict[str, str] = {}
+        updated_header_texts: dict[str, str] = {}
         releases_delta = 0
+
+        # Build the set of groups that currently have headers from the prior generation.
+        groups_with_header_set: set[str] = set()
+        for urow in prior_gen.unit_rows:
+            if urow.state_name == urow.base_group:
+                expected_hdr = ModularHeaderIndex.group_header_name(urow.base_group)
+                if any(h[0] == expected_hdr for h in urow.headers):
+                    groups_with_header_set.add(urow.base_group)
+        empty_groups = frozenset(g for g in current_order if g not in groups_with_header_set)
 
         for grp in reverted_groups:
             if grp not in prior_group_rows or grp not in prior_group_records or grp not in unit_by_group:
@@ -2114,6 +2210,12 @@ class ModularCompiler:
                 return None
             if prior_gen.program_declaration_table and rev_rec.declaration_table != prior_gen.program_declaration_table:
                 return None
+            if rev_rec.headers != old_row.headers or rev_rec.pkg_headers != old_row.pkg_headers:
+                return None
+            if rev_rec.uses_program_header != old_row.uses_program_header:
+                return None
+            if not ModularHeaderIndex.load_cached_headers(rev_rec, store, input_path, updated_header_texts):
+                return None
             if any(h not in prior_gen.program_helper_counts for h in rev_rec.helpers):
                 return None
             rev_helper_set = set(rev_rec.helpers)
@@ -2146,6 +2248,9 @@ class ModularCompiler:
                 instance_refs=tuple(rev_inst_refs),
                 helpers=tuple(rev_rec.helpers),
                 consulted_sources=tuple(sorted(rev_rec.consulted_sources)),
+                headers=rev_rec.headers,
+                pkg_headers=rev_rec.pkg_headers,
+                uses_program_header=rev_rec.uses_program_header,
             )
             updated_unit_texts[grp] = rev_rec.text
 
@@ -2155,27 +2260,6 @@ class ModularCompiler:
             ag.analyzed.external_lexical_type_names.update(prior_gen.program_lexical_type_names)
 
             facts = ProgramLoweringFacts()
-            decl_lowerer = self._lowerer(
-                ag.analyzed,
-                filename,
-                options,
-                source_map,
-                groups=scan.groups,
-                owned_group="\0declarations",
-                program_facts=facts,
-                declarations_elsewhere=False,
-                native_defines=native_defines,
-            )
-            self._seed_cycles(decl_lowerer.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
-            try:
-                declarations = decl_lowerer.lower()
-            except CodegenError:
-                return None
-            declarations.preprocessor_decls = list(prior_gen.program_preprocessor)
-            shared = SharedDeclarations(declarations)
-            shared.seed_native_headers(prior_gen.program_native_headers)
-            shared.configure_native_headers(ag.analyzed.program.declarations)
-
             unit_facts = ModuleLoweringFacts()
             unit_lowerer = self._lowerer(
                 ag.analyzed,
@@ -2187,22 +2271,38 @@ class ModularCompiler:
                 program_facts=facts,
                 unit_facts=unit_facts,
                 declarations_elsewhere=True,
+                modular_headers=True,
                 native_defines=native_defines,
             )
             self._seed_cycles(unit_lowerer.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
             try:
+                unit_lowerer.prepare_program_facts()
                 unit = unit_lowerer.lower()
             except CodegenError:
                 return None
             if unit.native_units:
                 return None
 
-            merged_preproc = list(prior_gen.program_unit_preprocessor)
-            for existing in unit.preprocessor_decls:
-                if existing not in merged_preproc:
-                    merged_preproc.append(existing)
-            unit.preprocessor_decls = merged_preproc
-            decl_roots = shared.merge_into(unit)
+            header_index = ModularHeaderIndex(
+                ag.analyzed,
+                source,
+                scan.groups,
+                facts,
+                {k: frozenset(v) for k, v in scan.reached.items()},
+                native_defines,
+                freestanding=options.freestanding,
+                stdlib_archive=None,
+                program_unit_directives=prior_gen.program_preprocessor,
+            )
+            for nh, syms in prior_gen.program_native_headers.items():
+                header_index.native_header_names.setdefault(nh, set()).update(syms)
+            header_index.set_program_header_symbols(
+                frozenset(prior_gen.program_header_symbols), bool(prior_gen.program_header_key)
+            )
+            header_mod, header_provided, header_exported, is_empty = header_index.extract_header_ir(unit, grp)
+            header_pure = header_index.header_is_pure(header_mod, is_empty)
+            own_hdr = ModularHeaderIndex.group_header_name(grp) if not is_empty else ""
+            dep_hdrs = header_index.resolve_dep_headers(grp, empty_groups)
 
             for decl in ag.analyzed.program.declarations:
                 origin = getattr(decl, "source_file", None)
@@ -2280,12 +2380,50 @@ class ModularCompiler:
                         return None
                     consulted_groups[cg] = scan.source_digests[cg]
 
+            header_text = ""
+            rec_headers: tuple[tuple[str, str, str, bool], ...] = ()
+            if own_hdr:
+                header_text = header_index.emit_header(
+                    header_mod,
+                    own_hdr,
+                    dep_hdrs,
+                    header_exported,
+                    self._freestanding_runtime,
+                )
+                hdigest = ModularTextWriter.sha256_text(header_text)
+                hkey = ProgramInterface.cache_key(ModularHeaderIndex.HEADER_BLOB_KIND, own_hdr, hdigest)
+                rec_headers = ((own_hdr, hdigest, hkey, header_pure),)
+            if rec_headers != old_row.headers:
+                return None
+            if own_hdr and header_text:
+                updated_header_texts[own_hdr] = header_text
+
             text = ""
+            uses_program_header = False
+            pkg_headers = old_row.pkg_headers
             if kept:
                 if options.debug and options.units_prefix is not None:
                     unit.debug_cfile = f"{NativeLinkPlan.output_prefix(options.units_prefix)}.{error_group}.c"
-                shared.trim_native_includes(unit)
-                text = CEmitter().emit_module_unit(unit)
+                # Restore whole-program user directive ordering so emitted prologues match clean builds byte-for-byte.
+                merged_preproc = list(prior_gen.program_unit_preprocessor)
+                for existing in unit.preprocessor_decls:
+                    if existing not in merged_preproc:
+                        merged_preproc.append(existing)
+                unit.preprocessor_decls = merged_preproc
+                text, uses_program_header = header_index.emit_modular_unit(
+                    unit,
+                    group=grp,
+                    own_header=own_hdr,
+                    dep_headers=dep_hdrs,
+                    pkg_headers=pkg_headers,
+                    empty_groups=empty_groups,
+                    header_provided=header_provided,
+                    is_program_unit=False,
+                )
+            else:
+                pkg_headers = ()
+            if uses_program_header != old_row.uses_program_header:
+                return None
             text_digest = ModularTextWriter.sha256_text(text)
             unit_key = ModuleUnitCompiler._cache_key(
                 unit_context, grp, scan.source_digests[grp], old_row.scoped_program_identity
@@ -2308,9 +2446,12 @@ class ModularCompiler:
                 graph=graph,
                 kept_instances=frozenset(),
                 consulted_sources=consulted_groups,
-                declaration_roots=tuple(decl_roots),
-                declaration_digest=shared.dependency_digest(decl_roots),
-                declaration_table=prior_gen.program_declaration_table or shared.table_digest(),
+                declaration_roots=(),
+                declaration_digest="",
+                declaration_table=prior_gen.program_declaration_table or header_index.prologue_digest(),
+                headers=rec_headers,
+                pkg_headers=pkg_headers,
+                uses_program_header=uses_program_header,
             )
             rec_text = urec.to_text()
             if rec_text:
@@ -2338,6 +2479,9 @@ class ModularCompiler:
                 instance_refs=tuple(new_inst_refs),
                 helpers=helpers,
                 consulted_sources=tuple(sorted(consulted_groups)),
+                headers=rec_headers,
+                pkg_headers=pkg_headers,
+                uses_program_header=uses_program_header,
             )
             updated_unit_texts[grp] = text
 
@@ -2354,6 +2498,29 @@ class ModularCompiler:
             if rt_loaded is None:
                 return None
             runtime_text = rt_loaded
+        out_header_texts: dict[str, str] = dict(updated_header_texts)
+        if prior_gen.runtime_header_key:
+            rt_hdr_loaded = store.load_module_unit(prior_gen.runtime_header_key, input_path)
+            if (
+                rt_hdr_loaded is None
+                or rt_hdr_loaded[0] != ModularHeaderIndex.HEADER_BLOB_KIND
+                or ModularTextWriter.sha256_text(rt_hdr_loaded[1]) != prior_gen.runtime_header_digest
+            ):
+                return None
+            out_header_texts[ModularHeaderIndex.RUNTIME_HEADER] = rt_hdr_loaded[1]
+        if prior_gen.program_header_key:
+            prog_hdr_loaded = store.load_module_unit(prior_gen.program_header_key, input_path)
+            if (
+                prog_hdr_loaded is None
+                or prog_hdr_loaded[0] != ModularHeaderIndex.HEADER_BLOB_KIND
+                or ModularTextWriter.sha256_text(prog_hdr_loaded[1]) != prior_gen.program_header_digest
+            ):
+                return None
+            out_header_texts[ModularHeaderIndex.PROGRAM_HEADER] = prog_hdr_loaded[1]
+        for pkg_hdr, members in prior_gen.package_headers.items():
+            out_header_texts[pkg_hdr] = CEmitter().emit_package_header(
+                ModularHeaderIndex.guard_from_filename(pkg_hdr), members
+            )
         restored_gen_units: list[NativeGeneratedUnit] = []
         for gunit in prior_gen.program_generated_units:
             gtext = self.load_text_blob(store, gunit.key, gunit.digest, input_path)
@@ -2370,6 +2537,17 @@ class ModularCompiler:
         for urow in prior_gen.unit_rows:
             active = updated_unit_rows.get(urow.state_name, urow)
             next_unit_rows.append(active)
+            for hname, hdigest, hkey, _hpure in active.headers:
+                if hname in out_header_texts:
+                    continue
+                hloaded = store.load_module_unit(hkey, input_path)
+                if (
+                    hloaded is None
+                    or hloaded[0] != ModularHeaderIndex.HEADER_BLOB_KIND
+                    or ModularTextWriter.sha256_text(hloaded[1]) != hdigest
+                ):
+                    return None
+                out_header_texts[hname] = hloaded[1]
             if not active.kept:
                 continue
             if active.state_name in updated_unit_texts:
@@ -2503,6 +2681,8 @@ class ModularCompiler:
         if out_units and options.units_prefix is not None:
             native_plan = native_plan.with_emitted_units(options.units_prefix, tuple(out_unit_names), tuple(out_units))
 
+        sorted_header_names = tuple(sorted(out_header_texts))
+        sorted_headers = tuple(out_header_texts[h] for h in sorted_header_names)
         lowered_list = tuple(sorted(analyzed_groups))
         reused_list = tuple(sorted(grp for grp in current_order if grp not in analyzed_groups))
         if profile is not None:
@@ -2516,6 +2696,8 @@ class ModularCompiler:
             c_source=primary_text,
             c_units=tuple(out_units),
             c_unit_names=tuple(out_unit_names),
+            c_headers=sorted_headers,
+            c_header_names=sorted_header_names,
             module_units_lowered=lowered_list,
             module_units_reused=reused_list,
             summary_files=summary_files,
