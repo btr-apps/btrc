@@ -29,7 +29,7 @@ from ..analyzer.types import TypeIdentity
 from ..backend.c_emitter import CEmitter, FragmentPayload
 from ..frontend.native.models import NativeHeaderSource
 from ..frontend.packages import NativeLinkPlan
-from ..frontend.sources import CompilationGroups, ResolvedSource, SourceDependencyGraph
+from ..frontend.sources import CompilationGroups, CompilerStdlibSource, ResolvedSource, SourceDependencyGraph
 from ..ir.lowering.classes import ClassLowerer
 from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
 from ..ir.lowering.types import CodegenError
@@ -500,6 +500,7 @@ class ModularUnitSnapshot:
     runtime_header_text: str = ""
     program_header_text: str = ""
     program_header_symbols: tuple[str, ...] = ()
+    program_header_structs: tuple[str, ...] = ()
     package_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     group_packages: dict[str, str] = field(default_factory=dict)
     header_texts: dict[str, str] = field(default_factory=dict)
@@ -1981,6 +1982,7 @@ class ModularHeaderIndex:
         program_unit_directives: Sequence[IRInclude | IRMacroDef | IRMacroUndef],
     ) -> None:
         self.freestanding = freestanding
+        self.strict_imports = bool(source.strict_imports)
         self.stdlib_archive = stdlib_archive
         self.native_defines = tuple(native_defines)
         self.group_order: tuple[str, ...] = groups.names()
@@ -2051,6 +2053,7 @@ class ModularHeaderIndex:
         self.method_owner_generic_class: dict[str, str] = {}
         self.group_by_symbol: dict[str, str] = {}
         self.group_symbols: dict[str, set[str]] = {name: set() for name in self.group_order}
+        self.stdlib_groups: set[str] = set()
         self.class_and_interface_owner: dict[str, str] = {}
         self._index_program_symbols(analyzed, groups, facts)
         self._prologue_digest_cache = ""
@@ -2173,6 +2176,8 @@ class ModularHeaderIndex:
                 self.class_and_interface_owner.setdefault(decl.name, owner)
             if not owner or owner not in self.group_symbols:
                 continue
+            if isinstance(src, CompilerStdlibSource):
+                self.stdlib_groups.add(owner)
             if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect:
                 name = decl.name
                 type_owner.setdefault(name, owner)
@@ -2860,7 +2865,12 @@ class ModularHeaderIndex:
             extra_groups: set[str] = set()
             for tok in used:
                 owner = self.group_by_symbol.get(tok)
-                if owner and owner not in group_reached and owner not in empty_groups:
+                if (
+                    owner
+                    and owner not in group_reached
+                    and owner not in empty_groups
+                    and (not self.strict_imports or owner in self.stdlib_groups)
+                ):
                     extra_groups.add(owner)
             for g in sorted(extra_groups, key=self.group_rank.__getitem__):
                 hdr = self.group_header_name(g)
@@ -4149,6 +4159,7 @@ class ModuleUnitCompiler:
             helpers.update(state.record.helpers)
         if stdlib_archive is not None:
             helpers -= stdlib_archive.archive_helpers
+        program_own_roots = set(program_unit.runtime_roots)
         program_unit.runtime_roots.update(helpers)
         analysis = ErrorEffectAnalysis(program_unit, self._runtime_catalog, HOSTED_ABI)
         program_solution = analysis.unit_solution("unit-program", error_solution.project(program_mentions))
@@ -4234,7 +4245,16 @@ class ModuleUnitCompiler:
                     releases_count += 1
                 for h in rec.helpers:
                     helper_counts[h] = helper_counts.get(h, 0) + 1
-            for h in program_unit.runtime_roots:
+            saved_roots = program_unit.runtime_roots
+            program_unit.runtime_roots = program_own_roots
+            program_own_helpers = IROptimizer(
+                program_unit,
+                dce=False,
+                runtime_catalog=self._runtime_catalog,
+                freestanding_runtime=self._freestanding_runtime,
+            ).referenced_helpers()
+            program_unit.runtime_roots = saved_roots
+            for h in program_own_helpers:
                 if stdlib_archive is None or h not in stdlib_archive.archive_helpers:
                     helper_counts[h] = helper_counts.get(h, 0) + 1
             unit_rows = []
@@ -4286,6 +4306,7 @@ class ModuleUnitCompiler:
                 runtime_header_text=runtime_header_text,
                 program_header_text=program_header_text,
                 program_header_symbols=tuple(sorted(prog_hdr_syms)),
+                program_header_structs=tuple(sorted(prog_hdr_structs)),
                 package_headers=package_headers_snapshot,
                 group_packages=dict(header_index.group_package),
                 header_texts=header_texts,

@@ -960,6 +960,7 @@ class ModularHeaderIndex {
 	class Vector<string> standardIncludeList() { return ["stdio.h", "stdlib.h", "string.h", "stdbool.h", "stdint.h", "ctype.h", "math.h", "assert.h", "limits.h"]; }
 
 	private RuntimeHelperCatalog runtimeHelpers;
+	public bool strictImports = false;
 	public StdlibArchivePartition? stdlibArchive;
 	public Vector<string> groupOrder = [];
 	public Map<string, int> groupRank = {};
@@ -986,11 +987,13 @@ class ModularHeaderIndex {
 	public Map<string, string> methodOwnerGenericClass = {};
 	public Map<string, string> groupBySymbol = {};
 	public Map<string, Map<string, bool>> groupSymbols = {};
+	public Map<string, bool> stdlibGroups = {};
 	public Map<string, string> classAndInterfaceOwner = {};
 	private string prologueDigestCache = "";
 
 	public ModularHeaderIndex(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi) {
 		self.runtimeHelpers = runtimeHelpers;
+		self.strictImports = resolved.strictImports;
 		self.stdlibArchive = stdlibArchive;
 		for hdr in ModularHeaderIndex.standardIncludeList() { self.standardIncludeSet.put(hdr, true); }
 		self.groupOrder = groups.names();
@@ -1062,7 +1065,7 @@ class ModularHeaderIndex {
 	}
 
 	/// Lightweight constructor for M2/M4 scoped lowering of a single analyzed subprogram.
-	class ModularHeaderIndex forScoped(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>> seededNatives, Vector<string> programHeaderSymbols, bool hasProgramHeader, Map<string, string> groupPackages) {
+	class ModularHeaderIndex forScoped(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>> seededNatives, Vector<string> programHeaderSymbols, Vector<string> programHeaderStructs, bool hasProgramHeader, Map<string, string> groupPackages) {
 		ModularHeaderIndex idx = ModularHeaderIndex(analyzed, program, resolved, groups, groupOfFile, facts, reachedGroups, nativeDefines, stdlibArchive, programUnitDirectives, runtimeHelpers, hostedAbi);
 		for hdr in seededNatives.keys() {
 			if (!idx.nativeHeaderNames.has(hdr)) {
@@ -1080,8 +1083,9 @@ class ModularHeaderIndex {
 		for g in groupPackages.keys() { idx.groupPackage.put(g, groupPackages.get(g)); }
 		Map<string, bool> symMap = {};
 		for s in programHeaderSymbols { symMap.put(s, true); }
-		Map<string, bool> emptyStructs = {};
-		idx.setProgramHeaderSymbols(symMap, hasProgramHeader, emptyStructs);
+		Map<string, bool> structMap = {};
+		for s in programHeaderStructs { structMap.put(s, true); }
+		idx.setProgramHeaderSymbols(symMap, hasProgramHeader, structMap);
 		return idx;
 	}
 
@@ -1300,6 +1304,7 @@ class ModularHeaderIndex {
 				if (!self.classAndInterfaceOwner.has(decl.name)) { self.classAndInterfaceOwner.put(decl.name, owner); }
 			}
 			if (owner.isEmpty() || !self.groupSymbols.has(owner)) { continue; }
+			if (hostedAbi.compilerStdlibNode(decl)) { self.stdlibGroups.put(owner, true); }
 			if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
 				string name = decl.name;
 				if (!typeOwner.has(name)) { typeOwner.put(name, owner); }
@@ -1978,7 +1983,7 @@ class ModularHeaderIndex {
 			for tok in used.keys() {
 				if (self.groupBySymbol.has(tok)) {
 					string owner = self.groupBySymbol.get(tok);
-					if (!groupReached.has(owner) && !emptyGroups.has(owner)) { extraGroups.put(owner, true); }
+					if (!groupReached.has(owner) && !emptyGroups.has(owner) && (!self.strictImports || self.stdlibGroups.has(owner))) { extraGroups.put(owner, true); }
 				}
 			}
 			for g in self.sortGroupsByRank(extraGroups.keys()) {
@@ -2372,6 +2377,7 @@ class ModularUnitSnapshot {
 	public string runtimeHeaderText = "";
 	public string programHeaderText = "";
 	public Vector<string> programHeaderSymbols = [];
+	public Vector<string> programHeaderStructs = [];
 	public Map<string, Vector<string>> packageHeaders = {};
 	public Map<string, string> groupPackages = {};
 	public Map<string, string> headerTexts = {};
@@ -5084,6 +5090,8 @@ class ModuleUnitCompiler {
 			snap.programHeaderText = programHeaderText;
 			snap.programHeaderSymbols = progHdrSyms.keys();
 			snap.programHeaderSymbols.sort();
+			snap.programHeaderStructs = progHdrStructs.keys();
+			snap.programHeaderStructs.sort();
 			snap.packageHeaders = packageHeadersSnapshot;
 			for g in headerIndex.groupPackage.keys() { snap.groupPackages.put(g, headerIndex.groupPackage.get(g)); }
 			snap.headerTexts = headerTexts;
