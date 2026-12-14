@@ -985,23 +985,26 @@ class CEmitter {
 		}
 		string keyword = s.isUnion ? "union" : "struct";
 		self.line(f"{keyword} {s.name} {{");
-		self.emitStructFields(s.fields);
+		self.emitStructFields(s.fields, s.structAlignment);
 		self.line("};");
 		if (s.packAlignment > 0) { self.line("#pragma pack(pop)"); }
 		self.line("");
 	}
 
-	private void emitStructFields(Vector<IRStructField> fields) {
+	private void emitStructFields(Vector<IRStructField> fields, int firstAlign = 0) {
 		self.indent = self.indent + 1;
+		int index = 0;
 		for field in fields {
+			string alignPrefix = (index == 0 && firstAlign > 0) ? "_Alignas(" + Strings.fromInt(firstAlign) + ") " : "";
 			Vector<IRStructField>? record = field.recordFields;
 			if (record != null) {
-				self.line(field.cType + " {");
-				self.emitStructFields(record);
+				self.line(alignPrefix + field.cType + " {");
+				self.emitStructFields(record, 0);
 				self.line("};");
 			} else {
-				self.line(self.structFieldDeclaration(field));
+				self.line(alignPrefix + self.structFieldDeclaration(field));
 			}
+			index = index + 1;
 		}
 		self.indent = self.indent - 1;
 	}

@@ -1420,18 +1420,19 @@ class CEmitter:
             self._line(f"#pragma pack(push, {struct.pack_alignment})")
         keyword = "union" if struct.is_union else "struct"
         self._line(f"{keyword} {struct.name} {{")
-        self._emit_struct_fields(struct.fields)
+        self._emit_struct_fields(struct.fields, first_align=struct.struct_alignment)
         self._line("};")
         if struct.pack_alignment is not None:
             self._line("#pragma pack(pop)")
         self._line("")
 
-    def _emit_struct_fields(self, fields: list[IRStructField]):
+    def _emit_struct_fields(self, fields: list[IRStructField], *, first_align: int | None = None):
         self._indent += 1
-        for field in fields:
+        for index, field in enumerate(fields):
+            align_prefix = f"_Alignas({first_align}) " if index == 0 and first_align is not None else ""
             if field.record_fields is not None:
                 # An anonymous member: its untagged record is emitted inline.
-                self._line(f"{field.c_type} {{")
+                self._line(f"{align_prefix}{field.c_type} {{")
                 self._emit_struct_fields(field.record_fields)
                 self._line("};")
                 continue
@@ -1448,7 +1449,7 @@ class CEmitter:
                 field.is_volatile,
             )
             declarator = f"{c_type} {field.name}" if field.name else c_type
-            self._line(f"{declarator}{suffix};")
+            self._line(f"{align_prefix}{declarator}{suffix};")
         self._indent -= 1
 
     # windows.h defines these ordinary names as macros (minwindef.h), so a

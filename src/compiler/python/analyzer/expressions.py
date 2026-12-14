@@ -387,6 +387,18 @@ class ExpressionAnalyzer:
                 expression.col,
             )
             return
+        if isinstance(operand, FieldAccessExpr):
+            owner_type = self.types.canonical_type(self.infer_type(operand.obj))
+            if owner_type is not None and owner_type.base in self.index.struct_table:
+                struct_decl = self.index.struct_table[owner_type.base]
+                for field in self.types.record_fields(struct_decl):
+                    if field.name == operand.field and field.value is not None:
+                        self.session.error(
+                            f"Cannot take the address of bit-field '{owner_type.base}.{operand.field}'",
+                            expression.line,
+                            expression.col,
+                        )
+                        return
         if self._is_native_constant(operand):
             self.session.error(
                 f"Native constant '{operand.name}' is a value and has no address", expression.line, expression.col

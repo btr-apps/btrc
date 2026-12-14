@@ -662,6 +662,13 @@ class DeclarationLowerer {
 		if (self.context.packAlignments.has(declarationKey)) {
 			sd.packAlignment = self.context.packAlignments.get(declarationKey);
 		}
+		for dec in d.decorators() {
+			if (dec.name == "packed") {
+				sd.packAlignment = dec.args().length == 1 ? (int)dec.args().get(0).valueInt : 1;
+			} else if (dec.name == "align" && dec.args().length == 1) {
+				sd.structAlignment = (int)dec.args().get(0).valueInt;
+			}
+		}
 		Vector<IRStructField> fields = self.recordFields(d, callableFlow);
 		sd.fields = fields;
 		m.structDefs.push(sd);
