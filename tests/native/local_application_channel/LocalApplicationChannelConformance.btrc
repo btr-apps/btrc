@@ -1,6 +1,6 @@
 import Library.Testing.Expect;
 import Library.System.FileSystem;
-import Library.Net.IPC;
+import Library.Net.IPC.LocalApplicationChannel;
 
 #include <stdlib.h>
 #include <sys/stat.h>
