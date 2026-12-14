@@ -206,6 +206,8 @@ class _Workspace:
         for name, text in zip(result.unit_names, result.c_units, strict=True):
             sources.append(output / f"program.{name}.c")
             sources[-1].write_text(text)
+        for hname, htext in zip(result.c_header_names, result.c_headers, strict=True):
+            (output / hname).write_text(htext)
         executable = output / "program"
         subprocess.run(
             [
@@ -1100,16 +1102,18 @@ def test_module_enum_declarations_match_their_owning_group_order(tmp_path, reque
         )
         assert completed.returncode == 0, completed.stderr
         sources = sorted(output.glob("*.c"))
-        main_unit = next(path for path in sources if ".unit-Main-" in path.name)
-        declarations[compiler] = re.findall(enum_pattern, main_unit.read_text(), re.M)
+        headers = sorted(output.glob("unit-*.h"))
+        main_header = next(path for path in headers if path.name.startswith("unit-Main-"))
+        shared_header = next(path for path in headers if path.name.startswith("unit-Shared-"))
+        main_declarations = re.findall(enum_pattern, main_header.read_text(), re.M)
+        shared_declarations = re.findall(enum_pattern, shared_header.read_text(), re.M)
+        declarations[compiler] = [*main_declarations, *shared_declarations]
         suffix = "_Tag" if rich else ""
-        assert [name for name, _body in declarations[compiler]] == [
-            f"LocalKind{suffix}",
-            f"SharedKind{suffix}",
-        ]
-        shared_unit = next(path for path in sources if ".unit-Shared-" in path.name)
-        shared_declarations = re.findall(enum_pattern, shared_unit.read_text(), re.M)
-        assert shared_declarations == [declarations[compiler][1]]
+        assert [name for name, _body in main_declarations] == [f"LocalKind{suffix}"]
+        assert [name for name, _body in shared_declarations] == [f"SharedKind{suffix}"]
+        assert f'#include "{shared_header.name}"' in main_header.read_text()
+        main_unit = next(path for path in sources if ".unit-Main-" in path.name)
+        assert re.findall(enum_pattern, main_unit.read_text(), re.M) == []
         for mode in ("strict", "sanitized"):
             native_compiler = sanitizer.command if mode == "sanitized" else C_COMPILER
             flags = (
@@ -1588,10 +1592,12 @@ def test_runtime_helpers_are_compiled_once_in_the_runtime_unit(compiler: str, tm
         "__btrc_error_raise",
     } <= defined.keys()
     assert not any("static" in storage or "inline" in storage for storage in defined.values())
+    runtime_header = (output / "unit-runtime.h").read_text()
+    assert "__btrc_error_raise(const char* message);" in runtime_header
     for path in others:
         text = path.read_text()
         assert not _runtime_definitions(text).keys() & defined.keys(), path.name
-    assert any("__btrc_error_raise(const char* message);" in path.read_text() for path in others)
+        assert '#include "unit-runtime.h"' in text, path.name
     if C_COMPILER is None:
         pytest.skip("module-unit execution needs a C compiler")
     executable = output / "program"
@@ -2559,10 +2565,15 @@ def test_strict_stdlib_validation_has_separate_module_units(tmp_path, monkeypatc
     assert repeated.module_units_reused and not repeated.module_units_lowered
     assert strict_units == repeated_units
     assert set(normal_units) <= set(strict_units)
+    strip_modular_includes = re.compile(
+        r'#ifndef BTRC_INCLUDE_[0-9A-F]+\n#define BTRC_INCLUDE_[0-9A-F]+\n#include "(?:pkg|unit)-[^"]+\.h"\n#endif\n'
+    )
     for group in ("Catalog-", "CatalogMain-", "Gallery-", "Shapes-"):
         normal_key = next(name for name in normal_units if name.startswith(f"unit-{group}"))
         strict_key = next(name for name in strict_units if name.startswith(f"unit-{group}"))
-        assert normal_units[normal_key] == strict_units[strict_key]
+        assert strip_modular_includes.sub("", normal_units[normal_key]) == strip_modular_includes.sub(
+            "", strict_units[strict_key]
+        )
     assert workspace.run(normal, tmp_path / "normal") == workspace.run(strict, tmp_path / "strict")
 
 
@@ -2594,10 +2605,15 @@ def test_selfhost_strict_stdlib_validation_has_separate_records(tmp_path, immuta
     assert _modular_analysis(repeated_log) == {"analyzed": 0, "reused": 19, "early_cutoff": 0}
     assert strict_units == repeated_units
     assert set(normal_units) <= set(strict_units)
+    strip_modular_includes = re.compile(
+        r'#ifndef BTRC_INCLUDE_[0-9A-F]+\n#define BTRC_INCLUDE_[0-9A-F]+\n#include "(?:pkg|unit)-[^"]+\.h"\n#endif\n'
+    )
     for group in ("Catalog-", "CatalogMain-", "Gallery-", "Shapes-"):
         normal_key = next(name for name in normal_units if name.startswith(f"program.unit-{group}"))
         strict_key = next(name for name in strict_units if name.startswith(f"program.unit-{group}"))
-        assert normal_units[normal_key] == strict_units[strict_key]
+        assert strip_modular_includes.sub("", normal_units[normal_key]) == strip_modular_includes.sub(
+            "", strict_units[strict_key]
+        )
 
 
 def _compile_and_run_module_frontends(source, tmp_path, immutable_btrcc, expected_stdout):
@@ -2632,6 +2648,8 @@ def _compile_and_run_module_frontends(source, tmp_path, immutable_btrcc, expecte
         assert compiled.returncode == 0, compiled.stderr
         units = sorted(output.glob("program*.c"))
         generated[frontend] = {unit.name: unit.read_text() for unit in units}
+        for header in sorted(output.glob("*.h")):
+            generated[frontend][header.name] = header.read_text()
         for mode, compiler, flags, environment in (
             ("strict", C_COMPILER, ["-O2"], None),
             (
@@ -2746,16 +2764,16 @@ def test_shared_span_callback_layouts_keep_frontend_order(tmp_path, immutable_bt
     )
     (source / "Main.btrc").write_text("import ./Local.btrc;\nint main() { print(sample()); return 0; }\n")
     generated = _compile_and_run_module_frontends(source, tmp_path, immutable_btrcc, "22\n")
-    local_units = {
-        frontend: next(text for name, text in units.items() if ".unit-Local-" in name)
+    shared_headers = {
+        frontend: next(text for name, text in units.items() if name.startswith("unit-Shared-") and name.endswith(".h"))
         for frontend, units in generated.items()
     }
-    for frontend, text in local_units.items():
+    for frontend, text in shared_headers.items():
         layouts = re.findall(r"^struct (\w+) \{", text, re.MULTILINE)
         spans = [name for name in layouts if name.startswith(("btrc_Span_", "btrc_ZQgb8_5370616e"))]
         assert len(spans) == 2, (frontend, layouts)
         assert "const int* data;" in text and "int* data;" in text
-    assert local_units["reference"] == local_units["selfhost"]
+    assert generated["reference"] == generated["selfhost"]
 
 
 def _compile_and_run_native_frontends(
@@ -2812,6 +2830,8 @@ def _compile_and_run_native_frontends(
         )
         assert compiled.returncode == 0, compiled.stderr
         generated[frontend] = {path.name: path.read_bytes() for path in output.glob("program*.c")}
+        for header in output.glob("*.h"):
+            generated[frontend][header.name] = header.read_bytes()
         for mode, compiler, optimization, flags, environment in (
             *(
                 (f"strict-{index}-O{optimization}", compiler, optimization, [], None)
@@ -2946,18 +2966,15 @@ def test_native_resource_shared_declarations_keep_frontend_order(
     )
     (source / "Main.btrc").write_text("import ./Local.btrc;\nint main() { print(sample()); return 0; }\n")
     generated = _compile_and_run_native_frontends(source, tmp_path, immutable_btrcc, "42\n", module_units=True)
-    local_units = {
-        frontend: next(text for name, text in units.items() if ".unit-Local-" in name)
-        for frontend, units in generated.items()
-    }
-    for text in local_units.values():
-        forwards = re.findall(rb"^typedef struct (__btrc_native_\w+) ", text, re.MULTILINE)
+    for frontend, units in generated.items():
+        all_headers = b"\n".join(text for name, text in sorted(units.items()) if name.endswith(".h"))
+        forwards = re.findall(rb"^typedef struct (__btrc_native_\w+) ", all_headers, re.MULTILINE)
         assert set(forwards) == {
             b"__btrc_native_AlphaRef",
             b"__btrc_native_BetaRef",
             b"__btrc_native_GammaRef",
-        }
-    assert local_units["reference"] == local_units["selfhost"]
+        }, frontend
+    assert generated["reference"] == generated["selfhost"]
 
 
 @pytest.mark.parametrize("status_release", [False, True], ids=["void", "status"])
@@ -3989,6 +4006,8 @@ int probe() {
         generated = {"program.c": result.c_source, **units}
         for name, text in generated.items():
             (output / name).write_text(text)
+        for hname, htext in zip(result.c_header_names, result.c_headers, strict=True):
+            (output / hname).write_text(htext)
         if phase == "cold":
             baseline = generated
         if "warm" in phase:
@@ -4854,12 +4873,14 @@ def test_external_prototypes_have_the_same_order_in_both_compilers(tmp_path, imm
         assert built.returncode == 0, built.stderr
         ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
         assert ran.returncode == 0 and ran.stdout == "9\n", (frontend, ran)
-        use = next(text for name, text in units.items() if ".unit-Use-" in name)
-        prototypes = [line for line in use.splitlines() if line.endswith(");") and line[0].isalpha()]
-        assert any("Factory_make(" in line for line in prototypes)
-        assert any("__btrc_arc_visit_Item(" in line for line in prototypes)
-        assert prototypes.index("int zLocal(int value);") < prototypes.index("int aLocal(int value);")
-        declarations.append(prototypes)
+        model_header = next(path.read_text() for path in sorted(output.glob("unit-Model-*.h")))
+        use_header = next(path.read_text() for path in sorted(output.glob("unit-Use-*.h")))
+        model_prototypes = [line for line in model_header.splitlines() if line.endswith(");") and line[0].isalpha()]
+        use_prototypes = [line for line in use_header.splitlines() if line.endswith(");") and line[0].isalpha()]
+        assert any("Factory_make(" in line for line in model_prototypes)
+        assert any("__btrc_arc_visit_Item(" in line for line in model_prototypes)
+        assert use_prototypes.index("int zLocal(int value);") < use_prototypes.index("int aLocal(int value);")
+        declarations.append([*model_prototypes, *use_prototypes])
     assert sorted(declarations[0]) == sorted(declarations[1])
     assert declarations[0] == declarations[1]
 
@@ -6627,11 +6648,14 @@ def test_module_units_biased_arc_links_and_gpu_struct_uniforms_keep_typedef(
         )
         assert proc.returncode == 0, proc.stderr
         rotary_path = next(p for p in sorted(out.glob("prog*.c")) if "UIRotaryProgram" in p.name)
+        rotary_header = next(p for p in sorted(out.glob("unit-*.h")) if "UIRotaryProgram" in p.name)
         rotary_text = rotary_path.read_text(encoding="utf-8")
-        assert "typedef struct UIRotaryFrame UIRotaryFrame;" in rotary_text
-        assert "struct UIRotaryFrame {" in rotary_text
-        assert "struct uiRotaryPixel__gpu__GpuUniforms {" in rotary_text
-        rotary_units[label] = rotary_text
+        header_text = rotary_header.read_text(encoding="utf-8")
+        assert f'#include "{rotary_header.name}"' in rotary_text
+        assert "typedef struct UIRotaryFrame UIRotaryFrame;" in header_text
+        assert "struct UIRotaryFrame {" in header_text
+        assert "struct uiRotaryPixel__gpu__GpuUniforms {" in header_text
+        rotary_units[label] = (rotary_text, header_text)
         obj = out / "rotary.o"
         compiled = subprocess.run(
             [

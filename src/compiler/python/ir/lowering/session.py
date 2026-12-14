@@ -175,6 +175,9 @@ class LoweringSession:
     # The unit's foreign declarations come from shared program declarations,
     # so this session skips them entirely instead of lowering them bodiless.
     declarations_elsewhere: bool = False
+    # Modular header mode (Stage M4): each group emits its own exported declarations
+    # into `<unit>.h` without a whole-program `<declarations>` lowering session.
+    modular_headers: bool = False
     shard_index: int = 0
     shard_count: int = 1
     # Fragment lowering mode inside a template group: "" (whole shard), "base"

@@ -275,7 +275,7 @@ def test_cross_compiler_modular_cache_interchange(
     m2_kinds = {
         "group-analysis-v2",
         "group-interface-v2",
-        "summary-file-v5",
+        "group-summary-v2",
         "modular-generation-v2",
         "modular-latest-v2",
     }

@@ -58,6 +58,8 @@ def _run_cli(
     )
     assert completed.returncode == 0, completed.stderr
     units = {unit.name: unit.read_bytes() for unit in sorted(out_dir.glob("program*.c"))}
+    for header in sorted(out_dir.glob("*.h")):
+        units[header.name] = header.read_bytes()
     assert "program.c" in units
     return units, completed.stderr
 
@@ -74,7 +76,8 @@ def _compile_and_run_c(units: dict[str, bytes], work_dir: Path, *, expected_exit
     for name, content in sorted(units.items()):
         path = work_dir / name
         path.write_bytes(content)
-        sources.append(str(path))
+        if name.endswith(".c"):
+            sources.append(str(path))
     binary = work_dir / "program"
     compiled = subprocess.run(
         [
@@ -489,7 +492,8 @@ int main() {
         if frontend == "btrc":
             return _selfhost(module_record_driver, main, tmp_path / name, records)
         result, stored = _reference(main, tmp_path / name, records)
-        return {"output": result.c_source, "units": result.c_units, "records": stored}
+        headers = {Path(name).name: t for name, t in zip(result.c_header_names, result.c_headers, strict=True)}
+        return {"output": result.c_source, "units": result.c_units, "headers": headers, "records": stored}
 
     cold = run_frontend(producer, "cold")
     frag_keys = [k for k, v in cold["records"].items() if v[0].startswith("btrc-fragment-record\t")]
@@ -510,13 +514,26 @@ int main() {
     )
     interchanged = run_frontend(consumer, "interchanged", cold["records"])
     fresh = run_frontend(consumer, "fresh")
-    assert (interchanged["output"], interchanged["units"]) == (fresh["output"], fresh["units"])
-    _run_units(tmp_path / "run-interchanged", interchanged["output"], interchanged["units"])
+    assert (interchanged["output"], interchanged["units"], interchanged.get("headers")) == (
+        fresh["output"],
+        fresh["units"],
+        fresh.get("headers"),
+    )
+    _run_units(
+        tmp_path / "run-interchanged",
+        interchanged["output"],
+        interchanged["units"],
+        headers=interchanged.get("headers"),
+    )
 
     # Corrupting a cached fragment payload falls back cleanly and matches fresh output.
     corrupt_records = {k: list(v) for k, v in interchanged["records"].items()}
     for key in frag_keys:
         corrupt_records[key][1] = corrupt_records[key][1][:12] + "corrupt"
     recovered = run_frontend(consumer, "recovered", corrupt_records)
-    assert (recovered["output"], recovered["units"]) == (fresh["output"], fresh["units"])
-    _run_units(tmp_path / "run-recovered", recovered["output"], recovered["units"])
+    assert (recovered["output"], recovered["units"], recovered.get("headers")) == (
+        fresh["output"],
+        fresh["units"],
+        fresh.get("headers"),
+    )
+    _run_units(tmp_path / "run-recovered", recovered["output"], recovered["units"], headers=recovered.get("headers"))

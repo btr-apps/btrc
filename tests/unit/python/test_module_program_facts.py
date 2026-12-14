@@ -102,8 +102,18 @@ def _selfhost(driver, main, prefix, records=None):
     return json.loads(response.stdout)
 
 
-def _run_units(directory, primary, units, *, expected_exit=0):
+def _headers_map(result) -> dict[str, str]:
+    return dict(zip(result.c_header_names, result.c_headers, strict=True))
+
+
+def _run_units(directory, primary, units, *, expected_exit=0, headers=None):
     directory.mkdir()
+    if isinstance(headers, dict):
+        items = sorted(headers.items())
+    else:
+        items = []
+    for name, text in items:
+        (directory / name).write_text(text)
     sources = []
     for index, text in enumerate([primary, *units]):
         path = directory / f"unit{index}.c"
@@ -185,6 +195,7 @@ def test_module_edits_invalidate_shared_cache_dependencies(
         return {
             "output": result.c_source,
             "units": result.c_units,
+            "headers": _headers_map(result),
             "records": stored,
             "lowered": len(result.module_units_lowered),
             "reused": len(result.module_units_reused),
@@ -192,7 +203,7 @@ def test_module_edits_invalidate_shared_cache_dependencies(
 
     cold = build(producer, "cold")
     assert (cold["lowered"], cold["reused"]) == (4, 0)
-    _run_units(tmp_path / "cold-run", cold["output"], cold["units"], expected_exit=11)
+    _run_units(tmp_path / "cold-run", cold["output"], cold["units"], expected_exit=11, headers=cold.get("headers"))
     warm = build(consumer, "warm", cold["records"])
     assert (warm["lowered"], warm["reused"]) == (0, 4)
     assert _modules(warm["records"]) == _modules(cold["records"])
@@ -209,7 +220,9 @@ def test_module_edits_invalidate_shared_cache_dependencies(
         key: payload for key, payload in _modules(changed["records"]).items() if payload != cold["records"].get(key)
     }
     assert {payload[0].splitlines()[1].removeprefix("group\t") for payload in new_records.values()} == affected
-    _run_units(tmp_path / "changed-run", changed["output"], changed["units"], expected_exit=12)
+    _run_units(
+        tmp_path / "changed-run", changed["output"], changed["units"], expected_exit=12, headers=changed.get("headers")
+    )
 
     fresh = build(consumer, "fresh")
     assert (fresh["lowered"], fresh["reused"]) == (4, 0)
@@ -221,7 +234,13 @@ def test_module_edits_invalidate_shared_cache_dependencies(
     reverted = build(consumer, "reverted", changed["records"])
     assert (reverted["lowered"], reverted["reused"]) == (0, 4)
     assert (reverted["output"], reverted["units"]) == (warm["output"], warm["units"])
-    _run_units(tmp_path / "reverted-run", reverted["output"], reverted["units"], expected_exit=11)
+    _run_units(
+        tmp_path / "reverted-run",
+        reverted["output"],
+        reverted["units"],
+        expected_exit=11,
+        headers=reverted.get("headers"),
+    )
 
 
 GENERIC_PROGRAMS = [
@@ -391,7 +410,7 @@ def test_reference_generic_callable_replay(tmp_path, monkeypatch, shared, body):
     assert len(warm.module_units_reused) == 2 and not warm.module_units_lowered
     assert warm.c_units == cold.c_units
 
-    _run_units(tmp_path / "reference-executable", cold.c_source, cold.c_units)
+    _run_units(tmp_path / "reference-executable", cold.c_source, cold.c_units, headers=_headers_map(cold))
 
 
 @pytest.mark.parametrize("shared, body", GENERIC_PROGRAMS)
@@ -447,10 +466,12 @@ def _assert_callable_entries_exchange(tmp_path, monkeypatch, module_record_drive
     main.write_text('import "Shared.btrc";\nint main() { ' + body + " }\n")
     (tmp_path / "Shared.btrc").write_text(shared + "\n")
     reference, records = _reference(main, tmp_path / "reference")
-    _run_units(tmp_path / "reference-executable", reference.c_source, reference.c_units)
+    _run_units(
+        tmp_path / "reference-executable", reference.c_source, reference.c_units, headers=_headers_map(reference)
+    )
     cold = _selfhost(module_record_driver, main, tmp_path / "selfhost")
     assert _modules(records) == _modules(cold["records"])
-    _run_units(tmp_path / "selfhost-executable", cold["output"], cold["units"])
+    _run_units(tmp_path / "selfhost-executable", cold["output"], cold["units"], headers=cold.get("headers"))
     warm = _selfhost(module_record_driver, main, tmp_path / "warm", cold["records"])
     assert (warm["lowered"], warm["reused"]) == (0, 2)
     assert warm["units"] == cold["units"]

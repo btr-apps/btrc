@@ -178,8 +178,8 @@ class ClassLowerer:
         """Install the translation unit's resolved pragma-pack layout."""
         self._pack_alignments = dict(alignments)
 
-    def emit_interface(self, name: str) -> None:
-        """Emit typed dispatch over an unchanged managed receiver identity."""
+    def emit_interface_table(self, name: str) -> None:
+        """Emit an interface's method-table struct and method fnptr typedefs (header-owned)."""
         info = self._analyzed.interface_table[name]
         if info.generic_params:
             return
@@ -197,6 +197,18 @@ class ClassLowerer:
                 )
             )
             fields.append(IRStructField(c_type=CType(text=signature), name=method.name))
+        if fields:
+            self._session.module.struct_defs.append(IRStructDef(name=table_name, fields=fields))
+
+    def emit_interface_dispatchers(self, name: str) -> None:
+        """Emit only the static dispatcher functions for an interface whose table lives in its header."""
+        info = self._analyzed.interface_table[name]
+        if info.generic_params:
+            return
+        table_name = f"__btrc_interface_{len(name)}_{name}"
+        for method in info.methods.values():
+            result = CType(text=self._types.render(method.return_type))
+            parameters = [self._signatures.lower_source_param(param) for param in method.params]
             function_name = f"{name}_{method.name}"
             dispatch_parameters = [IRParam(c_type=CType(text=f"{name}*"), name="self"), *parameters]
             self._session.module.function_decls.append(
@@ -216,9 +228,6 @@ class ClassLowerer:
                 callee=IRFieldAccess(obj=IRVar(name="__btrc_methods"), field=method.name, arrow=True),
                 args=[IRVar(name="self"), *[IRVar(name=param.name) for param in parameters]],
             )
-            # Interface dispatch is part of a library's linkable surface, like
-            # the class methods it reaches: the stdlib archive exports it rather
-            # than shipping an unused static definition.
             self._session.module.function_defs.append(
                 IRFunctionDef(
                     name=function_name,
@@ -227,12 +236,17 @@ class ClassLowerer:
                     body=IRBlock(stmts=self._exceptions.forward(call, str(result), (table,))),
                     is_static=True,
                     archive_export=True,
-                    # D11: its guard reads one effect atom per interface method.
                     role=("interface_dispatch"),
                 )
             )
-        if fields:
-            self._session.module.struct_defs.append(IRStructDef(name=table_name, fields=fields))
+
+    def emit_interface(self, name: str) -> None:
+        """Emit typed dispatch over an unchanged managed receiver identity."""
+        info = self._analyzed.interface_table[name]
+        if info.generic_params:
+            return
+        self.emit_interface_table(name)
+        self.emit_interface_dispatchers(name)
 
     def emit_interface_bindings(self, emitted_name: str, info: ClassInfo) -> int:
         """One sparse, sorted dispatch directory per concrete class, not per value."""

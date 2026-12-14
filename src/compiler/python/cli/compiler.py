@@ -414,9 +414,12 @@ class CompilerCommand:
         self._emit_failure(result, printer)
 
         output_paths = []
+        header_dir = os.path.dirname(f"{args.emit_units}.unit-1.c") if args.emit_units else ""
         if out_path is not None:
             output_paths.append(out_path)
             output_paths.extend(f"{args.emit_units}.{name}.c" for name in result.unit_names)
+            if result.c_header_names:
+                output_paths.extend(os.path.join(header_dir or ".", name) for name in result.c_header_names)
             if args.freestanding:
                 output_paths.append(os.path.join(os.path.dirname(out_path) or ".", "btrc_rt.h"))
         if args.emit_link_plan:
@@ -465,6 +468,12 @@ class CompilerCommand:
         outputs.extend(
             (f"{args.emit_units}.{name}.c", unit) for name, unit in zip(result.unit_names, result.c_units, strict=True)
         )
+        if result.c_header_names:
+            outputs.extend(
+                (os.path.join(header_dir or ".", name), header)
+                for name, header in zip(result.c_header_names, result.c_headers, strict=True)
+            )
+            roles.extend("secondary" for _ in result.c_headers)
         if args.emit_link_plan:
             outputs.append((args.emit_link_plan, result.native_plan.canonical_json()))
             roles.append("link-plan")

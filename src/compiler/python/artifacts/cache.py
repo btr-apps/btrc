@@ -966,6 +966,8 @@ class CompiledArtifacts:
     # message, line, column, severity, source file; no executable compiler objects.
     diagnostics: tuple[tuple[str, int, int, str, str | None], ...] = ()
     split_source_spaces: bool = False
+    header_names: tuple[str, ...] = ()
+    c_headers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1172,9 +1174,28 @@ class CompilerCache:
                 ):
                     return None
                 records = manifest["files"]
+                unit_count = sum(
+                    1
+                    for rec in records
+                    if isinstance(rec, dict)
+                    and isinstance(rec.get("name"), str)
+                    and rec["name"].startswith("unit-")
+                    and rec["name"].endswith(".c")
+                )
+                header_count = sum(
+                    1
+                    for rec in records
+                    if isinstance(rec, dict)
+                    and isinstance(rec.get("name"), str)
+                    and rec["name"].startswith("header-")
+                    and rec["name"].endswith(".h")
+                )
+                if 1 + unit_count + header_count + 2 != len(records):
+                    return None
                 names = [
                     "primary.c",
-                    *[f"unit-{index}.c" for index in range(1, len(records) - 2)],
+                    *[f"unit-{index}.c" for index in range(1, unit_count + 1)],
+                    *[f"header-{index}.h" for index in range(1, header_count + 1)],
                     "link-plan.json",
                     "diagnostics.json",
                 ]
@@ -1206,13 +1227,26 @@ class CompilerCache:
                     remaining -= len(encoded)
                     payloads.append(encoded.decode("utf-8"))
                 metadata = json.loads(payloads[-1])
+                expected_meta = {"diagnostics", "split-source-spaces"} | (
+                    {"header-names"} if header_count > 0 else set()
+                )
                 if (
                     not isinstance(metadata, dict)
-                    or set(metadata) != {"diagnostics", "split-source-spaces"}
+                    or set(metadata) != expected_meta
                     or type(metadata["split-source-spaces"]) is not bool
                     or not isinstance(metadata["diagnostics"], list)
                 ):
                     return None
+                header_names: tuple[str, ...] = ()
+                if header_count > 0:
+                    raw_hnames = metadata["header-names"]
+                    if (
+                        not isinstance(raw_hnames, list)
+                        or len(raw_hnames) != header_count
+                        or not all(isinstance(h, str) and h and "/" not in h and "\\" not in h for h in raw_hnames)
+                    ):
+                        return None
+                    header_names = tuple(raw_hnames)
                 diagnostics = []
                 for record in metadata["diagnostics"]:
                     if (
@@ -1233,10 +1267,12 @@ class CompilerCache:
                     os.utime(generation)
                 return CompiledArtifacts(
                     payloads[0],
-                    tuple(payloads[1:-2]),
+                    tuple(payloads[1 : 1 + unit_count]),
                     payloads[-2],
                     tuple(diagnostics),
                     metadata["split-source-spaces"],
+                    header_names,
+                    tuple(payloads[1 + unit_count : 1 + unit_count + header_count]),
                 )
         except OSError, UnicodeError, ValueError, RecursionError:
             return None
@@ -1248,6 +1284,8 @@ class CompilerCache:
         input_path: str | None = None,
         *,
         c_units: tuple[str, ...] = (),
+        header_names: tuple[str, ...] = (),
+        c_headers: tuple[str, ...] = (),
         link_plan: str,
         diagnostics: tuple[tuple[str, int, int, str, str | None], ...] = (),
         split_source_spaces: bool = False,
@@ -1262,14 +1300,21 @@ class CompilerCache:
             staged.mkdir()
             records = []
             remaining = self._max_entry_bytes
+            diag_payload: dict[str, object] = {
+                "diagnostics": diagnostics,
+                "split-source-spaces": split_source_spaces,
+            }
+            if c_headers:
+                diag_payload["header-names"] = list(header_names)
             payloads = (
                 ("primary.c", c_source),
                 *((f"unit-{index}.c", unit) for index, unit in enumerate(c_units, start=1)),
+                *((f"header-{index}.h", hdr) for index, hdr in enumerate(c_headers, start=1)),
                 ("link-plan.json", link_plan),
                 (
                     "diagnostics.json",
                     json.dumps(
-                        {"diagnostics": diagnostics, "split-source-spaces": split_source_spaces},
+                        diag_payload,
                         allow_nan=False,
                         sort_keys=True,
                         separators=(",", ":"),

@@ -188,6 +188,9 @@ class CompilerResult:
     # Each secondary unit is written as <units prefix>.<name>.c. Line-packed
     # units are numbered; module units are named for their compilation group.
     c_unit_names: tuple[str, ...] = ()
+    # Modular C headers written beside the secondary units as <units dir>/<name>.
+    c_headers: tuple[str, ...] = ()
+    c_header_names: tuple[str, ...] = ()
     # Module units: the compilation groups lowered by this compile and those
     # whose finished units were reused unchanged.
     module_units_lowered: tuple[str, ...] = ()

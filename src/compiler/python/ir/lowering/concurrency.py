@@ -572,7 +572,7 @@ class ConcurrencyLowerer:
                     )
                 )
             self._session.module.struct_forwards.append(IRStructForward(name=env_name))
-            self._session.module.struct_defs.append(IRStructDef(name=env_name, fields=cap_fields))
+            self._session.module.struct_defs.append(IRStructDef(name=env_name, fields=cap_fields, is_private=True))
         arg_disposer = self.emit_capture_disposer(
             fn,
             env_name,

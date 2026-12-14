@@ -83,6 +83,8 @@ class CompilerCachePort(Protocol):
         input_path: str | None = None,
         *,
         c_units: tuple[str, ...] = (),
+        header_names: tuple[str, ...] = (),
+        c_headers: tuple[str, ...] = (),
         link_plan: str,
         diagnostics: tuple[tuple[str, int, int, str, str | None], ...] = (),
         split_source_spaces: bool = False,
@@ -147,12 +149,25 @@ class DisabledCompilerCache:
         input_path: str | None = None,
         *,
         c_units: tuple[str, ...] = (),
+        header_names: tuple[str, ...] = (),
+        c_headers: tuple[str, ...] = (),
         link_plan: str,
         diagnostics: tuple[tuple[str, int, int, str, str | None], ...] = (),
         split_source_spaces: bool = False,
         source_identity: str = "",
     ) -> None:
-        del resolved_source, c_output, input_path, c_units, link_plan, diagnostics, split_source_spaces, source_identity
+        del (
+            resolved_source,
+            c_output,
+            input_path,
+            c_units,
+            header_names,
+            c_headers,
+            link_plan,
+            diagnostics,
+            split_source_spaces,
+            source_identity,
+        )
 
 
 class SelfhostBundlePublication(Protocol):
@@ -399,6 +414,8 @@ class Compiler:
                         c_source=cached.c_source,
                         c_units=cached.c_units,
                         c_unit_names=names,
+                        c_headers=cached.c_headers,
+                        c_header_names=cached.header_names,
                         native_plan=native_plan,
                         diagnostics=tuple(CompilerDiagnostic(*record) for record in cached.diagnostics),
                         split_source_spaces=cached.split_source_spaces,
@@ -423,6 +440,8 @@ class Compiler:
                     result.c_source,
                     input_path=source_path,
                     c_units=result.c_units,
+                    header_names=result.c_header_names,
+                    c_headers=result.c_headers,
                     link_plan=result.native_plan.canonical_json(),
                     diagnostics=tuple(
                         (diagnostic.message, diagnostic.line, diagnostic.col, diagnostic.severity, diagnostic.file)

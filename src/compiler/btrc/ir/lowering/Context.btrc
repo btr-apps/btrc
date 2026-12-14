@@ -164,6 +164,7 @@ class LoweringContext {
 	public string fragmentSymbol;
 	public bool foreignBody;
 	public bool declarationsElsewhere;
+	public bool modularHeaders;
 	public Map<string, string> groupOfFile;
 	public Map<string, string> definitionOwners;
 	public Map<string, bool> instanceDefinitions;
@@ -286,6 +287,7 @@ class LoweringContext {
 		self.fragmentSymbol = "";
 		self.foreignBody = false;
 		self.declarationsElsewhere = false;
+		self.modularHeaders = false;
 		self.groupOfFile = {};
 		self.definitionOwners = {};
 		self.instanceDefinitions = {};
@@ -294,7 +296,7 @@ class LoweringContext {
 
 	/* Lower only `ownedGroup`'s bodies; `groupOfFile` maps each source file to
 	 * its group, and files outside it belong to the program unit (""). */
-	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
+	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "", bool modularHeaders = false) {
 		self.moduleUnits = true;
 		self.ownedGroup = ownedGroup;
 		self.shardIndex = shardIndex;
@@ -303,6 +305,7 @@ class LoweringContext {
 		self.fragmentSymbol = fragmentSymbol;
 		self.groupOfFile = groupOfFile;
 		self.declarationsElsewhere = declarationsElsewhere;
+		self.modularHeaders = modularHeaders;
 	}
 
 	public string groupOfLine(int line) {

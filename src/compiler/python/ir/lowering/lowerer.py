@@ -7,7 +7,7 @@ from src.compiler.python.analyzer.types import IndexedProtocolResolver, TypeIden
 from src.compiler.python.frontend.sources import CompilationGroups, SourceMap
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 
-from ..nodes import IRModule
+from ..nodes import IRFunctionDef, IRModule
 from .calls import (
     CallableSignatureLowerer,
     CallableStorageBoundary,
@@ -69,6 +69,7 @@ class IRLowerer:
         program_facts: ProgramLoweringFacts | None = None,
         unit_facts: ModuleLoweringFacts | None = None,
         declarations_elsewhere: bool = False,
+        modular_headers: bool = False,
         shard_index: int = 0,
         shard_count: int = 1,
         fragment_kind: str = "",
@@ -102,6 +103,7 @@ class IRLowerer:
             owned_group=owned_group,
             unit_facts=unit_facts,
             declarations_elsewhere=declarations_elsewhere,
+            modular_headers=modular_headers,
             shard_index=shard_index,
             shard_count=shard_count,
             fragment_kind=fragment_kind,
@@ -349,6 +351,27 @@ class IRLowerer:
             program_facts=facts,
             native_defines=native_defines,
         )
+
+    def prepare_program_facts(self) -> ProgramLoweringFacts:
+        """Populate ProgramLoweringFacts without running a declarations-only lowering session."""
+        try:
+            return self._translation_unit.prepare_program_facts()
+        except TypeShapeError as error:
+            raise CodegenError(str(error)) from error
+
+    def collect_visitor_names(self) -> set[str]:
+        """Compute program-wide `__btrc_arc_visit_<Class>` names without a declarations session."""
+        try:
+            return self._translation_unit.collect_visitor_names()
+        except TypeShapeError as error:
+            raise CodegenError(str(error)) from error
+
+    def lower_native_sidecars(self) -> tuple[dict[str, IRModule], dict[str, IRFunctionDef]]:
+        """Lower only native-binding declarations to collect sidecar adapter units and native error definitions."""
+        try:
+            return self._translation_unit.lower_native_sidecars()
+        except TypeShapeError as error:
+            raise CodegenError(str(error)) from error
 
     def lower(self) -> IRModule:
         try:

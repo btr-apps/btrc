@@ -1075,6 +1075,8 @@ class IRStructDef {
 	public int structAlignment;
 	public bool isUnion;
 	public bool isGpuUniformBlock;
+	public bool isPrivate;
+	public bool isStructural;
 	public IRStructDef() {
 		self.name = "";
 		self.fields = [];
@@ -1082,6 +1084,8 @@ class IRStructDef {
 		self.structAlignment = 0;
 		self.isUnion = false;
 		self.isGpuUniformBlock = false;
+		self.isPrivate = false;
+		self.isStructural = false;
 	}
 }
 
@@ -1383,9 +1387,11 @@ class IREnumValue {
 class IREnumDef {
 	public string name;
 	public Vector<IREnumValue> values;
+	public bool isPrivate;
 	public IREnumDef(string name) {
 		self.name = name;
 		self.values = [];
+		self.isPrivate = false;
 	}
 }
 

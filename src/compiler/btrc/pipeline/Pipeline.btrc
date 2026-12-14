@@ -1120,7 +1120,7 @@ class CompilerPipeline {
 		IBtrccArtifactCache? store = self.moduleUnitStore;
 		ModularCompiler? modular = null;
 		string modularContext = "";
-		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
+		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && options.summariesDir.isEmpty() && !options.stdlibArchiveGiven) {
 			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler);
 			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "");
 			ModularCompileAttempt attempt = modular.tryIncremental(store, modularContext, input, options, natives, null, gpuPayloads);
@@ -1316,6 +1316,15 @@ class CompilerPipeline {
 				moduleResult.unitDeferred = build.unitDeferred;
 				moduleResult.unitPaths = packages.linkPlan.emittedUnits;
 				moduleResult.unitDigests = packages.linkPlan.emittedUnitDigests;
+				if (build.headerNames.length > 0) {
+					string headerDir = PathTools.dirname(modulePrefix);
+					moduleResult.headerNames = build.headerNames;
+					moduleResult.headers = build.headers;
+					moduleResult.headerDigests = build.headerDigests;
+					moduleResult.headerKeys = build.headerKeys;
+					moduleResult.headerDeferred = build.headerDeferred;
+					for hname in build.headerNames { moduleResult.headerPaths.push(PathTools.join(headerDir, hname)); }
+				}
 				moduleResult.inputPaths = input.inputPaths;
 				moduleResult.moduleUnitsLowered = build.lowered;
 				moduleResult.moduleUnitsReused = build.reused;

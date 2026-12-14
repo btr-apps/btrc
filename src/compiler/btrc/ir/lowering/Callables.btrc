@@ -779,6 +779,7 @@ class CallableLambdaPlan {
 		self.value = IRNode.functionReference(functionName);
 		self.liftedFunction = IRFunction();
 		self.environmentDefinition = IRStructDef();
+		self.environmentDefinition.isPrivate = true;
 		self.bodyPrefix = [];
 		self.arrayLengthCaptures = [];
 		self.capturedArrayLengths = {};
@@ -853,6 +854,7 @@ class CallableSpawnPlan {
 		self.value = IRNode.literal("0");
 		self.wrapper = IRFunction();
 		self.environmentDefinition = IRStructDef();
+		self.environmentDefinition.isPrivate = true;
 		self.bodyPrefix = [];
 		self.hasEnvironment = false;
 		self.materialized = false;
