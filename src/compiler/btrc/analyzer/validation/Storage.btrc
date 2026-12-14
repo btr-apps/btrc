@@ -1324,8 +1324,14 @@ class StorageValidator {
 
 	public void validateIndexedMutation(Node target, bool requireGetter, Map<string, Node> vars, Node site) {
 		if (target.kind != NK_INDEX_EXPR) { return; }
-		Node? receiver = self.types.inferType(target.obj,  vars);
-		if (receiver == null || receiver.isArray || SemanticTypeSystem.isString(receiver) || self.rawIndexedPointerInState(receiver) || self.gpuValues.indexType(receiver) != null || (receiver.base == "Span" && receiver.pointerDepth == 0 && receiver.genericArgs().length == 1)) {
+		Node? receiver = self.types.resolveAliases(self.types.inferType(target.obj, vars));
+		if (receiver != null && receiver.base == "Span" && receiver.pointerDepth == 0 && !receiver.isArray && receiver.genericArgs().length == 1) {
+			if (receiver.genericArgs().get(0).isConst) {
+				TypeValidator.fail("Cannot write to read-only 'Span<const T>'", site);
+			}
+			return;
+		}
+		if (receiver == null || receiver.isArray || SemanticTypeSystem.isString(receiver) || self.rawIndexedPointerInState(receiver) || self.gpuValues.indexType(receiver) != null) {
 			return;
 		}
 		Node? setter = self.indexedMethodInState(receiver, "set");

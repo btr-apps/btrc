@@ -544,6 +544,8 @@ OWNEDBUFFER_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("status", "OwnedBufferOpenKind", "method", (), "How opening the buffer went."),
     BuiltinMemberSpec("opened", "bool", "method", (), "Whether the buffer has storage."),
     BuiltinMemberSpec("borrow", "T*", "method", (), "Lends the first element, for a realtime thread or native code."),
+    BuiltinMemberSpec("asSpan", "Span<T>", "method", (), "asSpan"),
+    BuiltinMemberSpec("asConstSpan", "Span<T>", "method", (), "asConstSpan"),
     BuiltinMemberSpec("tryPointerAt", "bool", "method", (("size_t", "index"), ("T**", "output"),), "Finds the address of one element."),
     BuiltinMemberSpec("tryGet", "bool", "method", (("size_t", "index"), ("T*", "output"),), "Copies one element out."),
     BuiltinMemberSpec("trySet", "bool", "method", (("size_t", "index"), ("T*", "value"),), "Copies one element in from a pointer."),
