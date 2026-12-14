@@ -10,8 +10,27 @@ typedef int __btrc_arc_count;
 #else
 typedef _Atomic int __btrc_arc_count;
 #define __BTRC_ARC_AT(__btrc_t) _Atomic(__btrc_t)
+#if defined(__GNUC__) && !defined(__clang__)
+#define __BTRC_AL(__btrc_p, __btrc_mo) __atomic_load_n((__btrc_p), (__btrc_mo))
+#define __BTRC_AS(__btrc_p, __btrc_v, __btrc_mo) __atomic_store_n((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFA(__btrc_p, __btrc_v, __btrc_mo) __atomic_fetch_add((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFS(__btrc_p, __btrc_v, __btrc_mo) __atomic_fetch_sub((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFO(__btrc_p, __btrc_v, __btrc_mo) __atomic_fetch_or((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFN(__btrc_p, __btrc_v, __btrc_mo) __atomic_fetch_and((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AX(__btrc_p, __btrc_v, __btrc_mo) __atomic_exchange_n((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_ACASW(__btrc_p, __btrc_e, __btrc_d, __btrc_s, __btrc_f) __atomic_compare_exchange_n((__btrc_p), (__btrc_e), (__btrc_d), 1, (__btrc_s), (__btrc_f))
+#define __BTRC_ACASS(__btrc_p, __btrc_e, __btrc_d, __btrc_s, __btrc_f) __atomic_compare_exchange_n((__btrc_p), (__btrc_e), (__btrc_d), 0, (__btrc_s), (__btrc_f))
+#else
 #define __BTRC_AL(__btrc_p, __btrc_mo) atomic_load_explicit((__btrc_p), (__btrc_mo))
 #define __BTRC_AS(__btrc_p, __btrc_v, __btrc_mo) atomic_store_explicit((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFA(__btrc_p, __btrc_v, __btrc_mo) atomic_fetch_add_explicit((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFS(__btrc_p, __btrc_v, __btrc_mo) atomic_fetch_sub_explicit((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFO(__btrc_p, __btrc_v, __btrc_mo) atomic_fetch_or_explicit((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AFN(__btrc_p, __btrc_v, __btrc_mo) atomic_fetch_and_explicit((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_AX(__btrc_p, __btrc_v, __btrc_mo) atomic_exchange_explicit((__btrc_p), (__btrc_v), (__btrc_mo))
+#define __BTRC_ACASW(__btrc_p, __btrc_e, __btrc_d, __btrc_s, __btrc_f) atomic_compare_exchange_weak_explicit((__btrc_p), (__btrc_e), (__btrc_d), (__btrc_s), (__btrc_f))
+#define __BTRC_ACASS(__btrc_p, __btrc_e, __btrc_d, __btrc_s, __btrc_f) atomic_compare_exchange_strong_explicit((__btrc_p), (__btrc_e), (__btrc_d), (__btrc_s), (__btrc_f))
+#endif
 #endif
 #if !defined(BTRC_SINGLE_THREADED) && !defined(BTRC_FREESTANDING) && !defined(__EMSCRIPTEN__)
 #define __BTRC_ARC_BIASED 1
@@ -25,11 +44,13 @@ typedef _Atomic int __btrc_arc_count;
 #if defined(__GNUC__) || defined(__clang__)
 #define __BTRC_ARC_BIAS_UNUSED __attribute__((unused))
 #define __BTRC_ARC_BIAS_COLD __attribute__((cold, noinline, unused))
+#define __BTRC_ARC_NOINLINE __attribute__((noinline, unused))
 #define __BTRC_ARC_LIKELY(__btrc_x) __builtin_expect(!!(__btrc_x), 1)
 #define __BTRC_ARC_UNLIKELY(__btrc_x) __builtin_expect(!!(__btrc_x), 0)
 #else
 #define __BTRC_ARC_BIAS_UNUSED
 #define __BTRC_ARC_BIAS_COLD
+#define __BTRC_ARC_NOINLINE
 #define __BTRC_ARC_LIKELY(__btrc_x) (__btrc_x)
 #define __BTRC_ARC_UNLIKELY(__btrc_x) (__btrc_x)
 #endif
@@ -93,12 +114,12 @@ struct __btrc_arc_type {
 };
 /* btrc-runtime-helper:end __btrc_arc_callback_types */
 /* btrc-runtime-helper:begin __btrc_arc_header_of */
-static inline __btrc_arc_header* __btrc_arc_header_of(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED __btrc_arc_header* __btrc_arc_header_of(void* object) {
     return (__btrc_arc_header*)object;
 }
 /* btrc-runtime-helper:end __btrc_arc_header_of */
 /* btrc-runtime-helper:begin __btrc_arc_type_of */
-static inline const __btrc_arc_type* __btrc_arc_type_of(
+static inline __BTRC_ARC_BIAS_UNUSED const __btrc_arc_type* __btrc_arc_type_of(
         void* object, const __btrc_arc_type* fallback) {
     if (object && __btrc_arc_header_of(object)->type)
         return __btrc_arc_header_of(object)->type;
@@ -106,7 +127,7 @@ static inline const __btrc_arc_type* __btrc_arc_type_of(
 }
 /* btrc-runtime-helper:end __btrc_arc_type_of */
 /* btrc-runtime-helper:begin __btrc_interface_try_methods */
-static inline const void* __btrc_interface_try_methods(void* object, const char* name) {
+static inline __BTRC_ARC_BIAS_UNUSED const void* __btrc_interface_try_methods(void* object, const char* name) {
     const __btrc_arc_type* type = __btrc_arc_type_of(object, NULL);
     size_t first = 0;
     size_t last = type ? type->interface_count : 0;
@@ -121,7 +142,7 @@ static inline const void* __btrc_interface_try_methods(void* object, const char*
 }
 /* btrc-runtime-helper:end __btrc_interface_try_methods */
 /* btrc-runtime-helper:begin __btrc_interface_methods */
-static inline const void* __btrc_interface_methods(void* object, const char* name) {
+static inline __BTRC_ARC_BIAS_UNUSED const void* __btrc_interface_methods(void* object, const char* name) {
     const void* methods = __btrc_interface_try_methods(object, name);
     if (methods) return methods;
     fprintf(stderr, "btrc: invalid interface receiver for %s\n", name);
@@ -143,7 +164,7 @@ static inline const void* __btrc_interface_methods(void* object, const char* nam
 #if !defined(__BTRC_ARC_CHECKS) || (defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME))
 #define __btrc_arc_validate(object) ((void)(object))
 #else
-static inline void __btrc_arc_validate(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_validate(void* object) {
     if (!object) return;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     int state = __BTRC_AL(&header->state, memory_order_acquire);
@@ -153,7 +174,7 @@ static inline void __btrc_arc_validate(void* object) {
     /* A live object may carry suppress_hook: a failed construction that
      * escaped keeps it until the object is destroyed. */
 #ifdef __BTRC_ARC_BIASED
-    unsigned int bias_owner = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+    unsigned int bias_owner = __BTRC_AL(&header->bias_owner, memory_order_acquire);
     int bias_merging = bias_owner != __BTRC_BIAS_SHARED
         && (bias_owner & __BTRC_BIAS_STATE_MASK) == __BTRC_BIAS_MERGING;
 #else
@@ -187,14 +208,14 @@ static inline void __btrc_arc_validate(void* object) {
 #if !defined(__BTRC_ARC_CHECKS) || (defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME))
 #define __btrc_arc_validate_unlocked(object) ((void)(object))
 #else
-static inline void __btrc_arc_validate_unlocked(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_validate_unlocked(void* object) {
     if (!object) return;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     int state = __BTRC_AL(&header->state, memory_order_acquire);
     int rc = __BTRC_AL(&header->rc, memory_order_acquire);
     int erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
 #ifdef __BTRC_ARC_BIASED
-    unsigned int bias_owner = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+    unsigned int bias_owner = __BTRC_AL(&header->bias_owner, memory_order_acquire);
     int bias_merging = bias_owner != __BTRC_BIAS_SHARED
         && (bias_owner & __BTRC_BIAS_STATE_MASK) == __BTRC_BIAS_MERGING;
 #else
@@ -255,7 +276,7 @@ static __BTRC_ARC_BIAS_UNUSED int __btrc_suspect_cap = 0;
     ((size_t)(((((uintptr_t)(ptr)) ^ (((uintptr_t)(ptr)) >> 17)) \
         ^ ((((uintptr_t)(ptr)) ^ (((uintptr_t)(ptr)) >> 17)) >> 9))))
 #else
-static inline size_t __btrc_ptr_hash(const void* ptr) {
+static inline __BTRC_ARC_BIAS_UNUSED size_t __btrc_ptr_hash(const void* ptr) {
     uintptr_t value = (uintptr_t)ptr;
     value ^= value >> 17;
     value ^= value >> 9;
@@ -269,7 +290,7 @@ static inline size_t __btrc_ptr_hash(const void* ptr) {
     ((void)(obj), (void)(visit), (void)(destroy), \
         (void)__btrc_safe_realloc, (void)__btrc_arc_type_of)
 #else
-static int __btrc_suspect_next_capacity(
+static __BTRC_ARC_BIAS_UNUSED int __btrc_suspect_next_capacity(
         int capacity, const char* message) {
     if (capacity < 0 || capacity > INT_MAX / 2) {
         fprintf(stderr, "btrc: %s\n", message);
@@ -277,7 +298,7 @@ static int __btrc_suspect_next_capacity(
     }
     return capacity ? capacity * 2 : 256;
 }
-static size_t __btrc_suspect_capacity_bytes(
+static __BTRC_ARC_BIAS_UNUSED size_t __btrc_suspect_capacity_bytes(
         int capacity, size_t element_size, const char* message) {
     if (capacity < 0 || (element_size != 0
             && (size_t)capacity > SIZE_MAX / element_size)) {
@@ -286,7 +307,7 @@ static size_t __btrc_suspect_capacity_bytes(
     }
     return (size_t)capacity * element_size;
 }
-static void __btrc_grow_suspect_keys_locked(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_grow_suspect_keys_locked(void) {
     int cap = __btrc_suspect_next_capacity(
         __btrc_suspect_key_cap, "cycle suspect hash overflow");
     size_t bytes = __btrc_suspect_capacity_bytes(
@@ -307,14 +328,14 @@ static void __btrc_grow_suspect_keys_locked(void) {
     __btrc_suspect_slots = slots;
     __btrc_suspect_key_cap = cap;
 }
-static inline void __btrc_suspect_locked(void* obj, __btrc_visit_fn visit,
+static __BTRC_ARC_BIAS_COLD void __btrc_suspect_locked(void* obj, __btrc_visit_fn visit,
                            __btrc_destroy_fn destroy) {
     if (!obj) return;
     __btrc_arc_validate(obj);
     __btrc_arc_header* header = __btrc_arc_header_of(obj);
 #ifdef __BTRC_ARC_BIASED
     {
-        unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+        unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
         if (bo != __BTRC_BIAS_SHARED && bo != __BTRC_BIAS_UNCLAIMED) return;
     }
 #endif
@@ -370,7 +391,7 @@ static inline void __btrc_suspect_locked(void* obj, __btrc_visit_fn visit,
 #ifdef BTRC_SINGLE_THREADED
     __btrc_s_adds++;
 #else
-    atomic_fetch_add_explicit(&__btrc_s_adds, 1ULL, memory_order_release);
+    __BTRC_AFA(&__btrc_s_adds, 1ULL, memory_order_release);
 #endif
     __BTRC_AS(
         &__btrc_suspect_count_atomic, __btrc_suspect_count, memory_order_release);
@@ -378,7 +399,7 @@ static inline void __btrc_suspect_locked(void* obj, __btrc_visit_fn visit,
 #endif
 /* btrc-runtime-helper:end __btrc_suspect_locked */
 /* btrc-runtime-helper:begin __btrc_suspect */
-static inline void __btrc_suspect(
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_suspect(
         void* obj, __btrc_visit_fn visit, __btrc_destroy_fn destroy) {
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     (void)obj; (void)visit; (void)destroy;
@@ -425,7 +446,7 @@ typedef struct __btrc_arc_shared_locks {
 } __btrc_arc_shared_locks;
 
 #ifndef BTRC_BATCH_FAST_RUNTIME
-static __btrc_arc_shared_locks __btrc_arc_shared;
+static __BTRC_ARC_BIAS_UNUSED __btrc_arc_shared_locks __btrc_arc_shared;
 #endif
 
 #define __btrc_arc_lock_relax() ((void)0)
@@ -486,6 +507,7 @@ typedef struct __btrc_arc_pad_lock {
 #define __BTRC_ARC_BIAS_BLOCKS 2048u
 #define __BTRC_ARC_BIAS_BLOCK_SIZE 256u
 #define __BTRC_ARC_BIAS_MAX_TIDS (__BTRC_ARC_BIAS_BLOCKS * __BTRC_ARC_BIAS_BLOCK_SIZE)
+#define __BTRC_ARC_BIAS_INLINE_SLOTS 64u
 
 typedef struct __btrc_arc_bias_node {
     void* obj;
@@ -494,14 +516,14 @@ typedef struct __btrc_arc_bias_node {
 } __btrc_arc_bias_node;
 
 typedef struct __btrc_arc_bias_ctx {
-    /* Allocated with calloc (max_align_t alignment), so pad rather than
-     * over-aligning with _Alignas(128) to keep UBSan clean while still
-     * isolating merge_head from adjacent heap allocations on 64/128B lines. */
-    char pad_before[128];
+    /* Pad rather than over-aligning with _Alignas(128) so heap overflow slots
+     * allocated with calloc stay UBSan-clean while still isolating merge_head
+     * on its own 64/128B cache line. */
+    char pad_before[64];
     _Atomic(__btrc_arc_bias_node*) merge_head;
     _Atomic int exited;
     unsigned int tid;
-    char pad_after[128];
+    char pad_after[64];
 } __btrc_arc_bias_ctx;
 
 typedef _Atomic(__btrc_arc_bias_ctx*) __btrc_arc_bias_ctx_slot;
@@ -518,6 +540,8 @@ typedef struct __btrc_arc_shared_locks {
     __BTRC_ARC_AT(__btrc_arc_cycle_step_fn) cycle_step;
 #ifdef __BTRC_ARC_BIASED
     _Atomic(__btrc_arc_bias_ctx_slot*) bias_tid_blocks[__BTRC_ARC_BIAS_BLOCKS];
+    __btrc_arc_bias_ctx_slot bias_block0[__BTRC_ARC_BIAS_BLOCK_SIZE];
+    __btrc_arc_bias_ctx bias_inline_ctxs[__BTRC_ARC_BIAS_INLINE_SLOTS];
     _Atomic unsigned int bias_next_tid;
 #if defined(PTHREAD_ONCE_INIT)
     _Atomic int bias_key_state;
@@ -526,8 +550,8 @@ typedef struct __btrc_arc_shared_locks {
 #endif
 } __btrc_arc_shared_locks;
 
-static _Atomic int __btrc_arc_lock_word = 0;
-static __btrc_arc_shared_locks __btrc_arc_shared;
+static __BTRC_ARC_BIAS_UNUSED _Atomic int __btrc_arc_lock_word = 0;
+static __BTRC_ARC_BIAS_UNUSED __btrc_arc_shared_locks __btrc_arc_shared;
 
 #if !defined(BTRC_FREESTANDING)
 #if defined(_WIN32)
@@ -539,14 +563,14 @@ extern void Sleep(unsigned long dwMilliseconds);
 extern int sched_yield(void);
 #endif
 #endif
-static inline void __btrc_arc_lock_relax(void) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_relax(void) {
 #if defined(__aarch64__) || defined(__arm__)
     __asm__ __volatile__("yield" ::: "memory");
 #elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
     __asm__ __volatile__("pause" ::: "memory");
 #endif
 }
-static void __btrc_arc_lock_backoff(unsigned int* spins) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_backoff(unsigned int* spins) {
     unsigned int s = *spins;
     if (s < 32u) { for (unsigned int i = 0u, r = 1u << (s < 3u ? s : 3u); i < r; i++) __btrc_arc_lock_relax(); *spins = s + 1u; return; }
 #if defined(BTRC_FREESTANDING)
@@ -562,17 +586,17 @@ static void __btrc_arc_lock_backoff(unsigned int* spins) {
 #endif
 #endif
 }
-static inline void __btrc_arc_spin_lock(_Atomic int* word) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_spin_lock(_Atomic int* word) {
     for (unsigned int spins = 0u;;) {
-        if (!atomic_exchange_explicit(word, 1, memory_order_acquire))
+        if (!__BTRC_AX(word, 1, memory_order_acquire))
             return;
-        while (atomic_load_explicit(word, memory_order_relaxed))
+        while (__BTRC_AL(word, memory_order_relaxed))
             __btrc_arc_lock_backoff(&spins);
     }
 }
 
-static inline void __btrc_arc_spin_unlock(_Atomic int* word) {
-    atomic_store_explicit(word, 0, memory_order_release);
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_spin_unlock(_Atomic int* word) {
+    __BTRC_AS(word, 0, memory_order_release);
 }
 
 static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_raw(void) {
@@ -587,26 +611,26 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_unlock_raw(void) {
  * it first enters a gate, so a snapshot that has published its flag and then
  * reads the count sees every stripe a thread can still enter unwarned:
  * stripes past the count are unused and stay zero. */
-static inline size_t __btrc_arc_my_stripe(void) {
+static inline __BTRC_ARC_BIAS_UNUSED size_t __btrc_arc_my_stripe(void) {
     int stripe = __btrc_tls.arc_stripe;
     if (stripe > 0) return (size_t)(stripe - 1);
-    size_t assigned = (size_t)atomic_fetch_add_explicit(
+    size_t assigned = (size_t)__BTRC_AFA(
         &__btrc_arc_shared.next_stripe, 1u, memory_order_seq_cst)
         & (__BTRC_ARC_STRIPE_COUNT - 1);
     __btrc_tls.arc_stripe = (int)(assigned + 1);
     return assigned;
 }
 
-static inline size_t __btrc_arc_stripes_in_use(void) {
-    unsigned int taken = atomic_load_explicit(
+static inline __BTRC_ARC_BIAS_UNUSED size_t __btrc_arc_stripes_in_use(void) {
+    unsigned int taken = __BTRC_AL(
         &__btrc_arc_shared.next_stripe, memory_order_seq_cst);
     return taken < __BTRC_ARC_STRIPE_COUNT ? (size_t)taken : __BTRC_ARC_STRIPE_COUNT;
 }
 
 #define __btrc_arc_cur_epoch() \
-    (atomic_load_explicit(&__btrc_arc_shared.live_epoch, memory_order_seq_cst) + 1ULL)
+    (__BTRC_AL(&__btrc_arc_shared.live_epoch, memory_order_seq_cst) + 1ULL)
 #define __btrc_arc_bump_epoch() \
-    ((void)atomic_fetch_add_explicit(&__btrc_arc_shared.live_epoch, 1ULL, memory_order_seq_cst))
+    ((void)__BTRC_AFA(&__btrc_arc_shared.live_epoch, 1ULL, memory_order_seq_cst))
 #define __btrc_arc_stripe_for(tls_ptr) \
     ((tls_ptr)->arc_stripe > 0 ? (size_t)((tls_ptr)->arc_stripe - 1) : __btrc_arc_my_stripe())
 /* Point a witness at another current owner. A liveness proof cached through
@@ -615,28 +639,28 @@ static inline size_t __btrc_arc_stripes_in_use(void) {
  * first. The caller holds the object's edge lock. */
 #define __btrc_arc_witness_repoint(header, owner) do { \
     __btrc_arc_header* __btrc_wh = (header); \
-    if (atomic_load_explicit(&__btrc_wh->witness_root, memory_order_acquire) & 2u) { \
-        atomic_fetch_and_explicit(&__btrc_wh->witness_root, (unsigned char)~2u, memory_order_relaxed); \
+    if (__BTRC_AL(&__btrc_wh->witness_root, memory_order_acquire) & 2u) { \
+        __BTRC_AFN(&__btrc_wh->witness_root, (unsigned char)~2u, memory_order_relaxed); \
         __btrc_arc_bump_epoch(); \
     } \
-    atomic_store_explicit(&__btrc_wh->live_witness, (owner), memory_order_release); \
+    __BTRC_AS(&__btrc_wh->live_witness, (owner), memory_order_release); \
 } while (0)
 
 static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_all_mutators(void) {
     size_t used = __btrc_arc_stripes_in_use();
     for (size_t i = 0; i < used; i++)
-        for (unsigned int spins = 0u; atomic_load_explicit(
+        for (unsigned int spins = 0u; __BTRC_AL(
                 &__btrc_arc_shared.stripes[i].active, memory_order_seq_cst) != 0;)
             __btrc_arc_lock_backoff(&spins);
 }
 
-static inline int __btrc_arc_any_topology_active(void) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_any_topology_active(void) {
     size_t used = __btrc_arc_stripes_in_use();
     for (size_t i = 0; i < used; i++) {
-        for (unsigned int spins = 0u; atomic_load_explicit(
+        for (unsigned int spins = 0u; __BTRC_AL(
                 &__btrc_arc_shared.stripes[i].topo_entering, memory_order_seq_cst) != 0;)
             __btrc_arc_lock_backoff(&spins);
-        if (atomic_load_explicit(
+        if (__BTRC_AL(
                 &__btrc_arc_shared.stripes[i].topology, memory_order_seq_cst) != 0)
             return 1;
     }
@@ -657,17 +681,17 @@ static inline int __btrc_arc_any_topology_active(void) {
 #define __btrc_arc_obj_lock(object) do { \
     _Atomic unsigned short* __btrc_pl = &__btrc_arc_header_of(object)->pin_lock; \
     for (unsigned int __btrc_spins = 0u;;) { \
-        if (!(atomic_fetch_or_explicit( \
+        if (!(__BTRC_AFO( \
                 __btrc_pl, __BTRC_ARC_OBJ_LOCK_BIT, memory_order_acquire) \
                 & __BTRC_ARC_OBJ_LOCK_BIT)) \
             break; \
-        while (atomic_load_explicit(__btrc_pl, memory_order_relaxed) \
+        while (__BTRC_AL(__btrc_pl, memory_order_relaxed) \
                 & __BTRC_ARC_OBJ_LOCK_BIT) \
             __btrc_arc_lock_backoff(&__btrc_spins); \
     } \
 } while (0)
 #define __btrc_arc_obj_unlock(object) \
-    ((void)atomic_fetch_and_explicit( \
+    ((void)__BTRC_AFN( \
         &__btrc_arc_header_of(object)->pin_lock, \
         __BTRC_ARC_PIN_MASK, memory_order_release))
 #define __btrc_arc_lock_objs(a, b, c, out, count_out) do { \
@@ -705,18 +729,18 @@ static inline __BTRC_ARC_BIAS_UNUSED __btrc_arc_bias_ctx* __btrc_arc_bias_ctx_fo
     if (tid == 0u || tid >= __BTRC_ARC_BIAS_MAX_TIDS) return NULL;
     unsigned int blk = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;
     unsigned int idx = tid % __BTRC_ARC_BIAS_BLOCK_SIZE;
-    __btrc_arc_bias_ctx_slot* table = atomic_load_explicit(
+    __btrc_arc_bias_ctx_slot* table = __BTRC_AL(
         &__btrc_arc_shared.bias_tid_blocks[blk], memory_order_acquire);
     if (!table) return NULL;
-    return atomic_load_explicit(&table[idx], memory_order_acquire);
+    return __BTRC_AL(&table[idx], memory_order_acquire);
 }
 
 static inline __BTRC_ARC_BIAS_UNUSED unsigned int __btrc_arc_bias_load_settled(__btrc_arc_header* header) {
-    unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+    unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
     if (bo != __BTRC_BIAS_SHARED && (bo & __BTRC_BIAS_STATE_MASK) == __BTRC_BIAS_CLAIMING) {
         for (unsigned int spins = 0u;;) {
             __btrc_arc_lock_backoff(&spins);
-            bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+            bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
             if (bo == __BTRC_BIAS_SHARED || (bo & __BTRC_BIAS_STATE_MASK) != __BTRC_BIAS_CLAIMING)
                 break;
         }
@@ -726,7 +750,7 @@ static inline __BTRC_ARC_BIAS_UNUSED unsigned int __btrc_arc_bias_load_settled(_
 
 static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drain_ctx(__btrc_arc_bias_ctx* ctx) {
     if (!ctx) return;
-    __btrc_arc_bias_node* head = atomic_exchange_explicit(
+    __btrc_arc_bias_node* head = __BTRC_AX(
         &ctx->merge_head, NULL, memory_order_seq_cst);
     while (head) {
         __btrc_arc_bias_node* next = head->next;
@@ -740,7 +764,7 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drain_ctx(__btrc_arc_bias_ctx* 
 
 static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_poll_drain(__btrc_tls_record* tls) {
     __btrc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)tls->arc_bias_ctx;
-    if (ctx && atomic_load_explicit(&ctx->merge_head, memory_order_relaxed) != NULL)
+    if (ctx && __BTRC_AL(&ctx->merge_head, memory_order_relaxed) != NULL)
         __btrc_arc_bias_drain_ctx(ctx);
 }
 
@@ -753,63 +777,67 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_pthread_exit(void* raw) {
         tls->arc_bias_ctx = NULL;
         tls->arc_bias_tag = __BTRC_BIAS_SHARED;
     }
-    atomic_store_explicit(&ctx->exited, 1, memory_order_seq_cst);
+    __BTRC_AS(&ctx->exited, 1, memory_order_seq_cst);
     __btrc_arc_bias_drain_ctx(ctx);
 }
 
 static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_ensure_pthread_key(void) {
-    int st = atomic_load_explicit(&__btrc_arc_shared.bias_key_state, memory_order_acquire);
+    int st = __BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acquire);
     if (st == 2 || st == -1) return;
     int expected = 0;
-    if (atomic_compare_exchange_strong_explicit(
+    if (__BTRC_ACASS(
             &__btrc_arc_shared.bias_key_state, &expected, 1,
             memory_order_acq_rel, memory_order_acquire)) {
         int rc = pthread_key_create(
             &__btrc_arc_shared.bias_exit_key, __btrc_arc_bias_pthread_exit);
-        atomic_store_explicit(
+        __BTRC_AS(
             &__btrc_arc_shared.bias_key_state, rc == 0 ? 2 : -1, memory_order_release);
         return;
     }
     for (unsigned int spins = 0u;
-            atomic_load_explicit(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 1;)
+            __BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 1;)
         __btrc_arc_lock_backoff(&spins);
 }
 #endif
 
 static __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_init_thread(__btrc_tls_record* tls) {
-    unsigned int tid = atomic_fetch_add_explicit(
+    unsigned int tid = __BTRC_AFA(
         &__btrc_arc_shared.bias_next_tid, 1u, memory_order_acq_rel) + 1u;
     if (tid >= __BTRC_ARC_BIAS_MAX_TIDS) {
         tls->arc_bias_tag = __BTRC_BIAS_SHARED;
         return __BTRC_BIAS_SHARED;
     }
-    __btrc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)__btrc_safe_calloc(
-        1, sizeof(__btrc_arc_bias_ctx));
+    __btrc_arc_bias_ctx* ctx = tid < __BTRC_ARC_BIAS_INLINE_SLOTS
+        ? &__btrc_arc_shared.bias_inline_ctxs[tid]
+        : (__btrc_arc_bias_ctx*)__btrc_safe_calloc(
+            1, sizeof(__btrc_arc_bias_ctx));
     ctx->tid = tid;
     unsigned int blk = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;
     unsigned int idx = tid % __BTRC_ARC_BIAS_BLOCK_SIZE;
-    __btrc_arc_bias_ctx_slot* table = atomic_load_explicit(
+    __btrc_arc_bias_ctx_slot* table = __BTRC_AL(
         &__btrc_arc_shared.bias_tid_blocks[blk], memory_order_acquire);
     if (!table) {
-        __btrc_arc_bias_ctx_slot* fresh = (__btrc_arc_bias_ctx_slot*)__btrc_safe_calloc(
-            __BTRC_ARC_BIAS_BLOCK_SIZE, sizeof(__btrc_arc_bias_ctx_slot));
+        __btrc_arc_bias_ctx_slot* fresh = blk == 0u
+            ? __btrc_arc_shared.bias_block0
+            : (__btrc_arc_bias_ctx_slot*)__btrc_safe_calloc(
+                __BTRC_ARC_BIAS_BLOCK_SIZE, sizeof(__btrc_arc_bias_ctx_slot));
         __btrc_arc_bias_ctx_slot* expected = NULL;
-        if (atomic_compare_exchange_strong_explicit(
+        if (__BTRC_ACASS(
                 &__btrc_arc_shared.bias_tid_blocks[blk], &expected, fresh,
                 memory_order_release, memory_order_acquire)) {
             table = fresh;
         } else {
-            free(fresh);
+            if (blk != 0u) free(fresh);
             table = expected;
         }
     }
-    atomic_store_explicit(&table[idx], ctx, memory_order_release);
+    __BTRC_AS(&table[idx], ctx, memory_order_release);
     tls->arc_bias_ctx = (void*)ctx;
     unsigned int tag = (tid << 2) | __BTRC_BIAS_OWNED;
     tls->arc_bias_tag = tag;
 #if defined(PTHREAD_ONCE_INIT)
     __btrc_arc_bias_ensure_pthread_key();
-    if (atomic_load_explicit(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 2)
+    if (__BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 2)
         (void)pthread_setspecific(__btrc_arc_shared.bias_exit_key, ctx);
 #endif
     return tag;
@@ -823,7 +851,7 @@ static __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_unbias_locked(void* obj
         if (bo == __BTRC_BIAS_SHARED) return __BTRC_BIAS_SHARED;
         if (bo == __BTRC_BIAS_UNCLAIMED) {
             unsigned int expected = __BTRC_BIAS_UNCLAIMED;
-            if (atomic_compare_exchange_strong_explicit(
+            if (__BTRC_ACASS(
                     &header->bias_owner, &expected, __BTRC_BIAS_SHARED,
                     memory_order_acq_rel, memory_order_acquire))
                 return __BTRC_BIAS_SHARED;
@@ -834,26 +862,27 @@ static __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_unbias_locked(void* obj
         if (!is_owner) {
             if ((bo & __BTRC_BIAS_STATE_MASK) == __BTRC_BIAS_OWNED) {
                 unsigned int merging = (bo & ~__BTRC_BIAS_STATE_MASK) | __BTRC_BIAS_MERGING;
-                if (!atomic_compare_exchange_strong_explicit(
+                if (!__BTRC_ACASS(
                         &header->bias_owner, &bo, merging,
                         memory_order_acq_rel, memory_order_acquire))
                     continue;
                 bo = merging;
             }
             __btrc_arc_bias_ctx* owner = __btrc_arc_bias_ctx_for_tid(bo >> 2);
-            if (!owner || !atomic_load_explicit(&owner->exited, memory_order_seq_cst))
+            if (!owner || !__BTRC_AL(&owner->exited, memory_order_seq_cst))
                 return bo;
         }
-        unsigned short b = atomic_load_explicit(
+        unsigned short b = __BTRC_AL(
             &header->biased_rc, is_owner ? memory_order_relaxed : memory_order_acquire);
         if (b > 0u) {
-            atomic_store_explicit(&header->biased_rc, 0u, memory_order_relaxed);
-            atomic_fetch_add_explicit(&header->rc, (int)b, memory_order_acq_rel);
+            __BTRC_AS(&header->biased_rc, 0u, memory_order_relaxed);
+            __BTRC_AFA(&header->rc, (int)b, memory_order_acq_rel);
         }
-        atomic_store_explicit(&header->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);
+        __BTRC_AS(&header->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);
         return __BTRC_BIAS_SHARED;
     }
 }
+
 
 static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_bias_unbias_obj(void* object) {
     __btrc_arc_obj_lock(object);
@@ -871,18 +900,18 @@ static __BTRC_ARC_BIAS_COLD __btrc_arc_bias_ctx* __btrc_arc_bias_queue_merge_loc
     if (!owner) abort();
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     header->bias_queued = 1u;
-    atomic_fetch_add_explicit(&header->rc, 1, memory_order_relaxed);
+    __BTRC_AFA(&header->rc, 1, memory_order_relaxed);
     __btrc_arc_bias_node* node = (__btrc_arc_bias_node*)__btrc_safe_calloc(
         1, sizeof(__btrc_arc_bias_node));
     node->obj = object;
     node->drop = drop;
-    __btrc_arc_bias_node* old_head = atomic_load_explicit(&owner->merge_head, memory_order_relaxed);
+    __btrc_arc_bias_node* old_head = __BTRC_AL(&owner->merge_head, memory_order_relaxed);
     do {
         node->next = old_head;
-    } while (!atomic_compare_exchange_weak_explicit(
+    } while (!__BTRC_ACASW(
         &owner->merge_head, &old_head, node,
         memory_order_seq_cst, memory_order_relaxed));
-    if (atomic_load_explicit(&owner->exited, memory_order_seq_cst))
+    if (__BTRC_AL(&owner->exited, memory_order_seq_cst))
         return owner;
     return NULL;
 }
@@ -891,7 +920,7 @@ static __BTRC_ARC_BIAS_COLD __btrc_arc_bias_ctx* __btrc_arc_bias_queue_merge_loc
 /* btrc-runtime-helper:end __btrc_arc_lock_state */
 /* btrc-runtime-helper:begin __btrc_arc_shutdown_state */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static __BTRC_ARC_AT(int) __btrc_arc_shutdown = 0;
+static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_shutdown = 0;
 #endif
 /* btrc-runtime-helper:end __btrc_arc_shutdown_state */
 /* btrc-runtime-helper:begin __btrc_arc_active_drains_state */
@@ -899,7 +928,7 @@ static __BTRC_ARC_AT(int) __btrc_arc_shutdown = 0;
 /* btrc-runtime-helper:end __btrc_arc_active_drains_state */
 /* btrc-runtime-helper:begin __btrc_arc_snapshot_state */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static __BTRC_ARC_AT(int) __btrc_arc_snapshotting = 0;
+static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_snapshotting = 0;
 #endif
 /* btrc-runtime-helper:end __btrc_arc_snapshot_state */
 /* btrc-runtime-helper:begin __btrc_arc_mutation_lock */
@@ -916,37 +945,37 @@ static __BTRC_ARC_AT(int) __btrc_arc_snapshotting = 0;
 } while (0)
 #define __btrc_arc_mutator_leave(stripe) ((void)(stripe))
 #else
-static inline void __btrc_arc_mutator_enter(size_t stripe) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_mutator_enter(size_t stripe) {
     if (__btrc_tls.arc_topology_depth > 0) return;
     for (unsigned int spins = 0u;;) {
-        if (atomic_load_explicit(&__btrc_arc_shutdown, memory_order_relaxed)) {
+        if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_relaxed)) {
             fprintf(stderr, "btrc: ARC operation after shutdown\n");
             exit(1);
         }
-        atomic_fetch_add_explicit(
+        __BTRC_AFA(
             &__btrc_arc_shared.stripes[stripe].active, 1, memory_order_seq_cst);
-        if (!atomic_load_explicit(
+        if (!__BTRC_AL(
                 &__btrc_arc_snapshotting, memory_order_seq_cst))
             return;
-        atomic_fetch_sub_explicit(
+        __BTRC_AFS(
             &__btrc_arc_shared.stripes[stripe].active, 1, memory_order_release);
-        while (atomic_load_explicit(
+        while (__BTRC_AL(
                 &__btrc_arc_snapshotting, memory_order_acquire))
             __btrc_arc_lock_backoff(&spins);
     }
 }
 
-static inline void __btrc_arc_mutator_leave(size_t stripe) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_mutator_leave(size_t stripe) {
     if (__btrc_tls.arc_topology_depth > 0) return;
-    atomic_fetch_sub_explicit(
+    __BTRC_AFS(
         &__btrc_arc_shared.stripes[stripe].active, 1, memory_order_release);
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_mutation_lock */
 /* btrc-runtime-helper:begin __btrc_arc_topology_state */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static __BTRC_ARC_AT(int) __btrc_arc_topology_active = 0;
-static __BTRC_ARC_AT(int) __btrc_arc_topology_flush_pending = 0;
+static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_topology_active = 0;
+static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_topology_flush_pending = 0;
 #endif
 /* btrc-runtime-helper:end __btrc_arc_topology_state */
 /* btrc-runtime-helper:begin __btrc_arc_topology_depth_state */
@@ -954,12 +983,12 @@ static __BTRC_ARC_AT(int) __btrc_arc_topology_flush_pending = 0;
 /* btrc-runtime-helper:end __btrc_arc_topology_depth_state */
 /* btrc-runtime-helper:begin __btrc_arc_topology_begin */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void* __btrc_arc_topology_begin(void) {
+static inline __BTRC_ARC_BIAS_UNUSED void* __btrc_arc_topology_begin(void) {
     __btrc_tls.arc_topology_depth++;
     return (void*)&__btrc_tls;
 }
 #else
-static void* __btrc_arc_topology_begin(void) {
+static __BTRC_ARC_BIAS_UNUSED void* __btrc_arc_topology_begin(void) {
 #ifdef BTRC_SINGLE_THREADED
     if (__btrc_arc_shutdown) {
         fprintf(stderr, "btrc: ARC operation after shutdown\n");
@@ -982,40 +1011,40 @@ static void* __btrc_arc_topology_begin(void) {
     }
     size_t stripe = __btrc_arc_my_stripe();
     for (unsigned int spins = 0u;;) {
-        if (atomic_load_explicit(&__btrc_arc_shutdown, memory_order_acquire)) {
+        if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
             fprintf(stderr, "btrc: ARC operation after shutdown\n");
             exit(1);
         }
-        while (atomic_load_explicit(
+        while (__BTRC_AL(
                     &__btrc_arc_snapshot_pending, memory_order_acquire)
-                || atomic_load_explicit(
+                || __BTRC_AL(
                     &__btrc_arc_snapshotting, memory_order_acquire)
-                || (atomic_load_explicit(
+                || (__BTRC_AL(
                     &__btrc_arc_topology_flush_pending, memory_order_acquire)
                     && !__btrc_tls.arc_draining)) {
-            if (atomic_load_explicit(&__btrc_arc_shutdown, memory_order_acquire)) {
+            if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
                 fprintf(stderr, "btrc: ARC operation after shutdown\n");
                 exit(1);
             }
             __btrc_arc_lock_backoff(&spins);
         }
-        atomic_fetch_add_explicit(
+        __BTRC_AFA(
             &__btrc_arc_shared.stripes[stripe].topo_entering, 1, memory_order_seq_cst);
-        if (!atomic_load_explicit(
+        if (!__BTRC_AL(
                 &__btrc_arc_snapshotting, memory_order_seq_cst)
-                && !atomic_load_explicit(
+                && !__BTRC_AL(
                     &__btrc_arc_snapshot_pending, memory_order_seq_cst)
-                && (!atomic_load_explicit(
+                && (!__BTRC_AL(
                     &__btrc_arc_topology_flush_pending, memory_order_seq_cst)
                     || __btrc_tls.arc_draining)) {
-            atomic_fetch_add_explicit(
+            __BTRC_AFA(
                 &__btrc_arc_shared.stripes[stripe].topology, 1, memory_order_seq_cst);
-            atomic_fetch_sub_explicit(
+            __BTRC_AFS(
                 &__btrc_arc_shared.stripes[stripe].topo_entering, 1, memory_order_release);
             __btrc_tls.arc_topology_depth = 1;
             return (void*)&__btrc_arc_topology_active;
         }
-        atomic_fetch_sub_explicit(
+        __BTRC_AFS(
             &__btrc_arc_shared.stripes[stripe].topo_entering, 1, memory_order_release);
     }
 #endif
@@ -1024,14 +1053,14 @@ static void* __btrc_arc_topology_begin(void) {
 /* btrc-runtime-helper:end __btrc_arc_topology_begin */
 /* btrc-runtime-helper:begin __btrc_arc_topology_leave */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline int __btrc_arc_topology_leave(void* token) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_topology_leave(void* token) {
     if (!token) return 0;
     __btrc_tls.arc_topology_depth--;
     if (__btrc_tls.arc_topology_depth > 0) return 0;
     return __btrc_tls.arc_deferred_head != NULL ? 2 : 0;
 }
 #else
-static int __btrc_arc_topology_leave(void* token) {
+static __BTRC_ARC_BIAS_UNUSED int __btrc_arc_topology_leave(void* token) {
     if (!token) return 0;
     if (token != (void*)&__btrc_arc_topology_active
             || __btrc_tls.arc_topology_depth <= 0) {
@@ -1049,12 +1078,12 @@ static int __btrc_arc_topology_leave(void* token) {
     return __btrc_tls.arc_deferred_head != NULL ? 2 : 0;
 #else
     size_t stripe = __btrc_arc_my_stripe();
-    if (atomic_fetch_sub_explicit(
+    if (__BTRC_AFS(
             &__btrc_arc_shared.stripes[stripe].topology, 1, memory_order_seq_cst) <= 0) {
         fprintf(stderr, "btrc: invalid ARC topology scope\n");
         exit(1);
     }
-    if (atomic_load_explicit(
+    if (__BTRC_AL(
             &__btrc_arc_topology_flush_pending, memory_order_seq_cst))
         return !__btrc_arc_any_topology_active() ? 1 : 0;
     return __btrc_tls.arc_deferred_head != NULL ? 2 : 0;
@@ -1064,13 +1093,13 @@ static int __btrc_arc_topology_leave(void* token) {
 /* btrc-runtime-helper:end __btrc_arc_topology_leave */
 /* btrc-runtime-helper:begin __btrc_arc_topology_cleanup */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_topology_cleanup(void* token) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_topology_cleanup(void* token) {
     (void)__btrc_arc_topology_leave(token);
     __btrc_arc_drain_pending_abandons();
     __btrc_arc_drain_deferred(0);
 }
 #else
-static void __btrc_arc_topology_cleanup(void* token) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_topology_cleanup(void* token) {
     int should_flush = __btrc_arc_topology_leave(token);
     __btrc_arc_drain_pending_abandons();
     if (should_flush == 1)
@@ -1081,7 +1110,7 @@ static void __btrc_arc_topology_cleanup(void* token) {
 /* btrc-runtime-helper:end __btrc_arc_topology_cleanup */
 /* btrc-runtime-helper:begin __btrc_arc_topology_complete */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_topology_complete(
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_topology_complete(
         void* volatile* token_ref) {
     if (!token_ref || !*token_ref) return;
     void* token = *token_ref;
@@ -1091,7 +1120,7 @@ static inline void __btrc_arc_topology_complete(
     __btrc_arc_drain_deferred(0);
 }
 #else
-static void __btrc_arc_topology_complete(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_topology_complete(
         void* volatile* token_ref) {
     if (!token_ref || !*token_ref) return;
     void* token = *token_ref;
@@ -1109,7 +1138,7 @@ static void __btrc_arc_topology_complete(
 /* __btrc_tls.arc_deferred_head and __btrc_tls.arc_deferred_tail live in the thread-local record __btrc_tls. */
 
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline _Noreturn void __btrc_arc_raise_unlocked(
+static inline __BTRC_ARC_BIAS_UNUSED _Noreturn void __btrc_arc_raise_unlocked(
         const __btrc_arc_type* type, const char* message) {
     (void)type;
     fprintf(stderr, "Unhandled exception: %s\n", message);
@@ -1127,7 +1156,7 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_enqueue_locked(void* object
     __btrc_tls.arc_deferred_tail = object;
 }
 #else
-static _Noreturn void __btrc_arc_raise_unlocked(
+static __BTRC_ARC_BIAS_UNUSED _Noreturn void __btrc_arc_raise_unlocked(
         const __btrc_arc_type* type, const char* message) {
     (void)type;
     fprintf(stderr, "Unhandled exception: %s\n", message);
@@ -1157,12 +1186,12 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_enqueue_locked(void* object
 /* btrc-runtime-helper:begin __btrc_arc_snapshot_gate_state */
 /* Publish snapshot intent before waiting for topology owners. */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static __BTRC_ARC_AT(int) __btrc_arc_snapshot_pending = 0;
+static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_snapshot_pending = 0;
 #endif
 /* btrc-runtime-helper:end __btrc_arc_snapshot_gate_state */
 /* btrc-runtime-helper:begin __btrc_arc_exclusive_snapshot */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static void __btrc_arc_exclusive_snapshot_begin(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_exclusive_snapshot_begin(void) {
 #ifdef BTRC_SINGLE_THREADED
     if (__btrc_arc_shutdown) {
         fprintf(stderr, "btrc: ARC operation after shutdown\n");
@@ -1176,7 +1205,7 @@ static void __btrc_arc_exclusive_snapshot_begin(void) {
 #else
     for (unsigned int spins = 0u;;) {
         __btrc_arc_lock_raw();
-        if (atomic_load_explicit(&__btrc_arc_shutdown, memory_order_acquire)) {
+        if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
             __btrc_arc_unlock_raw();
             fprintf(stderr, "btrc: ARC operation after shutdown\n");
             exit(1);
@@ -1186,38 +1215,38 @@ static void __btrc_arc_exclusive_snapshot_begin(void) {
             fprintf(stderr, "btrc: ARC snapshot inside topology mutation\n");
             exit(1);
         }
-        if (!atomic_load_explicit(
+        if (!__BTRC_AL(
                     &__btrc_arc_snapshot_pending, memory_order_acquire)
-                && !atomic_load_explicit(
+                && !__BTRC_AL(
                     &__btrc_arc_snapshotting, memory_order_acquire)) {
-            atomic_store_explicit(
+            __BTRC_AS(
                 &__btrc_arc_snapshot_pending, 1, memory_order_seq_cst);
             __btrc_arc_unlock_raw();
             break;
         }
         __btrc_arc_unlock_raw();
-        while (atomic_load_explicit(
+        while (__BTRC_AL(
                     &__btrc_arc_snapshot_pending, memory_order_acquire)
-                || atomic_load_explicit(
+                || __BTRC_AL(
                     &__btrc_arc_snapshotting, memory_order_acquire))
             __btrc_arc_lock_backoff(&spins);
     }
     for (unsigned int spins = 0u;;) {
-        if (atomic_load_explicit(&__btrc_arc_shutdown, memory_order_acquire)) {
+        if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
             fprintf(stderr, "btrc: ARC operation after shutdown\n");
             exit(1);
         }
         if (!__btrc_arc_any_topology_active()) {
             __btrc_arc_lock_raw();
-            if (atomic_load_explicit(&__btrc_arc_shutdown, memory_order_acquire)) {
+            if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
                 __btrc_arc_unlock_raw();
                 fprintf(stderr, "btrc: ARC operation after shutdown\n");
                 exit(1);
             }
             if (!__btrc_arc_any_topology_active()) {
-                atomic_store_explicit(
+                __BTRC_AS(
                     &__btrc_arc_snapshotting, 1, memory_order_seq_cst);
-                atomic_store_explicit(
+                __BTRC_AS(
                     &__btrc_arc_snapshot_pending, 0, memory_order_release);
                 __btrc_arc_unlock_raw();
                 __btrc_arc_drain_all_mutators();
@@ -1230,7 +1259,7 @@ static void __btrc_arc_exclusive_snapshot_begin(void) {
 #endif
 }
 
-static void __btrc_arc_exclusive_snapshot_end(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_exclusive_snapshot_end(void) {
 #ifdef BTRC_SINGLE_THREADED
     if (!__btrc_arc_snapshotting) {
         fprintf(stderr, "btrc: invalid ARC snapshot completion\n");
@@ -1239,13 +1268,13 @@ static void __btrc_arc_exclusive_snapshot_end(void) {
     __btrc_arc_snapshotting = 0;
 #else
     __btrc_arc_lock_raw();
-    if (!atomic_load_explicit(
+    if (!__BTRC_AL(
             &__btrc_arc_snapshotting, memory_order_acquire)) {
         __btrc_arc_unlock_raw();
         fprintf(stderr, "btrc: invalid ARC snapshot completion\n");
         exit(1);
     }
-    atomic_store_explicit(
+    __BTRC_AS(
         &__btrc_arc_snapshotting, 0, memory_order_release);
     __btrc_arc_unlock_raw();
 #endif
@@ -1255,23 +1284,23 @@ static void __btrc_arc_exclusive_snapshot_end(void) {
 /* btrc-runtime-helper:begin __btrc_arc_reverse_state */
 /* Scratch state for exact reverse-root classification. */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static void** __btrc_reverse_queue = NULL;
+static __BTRC_ARC_BIAS_UNUSED void** __btrc_reverse_queue = NULL;
 /* For each queued object, the index of the object it owns an edge to, the
  * one whose incoming list queued it; -1 for the start of the search. */
-static int* __btrc_reverse_from = NULL;
-static int __btrc_reverse_queue_cap = 0;
-static void** __btrc_reverse_keys = NULL;
-static unsigned int* __btrc_reverse_marks = NULL;
-static int __btrc_reverse_key_cap = 0;
-static __BTRC_ARC_AT(int) __btrc_reverse_count = 0;
-static unsigned int __btrc_reverse_epoch = 0;
+static __BTRC_ARC_BIAS_UNUSED int* __btrc_reverse_from = NULL;
+static __BTRC_ARC_BIAS_UNUSED int __btrc_reverse_queue_cap = 0;
+static __BTRC_ARC_BIAS_UNUSED void** __btrc_reverse_keys = NULL;
+static __BTRC_ARC_BIAS_UNUSED unsigned int* __btrc_reverse_marks = NULL;
+static __BTRC_ARC_BIAS_UNUSED int __btrc_reverse_key_cap = 0;
+static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_reverse_count = 0;
+static __BTRC_ARC_BIAS_UNUSED unsigned int __btrc_reverse_epoch = 0;
 /* Queue index of the root the last search found, or -1. */
-static int __btrc_reverse_live = -1;
+static __BTRC_ARC_BIAS_UNUSED int __btrc_reverse_live = -1;
 #endif
 /* btrc-runtime-helper:end __btrc_arc_reverse_state */
 /* btrc-runtime-helper:begin __btrc_arc_register_incoming */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static void __btrc_arc_register_incoming(
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_register_incoming(
         void* object, void* owner) {
     if (!owner) {
         fprintf(stderr, "btrc: managed edge requires an owner\n");
@@ -1314,7 +1343,7 @@ static void __btrc_arc_register_incoming(
 /* btrc-runtime-helper:end __btrc_arc_register_incoming */
 /* btrc-runtime-helper:begin __btrc_arc_unregister_incoming */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static void __btrc_arc_unregister_incoming(
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_unregister_incoming(
         void* object, void* owner) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (!owner) {
@@ -1326,7 +1355,7 @@ static void __btrc_arc_unregister_incoming(
 #ifdef BTRC_SINGLE_THREADED
             header->witness_root &= (unsigned char)~2u;
 #else
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~2u, memory_order_relaxed);
+            __BTRC_AFN(&header->witness_root, (unsigned char)~2u, memory_order_relaxed);
 #endif
             __btrc_arc_bump_epoch();
         }
@@ -1358,7 +1387,7 @@ static void __btrc_arc_unregister_incoming(
 #ifdef BTRC_SINGLE_THREADED
             header->witness_root &= (unsigned char)~2u;
 #else
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~2u, memory_order_relaxed);
+            __BTRC_AFN(&header->witness_root, (unsigned char)~2u, memory_order_relaxed);
 #endif
             __btrc_arc_bump_epoch();
         }
@@ -1381,7 +1410,7 @@ static void __btrc_arc_unregister_incoming(
 /* btrc-runtime-helper:end __btrc_arc_unregister_incoming */
 /* btrc-runtime-helper:begin __btrc_arc_incoming_teardown_pending */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static int __btrc_arc_incoming_teardown_pending(
+static __BTRC_ARC_BIAS_UNUSED int __btrc_arc_incoming_teardown_pending(
         void* object) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (!header->incoming) return 0;
@@ -1402,7 +1431,7 @@ static int __btrc_arc_incoming_teardown_pending(
 /* btrc-runtime-helper:end __btrc_arc_incoming_teardown_pending */
 /* btrc-runtime-helper:begin __btrc_arc_reverse_proves_live */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static int __btrc_reverse_next_capacity(
+static __BTRC_ARC_BIAS_UNUSED int __btrc_reverse_next_capacity(
         int capacity, const char* message) {
     if (capacity < 0 || capacity > INT_MAX / 2) {
         fprintf(stderr, "btrc: %s\n", message);
@@ -1410,7 +1439,7 @@ static int __btrc_reverse_next_capacity(
     }
     return capacity ? capacity * 2 : 256;
 }
-static size_t __btrc_reverse_capacity_bytes(
+static __BTRC_ARC_BIAS_UNUSED size_t __btrc_reverse_capacity_bytes(
         int capacity, size_t element_size, const char* message) {
     if (capacity < 0 || (element_size != 0
             && (size_t)capacity > SIZE_MAX / element_size)) {
@@ -1419,7 +1448,7 @@ static size_t __btrc_reverse_capacity_bytes(
     }
     return (size_t)capacity * element_size;
 }
-static void __btrc_reverse_reserve_queue(int needed) {
+static __BTRC_ARC_BIAS_COLD void __btrc_reverse_reserve_queue(int needed) {
     if (needed < 0 || __btrc_reverse_queue_cap < 0) {
         fprintf(stderr, "btrc: reverse ARC queue overflow\n");
         exit(1);
@@ -1439,7 +1468,7 @@ static void __btrc_reverse_reserve_queue(int needed) {
         __btrc_reverse_from, from_bytes);
     __btrc_reverse_queue_cap = cap;
 }
-static void __btrc_reverse_grow_keys(int count) {
+static __BTRC_ARC_BIAS_COLD void __btrc_reverse_grow_keys(int count) {
     int cap = __btrc_reverse_next_capacity(
         __btrc_reverse_key_cap, "reverse ARC hash overflow");
     size_t key_bytes = __btrc_reverse_capacity_bytes(
@@ -1462,7 +1491,7 @@ static void __btrc_reverse_grow_keys(int count) {
     __btrc_reverse_marks = marks;
     __btrc_reverse_key_cap = cap;
 }
-static int __btrc_reverse_add(void* object, int from, int* count_ref) {
+static __BTRC_ARC_BIAS_UNUSED int __btrc_reverse_add(void* object, int from, int* count_ref) {
     if (!object) return 0;
     int count = *count_ref;
     if (count < 0 || count == INT_MAX) {
@@ -1487,7 +1516,7 @@ static int __btrc_reverse_add(void* object, int from, int* count_ref) {
     __BTRC_AS(&__btrc_reverse_count, count, memory_order_relaxed);
     return 1;
 }
-static int __btrc_arc_reverse_proves_live(void* object) {
+static __BTRC_ARC_BIAS_COLD int __btrc_arc_reverse_proves_live(void* object) {
     int count = 0;
     __btrc_reverse_live = -1;
     __BTRC_AS(&__btrc_reverse_count, 0, memory_order_relaxed);
@@ -1507,7 +1536,7 @@ static int __btrc_arc_reverse_proves_live(void* object) {
         __btrc_arc_header* header = __btrc_arc_header_of(preferred);
 #ifdef __BTRC_ARC_BIASED
         {
-            unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+            unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
             if (bo != __BTRC_BIAS_SHARED && bo != __BTRC_BIAS_UNCLAIMED)
                 return 1;
         }
@@ -1525,7 +1554,7 @@ static int __btrc_arc_reverse_proves_live(void* object) {
         __btrc_arc_header* header = __btrc_arc_header_of(current);
 #ifdef __BTRC_ARC_BIASED
         {
-            unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+            unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
             if (bo != __BTRC_BIAS_SHARED && bo != __BTRC_BIAS_UNCLAIMED) {
                 __btrc_reverse_live = head;
                 return 1;
@@ -1555,46 +1584,46 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_retain_slow(void* object, int recover
     const __btrc_arc_type* fast_type = header->type;
     if (!recoverable && fast_type && fast_type->destroy
             && (!fast_type->visit
-                || (!atomic_load_explicit(&__btrc_arc_snapshotting, memory_order_acquire)
-                    && atomic_load_explicit(&header->live_witness, memory_order_relaxed) != object))) {
+                || (!__BTRC_AL(&__btrc_arc_snapshotting, memory_order_acquire)
+                    && __BTRC_AL(&header->live_witness, memory_order_relaxed) != object))) {
 #ifdef __BTRC_ARC_BIASED
         __btrc_tls_record* tls = &__btrc_tls;
         unsigned int tag = tls->arc_bias_tag;
         if (tag == 0u) tag = __btrc_arc_bias_init_thread(tls);
-        unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_relaxed);
+        unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
         if (bo == tag && (tag & 1u) != 0u) {
-            unsigned short b = atomic_load_explicit(&header->biased_rc, memory_order_relaxed);
+            unsigned short b = __BTRC_AL(&header->biased_rc, memory_order_relaxed);
             if (b < 0xFFFFu) {
-                atomic_store_explicit(&header->biased_rc, (unsigned short)(b + 1u), memory_order_relaxed);
+                __BTRC_AS(&header->biased_rc, (unsigned short)(b + 1u), memory_order_relaxed);
                 return 0;
             }
         } else if (bo == __BTRC_BIAS_UNCLAIMED && (tag & 1u) != 0u) {
-            if (atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
+            if (__BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
                 unsigned int expected = __BTRC_BIAS_UNCLAIMED;
                 unsigned int claiming = (tag & ~__BTRC_BIAS_STATE_MASK) | __BTRC_BIAS_CLAIMING;
-                if (atomic_compare_exchange_strong_explicit(
+                if (__BTRC_ACASS(
                         &header->bias_owner, &expected, claiming,
                         memory_order_acq_rel, memory_order_relaxed)) {
-                    atomic_store_explicit(&header->biased_rc, 1u, memory_order_relaxed);
-                    atomic_store_explicit(&header->bias_owner, tag, memory_order_release);
+                    __BTRC_AS(&header->biased_rc, 1u, memory_order_relaxed);
+                    __BTRC_AS(&header->bias_owner, tag, memory_order_release);
                     return 0;
                 }
             }
         } else if (bo == __BTRC_BIAS_SHARED) {
-            int cur = atomic_load_explicit(&header->rc, memory_order_relaxed);
+            int cur = __BTRC_AL(&header->rc, memory_order_relaxed);
             if (cur > 0 && cur < INT_MAX
-                    && atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                    && atomic_compare_exchange_strong_explicit(
+                    && __BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                    && __BTRC_ACASS(
                         &header->rc, &cur, cur + 1,
                         memory_order_acq_rel, memory_order_relaxed)) {
                 return 0;
             }
         }
 #else
-        int cur = atomic_load_explicit(&header->rc, memory_order_relaxed);
+        int cur = __BTRC_AL(&header->rc, memory_order_relaxed);
         if (cur > 0 && cur < INT_MAX
-                && atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                && atomic_compare_exchange_strong_explicit(
+                && __BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                && __BTRC_ACASS(
                     &header->rc, &cur, cur + 1,
                     memory_order_acq_rel, memory_order_relaxed)) {
             return 0;
@@ -1609,18 +1638,18 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_retain_slow(void* object, int recover
 #endif
     __btrc_arc_validate(object);
     const __btrc_arc_type* type = header->type;
-    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         __btrc_arc_obj_unlock(object);
         __btrc_arc_mutator_leave(stripe);
         if (recoverable) return 1;
         __btrc_arc_raise_unlocked(
             type, "cannot retain destroying managed object");
     }
-    int prev = atomic_fetch_add_explicit(&header->rc, 1, memory_order_relaxed);
+    int prev = __BTRC_AFA(&header->rc, 1, memory_order_relaxed);
     if (prev == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
-    void* witness = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
+    void* witness = __BTRC_AL(&header->live_witness, memory_order_relaxed);
     if (witness == object) {
-        atomic_compare_exchange_strong_explicit(
+        __BTRC_ACASS(
             &header->live_witness, &witness, NULL,
             memory_order_relaxed, memory_order_relaxed);
     }
@@ -1630,7 +1659,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_retain_slow(void* object, int recover
     return 0;
 }
 #endif
-static inline int __btrc_arc_retain_checked(void* object, int recoverable) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_checked(void* object, int recoverable) {
     if (!object) return 0;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
@@ -1656,11 +1685,11 @@ static inline int __btrc_arc_retain_checked(void* object, int recoverable) {
 #ifdef __BTRC_ARC_BIASED
     if (__BTRC_ARC_LIKELY(!recoverable)) {
         unsigned int tag = __btrc_tls.arc_bias_tag;
-        unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_relaxed);
+        unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
         if (__BTRC_ARC_LIKELY(bo == tag && (tag & 1u) != 0u)) {
-            unsigned short b = atomic_load_explicit(&header->biased_rc, memory_order_relaxed);
+            unsigned short b = __BTRC_AL(&header->biased_rc, memory_order_relaxed);
             if (__BTRC_ARC_LIKELY(b < 0xFFFFu)) {
-                atomic_store_explicit(&header->biased_rc, (unsigned short)(b + 1u), memory_order_relaxed);
+                __BTRC_AS(&header->biased_rc, (unsigned short)(b + 1u), memory_order_relaxed);
                 return 0;
             }
         }
@@ -1671,13 +1700,13 @@ static inline int __btrc_arc_retain_checked(void* object, int recoverable) {
 }
 /* btrc-runtime-helper:end __btrc_arc_retain_checked */
 /* btrc-runtime-helper:begin __btrc_arc_retain */
-static inline int __btrc_arc_retain(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain(void* object) {
     return __btrc_arc_retain_checked(object, 0);
 }
 /* btrc-runtime-helper:end __btrc_arc_retain */
 /* btrc-runtime-helper:begin __btrc_arc_retain_edge_checked */
 /* The edge retain behind both forms: see __btrc_arc_retain_checked. */
-static inline int __btrc_arc_retain_edge_checked(
+static __BTRC_ARC_NOINLINE int __btrc_arc_retain_edge_checked(
         void* object, void* owner, int recoverable) {
     if (!object) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
@@ -1728,8 +1757,8 @@ static inline int __btrc_arc_retain_edge_checked(
         __btrc_arc_validate_unlocked(object);
         if (owner) __btrc_arc_validate_unlocked(owner);
         const __btrc_arc_type* error_type = header->type;
-        int obj_state = atomic_load_explicit(&header->state, memory_order_acquire);
-        int owner_bad = owner && atomic_load_explicit(
+        int obj_state = __BTRC_AL(&header->state, memory_order_acquire);
+        int owner_bad = owner && __BTRC_AL(
             &__btrc_arc_header_of(owner)->state, memory_order_acquire) != __BTRC_ARC_LIVE;
         if (obj_state != __BTRC_ARC_LIVE || owner_bad) {
             if (owner_bad) error_type = __btrc_arc_header_of(owner)->type;
@@ -1742,9 +1771,9 @@ static inline int __btrc_arc_retain_edge_checked(
             fprintf(stderr, "btrc: managed edge requires an owner\n");
             exit(1);
         }
-        int prev_rc = atomic_fetch_add_explicit(&header->rc, 1, memory_order_relaxed);
+        int prev_rc = __BTRC_AFA(&header->rc, 1, memory_order_relaxed);
         if (prev_rc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
-        int prev_erc = atomic_fetch_add_explicit(&header->edge_rc, 1, memory_order_release);
+        int prev_erc = __BTRC_AFA(&header->edge_rc, 1, memory_order_release);
         if (prev_erc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
         __btrc_arc_mutator_leave(stripe);
         return 0;
@@ -1755,8 +1784,8 @@ static inline int __btrc_arc_retain_edge_checked(
     __btrc_arc_validate(object);
     if (owner) __btrc_arc_validate(owner);
     const __btrc_arc_type* error_type = header->type;
-    int obj_state = atomic_load_explicit(&header->state, memory_order_acquire);
-    int owner_bad = owner && atomic_load_explicit(
+    int obj_state = __BTRC_AL(&header->state, memory_order_acquire);
+    int owner_bad = owner && __BTRC_AL(
         &__btrc_arc_header_of(owner)->state, memory_order_acquire) != __BTRC_ARC_LIVE;
     if (obj_state != __BTRC_ARC_LIVE || owner_bad) {
         if (owner_bad) error_type = __btrc_arc_header_of(owner)->type;
@@ -1772,9 +1801,9 @@ static inline int __btrc_arc_retain_edge_checked(
         fprintf(stderr, "btrc: managed edge requires an owner\n");
         exit(1);
     }
-    int prev_rc = atomic_fetch_add_explicit(&header->rc, 1, memory_order_relaxed);
+    int prev_rc = __BTRC_AFA(&header->rc, 1, memory_order_relaxed);
     if (prev_rc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
-    int prev_erc = atomic_fetch_add_explicit(&header->edge_rc, 1, memory_order_release);
+    int prev_erc = __BTRC_AFA(&header->edge_rc, 1, memory_order_release);
     if (prev_erc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
     __btrc_arc_register_incoming(object, owner);
     __btrc_arc_validate(object);
@@ -1785,14 +1814,14 @@ static inline int __btrc_arc_retain_edge_checked(
 }
 /* btrc-runtime-helper:end __btrc_arc_retain_edge_checked */
 /* btrc-runtime-helper:begin __btrc_arc_retain_edge */
-static inline int __btrc_arc_retain_edge(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_edge(
         void* object, void* owner) {
     return __btrc_arc_retain_edge_checked(object, owner, 0);
 }
 /* btrc-runtime-helper:end __btrc_arc_retain_edge */
 /* btrc-runtime-helper:begin __btrc_arc_adopt_edge_checked */
 /* The edge adoption behind both forms: see __btrc_arc_retain_checked. */
-static inline int __btrc_arc_adopt_edge_checked(
+static __BTRC_ARC_NOINLINE int __btrc_arc_adopt_edge_checked(
         void* object, void* owner, int recoverable) {
     if (!object) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
@@ -1842,7 +1871,7 @@ static inline int __btrc_arc_adopt_edge_checked(
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (header->type && !header->type->visit
 #ifdef __BTRC_ARC_BIASED
-            && atomic_load_explicit(&header->bias_owner, memory_order_acquire) == __BTRC_BIAS_SHARED
+            && __BTRC_AL(&header->bias_owner, memory_order_acquire) == __BTRC_BIAS_SHARED
 #endif
             ) {
         int lock_owner = owner && owner != object
@@ -1855,8 +1884,8 @@ static inline int __btrc_arc_adopt_edge_checked(
             else __btrc_arc_validate_unlocked(owner);
         }
         const __btrc_arc_type* error_type = header->type;
-        int obj_state = atomic_load_explicit(&header->state, memory_order_acquire);
-        int owner_bad = owner && atomic_load_explicit(
+        int obj_state = __BTRC_AL(&header->state, memory_order_acquire);
+        int owner_bad = owner && __BTRC_AL(
             &__btrc_arc_header_of(owner)->state, memory_order_acquire) != __BTRC_ARC_LIVE;
         if (obj_state != __BTRC_ARC_LIVE || owner_bad) {
             if (owner_bad) error_type = __btrc_arc_header_of(owner)->type;
@@ -1871,14 +1900,14 @@ static inline int __btrc_arc_adopt_edge_checked(
             fprintf(stderr, "btrc: managed edge requires an owner\n");
             exit(1);
         }
-        int prev_erc = atomic_fetch_add_explicit(&header->edge_rc, 1, memory_order_seq_cst);
+        int prev_erc = __BTRC_AFA(&header->edge_rc, 1, memory_order_seq_cst);
         if (prev_erc < 0 || prev_erc == INT_MAX) {
             fprintf(stderr, "btrc: invalid owned-edge adoption\n");
             exit(1);
         }
-        if ((atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)
-                && prev_erc + 1 >= atomic_load_explicit(&header->rc, memory_order_acquire)) {
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+        if ((__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)
+                && prev_erc + 1 >= __BTRC_AL(&header->rc, memory_order_acquire)) {
+            __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
         __btrc_arc_validate_unlocked(object);
@@ -1895,8 +1924,8 @@ static inline int __btrc_arc_adopt_edge_checked(
     __btrc_arc_validate(object);
     if (owner) __btrc_arc_validate(owner);
     const __btrc_arc_type* error_type = header->type;
-    int obj_state = atomic_load_explicit(&header->state, memory_order_acquire);
-    int owner_bad = owner && atomic_load_explicit(
+    int obj_state = __BTRC_AL(&header->state, memory_order_acquire);
+    int owner_bad = owner && __BTRC_AL(
         &__btrc_arc_header_of(owner)->state, memory_order_acquire) != __BTRC_ARC_LIVE;
     if (obj_state != __BTRC_ARC_LIVE || owner_bad) {
         if (owner_bad) error_type = __btrc_arc_header_of(owner)->type;
@@ -1912,13 +1941,13 @@ static inline int __btrc_arc_adopt_edge_checked(
         fprintf(stderr, "btrc: managed edge requires an owner\n");
         exit(1);
     }
-    int cur_erc = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
-    int cur_rc = atomic_load_explicit(&header->rc, memory_order_acquire);
+    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
+    int cur_rc = __BTRC_AL(&header->rc, memory_order_acquire);
 #ifdef __BTRC_ARC_BIASED
     unsigned int bo = __BTRC_BIAS_SHARED;
     if (cur_erc >= cur_rc || (!header->type || header->type->visit != NULL ? (cur_erc + 1 >= cur_rc) : 0)) {
         bo = __btrc_arc_bias_unbias_locked(object);
-        cur_rc = atomic_load_explicit(&header->rc, memory_order_acquire);
+        cur_rc = __BTRC_AL(&header->rc, memory_order_acquire);
     }
     int invalid_adopt = (cur_erc == INT_MAX || (bo == __BTRC_BIAS_SHARED && cur_erc >= cur_rc));
 #else
@@ -1929,10 +1958,10 @@ static inline int __btrc_arc_adopt_edge_checked(
         exit(1);
     }
     __btrc_arc_register_incoming(object, owner);
-    atomic_fetch_add_explicit(&header->edge_rc, 1, memory_order_seq_cst);
+    __BTRC_AFA(&header->edge_rc, 1, memory_order_seq_cst);
     if (cur_erc + 1 >= cur_rc
-            && (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)) {
-        atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+            && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
+        __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
         __btrc_arc_bump_epoch();
     }
 #ifdef __BTRC_ARC_BIASED
@@ -1952,13 +1981,13 @@ static inline int __btrc_arc_adopt_edge_checked(
 }
 /* btrc-runtime-helper:end __btrc_arc_adopt_edge_checked */
 /* btrc-runtime-helper:begin __btrc_arc_adopt_edge */
-static inline int __btrc_arc_adopt_edge(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_adopt_edge(
         void* object, void* owner) {
     return __btrc_arc_adopt_edge_checked(object, owner, 0);
 }
 /* btrc-runtime-helper:end __btrc_arc_adopt_edge */
 /* btrc-runtime-helper:begin __btrc_arc_unlink_edge */
-static inline int __btrc_arc_unlink_edge(
+static __BTRC_ARC_NOINLINE int __btrc_arc_unlink_edge(
         void* object, void* owner) {
     if (!object) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
@@ -2000,9 +2029,9 @@ static inline int __btrc_arc_unlink_edge(
             if (lock_owner) __btrc_arc_validate(owner);
             else __btrc_arc_validate_unlocked(owner);
         }
-        int obj_state = atomic_load_explicit(&header->state, memory_order_acquire);
+        int obj_state = __BTRC_AL(&header->state, memory_order_acquire);
         int owner_state = owner
-            ? atomic_load_explicit(&__btrc_arc_header_of(owner)->state, memory_order_acquire)
+            ? __BTRC_AL(&__btrc_arc_header_of(owner)->state, memory_order_acquire)
             : __BTRC_ARC_LIVE;
         if (obj_state != __BTRC_ARC_LIVE
                 || (owner && owner_state != __BTRC_ARC_LIVE
@@ -2025,9 +2054,9 @@ static inline int __btrc_arc_unlink_edge(
     __btrc_arc_lock_objs(object, owner, NULL, locks, lock_count);
     __btrc_arc_validate(object);
     if (owner) __btrc_arc_validate(owner);
-    int obj_state = atomic_load_explicit(&header->state, memory_order_acquire);
+    int obj_state = __BTRC_AL(&header->state, memory_order_acquire);
     int owner_state = owner
-        ? atomic_load_explicit(&__btrc_arc_header_of(owner)->state, memory_order_acquire)
+        ? __BTRC_AL(&__btrc_arc_header_of(owner)->state, memory_order_acquire)
         : __BTRC_ARC_LIVE;
     if (obj_state != __BTRC_ARC_LIVE
             || (owner && owner_state != __BTRC_ARC_LIVE
@@ -2050,7 +2079,7 @@ static inline int __btrc_arc_unlink_edge(
 /* btrc-runtime-helper:end __btrc_arc_unlink_edge */
 /* btrc-runtime-helper:begin __btrc_forget_suspect */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static void __btrc_forget_suspect(void* obj) {
+static __BTRC_ARC_BIAS_COLD void __btrc_forget_suspect(void* obj) {
     if (!obj || __btrc_suspect_key_cap == 0) return;
     size_t mask = (size_t)__btrc_suspect_key_cap - 1;
     size_t hole = __btrc_ptr_hash(obj) & mask;
@@ -2106,17 +2135,17 @@ static void __btrc_forget_suspect(void* obj) {
 #define __btrc_arc_obj_trylock(object) ((void)(object), 1)
 #else
 static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_lock_raw_trylock(void) {
-    if (atomic_load_explicit(&__btrc_arc_lock_word, memory_order_relaxed))
+    if (__BTRC_AL(&__btrc_arc_lock_word, memory_order_relaxed))
         return 0;
-    return !atomic_exchange_explicit(
+    return !__BTRC_AX(
         &__btrc_arc_lock_word, 1, memory_order_acquire);
 }
 
 static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_obj_trylock(void* object) {
     _Atomic unsigned short* pl = &__btrc_arc_header_of(object)->pin_lock;
-    if (atomic_load_explicit(pl, memory_order_relaxed) & __BTRC_ARC_OBJ_LOCK_BIT)
+    if (__BTRC_AL(pl, memory_order_relaxed) & __BTRC_ARC_OBJ_LOCK_BIT)
         return 0;
-    return !(atomic_fetch_or_explicit(pl, __BTRC_ARC_OBJ_LOCK_BIT, memory_order_acquire)
+    return !(__BTRC_AFO(pl, __BTRC_ARC_OBJ_LOCK_BIT, memory_order_acquire)
         & __BTRC_ARC_OBJ_LOCK_BIT);
 }
 #endif
@@ -2126,7 +2155,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_obj_trylock(void* object) {
  * next owner along the path, so later witness walks from any of them reach
  * the root without another search. Runs inside an exclusive snapshot, or
  * single-threaded, so no edge lock is needed. */
-static __BTRC_ARC_BIAS_UNUSED void __btrc_reverse_repair_witnesses(void) {
+static __BTRC_ARC_BIAS_COLD void __btrc_reverse_repair_witnesses(void) {
     int live = __btrc_reverse_live;
     if (live < 0) return;
     for (int owner = live; __btrc_reverse_from[owner] >= 0;
@@ -2155,7 +2184,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_walk_seen(
  * it the witness, so the next walk through `cur` goes straight on. NULL when
  * no owner leads off the walk. The caller holds `cur`'s edge lock, which
  * keeps every current owner alive. */
-static __BTRC_ARC_BIAS_UNUSED void* __btrc_arc_walk_next(
+static __BTRC_ARC_BIAS_COLD void* __btrc_arc_walk_next(
         void* cur, void* const* seen, int seen_count) {
     __btrc_arc_header* header = __btrc_arc_header_of(cur);
     void* witness = __BTRC_AL(&header->live_witness, memory_order_acquire);
@@ -2185,7 +2214,7 @@ static __BTRC_ARC_BIAS_UNUSED void* __btrc_arc_walk_next(
     return choice;
 }
 
-static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_maybe_suspect_pinned(
         void* object, const __btrc_arc_type* type, size_t stripe) {
     /* A temporary root can hide a path during an earlier slice. If the
      * root disappears, coalescing its suspicion with a suspended seed
@@ -2273,10 +2302,10 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
 #else
     __btrc_arc_header* root_hdr = __btrc_arc_header_of(object);
     unsigned long long epoch = __btrc_arc_cur_epoch();
-    if (atomic_load_explicit(&root_hdr->live_epoch, memory_order_relaxed) == epoch) {
-        if (atomic_load_explicit(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
-            atomic_store_explicit(&__btrc_reverse_count, 2, memory_order_relaxed);
-        atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
+    if (__BTRC_AL(&root_hdr->live_epoch, memory_order_relaxed) == epoch) {
+        if (__BTRC_AL(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
+            __BTRC_AS(&__btrc_reverse_count, 2, memory_order_relaxed);
+        __BTRC_AFS(&root_hdr->pin_lock, 1u, memory_order_release);
         return;
     }
     int proved_live = 0;
@@ -2289,13 +2318,13 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
     int power = 1;
     int lam = 0;
     __btrc_arc_obj_lock(object);
-    int root_state = atomic_load_explicit(&root_hdr->state, memory_order_acquire);
-    int root_rc = atomic_load_explicit(&root_hdr->rc, memory_order_acquire);
-    int root_erc = atomic_load_explicit(&root_hdr->edge_rc, memory_order_acquire);
+    int root_state = __BTRC_AL(&root_hdr->state, memory_order_acquire);
+    int root_rc = __BTRC_AL(&root_hdr->rc, memory_order_acquire);
+    int root_erc = __BTRC_AL(&root_hdr->edge_rc, memory_order_acquire);
     if (root_state != __BTRC_ARC_LIVE || root_rc == 0 || root_rc > root_erc
             || __btrc_arc_incoming_teardown_pending(object)) {
         __btrc_arc_obj_unlock(object);
-        atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
+        __BTRC_AFS(&root_hdr->pin_lock, 1u, memory_order_release);
         return;
     }
     void* seen[__BTRC_ARC_WALK_SEEN];
@@ -2310,14 +2339,14 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
         if (hops == 1) {
             first_hop = next;
         } else {
-            if (!(atomic_load_explicit(&cur_hdr->witness_root, memory_order_relaxed) & 2u)) {
-                atomic_fetch_or_explicit(&cur_hdr->witness_root, (unsigned char)2u, memory_order_release);
+            if (!(__BTRC_AL(&cur_hdr->witness_root, memory_order_relaxed) & 2u)) {
+                __BTRC_AFO(&cur_hdr->witness_root, (unsigned char)2u, memory_order_release);
             }
             if (path_len < 64
-                    && atomic_load_explicit(&cur_hdr->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                    && (atomic_load_explicit(&cur_hdr->pin_lock, memory_order_relaxed) & __BTRC_ARC_PIN_MASK)
+                    && __BTRC_AL(&cur_hdr->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                    && (__BTRC_AL(&cur_hdr->pin_lock, memory_order_relaxed) & __BTRC_ARC_PIN_MASK)
                         < (__BTRC_ARC_PIN_MASK - 1u)) {
-                atomic_fetch_add_explicit(&cur_hdr->pin_lock, 1u, memory_order_relaxed);
+                __BTRC_AFA(&cur_hdr->pin_lock, 1u, memory_order_relaxed);
                 path[path_len++] = cur;
             }
         }
@@ -2336,15 +2365,15 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
         cur = next;
         hops++;
         __btrc_arc_header* next_hdr = __btrc_arc_header_of(next);
-        if (atomic_load_explicit(&next_hdr->rc, memory_order_seq_cst)
-                > atomic_load_explicit(&next_hdr->edge_rc, memory_order_seq_cst)
-                && atomic_load_explicit(&next_hdr->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
+        if (__BTRC_AL(&next_hdr->rc, memory_order_seq_cst)
+                > __BTRC_AL(&next_hdr->edge_rc, memory_order_seq_cst)
+                && __BTRC_AL(&next_hdr->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
             if (hops >= 3) {
-                if (!(atomic_load_explicit(&next_hdr->witness_root, memory_order_relaxed) & 1u)) {
-                    atomic_fetch_or_explicit(&next_hdr->witness_root, (unsigned char)1u, memory_order_seq_cst);
-                    if (atomic_load_explicit(&next_hdr->state, memory_order_seq_cst) != __BTRC_ARC_LIVE
-                            || atomic_load_explicit(&next_hdr->rc, memory_order_seq_cst)
-                                <= atomic_load_explicit(&next_hdr->edge_rc, memory_order_seq_cst)) {
+                if (!(__BTRC_AL(&next_hdr->witness_root, memory_order_relaxed) & 1u)) {
+                    __BTRC_AFO(&next_hdr->witness_root, (unsigned char)1u, memory_order_seq_cst);
+                    if (__BTRC_AL(&next_hdr->state, memory_order_seq_cst) != __BTRC_ARC_LIVE
+                            || __BTRC_AL(&next_hdr->rc, memory_order_seq_cst)
+                                <= __BTRC_AL(&next_hdr->edge_rc, memory_order_seq_cst)) {
                         contended = 1;
                         break;
                     }
@@ -2353,11 +2382,11 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
             proved_live = 1;
             break;
         }
-        if (atomic_load_explicit(&next_hdr->live_epoch, memory_order_relaxed) == epoch) {
-            if (!(atomic_load_explicit(&next_hdr->witness_root, memory_order_relaxed) & 2u)) {
-                atomic_fetch_or_explicit(&next_hdr->witness_root, (unsigned char)2u, memory_order_release);
+        if (__BTRC_AL(&next_hdr->live_epoch, memory_order_relaxed) == epoch) {
+            if (!(__BTRC_AL(&next_hdr->witness_root, memory_order_relaxed) & 2u)) {
+                __BTRC_AFO(&next_hdr->witness_root, (unsigned char)2u, memory_order_release);
             }
-            if (atomic_load_explicit(&next_hdr->live_epoch, memory_order_acquire) == epoch
+            if (__BTRC_AL(&next_hdr->live_epoch, memory_order_acquire) == epoch
                     && __btrc_arc_cur_epoch() == epoch) {
                 proved_live = 1;
                 break;
@@ -2378,49 +2407,49 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
                 __btrc_arc_header* hh = __btrc_arc_header_of(hop);
                 __btrc_arc_obj_lock(hop);
                 if (__btrc_arc_cur_epoch() == epoch
-                        && atomic_load_explicit(&hh->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                        && (atomic_load_explicit(&hh->witness_root, memory_order_relaxed) & 2u)) {
-                    atomic_store_explicit(&hh->live_epoch, epoch, memory_order_release);
+                        && __BTRC_AL(&hh->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                        && (__BTRC_AL(&hh->witness_root, memory_order_relaxed) & 2u)) {
+                    __BTRC_AS(&hh->live_epoch, epoch, memory_order_release);
                 }
                 __btrc_arc_obj_unlock(hop);
             }
             __btrc_arc_obj_lock(object);
-            if (!(atomic_load_explicit(&root_hdr->witness_root, memory_order_relaxed) & 2u)) {
-                atomic_fetch_or_explicit(&root_hdr->witness_root, (unsigned char)2u, memory_order_release);
+            if (!(__BTRC_AL(&root_hdr->witness_root, memory_order_relaxed) & 2u)) {
+                __BTRC_AFO(&root_hdr->witness_root, (unsigned char)2u, memory_order_release);
             }
-            if (atomic_load_explicit(&root_hdr->live_witness, memory_order_acquire) == first_hop
+            if (__BTRC_AL(&root_hdr->live_witness, memory_order_acquire) == first_hop
                     && __btrc_arc_cur_epoch() == epoch) {
-                atomic_store_explicit(&root_hdr->live_epoch, epoch, memory_order_release);
+                __BTRC_AS(&root_hdr->live_epoch, epoch, memory_order_release);
             }
             __btrc_arc_obj_unlock(object);
         }
         for (int pi = 0; pi < path_len; pi++) {
-            atomic_fetch_sub_explicit(
+            __BTRC_AFS(
                 &__btrc_arc_header_of(path[pi])->pin_lock, 1u, memory_order_release);
         }
-        if (atomic_load_explicit(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
-            atomic_store_explicit(&__btrc_reverse_count, hops, memory_order_relaxed);
-        atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
+        if (__BTRC_AL(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
+            __BTRC_AS(&__btrc_reverse_count, hops, memory_order_relaxed);
+        __BTRC_AFS(&root_hdr->pin_lock, 1u, memory_order_release);
         return;
     }
     for (int pi = 0; pi < path_len; pi++) {
-        atomic_fetch_sub_explicit(
+        __BTRC_AFS(
             &__btrc_arc_header_of(path[pi])->pin_lock, 1u, memory_order_release);
     }
     if (!contended && __btrc_tls.arc_topology_depth == 0) {
         __btrc_arc_mutator_leave(stripe);
         int froze = 0;
         if (__btrc_arc_lock_raw_trylock()) {
-            if (!atomic_load_explicit(&__btrc_arc_shutdown, memory_order_acquire)
-                    && !atomic_load_explicit(&__btrc_arc_snapshotting, memory_order_acquire)
-                    && !atomic_load_explicit(&__btrc_arc_snapshot_pending, memory_order_acquire)) {
-                atomic_store_explicit(&__btrc_arc_snapshotting, 1, memory_order_seq_cst);
+            if (!__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)
+                    && !__BTRC_AL(&__btrc_arc_snapshotting, memory_order_acquire)
+                    && !__BTRC_AL(&__btrc_arc_snapshot_pending, memory_order_acquire)) {
+                __BTRC_AS(&__btrc_arc_snapshotting, 1, memory_order_seq_cst);
                 if (!__btrc_arc_any_topology_active()) {
                     __btrc_arc_unlock_raw();
                     __btrc_arc_drain_all_mutators();
                     froze = 1;
                 } else {
-                    atomic_store_explicit(&__btrc_arc_snapshotting, 0, memory_order_release);
+                    __BTRC_AS(&__btrc_arc_snapshotting, 0, memory_order_release);
                     __btrc_arc_unlock_raw();
                 }
             } else {
@@ -2428,9 +2457,9 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
             }
         }
         if (froze) {
-            int st = atomic_load_explicit(&root_hdr->state, memory_order_acquire);
-            int r = atomic_load_explicit(&root_hdr->rc, memory_order_acquire);
-            int e = atomic_load_explicit(&root_hdr->edge_rc, memory_order_acquire);
+            int st = __BTRC_AL(&root_hdr->state, memory_order_acquire);
+            int r = __BTRC_AL(&root_hdr->rc, memory_order_acquire);
+            int e = __BTRC_AL(&root_hdr->edge_rc, memory_order_acquire);
             if (st == __BTRC_ARC_LIVE && r > 0 && r == e
                     && !__btrc_arc_incoming_teardown_pending(object)) {
                 if (!__btrc_arc_reverse_proves_live(object)) {
@@ -2442,9 +2471,9 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
                     __btrc_reverse_repair_witnesses();
                 }
             }
-            atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
+            __BTRC_AFS(&root_hdr->pin_lock, 1u, memory_order_release);
             __btrc_arc_lock_raw();
-            atomic_store_explicit(&__btrc_arc_snapshotting, 0, memory_order_release);
+            __BTRC_AS(&__btrc_arc_snapshotting, 0, memory_order_release);
             __btrc_arc_unlock_raw();
             __btrc_arc_mutator_enter(stripe);
             return;
@@ -2452,9 +2481,9 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
         __btrc_arc_mutator_enter(stripe);
     }
     __btrc_arc_obj_lock(object);
-    int st = atomic_load_explicit(&root_hdr->state, memory_order_acquire);
-    int r = atomic_load_explicit(&root_hdr->rc, memory_order_acquire);
-    int e = atomic_load_explicit(&root_hdr->edge_rc, memory_order_acquire);
+    int st = __BTRC_AL(&root_hdr->state, memory_order_acquire);
+    int r = __BTRC_AL(&root_hdr->rc, memory_order_acquire);
+    int e = __BTRC_AL(&root_hdr->edge_rc, memory_order_acquire);
     if (st == __BTRC_ARC_LIVE && r > 0 && r == e
             && !__btrc_arc_incoming_teardown_pending(object)) {
         __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release);
@@ -2462,12 +2491,12 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
         __btrc_suspect_locked(object, type->visit, type->destroy);
         __btrc_arc_suspect_unlock();
         if (__btrc_tls.arc_topology_depth > 0) {
-            atomic_store_explicit(
+            __BTRC_AS(
                 &__btrc_arc_topology_flush_pending, 1, memory_order_release);
         }
     }
     __btrc_arc_obj_unlock(object);
-    atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
+    __BTRC_AFS(&root_hdr->pin_lock, 1u, memory_order_release);
 #endif
 }
 
@@ -2508,12 +2537,12 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_release_leaf_obj(void* object, int e
         __btrc_arc_bump_epoch();
     }
 #else
-    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
     if (edge) {
-        int prev_erc = atomic_fetch_sub_explicit(
+        int prev_erc = __BTRC_AFS(
             &header->edge_rc, 1, memory_order_acq_rel);
         if (prev_erc <= 0) {
             fprintf(stderr, "btrc: reference count underflow\n");
@@ -2523,34 +2552,34 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_release_leaf_obj(void* object, int e
     /* Pinned across the decrement: once it lands another thread may drop the
      * last reference, and the destroyer waits for pins to clear before it frees,
      * so the witness check after the decrement reads live memory. */
-    atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
-    int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+    __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
+    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
     if (prev_rc <= 0) {
         fprintf(stderr, "btrc: reference count underflow\n");
         exit(1);
     }
     if (prev_rc == 1) {
-        if (atomic_load_explicit(&header->witness_root, memory_order_seq_cst)) {
-            atomic_store_explicit(&header->witness_root, 0, memory_order_relaxed);
+        if (__BTRC_AL(&header->witness_root, memory_order_seq_cst)) {
+            __BTRC_AS(&header->witness_root, 0, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
-        if (atomic_load_explicit(&header->edge_rc, memory_order_acquire) != 0
+        if (__BTRC_AL(&header->edge_rc, memory_order_acquire) != 0
                 || header->incoming != NULL) {
             fprintf(stderr, "btrc: terminal object retained an incoming edge\n");
             exit(1);
         }
-        if (atomic_load_explicit(&header->in_suspects, memory_order_acquire)) {
+        if (__BTRC_AL(&header->in_suspects, memory_order_acquire)) {
             __btrc_arc_suspect_lock();
             __btrc_forget_suspect(object);
             __btrc_arc_suspect_unlock();
         }
         __btrc_arc_enqueue_locked(object);
-    } else if ((atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)
-            && prev_rc - 1 <= atomic_load_explicit(&header->edge_rc, memory_order_acquire)) {
-        atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+    } else if ((__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)
+            && prev_rc - 1 <= __BTRC_AL(&header->edge_rc, memory_order_acquire)) {
+        __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
         __btrc_arc_bump_epoch();
     }
-    atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+    __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
 #endif
 }
 
@@ -2580,18 +2609,18 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_locked_obj_ex(
 #ifdef __BTRC_ARC_BIASED
     {
         unsigned int tag = __btrc_tls.arc_bias_tag;
-        unsigned int bo0 = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+        unsigned int bo0 = __BTRC_AL(&header->bias_owner, memory_order_acquire);
         int keep_bias = (bo0 == __BTRC_BIAS_UNCLAIMED)
             || (bo0 == tag && (tag & 1u) != 0u
-                && atomic_load_explicit(&header->biased_rc, memory_order_relaxed) == 0u);
+                && __BTRC_AL(&header->biased_rc, memory_order_relaxed) == 0u);
         if (keep_bias && !edge) {
-            int cur_rc0 = atomic_load_explicit(&header->rc, memory_order_acquire);
-            int cur_erc0 = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
+            int cur_rc0 = __BTRC_AL(&header->rc, memory_order_acquire);
+            int cur_erc0 = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
             if (cur_rc0 > 1 && cur_rc0 - 1 >= cur_erc0
                     && (!type->visit || cur_rc0 - 1 > cur_erc0)
-                    && (type->visit || !(atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u))
-                    && atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                    && atomic_compare_exchange_strong_explicit(
+                    && (type->visit || !(__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u))
+                    && __BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                    && __BTRC_ACASS(
                         &header->rc, &cur_rc0, cur_rc0 - 1,
                         memory_order_seq_cst, memory_order_relaxed)) {
                 if (!type->visit) return 0;
@@ -2605,27 +2634,27 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_locked_obj_ex(
 #endif
     if (type->visit) __btrc_arc_validate(object);
     else __btrc_arc_validate_unlocked(object);
-    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
-    cur_erc = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
+    cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
     if (edge) {
-        int prev_erc = atomic_fetch_sub_explicit(
+        int prev_erc = __BTRC_AFS(
             &header->edge_rc, 1, memory_order_acq_rel);
         if (prev_erc <= 0) { fprintf(stderr, "btrc: reference count underflow\n"); exit(1); }
         cur_erc = prev_erc - 1;
     }
     leaf_pinned = !type->visit;
     if (leaf_pinned)
-        atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
+        __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
 #ifdef __BTRC_ARC_BIASED
     if (bo != __BTRC_BIAS_SHARED) {
-        int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         new_rc = prev_rc - 1;
         if (new_rc <= cur_erc
-                && (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)) {
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
+            __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
         if ((new_rc <= 0 || (type->visit && new_rc <= cur_erc)) && !header->bias_queued) {
@@ -2634,30 +2663,30 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_locked_obj_ex(
             if (exited && out_exited) *out_exited = exited;
         }
         if (leaf_pinned)
-            atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+            __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
         return 0;
     }
 #endif
-    int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
     if (prev_rc <= 0) { fprintf(stderr, "btrc: reference count underflow\n"); exit(1); }
     new_rc = prev_rc - 1;
     if (new_rc == 0) {
-        if (atomic_load_explicit(&header->witness_root, memory_order_seq_cst)) {
-            atomic_store_explicit(&header->witness_root, 0, memory_order_relaxed);
+        if (__BTRC_AL(&header->witness_root, memory_order_seq_cst)) {
+            __BTRC_AS(&header->witness_root, 0, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
         if (cur_erc != 0 || header->incoming != NULL) {
             fprintf(stderr, "btrc: terminal object retained an incoming edge\n");
             exit(1);
         }
-        if (atomic_load_explicit(&header->in_suspects, memory_order_acquire)) {
+        if (__BTRC_AL(&header->in_suspects, memory_order_acquire)) {
             __btrc_arc_suspect_lock();
             __btrc_forget_suspect(object);
             __btrc_arc_suspect_unlock();
         }
         __btrc_arc_enqueue_locked(object);
         if (leaf_pinned)
-            atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+            __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
         return 0;
     }
 #ifdef __BTRC_ARC_BIASED
@@ -2665,47 +2694,47 @@ check_suspect:
 #endif
     if (type->visit) __btrc_arc_validate(object);
     if (new_rc == cur_erc) {
-        if (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u) {
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+        if (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u) {
+            __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
         if (type->visit) {
-            void* w = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
+            void* w = __BTRC_AL(&header->live_witness, memory_order_relaxed);
             if (w && w != object) {
                 __btrc_arc_header* wh = __btrc_arc_header_of(w);
-                int w_rc = atomic_load_explicit(&wh->rc, memory_order_seq_cst);
-                int w_erc = atomic_load_explicit(&wh->edge_rc, memory_order_seq_cst);
+                int w_rc = __BTRC_AL(&wh->rc, memory_order_seq_cst);
+                int w_erc = __BTRC_AL(&wh->edge_rc, memory_order_seq_cst);
                 if (w_rc > w_erc
                         && (w_erc == 0 || (wh->type && wh->type->visit != NULL))
-                        && atomic_load_explicit(&wh->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
-                    if (atomic_load_explicit(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
-                        atomic_store_explicit(&__btrc_reverse_count, 2, memory_order_relaxed);
+                        && __BTRC_AL(&wh->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
+                    if (__BTRC_AL(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
+                        __BTRC_AS(&__btrc_reverse_count, 2, memory_order_relaxed);
                     return 0;
                 }
             }
             unsigned long long epoch = __btrc_arc_cur_epoch();
-            if (atomic_load_explicit(&header->live_epoch, memory_order_relaxed) == epoch) {
-                if (atomic_load_explicit(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
-                    atomic_store_explicit(&__btrc_reverse_count, 2, memory_order_relaxed);
+            if (__BTRC_AL(&header->live_epoch, memory_order_relaxed) == epoch) {
+                if (__BTRC_AL(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
+                    __BTRC_AS(&__btrc_reverse_count, 2, memory_order_relaxed);
                 return 0;
             }
             if (w && w != object) {
                 __btrc_arc_header* wh = __btrc_arc_header_of(w);
-                if (atomic_load_explicit(&wh->live_epoch, memory_order_acquire) == epoch
+                if (__BTRC_AL(&wh->live_epoch, memory_order_acquire) == epoch
                         && __btrc_arc_cur_epoch() == epoch) {
-                    if (atomic_load_explicit(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
-                        atomic_store_explicit(&__btrc_reverse_count, 2, memory_order_relaxed);
+                    if (__BTRC_AL(&__btrc_arc_shared.next_stripe, memory_order_relaxed) <= 1u)
+                        __BTRC_AS(&__btrc_reverse_count, 2, memory_order_relaxed);
                     return 0;
                 }
             }
             if (!__btrc_arc_incoming_teardown_pending(object)) {
-                atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
+                __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
                 *out_suspect_type = type;
             }
         }
     }
     if (leaf_pinned)
-        atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+        __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
     return 0;
 }
 
@@ -2729,7 +2758,7 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_bias_drop_general(void* obj
 #endif
 #endif
 
-static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_locked_obj(
+static __BTRC_ARC_NOINLINE int __btrc_arc_release_locked_obj(
         void* object, const __btrc_arc_type* fallback,
         int edge, const __btrc_arc_type** out_suspect_type) {
 #ifdef BTRC_SINGLE_THREADED
@@ -2805,7 +2834,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_locked_obj(
  * retain, so the try form may refuse it: `recoverable` unlocks and returns -1
  * with the slot unchanged, and __btrc_arc_try_replace_edge raises. Clearing
  * the slot (a NULL replacement) is a release and is never recoverable. */
-static inline int __btrc_arc_replace_edge_checked(
+static __BTRC_ARC_NOINLINE int __btrc_arc_replace_edge_checked(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         void* replacement, void* owner,
         const __btrc_arc_type* fallback, int adopt, int recoverable) {
@@ -2951,7 +2980,7 @@ static inline int __btrc_arc_replace_edge_checked(
         && (!__btrc_arc_header_of(object)->type
             || __btrc_arc_header_of(object)->type->visit != NULL
 #ifdef __BTRC_ARC_BIASED
-            || atomic_load_explicit(&__btrc_arc_header_of(object)->bias_owner, memory_order_acquire) != __BTRC_BIAS_SHARED
+            || __BTRC_AL(&__btrc_arc_header_of(object)->bias_owner, memory_order_acquire) != __BTRC_BIAS_SHARED
 #endif
         );
     int replacement_locked = replacement
@@ -2959,7 +2988,7 @@ static inline int __btrc_arc_replace_edge_checked(
             || __btrc_arc_header_of(replacement)->type->visit != NULL
 #ifdef __BTRC_ARC_BIASED
             || (adopt
-                && atomic_load_explicit(&__btrc_arc_header_of(replacement)->bias_owner, memory_order_acquire) != __BTRC_BIAS_SHARED)
+                && __BTRC_AL(&__btrc_arc_header_of(replacement)->bias_owner, memory_order_acquire) != __BTRC_BIAS_SHARED)
 #endif
         );
     __btrc_arc_lock_objs(
@@ -2971,12 +3000,12 @@ static inline int __btrc_arc_replace_edge_checked(
     else __btrc_arc_validate_unlocked(owner);
     __btrc_arc_header* owner_header = __btrc_arc_header_of(owner);
     const __btrc_arc_type* error_type = owner_header->type;
-    int owner_state = atomic_load_explicit(&owner_header->state, memory_order_acquire);
+    int owner_state = __BTRC_AL(&owner_header->state, memory_order_acquire);
     int invalid_publication = replacement && owner_state != __BTRC_ARC_LIVE;
     if (replacement) {
         if (replacement_locked) __btrc_arc_validate(replacement);
         else __btrc_arc_validate_unlocked(replacement);
-        if (atomic_load_explicit(
+        if (__BTRC_AL(
                 &__btrc_arc_header_of(replacement)->state, memory_order_acquire)
                 != __BTRC_ARC_LIVE) {
             invalid_publication = 1;
@@ -3050,13 +3079,13 @@ static inline int __btrc_arc_replace_edge_checked(
         __btrc_arc_header* next = __btrc_arc_header_of(replacement);
         if (adopt) {
             if (replacement_locked) {
-                int cur_erc = atomic_load_explicit(&next->edge_rc, memory_order_relaxed);
-                int cur_rc = atomic_load_explicit(&next->rc, memory_order_acquire);
+                int cur_erc = __BTRC_AL(&next->edge_rc, memory_order_relaxed);
+                int cur_rc = __BTRC_AL(&next->rc, memory_order_acquire);
 #ifdef __BTRC_ARC_BIASED
                 unsigned int rbo = __BTRC_BIAS_SHARED;
                 if (cur_erc >= cur_rc || (!next->type || next->type->visit != NULL ? (cur_erc + 1 >= cur_rc) : 0)) {
                     rbo = __btrc_arc_bias_unbias_locked(replacement);
-                    cur_rc = atomic_load_explicit(&next->rc, memory_order_acquire);
+                    cur_rc = __BTRC_AL(&next->rc, memory_order_acquire);
                 }
                 int invalid_adopt = (cur_erc == INT_MAX || (rbo == __BTRC_BIAS_SHARED && cur_erc >= cur_rc));
 #else
@@ -3067,10 +3096,10 @@ static inline int __btrc_arc_replace_edge_checked(
                     exit(1);
                 }
                 __btrc_arc_register_incoming(replacement, owner);
-                atomic_fetch_add_explicit(&next->edge_rc, 1, memory_order_seq_cst);
+                __BTRC_AFA(&next->edge_rc, 1, memory_order_seq_cst);
                 if (cur_erc + 1 >= cur_rc
-                        && (atomic_load_explicit(&next->witness_root, memory_order_seq_cst) & 1u)) {
-                    atomic_fetch_and_explicit(&next->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                        && (__BTRC_AL(&next->witness_root, memory_order_seq_cst) & 1u)) {
+                    __BTRC_AFN(&next->witness_root, (unsigned char)~1u, memory_order_relaxed);
                     __btrc_arc_bump_epoch();
                 }
 #ifdef __BTRC_ARC_BIASED
@@ -3080,22 +3109,22 @@ static inline int __btrc_arc_replace_edge_checked(
                 }
 #endif
             } else {
-                int prev_erc = atomic_fetch_add_explicit(
+                int prev_erc = __BTRC_AFA(
                     &next->edge_rc, 1, memory_order_seq_cst);
                 if (prev_erc < 0 || prev_erc == INT_MAX) {
                     fprintf(stderr, "btrc: invalid owned-edge adoption\n");
                     exit(1);
                 }
-                if ((atomic_load_explicit(&next->witness_root, memory_order_seq_cst) & 1u)
-                        && prev_erc + 1 >= atomic_load_explicit(&next->rc, memory_order_acquire)) {
-                    atomic_fetch_and_explicit(&next->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                if ((__BTRC_AL(&next->witness_root, memory_order_seq_cst) & 1u)
+                        && prev_erc + 1 >= __BTRC_AL(&next->rc, memory_order_acquire)) {
+                    __BTRC_AFN(&next->witness_root, (unsigned char)~1u, memory_order_relaxed);
                     __btrc_arc_bump_epoch();
                 }
             }
         } else {
-            int prev_rc = atomic_fetch_add_explicit(&next->rc, 1, memory_order_relaxed);
+            int prev_rc = __BTRC_AFA(&next->rc, 1, memory_order_relaxed);
             if (prev_rc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
-            int prev_erc = atomic_fetch_add_explicit(&next->edge_rc, 1, memory_order_release);
+            int prev_erc = __BTRC_AFA(&next->edge_rc, 1, memory_order_release);
             if (prev_erc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
             __btrc_arc_register_incoming(replacement, owner);
         }
@@ -3131,7 +3160,7 @@ static inline int __btrc_arc_replace_edge_checked(
 }
 /* btrc-runtime-helper:end __btrc_arc_replace_edge_checked */
 /* btrc-runtime-helper:begin __btrc_arc_replace_edge */
-static inline int __btrc_arc_replace_edge(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_replace_edge(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         void* replacement, void* owner,
         const __btrc_arc_type* fallback, int adopt) {
@@ -3143,14 +3172,14 @@ static inline int __btrc_arc_replace_edge(
 /* The try forms raise where the plain forms are fatal. Lowering calls one only
  * in the body of a destructor hook or a generated destroy function, and always
  * places a guard after it. Each returns non-zero when it raised. */
-static inline int __btrc_arc_try_retain(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_try_retain(void* object) {
     if (!__btrc_arc_retain_checked(object, 1)) return 0;
     __btrc_error_raise("cannot retain destroying managed object");
     return 1;
 }
 /* btrc-runtime-helper:end __btrc_arc_try_retain */
 /* btrc-runtime-helper:begin __btrc_arc_try_retain_edge */
-static inline int __btrc_arc_try_retain_edge(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_try_retain_edge(
         void* object, void* owner) {
     if (!__btrc_arc_retain_edge_checked(object, owner, 1)) return 0;
     __btrc_error_raise("cannot retain destroying managed object");
@@ -3158,7 +3187,7 @@ static inline int __btrc_arc_try_retain_edge(
 }
 /* btrc-runtime-helper:end __btrc_arc_try_retain_edge */
 /* btrc-runtime-helper:begin __btrc_arc_try_adopt_edge */
-static inline int __btrc_arc_try_adopt_edge(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_try_adopt_edge(
         void* object, void* owner) {
     if (!__btrc_arc_adopt_edge_checked(object, owner, 1)) return 0;
     __btrc_error_raise("cannot retain destroying managed object");
@@ -3168,7 +3197,7 @@ static inline int __btrc_arc_try_adopt_edge(
 /* btrc-runtime-helper:begin __btrc_arc_try_replace_edge */
 /* For a replacement that is not NULL. With NULL the call is a release and
  * lowering uses __btrc_arc_replace_edge. */
-static inline int __btrc_arc_try_replace_edge(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_try_replace_edge(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         void* replacement, void* owner,
         const __btrc_arc_type* fallback, int adopt) {
@@ -3192,58 +3221,58 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_slow(
     }
     __btrc_tls_record* tls = &__btrc_tls;
 #ifdef __BTRC_ARC_BIASED
-    unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_relaxed);
+    unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
 #endif
     if (!runtime_type->visit
-            || !atomic_load_explicit(&__btrc_arc_snapshotting, memory_order_acquire)) {
+            || !__BTRC_AL(&__btrc_arc_snapshotting, memory_order_acquire)) {
 #ifdef __BTRC_ARC_BIASED
         unsigned int tag = tls->arc_bias_tag;
         if (bo == __BTRC_BIAS_SHARED
                 || bo == __BTRC_BIAS_UNCLAIMED
                 || (bo == tag && (tag & 1u) != 0u
-                    && atomic_load_explicit(&header->biased_rc, memory_order_relaxed) == 0u))
+                    && __BTRC_AL(&header->biased_rc, memory_order_relaxed) == 0u))
 #endif
         {
-            int cur = atomic_load_explicit(&header->rc, memory_order_relaxed);
-            int erc = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
+            int cur = __BTRC_AL(&header->rc, memory_order_relaxed);
+            int erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
             int pinned = cur > erc + 1
-                    && atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE;
+                    && __BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE;
             if (pinned)
-                atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
+                __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
             if (pinned
-                    && atomic_compare_exchange_strong_explicit(
+                    && __BTRC_ACASS(
                         &header->rc, &cur, cur - 1,
                         memory_order_seq_cst, memory_order_relaxed)) {
-                int erc2 = atomic_load_explicit(&header->edge_rc, memory_order_seq_cst);
+                int erc2 = __BTRC_AL(&header->edge_rc, memory_order_seq_cst);
                 if (cur - 1 > erc2) {
-                    atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+                    __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
                     return 0;
                 }
                 if (!runtime_type->visit) {
-                    if (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u) {
-                        atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                    if (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u) {
+                        __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
                         __btrc_arc_bump_epoch();
                     }
-                    atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+                    __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
                     return 0;
                 }
                 size_t stripe_r = __btrc_arc_stripe_for(tls);
                 __btrc_arc_mutator_enter(stripe_r);
                 __btrc_arc_obj_lock(object);
                 int do_suspect = 0;
-                if (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u) {
-                    atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                if (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u) {
+                    __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
                     __btrc_arc_bump_epoch();
                 }
-                if (atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                        && atomic_load_explicit(&header->rc, memory_order_acquire)
-                            == atomic_load_explicit(&header->edge_rc, memory_order_acquire)
+                if (__BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                        && __BTRC_AL(&header->rc, memory_order_acquire)
+                            == __BTRC_AL(&header->edge_rc, memory_order_acquire)
                         && !__btrc_arc_incoming_teardown_pending(object)) {
-                    atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
+                    __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
                     do_suspect = 1;
                 }
                 __btrc_arc_obj_unlock(object);
-                atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+                __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
                 if (do_suspect)
                     __btrc_arc_maybe_suspect_pinned(object, runtime_type, stripe_r);
                 __btrc_arc_mutator_leave(stripe_r);
@@ -3251,7 +3280,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_slow(
                 return 0;
             }
             if (pinned)
-                atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+                __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
         }
     }
     size_t stripe = __btrc_arc_stripe_for(tls);
@@ -3289,7 +3318,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_slow(
     return 0;
 }
 #endif
-static inline int __btrc_arc_release(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release(
         void* object, const __btrc_arc_type* type) {
     if (!object) return 0;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
@@ -3329,11 +3358,11 @@ static inline int __btrc_arc_release(
 #ifdef __BTRC_ARC_BIASED
     __btrc_tls_record* tls = &__btrc_tls;
     unsigned int tag = tls->arc_bias_tag;
-    unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_relaxed);
+    unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
     if (__BTRC_ARC_LIKELY(bo == tag && (tag & 1u) != 0u)) {
-        unsigned short b = atomic_load_explicit(&header->biased_rc, memory_order_relaxed);
+        unsigned short b = __BTRC_AL(&header->biased_rc, memory_order_relaxed);
         if (__BTRC_ARC_LIKELY(b > 0u)) {
-            atomic_store_explicit(&header->biased_rc, (unsigned short)(b - 1u), memory_order_relaxed);
+            __BTRC_AS(&header->biased_rc, (unsigned short)(b - 1u), memory_order_relaxed);
             if (__BTRC_ARC_UNLIKELY(((++tls->arc_bias_tick) & 4095u) == 0u))
                 __btrc_arc_bias_poll_drain(tls);
             return 0;
@@ -3345,7 +3374,7 @@ static inline int __btrc_arc_release(
 }
 /* btrc-runtime-helper:end __btrc_arc_release */
 /* btrc-runtime-helper:begin __btrc_arc_release_edge */
-static inline int __btrc_arc_release_edge(
+static __BTRC_ARC_NOINLINE int __btrc_arc_release_edge(
         void* object, const __btrc_arc_type* type, void* replacement) {
     (void)replacement;
     if (!object) return 0;
@@ -3389,7 +3418,7 @@ static inline int __btrc_arc_release_edge(
     }
     if (!runtime_type->visit
 #ifdef __BTRC_ARC_BIASED
-            && atomic_load_explicit(&__btrc_arc_header_of(object)->bias_owner, memory_order_acquire) == __BTRC_BIAS_SHARED
+            && __BTRC_AL(&__btrc_arc_header_of(object)->bias_owner, memory_order_acquire) == __BTRC_BIAS_SHARED
 #endif
             ) {
         __btrc_arc_release_leaf_obj(object, 1);
@@ -3427,15 +3456,15 @@ static inline int __btrc_arc_release_edge(
 static __BTRC_ARC_BIAS_COLD void __btrc_arc_finish_acyclic_terminal(
         void* object, int cur_erc) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
-    if (atomic_load_explicit(&header->witness_root, memory_order_seq_cst)) {
-        atomic_store_explicit(&header->witness_root, 0, memory_order_relaxed);
+    if (__BTRC_AL(&header->witness_root, memory_order_seq_cst)) {
+        __BTRC_AS(&header->witness_root, 0, memory_order_relaxed);
         __btrc_arc_bump_epoch();
     }
     if (cur_erc != 0 || header->incoming != NULL) {
         fprintf(stderr, "btrc: terminal object retained an incoming edge\n");
         exit(1);
     }
-    if (atomic_load_explicit(&header->in_suspects, memory_order_acquire)) {
+    if (__BTRC_AL(&header->in_suspects, memory_order_acquire)) {
         __btrc_arc_suspect_lock();
         __btrc_forget_suspect(object);
         __btrc_arc_suspect_unlock();
@@ -3452,12 +3481,12 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drop_acyclic(void* object) {
     (void)__btrc_arc_bias_unbias_locked(object);
     header->bias_queued = 0u;
     __btrc_arc_validate(object);
-    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
-    int cur_erc = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
-    int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
+    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
     if (prev_rc <= 0) {
         fprintf(stderr, "btrc: reference count underflow\n");
         exit(1);
@@ -3465,8 +3494,8 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drop_acyclic(void* object) {
     if (prev_rc == 1) {
         __btrc_arc_finish_acyclic_terminal(object, cur_erc);
     } else if (prev_rc - 1 <= cur_erc
-            && (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)) {
-        atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+            && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
+        __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
         __btrc_arc_bump_epoch();
     }
     __btrc_arc_obj_unlock(object);
@@ -3485,22 +3514,22 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
     __btrc_tls_record* tls = &__btrc_tls;
 #ifdef __BTRC_ARC_BIASED
     unsigned int tag = tls->arc_bias_tag;
-    unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_relaxed);
+    unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
     if (!runtime_type->visit
             && (bo == __BTRC_BIAS_SHARED
                 || bo == __BTRC_BIAS_UNCLAIMED
                 || (bo == tag && (tag & 1u) != 0u
-                    && atomic_load_explicit(&header->biased_rc, memory_order_relaxed) == 0u)))
+                    && __BTRC_AL(&header->biased_rc, memory_order_relaxed) == 0u)))
 #else
     if (!runtime_type->visit)
 #endif
     {
-        int cur = atomic_load_explicit(&header->rc, memory_order_relaxed);
+        int cur = __BTRC_AL(&header->rc, memory_order_relaxed);
         if (cur > 1
-                && atomic_load_explicit(&header->edge_rc, memory_order_relaxed) == 0
-                && !(atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)
-                && atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                && atomic_compare_exchange_strong_explicit(
+                && __BTRC_AL(&header->edge_rc, memory_order_relaxed) == 0
+                && !(__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)
+                && __BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                && __BTRC_ACASS(
                     &header->rc, &cur, cur - 1,
                     memory_order_seq_cst, memory_order_relaxed)) {
             return 0;
@@ -3514,25 +3543,25 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
 #endif
     ) {
         __btrc_arc_validate_unlocked(object);
-        if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+        if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
             fprintf(stderr, "btrc: release of non-live managed object\n");
             exit(1);
         }
-        atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
-        int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+        __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
+        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         if (prev_rc <= 0) {
             fprintf(stderr, "btrc: reference count underflow\n");
             exit(1);
         }
         if (prev_rc == 1) {
             __btrc_arc_finish_acyclic_terminal(
-                object, atomic_load_explicit(&header->edge_rc, memory_order_acquire));
-        } else if ((atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)
-                && prev_rc - 1 <= atomic_load_explicit(&header->edge_rc, memory_order_acquire)) {
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                object, __BTRC_AL(&header->edge_rc, memory_order_acquire));
+        } else if ((__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)
+                && prev_rc - 1 <= __BTRC_AL(&header->edge_rc, memory_order_acquire)) {
+            __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
-        atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+        __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
         __btrc_arc_mutator_leave(stripe);
         if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);
         return 0;
@@ -3544,17 +3573,17 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
 #ifdef __BTRC_ARC_BIASED
     int need_drain = (header->bias_queued != 0u && (tls->arc_bias_tag & 1u) != 0u);
     if (!runtime_type->visit) {
-        unsigned int bo0 = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+        unsigned int bo0 = __BTRC_AL(&header->bias_owner, memory_order_acquire);
         int keep_bias = (bo0 == __BTRC_BIAS_UNCLAIMED)
             || (bo0 == tag && (tag & 1u) != 0u
-                && atomic_load_explicit(&header->biased_rc, memory_order_relaxed) == 0u);
+                && __BTRC_AL(&header->biased_rc, memory_order_relaxed) == 0u);
         if (keep_bias) {
-            int cur_rc0 = atomic_load_explicit(&header->rc, memory_order_acquire);
-            int cur_erc0 = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
+            int cur_rc0 = __BTRC_AL(&header->rc, memory_order_acquire);
+            int cur_erc0 = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
             if (cur_rc0 > 1 && cur_rc0 - 1 >= cur_erc0
-                    && !(atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)
-                    && atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
-                    && atomic_compare_exchange_strong_explicit(
+                    && !(__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)
+                    && __BTRC_AL(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE
+                    && __BTRC_ACASS(
                         &header->rc, &cur_rc0, cur_rc0 - 1,
                         memory_order_seq_cst, memory_order_relaxed)) {
                 __btrc_arc_obj_unlock(object);
@@ -3568,21 +3597,21 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
 #endif
     if (runtime_type->visit) __btrc_arc_validate(object);
     else __btrc_arc_validate_unlocked(object);
-    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
-    int cur_erc = atomic_load_explicit(&header->edge_rc, memory_order_relaxed);
+    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
     int leaf_pinned = !runtime_type->visit;
     if (leaf_pinned)
-        atomic_fetch_add_explicit(&header->pin_lock, 1u, memory_order_acq_rel);
+        __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
 #ifdef __BTRC_ARC_BIASED
     if (bo != __BTRC_BIAS_SHARED) {
-        int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         int new_rc = prev_rc - 1;
         if (new_rc <= cur_erc
-                && (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)) {
-            atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
+            __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
             __btrc_arc_bump_epoch();
         }
         if (new_rc <= 0 && !header->bias_queued) {
@@ -3592,7 +3621,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
     } else
 #endif
     {
-        int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         if (prev_rc <= 0) {
             fprintf(stderr, "btrc: reference count underflow\n");
             exit(1);
@@ -3601,15 +3630,15 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
             __btrc_arc_finish_acyclic_terminal(object, cur_erc);
         } else {
             if (prev_rc - 1 == cur_erc
-                    && (atomic_load_explicit(&header->witness_root, memory_order_seq_cst) & 1u)) {
-                atomic_fetch_and_explicit(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                    && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
+                __BTRC_AFN(&header->witness_root, (unsigned char)~1u, memory_order_relaxed);
                 __btrc_arc_bump_epoch();
             }
             if (runtime_type->visit) __btrc_arc_validate(object);
         }
     }
     if (leaf_pinned)
-        atomic_fetch_sub_explicit(&header->pin_lock, 1u, memory_order_release);
+        __BTRC_AFS(&header->pin_lock, 1u, memory_order_release);
     __btrc_arc_obj_unlock(object);
     __btrc_arc_mutator_leave(stripe);
 #ifdef __BTRC_ARC_BIASED
@@ -3620,7 +3649,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
     return 0;
 }
 #endif
-static inline int __btrc_arc_release_acyclic(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_acyclic(
         void* object, const __btrc_arc_type* type) {
     if (!object) return 0;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
@@ -3677,11 +3706,11 @@ static inline int __btrc_arc_release_acyclic(
 #ifdef __BTRC_ARC_BIASED
     __btrc_tls_record* tls = &__btrc_tls;
     unsigned int tag = tls->arc_bias_tag;
-    unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_relaxed);
+    unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
     if (__BTRC_ARC_LIKELY(bo == tag && (tag & 1u) != 0u)) {
-        unsigned short b = atomic_load_explicit(&header->biased_rc, memory_order_relaxed);
+        unsigned short b = __BTRC_AL(&header->biased_rc, memory_order_relaxed);
         if (__BTRC_ARC_LIKELY(b > 0u)) {
-            atomic_store_explicit(&header->biased_rc, (unsigned short)(b - 1u), memory_order_relaxed);
+            __BTRC_AS(&header->biased_rc, (unsigned short)(b - 1u), memory_order_relaxed);
             if (__BTRC_ARC_UNLIKELY(((++tls->arc_bias_tick) & 4095u) == 0u))
                 __btrc_arc_bias_poll_drain(tls);
             return 0;
@@ -3693,7 +3722,7 @@ static inline int __btrc_arc_release_acyclic(
 }
 /* btrc-runtime-helper:end __btrc_arc_release_acyclic */
 /* btrc-runtime-helper:begin __btrc_arc_invalidate */
-static inline int __btrc_arc_invalidate(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_invalidate(void* object) {
     if (!object) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     return 0;
@@ -3709,7 +3738,7 @@ static inline int __btrc_arc_invalidate(void* object) {
 }
 /* btrc-runtime-helper:end __btrc_arc_invalidate */
 /* btrc-runtime-helper:begin __btrc_arc_destroy_slot */
-static inline int __btrc_arc_destroy_slot(
+static __BTRC_ARC_NOINLINE int __btrc_arc_destroy_slot(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         const __btrc_arc_type* fallback) {
     if (!slot_storage || !access) return 0;
@@ -3769,7 +3798,7 @@ static inline int __btrc_arc_destroy_slot(
     header->rc = 0;
 #else
     int expected_rc = 1;
-    if (!atomic_compare_exchange_strong_explicit(
+    if (!__BTRC_ACASS(
             &header->rc, &expected_rc, 0,
             memory_order_seq_cst, memory_order_acquire)) {
         __btrc_arc_obj_unlock(object);
@@ -3807,7 +3836,7 @@ static inline int __btrc_arc_destroy_slot(
 }
 /* btrc-runtime-helper:end __btrc_arc_destroy_slot */
 /* btrc-runtime-helper:begin __btrc_arc_destroy_edge */
-static inline int __btrc_arc_destroy_edge(
+static __BTRC_ARC_NOINLINE int __btrc_arc_destroy_edge(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access, void* owner,
         const __btrc_arc_type* fallback) {
     if (!slot_storage || !access || !owner) return 0;
@@ -3969,24 +3998,24 @@ static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_frame_collect_due = 
 /* btrc-runtime-helper:begin __btrc_arc_graph_primitives */
 
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static void __btrc_cycle_fail(const char* message) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_fail(const char* message) {
     fprintf(stderr, "btrc: %s\n", message);
     exit(1);
 }
-static int __btrc_cycle_next_capacity(
+static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_next_capacity(
         int capacity, const char* message) {
     if (capacity < 0 || capacity > INT_MAX / 2)
         __btrc_cycle_fail(message);
     return capacity ? capacity * 2 : 256;
 }
-static size_t __btrc_cycle_capacity_bytes(
+static __BTRC_ARC_BIAS_UNUSED size_t __btrc_cycle_capacity_bytes(
         int capacity, size_t element_size, const char* message) {
     if (capacity < 0 || (element_size != 0
             && (size_t)capacity > SIZE_MAX / element_size))
         __btrc_cycle_fail(message);
     return (size_t)capacity * element_size;
 }
-static void __btrc_cycle_next_epoch(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_next_epoch(
         unsigned int* epoch, unsigned int* marks, int cap) {
     (*epoch)++;
     if (*epoch == 0) {
@@ -3998,7 +4027,7 @@ static void __btrc_cycle_next_epoch(
         *epoch = 1;
     }
 }
-static void __btrc_cycle_reserve_vertices(
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_reserve_vertices(
         __btrc_cycle_context* context, int needed) {
     if (needed < 0 || context->vertex_cap < 0)
         __btrc_cycle_fail("cycle vertex overflow");
@@ -4012,7 +4041,7 @@ static void __btrc_cycle_reserve_vertices(
         context->vertices, bytes);
     context->vertex_cap = cap;
 }
-static void __btrc_cycle_reserve_edges(
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_reserve_edges(
         __btrc_cycle_context* context, int needed) {
     if (needed < 0 || context->edge_cap < 0)
         __btrc_cycle_fail("cycle edge overflow");
@@ -4026,7 +4055,7 @@ static void __btrc_cycle_reserve_edges(
         context->edges, bytes);
     context->edge_cap = cap;
 }
-static void __btrc_cycle_reserve_queue(
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_reserve_queue(
         __btrc_cycle_context* context, int needed) {
     if (needed < 0 || context->queue_cap < 0)
         __btrc_cycle_fail("cycle queue overflow");
@@ -4040,14 +4069,14 @@ static void __btrc_cycle_reserve_queue(
         context->queue, bytes);
     context->queue_cap = cap;
 }
-static void __btrc_cycle_push_queue(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_push_queue(
         __btrc_cycle_context* context, int value) {
     if (context->queue_count < 0 || context->queue_count == INT_MAX)
         __btrc_cycle_fail("cycle queue overflow");
     __btrc_cycle_reserve_queue(context, context->queue_count + 1);
     context->queue[context->queue_count++] = value;
 }
-static void __btrc_cycle_grow_objects(__btrc_cycle_context* context) {
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_grow_objects(__btrc_cycle_context* context) {
     int cap = __btrc_cycle_next_capacity(
         context->object_cap, "cycle object hash overflow");
     size_t key_bytes = __btrc_cycle_capacity_bytes(
@@ -4076,7 +4105,7 @@ static void __btrc_cycle_grow_objects(__btrc_cycle_context* context) {
     context->object_marks = marks;
     context->object_cap = cap;
 }
-static int __btrc_cycle_find_object(
+static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_find_object(
         __btrc_cycle_context* context, void* object) {
     if (context->object_cap == 0) return -1;
     size_t slot = __btrc_ptr_hash(object)
@@ -4088,7 +4117,7 @@ static int __btrc_cycle_find_object(
     }
     return -1;
 }
-static int __btrc_cycle_add_object(__btrc_cycle_context* context,
+static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_add_object(__btrc_cycle_context* context,
         void* object, const __btrc_arc_type* fallback) {
     if (!object) __btrc_cycle_fail("null managed cycle edge");
     __btrc_arc_validate(object);
@@ -4120,7 +4149,7 @@ static int __btrc_cycle_add_object(__btrc_cycle_context* context,
     context->object_values[slot] = index;
     return index;
 }
-static void __btrc_cycle_grow_slots(__btrc_cycle_context* context) {
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_grow_slots(__btrc_cycle_context* context) {
     int cap = __btrc_cycle_next_capacity(
         context->slot_cap, "cycle slot hash overflow");
     size_t key_bytes = __btrc_cycle_capacity_bytes(
@@ -4151,7 +4180,7 @@ static void __btrc_cycle_grow_slots(__btrc_cycle_context* context) {
     context->slot_marks = marks;
     context->slot_cap = cap;
 }
-static int __btrc_cycle_find_slot(
+static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_find_slot(
         __btrc_cycle_context* context, volatile void* storage) {
     if (context->slot_cap == 0) return -1;
     size_t slot = __btrc_ptr_hash((const void*)storage)
@@ -4163,7 +4192,7 @@ static int __btrc_cycle_find_slot(
     }
     return -1;
 }
-static void __btrc_cycle_reset_context(__btrc_cycle_context* context) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_reset_context(__btrc_cycle_context* context) {
     context->vertex_count = 0;
     context->edge_count = 0;
     context->source = -1;
@@ -4183,7 +4212,7 @@ static void __btrc_cycle_reset_context(__btrc_cycle_context* context) {
 /* A failed construction runs while the constructor's exception propagates.
  * If releasing the partial object fails, the report names that exception
  * too, so its message is not lost. */
-static void __btrc_abandon_fail(const char* message) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_abandon_fail(const char* message) {
     if (__btrc_tls.error_pending && __btrc_tls.error_msg[0] != '\0')
         fprintf(stderr, "btrc: %s while releasing an object whose constructor threw: %s\n",
             message, __btrc_tls.error_msg);
@@ -4192,7 +4221,7 @@ static void __btrc_abandon_fail(const char* message) {
     exit(1);
 }
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_abandon_many(
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_abandon_many(
         void** roots, int root_count, int free_roots) {
     if (!roots || root_count <= 0) return;
     for (int i = 0; i < root_count; i++) {
@@ -4206,7 +4235,7 @@ static inline void __btrc_arc_abandon_many(
     __btrc_arc_drain_deferred(0);
 }
 
-static inline void __btrc_arc_abandon_now(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_abandon_now(void* object) {
     if (!object) return;
     __btrc_arc_header* h = __btrc_arc_header_of(object);
     h->suppress_hook = 1;
@@ -4216,7 +4245,7 @@ static inline void __btrc_arc_abandon_now(void* object) {
     }
 }
 #else
-static void __btrc_abandon_snapshot_edge(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_abandon_snapshot_edge(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         const __btrc_arc_type* type, void* opaque) {
     __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;
@@ -4252,7 +4281,7 @@ static void __btrc_abandon_snapshot_edge(
     }
 }
 
-static void __btrc_abandon_snapshot(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_abandon_snapshot(
         __btrc_cycle_context* context,
         void** roots, int root_count) {
     if (!roots || root_count <= 0)
@@ -4283,7 +4312,7 @@ static void __btrc_abandon_snapshot(
     }
 }
 
-static void __btrc_abandon_mark_live(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_abandon_mark_live(
         __btrc_cycle_context* context) {
     __btrc_cycle_reserve_queue(context, context->vertex_count);
     int head = 0;
@@ -4345,7 +4374,7 @@ static void __btrc_abandon_mark_live(
  * cannot reach any dead root or dead cycle stay attached to their own fields
  * (live = 2) so their __del__() hooks observe live non-null resources before
  * normal ARC teardown releases those dependents. */
-static void __btrc_abandon_preserve_dependents(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_abandon_preserve_dependents(
         __btrc_cycle_context* context) {
     for (int i = 0; i < context->vertex_count; i++) {
         context->vertices[i].internal = 0;
@@ -4379,7 +4408,7 @@ static void __btrc_abandon_preserve_dependents(
     }
 }
 
-static void __btrc_abandon_reclaim(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_abandon_reclaim(
         __btrc_cycle_context* context
 #ifdef __BTRC_ARC_BIASED
         , __btrc_arc_bias_ctx** exited_buf, int* exited_count, int exited_cap
@@ -4416,12 +4445,12 @@ static void __btrc_abandon_reclaim(
         __btrc_arc_header* header = __btrc_arc_header_of(target);
         int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
 #ifdef __BTRC_ARC_BIASED
-        unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+        unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
         if (bo != __BTRC_BIAS_SHARED) {
             if (cur_erc <= 0)
                 __btrc_abandon_fail("partial-construction edge underflow");
-            atomic_store_explicit(&header->edge_rc, cur_erc - 1, memory_order_release);
-            int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_seq_cst);
+            __BTRC_AS(&header->edge_rc, cur_erc - 1, memory_order_release);
+            int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
             int new_rc = prev_rc - 1;
             if ((new_rc <= 0 || (header->type && header->type->visit && new_rc <= cur_erc - 1))
                     && !header->bias_queued) {
@@ -4450,13 +4479,13 @@ static void __btrc_abandon_reclaim(
         __btrc_arc_header* root =
             __btrc_arc_header_of(vertex->object);
 #ifdef __BTRC_ARC_BIASED
-        unsigned int bo = atomic_load_explicit(&root->bias_owner, memory_order_acquire);
+        unsigned int bo = __BTRC_AL(&root->bias_owner, memory_order_acquire);
         if (bo != __BTRC_BIAS_SHARED) {
-            int prev_rc = atomic_fetch_sub_explicit(&root->rc, 1, memory_order_seq_cst);
+            int prev_rc = __BTRC_AFS(&root->rc, 1, memory_order_seq_cst);
             int new_rc = prev_rc - 1;
             if (vertex->live) root->suppress_hook = 1;
             if ((new_rc <= 0 || (root->type && root->type->visit
-                    && new_rc <= atomic_load_explicit(&root->edge_rc, memory_order_relaxed)))
+                    && new_rc <= __BTRC_AL(&root->edge_rc, memory_order_relaxed)))
                     && !root->bias_queued) {
                 __btrc_arc_bias_ctx* exited = __btrc_arc_bias_queue_merge_locked(
                     vertex->object, bo >> 2, __btrc_arc_bias_drop_general);
@@ -4504,7 +4533,7 @@ static void __btrc_abandon_reclaim(
     }
 }
 
-static void __btrc_arc_abandon_many(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_abandon_many(
         void** roots, int root_count, int free_roots) {
     if (!roots || root_count <= 0) return;
 #ifdef __BTRC_ARC_BIASED
@@ -4514,7 +4543,6 @@ static void __btrc_arc_abandon_many(
     __btrc_arc_exclusive_snapshot_begin();
     /* The scratch graph can be borrowed. Unfinished seeds are still queued. */
     __btrc_arc_shared.candidate_changed = NULL;
-    __BTRC_AS(&__btrc_arc_shared.cycle_step, NULL, memory_order_release);
     __btrc_cycle_context* context = &__btrc_cycle_scratch;
     __btrc_cycle_reset_context(context);
     __btrc_abandon_snapshot(context, roots, root_count);
@@ -4536,7 +4564,7 @@ static void __btrc_arc_abandon_many(
     __btrc_arc_drain_deferred(0);
 }
 
-static void __btrc_arc_abandon_now(void* object) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_abandon_now(void* object) {
     if (!object) return;
     void* roots[1] = {object};
     __btrc_arc_abandon_many(roots, 1, 0);
@@ -4551,14 +4579,14 @@ typedef void (*__btrc_abandon_drain_fn)(void);
 /* __btrc_tls.abandon_queue, __btrc_tls.abandon_count and __btrc_tls.abandon_cap live in the thread-local record __btrc_tls. */
 /* btrc-runtime-helper:end __btrc_arc_abandon_queue_state */
 /* btrc-runtime-helper:begin __btrc_arc_abandon_queue_drain */
-static inline void __btrc_arc_drain_pending_abandons(void) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_pending_abandons(void) {
     __btrc_abandon_drain_fn callback =
         __btrc_tls.abandon_drain_callback;
     if (callback) callback();
 }
 /* btrc-runtime-helper:end __btrc_arc_abandon_queue_drain */
 /* btrc-runtime-helper:begin __btrc_arc_abandon */
-static void __btrc_arc_drain_abandon_queue(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_abandon_queue(void) {
     if (__btrc_tls.arc_topology_depth != 0) return;
     for (;;) {
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
@@ -4581,7 +4609,7 @@ static void __btrc_arc_drain_abandon_queue(void) {
     }
 }
 
-static inline void __btrc_arc_abandon(void* object) {
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_abandon(void* object) {
     if (!object) return;
     if (__btrc_tls.arc_topology_depth == 0) {
         __btrc_arc_abandon_now(object);
@@ -4647,7 +4675,7 @@ static inline void __btrc_arc_abandon(void* object) {
  * live model makes every collection walk the whole model. The world is
  * stopped, so the chain is stable. A failed proof costs a few hops, and the
  * snapshot then traverses as before. */
-static int __btrc_cycle_witness_live(void* object) {
+static __BTRC_ARC_BIAS_COLD int __btrc_cycle_witness_live(void* object) {
     void* seen[16];
     int seen_count = 0;
     void* cur = object;
@@ -4663,7 +4691,7 @@ static int __btrc_cycle_witness_live(void* object) {
             return 0;
 #ifdef __BTRC_ARC_BIASED
         {
-            unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+            unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_acquire);
             if (bo != __BTRC_BIAS_SHARED && bo != __BTRC_BIAS_UNCLAIMED)
                 return 1;
         }
@@ -4739,7 +4767,7 @@ static __BTRC_CYCLE_COLD void __btrc_cycle_snapshot_edge(
 }
 /* The test clock advances by work units. Strict C11 hosts without a
  * monotonic clock use UTC. If neither clock is available, do one quantum. */
-static long long __btrc_arc_now_ns(void) {
+static __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_now_ns(void) {
 #if defined(BTRC_ARC_CLOCK_NS)
     return BTRC_ARC_CLOCK_NS();
 #elif defined(CLOCK_MONOTONIC) || defined(TIME_UTC)
@@ -4754,7 +4782,7 @@ static long long __btrc_arc_now_ns(void) {
     return 0;
 #endif
 }
-static int __btrc_cycle_expired(long long start, long long budget_ns) {
+static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_expired(long long start, long long budget_ns) {
     if (!budget_ns) return 0;
     long long now = __btrc_arc_now_ns();
     return !start || now < start || now - start >= budget_ns;
@@ -4763,11 +4791,11 @@ static int __btrc_cycle_expired(long long start, long long budget_ns) {
  * read the frozen address index, never the objects. Losing an incoming
  * edge invalidates the scan before its target can be freed. Adding one
  * also restarts trial deletion. Unrelated mutations cost one lookup. */
-static void __btrc_cycle_candidate_changed(void* object) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_candidate_changed(void* object) {
     if (__btrc_cycle_find_object(&__btrc_cycle_scratch, object) >= 0)
         __BTRC_AS(&__btrc_cycle_dirty, 1, memory_order_release);
 }
-static void __btrc_cycle_seed(
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_seed(
         __btrc_cycle_context* context, void* object,
         __btrc_visit_fn visit, __btrc_destroy_fn destroy) {
     if (!object) return;
@@ -4789,7 +4817,7 @@ static void __btrc_cycle_seed(
         __btrc_cycle_push_queue(context, root);
     }
 }
-static void __btrc_cycle_begin(__btrc_cycle_context* context, int budgeted) {
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_begin(__btrc_cycle_context* context, int budgeted) {
     __btrc_cycle_reset_context(context);
     int seeds = __btrc_suspect_count;
     if (budgeted) {
@@ -4818,7 +4846,7 @@ static void __btrc_cycle_begin(__btrc_cycle_context* context, int budgeted) {
 #ifdef BTRC_SINGLE_THREADED
     __btrc_cycle_collections_atomic++;
 #else
-    atomic_fetch_add_explicit(&__btrc_cycle_collections_atomic, 1ULL, memory_order_relaxed);
+    __BTRC_AFA(&__btrc_cycle_collections_atomic, 1ULL, memory_order_relaxed);
 #endif
     if (!budgeted && __btrc_suspect_keys) {
         size_t bytes = __btrc_cycle_capacity_bytes(
@@ -4827,7 +4855,7 @@ static void __btrc_cycle_begin(__btrc_cycle_context* context, int budgeted) {
         memset(__btrc_suspect_keys, 0, bytes);
     }
 }
-static int __btrc_cycle_snapshot(
+static __BTRC_ARC_BIAS_COLD int __btrc_cycle_snapshot(
         __btrc_cycle_context* context, long long start, long long budget_ns) {
     int first = context->scan;
     while (context->scan < context->queue_count) {
@@ -4871,7 +4899,7 @@ static int __btrc_cycle_snapshot(
         __btrc_forget_suspect(context->vertices[i].object);
     return 1;
 }
-static int __btrc_cycle_mark_live(__btrc_cycle_context* context) {
+static __BTRC_ARC_BIAS_COLD int __btrc_cycle_mark_live(__btrc_cycle_context* context) {
     __btrc_cycle_reserve_queue(context, context->vertex_count);
     int head = 0;
     int tail = 0;
@@ -4927,7 +4955,7 @@ static int __btrc_cycle_mark_live(__btrc_cycle_context* context) {
  * Liveness is final. Reuse the snapshot's adjacency lists in reverse, its
  * incoming counts for outdegrees, and the already reserved marking queue.
  * Here live means to keep the vertex intact for ordinary release. */
-static void __btrc_cycle_preserve_dependents(__btrc_cycle_context* context) {
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_preserve_dependents(__btrc_cycle_context* context) {
     for (int i = 0; i < context->vertex_count; i++) {
         context->vertices[i].internal = 0;
         context->vertices[i].first_edge = -1;
@@ -4956,7 +4984,7 @@ static void __btrc_cycle_preserve_dependents(__btrc_cycle_context* context) {
         }
     }
 }
-static void __btrc_cycle_detach(void* owner, void* object,
+static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_detach(void* owner, void* object,
         volatile void* slot, __btrc_arc_slot_access_fn access) {
     if (access(slot, object, NULL, 1) != object)
         __btrc_cycle_fail("managed graph changed during cycle collection");
@@ -4970,7 +4998,7 @@ static void __btrc_cycle_detach(void* owner, void* object,
     __BTRC_AS(&target->rc, rc - 1, memory_order_release);
     if (rc > 1) __btrc_arc_validate(object);
 }
-static void __btrc_cycle_detach_current(
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_detach_current(
         volatile void* slot, __btrc_arc_slot_access_fn access,
         const __btrc_arc_type* type, void* opaque) {
     (void)type;
@@ -4982,7 +5010,7 @@ static void __btrc_cycle_detach_current(
     if (target < 0 || context->vertices[target].live) return;
     __btrc_cycle_detach(context->vertices[context->source].object, object, slot, access);
 }
-static void __btrc_cycle_reclaim(__btrc_cycle_context* context) {
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_reclaim(__btrc_cycle_context* context) {
     if (context->slot_start) {
         for (int i = 0; i < context->vertex_count; i++) {
             __btrc_cycle_vertex* vertex = &context->vertices[i];
@@ -5076,7 +5104,6 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
     int resume = __btrc_arc_shared.candidate_changed
         && !__BTRC_AL(&__btrc_cycle_dirty, memory_order_acquire);
     __btrc_arc_shared.candidate_changed = NULL;
-    __BTRC_AS(&__btrc_arc_shared.cycle_step, NULL, memory_order_release);
     int finished = 0;
     int reclaim = 0;
     if (__btrc_suspect_count) {
@@ -5142,7 +5169,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_cycle_step(
 /* btrc-runtime-helper:end __btrc_collect_cycles_once */
 /* btrc-runtime-helper:begin __btrc_arc_drain */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_deferred(int force_cycles) {
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_drain_deferred(int force_cycles) {
     (void)force_cycles;
     __btrc_tls_record* tls = &__btrc_tls;
     if (tls->arc_draining || tls->arc_topology_depth > 0
@@ -5183,13 +5210,13 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_deferred(int force_cy
     }
 }
 #else
-static void __btrc_arc_drain_internal(int force_cycles, int budget_us) {
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_drain_internal(int force_cycles, int budget_us) {
     __btrc_tls_record* tls = &__btrc_tls;
     if (tls->arc_draining) return;
 #ifdef __BTRC_ARC_BIASED
     if (tls->arc_topology_depth == 0) {
         __btrc_arc_bias_ctx* bctx = (__btrc_arc_bias_ctx*)tls->arc_bias_ctx;
-        if (bctx && atomic_load_explicit(&bctx->merge_head, memory_order_relaxed) != NULL)
+        if (bctx && __BTRC_AL(&bctx->merge_head, memory_order_relaxed) != NULL)
             __btrc_arc_bias_drain_ctx(bctx);
     }
 #endif
@@ -5215,7 +5242,7 @@ static void __btrc_arc_drain_internal(int force_cycles, int budget_us) {
         return;
 #ifndef BTRC_SINGLE_THREADED
     size_t stripe = __btrc_arc_stripe_for(tls);
-    atomic_fetch_add_explicit(
+    __BTRC_AFA(
         &__btrc_arc_shared.stripes[stripe].drains, 1, memory_order_relaxed);
 #endif
 
@@ -5249,7 +5276,7 @@ static void __btrc_arc_drain_internal(int force_cycles, int budget_us) {
             __BTRC_AS(&header->state, __BTRC_ARC_DESTROYING, memory_order_release);
             const __btrc_arc_type* type = header->type;
 #ifndef BTRC_SINGLE_THREADED
-            for (unsigned int spins = 0u; atomic_load_explicit(&header->pin_lock, memory_order_acquire) != 0u;)
+            for (unsigned int spins = 0u; __BTRC_AL(&header->pin_lock, memory_order_acquire) != 0u;)
                 __btrc_arc_lock_backoff(&spins);
 #endif
 
@@ -5273,7 +5300,7 @@ static void __btrc_arc_drain_internal(int force_cycles, int budget_us) {
     }
     tls->arc_draining = 0;
 #ifndef BTRC_SINGLE_THREADED
-    if (atomic_fetch_sub_explicit(
+    if (__BTRC_AFS(
             &__btrc_arc_shared.stripes[stripe].drains, 1, memory_order_release) <= 0) {
         fprintf(stderr, "btrc: invalid ARC drain count\n");
         exit(1);
@@ -5292,17 +5319,17 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_deferred(int force_cycles) {
 /* btrc-runtime-helper:end __btrc_arc_drain */
 /* btrc-runtime-helper:begin __btrc_collect_cycles */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_collect_cycles(void) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_collect_cycles(void) {
     __btrc_arc_drain_deferred(0);
 }
 #else
-static void __btrc_collect_cycles(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_collect_cycles(void) {
     __btrc_arc_drain_deferred(1);
 }
 #endif
 /* btrc-runtime-helper:end __btrc_collect_cycles */
 /* btrc-runtime-helper:begin __btrc_poll_cycles */
-static inline int __btrc_poll_cycles(void) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_poll_cycles(void) {
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     return 0;
 #else
@@ -5318,12 +5345,12 @@ static inline int __btrc_poll_cycles(void) {
 /* btrc-runtime-helper:end __btrc_poll_cycles */
 /* btrc-runtime-helper:begin __btrc_flush_cycles */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline int __btrc_flush_cycles(void) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_flush_cycles(void) {
     __btrc_arc_drain_deferred(0);
     return 0;
 }
 #else
-static int __btrc_flush_cycles(void) {
+static __BTRC_ARC_BIAS_UNUSED int __btrc_flush_cycles(void) {
     __btrc_arc_drain_deferred(1);
     return 0;
 }
@@ -5331,7 +5358,7 @@ static int __btrc_flush_cycles(void) {
 /* btrc-runtime-helper:end __btrc_flush_cycles */
 /* btrc-runtime-helper:begin __btrc_arc_thread_state_cleanup */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_thread_state_cleanup(void) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_thread_state_cleanup(void) {
     __btrc_arc_drain_pending_abandons();
     __btrc_arc_drain_deferred(0);
     free(__btrc_tls.abandon_queue);
@@ -5341,7 +5368,7 @@ static inline void __btrc_arc_thread_state_cleanup(void) {
     __btrc_tls.abandon_drain_callback = NULL;
 }
 #else
-static void __btrc_arc_thread_state_finalize(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_thread_state_finalize(void) {
     if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
         fprintf(stderr, "btrc: ARC operation after shutdown\n");
         exit(1);
@@ -5376,15 +5403,15 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_thread_exit(void) {
     tls->arc_bias_ctx = NULL;
     tls->arc_bias_tag = __BTRC_BIAS_SHARED;
 #if defined(PTHREAD_ONCE_INIT)
-    if (atomic_load_explicit(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 2)
+    if (__BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 2)
         (void)pthread_setspecific(__btrc_arc_shared.bias_exit_key, NULL);
 #endif
-    atomic_store_explicit(&ctx->exited, 1, memory_order_seq_cst);
+    __BTRC_AS(&ctx->exited, 1, memory_order_seq_cst);
     __btrc_arc_bias_drain_ctx(ctx);
     tls->arc_bias_tag = 0u;
 }
 #endif
-static void __btrc_arc_thread_state_cleanup(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_thread_state_cleanup(void) {
 #ifdef __BTRC_ARC_BIASED
     do {
         __btrc_arc_drain_pending_abandons();
@@ -5402,7 +5429,7 @@ static void __btrc_arc_thread_state_cleanup(void) {
 #endif
 /* btrc-runtime-helper:end __btrc_arc_thread_state_cleanup */
 /* btrc-runtime-helper:begin __btrc_cycle_state_cleanup */
-static inline void __btrc_cycle_state_cleanup(void) {
+static __BTRC_ARC_BIAS_COLD void __btrc_cycle_state_cleanup(void) {
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     __btrc_arc_thread_state_cleanup();
 #else
@@ -5424,7 +5451,7 @@ static inline void __btrc_cycle_state_cleanup(void) {
     int active_work = 0;
 #ifndef BTRC_SINGLE_THREADED
     for (size_t i = 0; i < __BTRC_ARC_STRIPE_COUNT; i++) {
-        if (atomic_load_explicit(
+        if (__BTRC_AL(
                     &__btrc_arc_shared.stripes[i].drains, memory_order_acquire) != 0) {
             active_work = 1;
             break;
@@ -5492,27 +5519,34 @@ static inline void __btrc_cycle_state_cleanup(void) {
     __btrc_collecting = 0;
 #ifdef __BTRC_ARC_BIASED
     for (unsigned int blk = 0u; blk < __BTRC_ARC_BIAS_BLOCKS; blk++) {
-        __btrc_arc_bias_ctx_slot* table = atomic_exchange_explicit(
+        __btrc_arc_bias_ctx_slot* table = __BTRC_AX(
             &__btrc_arc_shared.bias_tid_blocks[blk], NULL, memory_order_acq_rel);
         if (!table) continue;
         for (unsigned int idx = 0u; idx < __BTRC_ARC_BIAS_BLOCK_SIZE; idx++) {
-            __btrc_arc_bias_ctx* ctx = atomic_exchange_explicit(
+            __btrc_arc_bias_ctx* ctx = __BTRC_AX(
                 &table[idx], NULL, memory_order_acq_rel);
             if (!ctx) continue;
-            __btrc_arc_bias_node* node = atomic_exchange_explicit(
+            __btrc_arc_bias_node* node = __BTRC_AX(
                 &ctx->merge_head, NULL, memory_order_acq_rel);
             while (node) {
                 __btrc_arc_bias_node* next = node->next;
                 free(node);
                 node = next;
             }
-            free(ctx);
+            if (blk == 0u && idx < __BTRC_ARC_BIAS_INLINE_SLOTS) {
+                __BTRC_AS(&ctx->exited, 0, memory_order_release);
+                ctx->tid = 0u;
+            } else {
+                free(ctx);
+            }
         }
-        free(table);
+        if (blk != 0u) free(table);
     }
-    atomic_store_explicit(&__btrc_arc_shared.bias_next_tid, 0u, memory_order_release);
+    __btrc_tls.arc_bias_ctx = NULL;
+    __btrc_tls.arc_bias_tag = 0u;
+    __BTRC_AS(&__btrc_arc_shared.bias_next_tid, 0u, memory_order_release);
 #if defined(PTHREAD_ONCE_INIT)
-    if (atomic_exchange_explicit(&__btrc_arc_shared.bias_key_state, 0, memory_order_acq_rel) == 2)
+    if (__BTRC_AX(&__btrc_arc_shared.bias_key_state, 0, memory_order_acq_rel) == 2)
         (void)pthread_key_delete(__btrc_arc_shared.bias_exit_key);
 #endif
 #endif
@@ -5524,11 +5558,11 @@ static inline void __btrc_cycle_state_cleanup(void) {
 /* The drain at each exit of a program entry. It has its own name so the
  * optimizer can delete it when the program releases no cyclable value. */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_program_cycle_boundary(void) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_program_cycle_boundary(void) {
     __btrc_arc_drain_deferred(0);
 }
 #else
-static void __btrc_program_cycle_boundary(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_program_cycle_boundary(void) {
     (void)__btrc_flush_cycles();
 }
 #endif
@@ -5537,7 +5571,7 @@ static void __btrc_program_cycle_boundary(void) {
 /* Non-atomic fast-path retain for acyclic objects proven thread-local by
  * Stage 5 escape analysis. Uses relaxed load/store (compiles to plain load,
  * add, store with no lock or atomic RMW) while keeping C11 _Atomic soundness. */
-static inline int __btrc_arc_retain_local(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_local(void* object) {
     if (!object) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     __btrc_arc_header_of(object)->rc++;
@@ -5562,7 +5596,7 @@ static inline int __btrc_arc_retain_local(void* object) {
 /* btrc-runtime-helper:begin __btrc_arc_release_acyclic_local */
 /* Non-atomic fast-path release for acyclic objects proven thread-local by
  * Stage 5 escape analysis. Avoids mutator stripe fences and atomic RMWs. */
-static inline int __btrc_arc_release_acyclic_local(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_acyclic_local(
         void* object, const __btrc_arc_type* type) {
     if (!object) return 0;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
@@ -5582,7 +5616,7 @@ static inline int __btrc_arc_release_acyclic_local(
     }
     __btrc_arc_validate_unlocked(object);
 #ifdef __BTRC_ARC_BIASED
-    if (atomic_load_explicit(&header->bias_owner, memory_order_relaxed) != __BTRC_BIAS_UNCLAIMED) {
+    if (__BTRC_AL(&header->bias_owner, memory_order_relaxed) != __BTRC_BIAS_UNCLAIMED) {
         __btrc_arc_bias_unbias_obj(object);
     }
 #endif
@@ -5597,7 +5631,7 @@ static inline int __btrc_arc_release_acyclic_local(
     }
 #ifdef __BTRC_ARC_BIASED
     if (prev_rc == 1)
-        atomic_store_explicit(&header->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);
+        __BTRC_AS(&header->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);
 #endif
     __BTRC_AS(&header->rc, prev_rc - 1, memory_order_relaxed);
     if (prev_rc == 1) {
@@ -5623,7 +5657,7 @@ static inline int __btrc_arc_release_acyclic_local(
  * Never enqueues a stack address onto __btrc_tls.arc_deferred_head so the
  * object is always destroyed before its stack frame unwinds, even when called
  * dynamically during an outer ARC drain or topology guard. */
-static inline int __btrc_arc_release_stack(
+static __BTRC_ARC_NOINLINE int __btrc_arc_release_stack(
         void* object, const __btrc_arc_type* type) {
     if (!object) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
@@ -5667,10 +5701,10 @@ static inline int __btrc_arc_release_stack(
     }
     __btrc_arc_validate_unlocked(object);
 #ifdef __BTRC_ARC_BIASED
-    if (atomic_load_explicit(&header->bias_owner, memory_order_relaxed) != __BTRC_BIAS_UNCLAIMED) {
+    if (__BTRC_AL(&header->bias_owner, memory_order_relaxed) != __BTRC_BIAS_UNCLAIMED) {
         __btrc_arc_bias_unbias_obj(object);
     }
-    atomic_store_explicit(&header->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);
+    __BTRC_AS(&header->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);
 #endif
     if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         fprintf(stderr, "btrc: release of non-live managed object\n");
@@ -5679,7 +5713,7 @@ static inline int __btrc_arc_release_stack(
 #ifdef BTRC_SINGLE_THREADED
     int prev_rc = header->rc--;
 #else
-    int prev_rc = atomic_fetch_sub_explicit(&header->rc, 1, memory_order_acq_rel);
+    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_acq_rel);
 #endif
     if (prev_rc != 1) {
         fprintf(stderr, prev_rc <= 0
@@ -5702,7 +5736,7 @@ static inline int __btrc_arc_release_stack(
     __BTRC_AS(&header->live_witness, NULL, memory_order_relaxed);
     __BTRC_AS(&header->state, __BTRC_ARC_DESTROYING, memory_order_release);
 #ifndef BTRC_SINGLE_THREADED
-    for (unsigned int spins = 0u; atomic_load_explicit(&header->pin_lock, memory_order_acquire) != 0u;)
+    for (unsigned int spins = 0u; __BTRC_AL(&header->pin_lock, memory_order_acquire) != 0u;)
         __btrc_arc_lock_backoff(&spins);
 #endif
     char parked_error[sizeof __btrc_tls.error_msg];
@@ -5719,7 +5753,7 @@ static inline int __btrc_arc_release_stack(
     if (!prev_draining) {
 #ifndef BTRC_SINGLE_THREADED
         stripe = __btrc_arc_my_stripe();
-        atomic_fetch_add_explicit(
+        __BTRC_AFA(
             &__btrc_arc_shared.stripes[stripe].drains, 1, memory_order_relaxed);
 #endif
         __btrc_tls.arc_draining = 1;
@@ -5732,7 +5766,7 @@ static inline int __btrc_arc_release_stack(
     if (!prev_draining) {
         __btrc_tls.arc_draining = 0;
 #ifndef BTRC_SINGLE_THREADED
-        if (atomic_fetch_sub_explicit(
+        if (__BTRC_AFS(
                 &__btrc_arc_shared.stripes[stripe].drains, 1, memory_order_release) <= 0) {
             fprintf(stderr, "btrc: invalid ARC drain count\n");
             exit(1);
@@ -5754,12 +5788,12 @@ static inline int __btrc_arc_release_stack(
  * ends, after the frame is presented, or at __btrc_arc_collect_idle. */
 /* btrc-runtime-helper:begin __btrc_arc_frame_begin */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_frame_begin(void) {}
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_begin(void) {}
 #elif defined(BTRC_SINGLE_THREADED)
-static inline void __btrc_arc_frame_begin(void) { __btrc_arc_frame_depth++; }
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_begin(void) { __btrc_arc_frame_depth++; }
 #else
-static inline void __btrc_arc_frame_begin(void) {
-    atomic_fetch_add_explicit(&__btrc_arc_frame_depth, 1, memory_order_seq_cst);
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_begin(void) {
+    __BTRC_AFA(&__btrc_arc_frame_depth, 1, memory_order_seq_cst);
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_frame_begin */
@@ -5767,13 +5801,13 @@ static inline void __btrc_arc_frame_begin(void) {
 /* Target time for collection after a frame, in microseconds. */
 #define __BTRC_ARC_FRAME_SLICE_US 200
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_frame_end(void) {}
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_end(void) {}
 #else
-static void __btrc_arc_frame_end(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_end(void) {
 #ifdef BTRC_SINGLE_THREADED
     int depth = __btrc_arc_frame_depth--;
 #else
-    int depth = atomic_fetch_sub_explicit(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
+    int depth = __BTRC_AFS(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
 #endif
     if (depth <= 0) {
         fprintf(stderr, "btrc: display frame ended without a begin\n");
@@ -5782,7 +5816,7 @@ static void __btrc_arc_frame_end(void) {
     if (depth == 1) {
 #ifdef __BTRC_ARC_BIASED
         __btrc_arc_bias_ctx* bctx = (__btrc_arc_bias_ctx*)__btrc_tls.arc_bias_ctx;
-        if (bctx && atomic_load_explicit(&bctx->merge_head, memory_order_relaxed) != NULL)
+        if (bctx && __BTRC_AL(&bctx->merge_head, memory_order_relaxed) != NULL)
             __btrc_arc_bias_drain_ctx(bctx);
 #endif
         if (__BTRC_AL(&__btrc_arc_frame_collect_due, memory_order_acquire)
@@ -5798,17 +5832,17 @@ static void __btrc_arc_frame_end(void) {
 /* Collects cycles outside display frames and returns the number of queued
  * candidates. The target is `budget_us` microseconds (0 for no limit). */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline int __btrc_arc_collect_idle(int budget_us) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_collect_idle(int budget_us) {
     (void)budget_us;
     __btrc_arc_drain_deferred(0);
     return 0;
 }
 #else
-static inline int __btrc_arc_collect_idle(int budget_us) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_collect_idle(int budget_us) {
 #ifdef __BTRC_ARC_BIASED
     {
         __btrc_arc_bias_ctx* bctx = (__btrc_arc_bias_ctx*)__btrc_tls.arc_bias_ctx;
-        if (bctx && atomic_load_explicit(&bctx->merge_head, memory_order_relaxed) != NULL)
+        if (bctx && __BTRC_AL(&bctx->merge_head, memory_order_relaxed) != NULL)
             __btrc_arc_bias_drain_ctx(bctx);
     }
 #endif
@@ -5822,3 +5856,238 @@ static inline int __btrc_arc_collect_idle(int budget_us) {
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_collect_idle */
+/* btrc-runtime-helper:begin __btrc_arc_replace_edge_acyclic_checked */
+static __BTRC_ARC_NOINLINE int __btrc_arc_replace_edge_acyclic_checked(
+        volatile void* slot_storage, __btrc_arc_slot_access_fn access,
+        void* replacement, void* owner,
+        const __btrc_arc_type* fallback, int adopt, int recoverable) {
+    if (!slot_storage || !access || !owner) {
+        fprintf(stderr, "btrc: managed edge replacement requires a slot and owner\n");
+        exit(1);
+    }
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+    (void)fallback;
+    void* object = access(slot_storage, NULL, NULL, 0);
+    if (recoverable && replacement) {
+        if (__btrc_arc_header_of(owner)->state != __BTRC_ARC_LIVE
+                || __btrc_arc_header_of(replacement)->state != __BTRC_ARC_LIVE)
+            return -1;
+    }
+    if (object == replacement) {
+        if (replacement && adopt) __btrc_arc_release_acyclic(replacement, fallback);
+        return 0;
+    }
+    (void)access(slot_storage, object, replacement, 1);
+    if (replacement && !adopt) __btrc_arc_header_of(replacement)->rc++;
+    if (object) __btrc_arc_release_acyclic(object, fallback);
+    return 0;
+#elif defined(BTRC_SINGLE_THREADED)
+    if (__btrc_arc_shutdown) {
+        fprintf(stderr, "btrc: ARC operation after shutdown\n");
+        exit(1);
+    }
+    void* object = access(slot_storage, NULL, NULL, 0);
+    __btrc_arc_header* owner_header = __btrc_arc_header_of(owner);
+    __btrc_arc_validate(owner);
+    const __btrc_arc_type* error_type = owner_header->type;
+    int owner_state = owner_header->state;
+    int invalid_publication = replacement && owner_state != __BTRC_ARC_LIVE;
+    if (replacement) {
+        __btrc_arc_validate(replacement);
+        if (__btrc_arc_header_of(replacement)->state != __BTRC_ARC_LIVE) {
+            invalid_publication = 1;
+            error_type = __btrc_arc_header_of(replacement)->type;
+        }
+    }
+    if (invalid_publication) {
+        if (recoverable) return -1;
+        __btrc_arc_raise_unlocked(
+            error_type, "cannot retain destroying managed object");
+        return -1;
+    }
+    if (!replacement && owner_state != __BTRC_ARC_LIVE
+            && owner_state != __BTRC_ARC_DESTROYING) {
+        __btrc_arc_raise_unlocked(
+            error_type, "cannot retain destroying managed object");
+        return -1;
+    }
+    if (object == replacement) {
+        if (replacement && adopt) __btrc_arc_release_acyclic(replacement, fallback);
+        return 0;
+    }
+    if (access(slot_storage, object, replacement, 1) != object) {
+        fprintf(stderr, "btrc: managed edge changed during transaction\n");
+        exit(1);
+    }
+    if (replacement) {
+        __btrc_arc_header* next = __btrc_arc_header_of(replacement);
+        if (adopt) {
+            if (next->edge_rc < 0 || next->edge_rc == INT_MAX || next->edge_rc >= next->rc) {
+                fprintf(stderr, "btrc: invalid owned-edge adoption\n");
+                exit(1);
+            }
+            next->edge_rc++;
+            if (next->edge_rc == next->rc && (next->witness_root & 1u)) {
+                next->witness_root &= (unsigned char)~1u;
+                __btrc_arc_bump_epoch();
+            }
+        } else {
+            if (next->rc == INT_MAX || next->edge_rc == INT_MAX) {
+                fprintf(stderr, "btrc: reference count overflow\n");
+                exit(1);
+            }
+            next->rc++;
+            next->edge_rc++;
+        }
+        __btrc_arc_validate(replacement);
+    }
+    if (object) {
+        __btrc_arc_header* old_hdr = __btrc_arc_header_of(object);
+        if (old_hdr->edge_rc <= 0) {
+            fprintf(stderr, "btrc: owned edge count underflow\n");
+            exit(1);
+        }
+        old_hdr->edge_rc--;
+        __btrc_arc_release_acyclic(object, fallback);
+    }
+    return 0;
+#else
+    __btrc_tls_record* tls = &__btrc_tls;
+    size_t stripe = __btrc_arc_stripe_for(tls);
+    __btrc_arc_mutator_enter(stripe);
+    size_t slot_s = __btrc_arc_slot_stripe((const void*)slot_storage);
+    __btrc_arc_slot_lock(slot_s);
+    void* object = access(slot_storage, NULL, NULL, 0);
+    __btrc_arc_header* owner_header = __btrc_arc_header_of(owner);
+    __btrc_arc_validate_unlocked(owner);
+    const __btrc_arc_type* error_type = owner_header->type;
+    int owner_state = __BTRC_AL(&owner_header->state, memory_order_acquire);
+    int invalid_publication = replacement && owner_state != __BTRC_ARC_LIVE;
+    if (replacement) {
+        __btrc_arc_validate_unlocked(replacement);
+        if (__BTRC_AL(&__btrc_arc_header_of(replacement)->state, memory_order_acquire)
+                != __BTRC_ARC_LIVE) {
+            invalid_publication = 1;
+            error_type = __btrc_arc_header_of(replacement)->type;
+        }
+    }
+    if (invalid_publication) {
+        __btrc_arc_slot_unlock(slot_s);
+        __btrc_arc_mutator_leave(stripe);
+        if (recoverable) return -1;
+        __btrc_arc_raise_unlocked(
+            error_type, "cannot retain destroying managed object");
+        return -1;
+    }
+    if (!replacement && owner_state != __BTRC_ARC_LIVE
+            && owner_state != __BTRC_ARC_DESTROYING) {
+        __btrc_arc_slot_unlock(slot_s);
+        __btrc_arc_mutator_leave(stripe);
+        __btrc_arc_raise_unlocked(
+            error_type, "cannot retain destroying managed object");
+        return -1;
+    }
+    if (object == replacement) {
+        __btrc_arc_slot_unlock(slot_s);
+        __btrc_arc_mutator_leave(stripe);
+        if (replacement && adopt) __btrc_arc_release_acyclic(replacement, fallback);
+        return 0;
+    }
+    if (access(slot_storage, object, replacement, 1) != object) {
+        __btrc_arc_slot_unlock(slot_s);
+        __btrc_arc_mutator_leave(stripe);
+        fprintf(stderr, "btrc: managed edge changed during transaction\n");
+        exit(1);
+    }
+#ifdef __BTRC_ARC_BIASED
+    __btrc_arc_bias_ctx* exited_repl = NULL;
+#endif
+    if (replacement) {
+        __btrc_arc_header* next = __btrc_arc_header_of(replacement);
+        if (adopt) {
+#ifdef __BTRC_ARC_BIASED
+            int cur_erc = __BTRC_AL(&next->edge_rc, memory_order_relaxed);
+            int cur_rc = __BTRC_AL(&next->rc, memory_order_acquire);
+            if (cur_erc >= cur_rc) {
+                __btrc_arc_obj_lock(replacement);
+                unsigned int rbo = __btrc_arc_bias_unbias_locked(replacement);
+                cur_rc = __BTRC_AL(&next->rc, memory_order_acquire);
+                if (rbo != __BTRC_BIAS_SHARED && cur_erc + 1 >= cur_rc && !next->bias_queued) {
+                    exited_repl = __btrc_arc_bias_queue_merge_locked(
+                        replacement, rbo >> 2, __btrc_arc_bias_drop_acyclic);
+                }
+                __btrc_arc_obj_unlock(replacement);
+            }
+#endif
+            int prev_erc = __BTRC_AFA(&next->edge_rc, 1, memory_order_seq_cst);
+            if (prev_erc < 0 || prev_erc == INT_MAX) {
+                fprintf(stderr, "btrc: invalid owned-edge adoption\n");
+                exit(1);
+            }
+            if ((__BTRC_AL(&next->witness_root, memory_order_seq_cst) & 1u)
+                    && prev_erc + 1 >= __BTRC_AL(&next->rc, memory_order_acquire)) {
+                __BTRC_AFN(&next->witness_root, (unsigned char)~1u, memory_order_relaxed);
+                __btrc_arc_bump_epoch();
+            }
+        } else {
+            int prev_rc = __BTRC_AFA(&next->rc, 1, memory_order_relaxed);
+            if (prev_rc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
+            int prev_erc = __BTRC_AFA(&next->edge_rc, 1, memory_order_release);
+            if (prev_erc == INT_MAX) { fprintf(stderr, "btrc: reference count overflow\n"); exit(1); }
+        }
+        __btrc_arc_validate_unlocked(replacement);
+    }
+    if (object) {
+        __btrc_arc_header* old_hdr = __btrc_arc_header_of(object);
+        int prev_erc = __BTRC_AFS(&old_hdr->edge_rc, 1, memory_order_seq_cst);
+        if (prev_erc <= 0) {
+            fprintf(stderr, "btrc: owned edge count underflow\n");
+            exit(1);
+        }
+    }
+    __btrc_arc_slot_unlock(slot_s);
+    __btrc_arc_mutator_leave(stripe);
+#ifdef __BTRC_ARC_BIASED
+    if (exited_repl) __btrc_arc_bias_drain_ctx(exited_repl);
+#endif
+    if (object) __btrc_arc_release_acyclic(object, fallback);
+    return 0;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_arc_replace_edge_acyclic_checked */
+/* btrc-runtime-helper:begin __btrc_arc_replace_edge_acyclic */
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_replace_edge_acyclic(
+        volatile void* slot_storage, __btrc_arc_slot_access_fn access,
+        void* replacement, void* owner,
+        const __btrc_arc_type* fallback, int adopt) {
+    return __btrc_arc_replace_edge_acyclic_checked(
+        slot_storage, access, replacement, owner, fallback, adopt, 0);
+}
+/* btrc-runtime-helper:end __btrc_arc_replace_edge_acyclic */
+/* btrc-runtime-helper:begin __btrc_arc_try_replace_edge_acyclic */
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_try_replace_edge_acyclic(
+        volatile void* slot_storage, __btrc_arc_slot_access_fn access,
+        void* replacement, void* owner,
+        const __btrc_arc_type* fallback, int adopt) {
+    if (__btrc_arc_replace_edge_acyclic_checked(
+            slot_storage, access, replacement, owner, fallback, adopt, 1) < 0) {
+        __btrc_error_raise("cannot retain destroying managed object");
+        return -1;
+    }
+    return 0;
+}
+/* btrc-runtime-helper:end __btrc_arc_try_replace_edge_acyclic */
+/* btrc-runtime-helper:begin __btrc_arc_abandon_acyclic */
+static __BTRC_ARC_BIAS_COLD void __btrc_arc_abandon_acyclic(void* object) {
+    if (!object) return;
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
+#if defined(BTRC_SINGLE_THREADED)
+    header->suppress_hook = 1;
+#else
+    __btrc_arc_obj_lock(object);
+    header->suppress_hook = 1;
+    __btrc_arc_obj_unlock(object);
+#endif
+    __btrc_arc_release_acyclic(object, NULL);
+}
+/* btrc-runtime-helper:end __btrc_arc_abandon_acyclic */

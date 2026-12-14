@@ -11,7 +11,7 @@
  * varint count and per declaration, ordered by (kind, name, ordinal): kind,
  * name's string index, ordinal, node offset, node length, position offset. */
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;

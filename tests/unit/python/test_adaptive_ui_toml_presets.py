@@ -1591,4 +1591,3 @@ int main() {
         f"DrawerInspector361 failed ({proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}"
     )
     assert "DRAWER_INSPECTOR_361_OK" in proc.stdout
-

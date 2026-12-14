@@ -65,8 +65,13 @@ typedef struct __btrc_string_shard_lock {
 } __btrc_string_shard_lock;
 
 static __btrc_string_shard_lock __btrc_string_shard_locks[__BTRC_STRING_SHARD_COUNT];
+#if defined(__GNUC__) && !defined(__clang__)
+#define __BTRC_STR_LOAD(p, mo) __atomic_load_n((p), (mo))
+#define __BTRC_STR_STORE(p, v, mo) __atomic_store_n((p), (v), (mo))
+#else
 #define __BTRC_STR_LOAD(p, mo) atomic_load_explicit((p), (mo))
 #define __BTRC_STR_STORE(p, v, mo) atomic_store_explicit((p), (v), (mo))
+#endif
 
 /* The address bounds belong with the lock: every helper that reads them
  * takes it, and a program that roots only the lock state leaves them out. */

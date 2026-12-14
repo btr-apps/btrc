@@ -9887,6 +9887,16 @@ name = "width"
 doc = "The texture's width."
 
 [[members]]
+type = "DNSResolver"
+name = "resolveAllIPv4"
+doc = "Resolves a host name or dotted IPv4 literal to every unique IPv4 address returned by the system resolver, preserving resolver order."
+
+[[members]]
+type = "DNSResolver"
+name = "resolveIPv4"
+doc = "Resolves a host name or dotted IPv4 literal to its first IPv4 address."
+
+[[members]]
 type = "DSP"
 name = "create"
 doc = "Creates an `IDSP` instance for the requested backend kind."
@@ -15238,6 +15248,11 @@ doc = "Begins the pass in a pass object this batch ended before, instead of maki
 
 [[members]]
 type = "GPUCommandBatch"
+name = "resetOcclusionPool"
+doc = "Resets `count` occlusion query slots starting at `first` on the GPU timeline outside a render pass. A negative `count` resets through the end of the pool."
+
+[[members]]
+type = "GPUCommandBatch"
 name = "restart"
 doc = "Starts recording again in this object once its last batch was submitted or closed: a renderer records every frame into one object."
 
@@ -15837,6 +15852,51 @@ name = "storage"
 doc = "Returns the memory placement used by this buffer."
 
 [[members]]
+type = "GPUOcclusionPool"
+name = "close"
+doc = "Releases this occlusion query pool and its device reference."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "count"
+doc = "Returns the number of query slots in this pool."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "create"
+doc = "Creates a hardware occlusion query pool with `count` slots (1 to 65536), initialized to zero."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "device"
+doc = "Returns the GPU device that owns this occlusion query pool."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "driverPool"
+doc = "Borrows the native occlusion query pool handle while open."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "isOpen"
+doc = "Reports whether this occlusion query pool still owns its native handle."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "read"
+doc = "Reads back `count` occlusion query slots starting at `first` after their batch has completed. A negative `count` reads through the end of the pool."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "readOne"
+doc = "Reads back one occlusion query slot after its batch has completed."
+
+[[members]]
+type = "GPUOcclusionPool"
+name = "reset"
+doc = "Resets `count` slots starting at `first` to zero on the host (when no submitted batch is writing them). A negative `count` resets through the end of the pool."
+
+[[members]]
 type = "GPUPresentationReceipts"
 name = "isTerminal"
 doc = "Reports whether `receipt` has reached a terminal state (not pending)."
@@ -15968,6 +16028,11 @@ doc = "Blocks for at most the limit while the copy is MAPPING, on the fence that
 
 [[members]]
 type = "GPURenderPass"
+name = "beginOcclusionQuery"
+doc = "Begins a hardware occlusion query on `slot` of `pool` (which must be attached to this pass's targets)."
+
+[[members]]
+type = "GPURenderPass"
 name = "device"
 doc = "Returns the GPU device that owns this resource."
 
@@ -16023,6 +16088,11 @@ doc = "Ends the pass. Idempotent; the batch's submit ends an open pass."
 
 [[members]]
 type = "GPURenderPass"
+name = "endOcclusionQuery"
+doc = "Ends the active hardware occlusion query on `slot` of `pool`."
+
+[[members]]
+type = "GPURenderPass"
 name = "isOpen"
 doc = "Reports whether the resource still has its native handle."
 
@@ -16040,6 +16110,11 @@ doc = "Clips subsequent draws to the specified rectangle in attachment pixels."
 type = "GPURenderPass"
 name = "setStencilReference"
 doc = "Sets the reference value for subsequent stencil comparisons."
+
+[[members]]
+type = "GPURenderPass"
+name = "setStencilReferenceSeparate"
+doc = "Sets distinct front- and back-face reference values for subsequent stencil comparisons."
 
 [[members]]
 type = "GPURenderPass"
@@ -16130,6 +16205,11 @@ doc = "The depth and stencil values are dropped when the pass ends instead of st
 type = "GPURenderTargets"
 name = "driverDescriptor"
 doc = "Returns the current attachment or pipeline description by value for a native driver call."
+
+[[members]]
+type = "GPURenderTargets"
+name = "occlusionPool"
+doc = "Attaches an occlusion query pool for `beginOcclusionQuery` / `endOcclusionQuery` calls in this pass."
 
 [[members]]
 type = "GPURenderTargets"
@@ -17555,6 +17635,11 @@ doc = "Creates a horizontal stack with logical spacing between children."
 type = "GUI"
 name = "createScrollView"
 doc = "Creates a view that scrolls attached content within its viewport."
+
+[[members]]
+type = "GUI"
+name = "createSegmentedControl"
+doc = "Creates an application-owned native segmented control (`NSSegmentedControl`, `UISegmentedControl`, linked toggle/button group, or `<div role=\"radiogroup\">`)."
 
 [[members]]
 type = "GUI"
@@ -29577,6 +29662,41 @@ name = "words"
 doc = "A format's words: one more than its props, the first before the first prop."
 
 [[members]]
+type = "PartialAssigner"
+name = "allocationCount"
+doc = "Returns how many times this assigner allocated scratch storage (always `1`)."
+
+[[members]]
+type = "PartialAssigner"
+name = "assignFrameVoices"
+doc = "Extracts and allocates all harmonic partials for `voiceCount` concurrent voices in one FFT frame."
+
+[[members]]
+type = "PartialAssigner"
+name = "hannKernel"
+doc = "Evaluates the exact zero-phase Hann window frequency-response kernel `W_H(d)` at bin offset `d`."
+
+[[members]]
+type = "PartialAssigner"
+name = "maxHarmonics"
+doc = "Returns the maximum harmonics per voice capacity."
+
+[[members]]
+type = "PartialAssigner"
+name = "maxVoices"
+doc = "Returns the maximum concurrent voice capacity."
+
+[[members]]
+type = "PartialAssigner"
+name = "refineHannPeak"
+doc = "Refines a local magnitude peak at integer bin `k0` via Grandke's exact Hann formula."
+
+[[members]]
+type = "PartialAssigner"
+name = "splitCollidingPartial"
+doc = "Computes normalized partition-of-unity share weights from per-voice smooth spectral envelope priors."
+
+[[members]]
 type = "Parts"
 name = "column"
 doc = "Parts top to bottom."
@@ -30590,6 +30710,381 @@ doc = "Writes the 16-byte tag of one buffer."
 type = "Poly1305"
 name = "update"
 doc = "Adds `length` bytes to the message."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "active"
+doc = "True while this track is still eligible to link subsequent frames."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "f0s"
+doc = "Fundamental frequencies in Hz per matched frame."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "frameIndices"
+doc = "Frame indices matched to this track."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "lastFr"
+doc = "Most recent analysis frame index matched to this track."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "lastMidi"
+doc = "Most recent fractional MIDI pitch observed on this track."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "midis"
+doc = "Fractional MIDI pitches per matched frame."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "peakSal"
+doc = "Peak Klapuri harmonic salience observed across this track."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "sals"
+doc = "Salience scores per matched frame."
+
+[[members]]
+type = "PolyTrackBuilder"
+name = "startFr"
+doc = "First analysis frame index where this track appeared."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "analysisFrameCount"
+doc = "Total analysis hop frames evaluated."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "fftSize"
+doc = "Analysis FFT size in samples."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "findNoteClosestToMidi"
+doc = "Finds the note index whose `perceptualCenterMidi` is closest to `targetMidi` within `toleranceSemitones`."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "hopSize"
+doc = "Analysis hop size in samples."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "indexOfNoteId"
+doc = "Finds the note index matching `noteId`, or `-1` if absent."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "noteCount"
+doc = "Returns the number of detected polyphonic notes."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "notes"
+doc = "Detected polyphonic notes ordered by onset time then pitch."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "sampleRate"
+doc = "Sample rate in Hz of the analyzed clip."
+
+[[members]]
+type = "PolyphonicAnalysisResult"
+name = "totalFrames"
+doc = "Total source sample count analyzed."
+
+[[members]]
+type = "PolyphonicAnalyzer"
+name = "allocationCount"
+doc = "Returns how many times this analyzer allocated scratch storage (always `1`)."
+
+[[members]]
+type = "PolyphonicAnalyzer"
+name = "analyzeMono"
+doc = "Analyzes a mono polyphonic audio buffer into concurrent `PolyphonicNote` objects with allocated shared harmonic partials and smooth spectral envelopes."
+
+[[members]]
+type = "PolyphonicAnalyzer"
+name = "fftSize"
+doc = "Returns the analysis FFT size."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "collisionCents"
+doc = "Collision radius in cents used by `PartialAssigner` to split overlapping overtones (default `38.0`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "fftSize"
+doc = "High-resolution analysis FFT size (power of two in `[2048, 8192]`, default `4096`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "hopSize"
+doc = "Analysis hop size in samples (default `512`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "maxHarmonics"
+doc = "Maximum harmonic partials stored per voice per frame (default `40`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "maxHz"
+doc = "Maximum tracked note fundamental in Hz (default `1600.0`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "maxPitchStepSemitones"
+doc = "Maximum frame-to-frame pitch step in semitones when linking detections into a note (default `0.85`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "maxVoices"
+doc = "Maximum concurrent voices extracted per frame (default `6`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "minHz"
+doc = "Minimum tracked note fundamental in Hz (default `70.0`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "minNoteFrames"
+doc = "Minimum note duration in hops required to survive temporal filtering (default `4`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "minNoteSalienceRatio"
+doc = "Minimum relative peak salience vs clip peak required to keep a tracked note (default `0.14`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "salienceThreshold"
+doc = "Relative salience threshold vs strongest voice in a frame for continuing iterative extraction (default `0.20`)."
+
+[[members]]
+type = "PolyphonicConfig"
+name = "sampleRate"
+doc = "Sample rate in Hz (default `48000`)."
+
+[[members]]
+type = "PolyphonicNote"
+name = "endFrameIndex"
+doc = "Exclusive ending analysis frame index covered by this note."
+
+[[members]]
+type = "PolyphonicNote"
+name = "endSample"
+doc = "Ending source sample coordinate of this note."
+
+[[members]]
+type = "PolyphonicNote"
+name = "frameCount"
+doc = "Returns the number of analyzed frames belonging to this note."
+
+[[members]]
+type = "PolyphonicNote"
+name = "frames"
+doc = "Chronological per-frame allocated harmonic partials for this note."
+
+[[members]]
+type = "PolyphonicNote"
+name = "meanMidi"
+doc = "RMS-weighted mean pitch across this note in fractional MIDI semitones."
+
+[[members]]
+type = "PolyphonicNote"
+name = "noteId"
+doc = "Stable integer note identifier within its owning `PolyphonicAnalysisResult`."
+
+[[members]]
+type = "PolyphonicNote"
+name = "peakSalience"
+doc = "Peak salience score observed along this note track."
+
+[[members]]
+type = "PolyphonicNote"
+name = "perceptualCenterMidi"
+doc = "Huber steady-core perceptual pitch center in fractional MIDI semitones."
+
+[[members]]
+type = "PolyphonicNote"
+name = "startFrameIndex"
+doc = "First analysis frame index covered by this note."
+
+[[members]]
+type = "PolyphonicNote"
+name = "startSample"
+doc = "Starting source sample coordinate of this note."
+
+[[members]]
+type = "PolyphonicNote"
+name = "stats"
+doc = "Perceptual pitch-center, drift, scoop, and vibrato statistics."
+
+[[members]]
+type = "PolyphonicNoteEdit"
+name = "formantShiftSemitones"
+doc = "Independent formant shift in semitones (`[-12.0, +12.0]`)."
+
+[[members]]
+type = "PolyphonicNoteEdit"
+name = "gain"
+doc = "Linear note amplitude gain (`1.0` = unity, `0.0` = silent)."
+
+[[members]]
+type = "PolyphonicNoteEdit"
+name = "isIdentity"
+doc = "Returns true when this edit leaves the note completely unchanged (`0 st`, `0 fmt`, unity gain, unmuted)."
+
+[[members]]
+type = "PolyphonicNoteEdit"
+name = "muted"
+doc = "When true, subtracts this note from the mix without resynthesizing it."
+
+[[members]]
+type = "PolyphonicNoteEdit"
+name = "noteId"
+doc = "Identifier of the target `PolyphonicNote` inside `PolyphonicAnalysisResult`."
+
+[[members]]
+type = "PolyphonicNoteEdit"
+name = "pitchShiftSemitones"
+doc = "Pitch shift in semitones (for example `-1.0` to shift a major third to minor)."
+
+[[members]]
+type = "PolyphonicRenderPlan"
+name = "editForNote"
+doc = "Returns the `PolyphonicNoteEdit` for `noteId`, or a unity edit if unedited."
+
+[[members]]
+type = "PolyphonicRenderPlan"
+name = "edits"
+doc = "Per-note edit records keyed by `PolyphonicNoteEdit.noteId`."
+
+[[members]]
+type = "PolyphonicRenderPlan"
+name = "setFormantShift"
+doc = "Sets the independent formant shift in semitones for `noteId`."
+
+[[members]]
+type = "PolyphonicRenderPlan"
+name = "setGain"
+doc = "Sets the linear amplitude gain for `noteId`."
+
+[[members]]
+type = "PolyphonicRenderPlan"
+name = "setMuted"
+doc = "Sets whether `noteId` is muted (removed via residual-delta subtraction)."
+
+[[members]]
+type = "PolyphonicRenderPlan"
+name = "setPitchShift"
+doc = "Sets the pitch shift in semitones for `noteId`."
+
+[[members]]
+type = "PolyphonicResynthesizer"
+name = "addNoteTarget"
+doc = "Synthesizes and adds the edited target harmonic partials (`h_target`) of `note` onto `buffer`."
+
+[[members]]
+type = "PolyphonicResynthesizer"
+name = "allocationCount"
+doc = "Returns how many times this resynthesizer allocated scratch storage (always `1`)."
+
+[[members]]
+type = "PolyphonicResynthesizer"
+name = "maxHarmonics"
+doc = "Returns the harmonic oscillator capacity per voice."
+
+[[members]]
+type = "PolyphonicResynthesizer"
+name = "renderNoteSolo"
+doc = "Renders one isolated polyphonic note into `out` (zeroing `out` first) for solo auditioning or isolation tests."
+
+[[members]]
+type = "PolyphonicResynthesizer"
+name = "renderResidualDelta"
+doc = "Renders a polyphonic clip using Residual-Delta composition (`out = dry - sum_edited h_orig + sum_edited h_target`)."
+
+[[members]]
+type = "PolyphonicResynthesizer"
+name = "subtractNoteOriginal"
+doc = "Subtracts the allocated original harmonic partials (`h_orig`) of `note` from `buffer`."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "centerSample"
+doc = "Center sample index in source audio coordinates."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "evalEnvelopeAtHz"
+doc = "Evaluates the interpolated smooth spectral envelope magnitude of this voice at `hz`."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "f0Hz"
+doc = "Fundamental frequency of this voice in Hz at this frame."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "frameIndex"
+doc = "Analysis hop frame index in `[0, numFrames)`."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmCollided"
+doc = "Per-harmonic collision flag (`1` if shared with another concurrent voice, `0` if isolated)."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmEnvAmp"
+doc = "Per-harmonic uncontaminated smooth spectral envelope magnitudes `E_v(k * f0)`."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmFreq"
+doc = "Per-harmonic exact frequencies in Hz (`k = 1..harmonicCount`)."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmOrigAmp"
+doc = "Per-harmonic allocated original amplitudes `w_{v,k} * |c_obs|` for residual-delta subtraction."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmOrigPhase"
+doc = "Per-harmonic exact phases in radians at `centerSample` for McAulay-Quatieri subtraction."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmShareWeight"
+doc = "Per-harmonic collision share weight `w_{v,k}` in `[0.0, 1.0]` (`1.0` when isolated)."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "harmonicCount"
+doc = "Number of valid harmonic partials stored (`k = 1..harmonicCount` at index `k - 1`)."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "midi"
+doc = "Fractional MIDI pitch of this voice at this frame."
+
+[[members]]
+type = "PolyphonicVoiceFrame"
+name = "rms"
+doc = "Estimated harmonic RMS level of this voice at this frame."
 
 [[members]]
 type = "PoolablePool"
@@ -41597,6 +42092,36 @@ name = "sampleRate"
 doc = "Sample rate in Hz of the analyzed signal."
 
 [[members]]
+type = "SpectralPeak"
+name = "amp"
+doc = "Linear sinusoidal amplitude `A` (matches `A * cos(2*pi*f*t + phase)`)."
+
+[[members]]
+type = "SpectralPeak"
+name = "binPos"
+doc = "Refined fractional FFT bin position."
+
+[[members]]
+type = "SpectralPeak"
+name = "freqHz"
+doc = "Refined peak frequency in Hz."
+
+[[members]]
+type = "SpectralPeak"
+name = "imagPart"
+doc = "Complex imaginary amplitude `A * sin(phase)`."
+
+[[members]]
+type = "SpectralPeak"
+name = "phase"
+doc = "Exact phase in radians at the frame center."
+
+[[members]]
+type = "SpectralPeak"
+name = "realPart"
+doc = "Complex real amplitude `A * cos(phase)`."
+
+[[members]]
 type = "SplitLayoutEvent"
 name = "collapsed"
 doc = "For a collapse, whether the pane is collapsed now."
@@ -48767,6 +49292,21 @@ name = "setBroadcast"
 doc = "Enables or disables sending UDP broadcast datagrams (`SO_BROADCAST`)."
 
 [[members]]
+type = "UDPSocket"
+name = "tryRecvFromInto"
+doc = "Receives one queued UDP datagram into `into` without waiting, reusing `into.data`'s capacity and avoiding `IPv4Address` reallocation when the sender address has not changed."
+
+[[members]]
+type = "UDPSocket"
+name = "trySendSliceTo"
+doc = "Sends a byte slice from `data` as one UDP datagram to `address:port` without waiting or copying the slice into a temporary buffer."
+
+[[members]]
+type = "UDPSocket"
+name = "trySendTo"
+doc = "Sends one UDP datagram to `address:port` without waiting."
+
+[[members]]
 type = "UI"
 name = "button"
 doc = "Creates a push button displaying `title` and invoking `onClick` on activation."
@@ -52043,6 +52583,11 @@ doc = "Applies `metrics` to every registered adaptive layout target in mount ord
 
 [[members]]
 type = "UIMountContext"
+name = "beginAdaptiveSlotScope"
+doc = "Begins capturing child `IAdaptiveLayoutTarget` registrations for a parent slot container so nested presets receive their parent slot's solved bounds instead of full-window metrics."
+
+[[members]]
+type = "UIMountContext"
 name = "childContext"
 doc = "Creates a disposable child context for keyed dynamic items such as `UI.forEach`."
 
@@ -52060,6 +52605,11 @@ doc = "Schedules a logical size arrangement to run once the view tree is attache
 type = "UIMountContext"
 name = "dispose"
 doc = "Disposes every tracked reactive binding and cancels the native callback scope."
+
+[[members]]
+type = "UIMountContext"
+name = "endAdaptiveSlotScope"
+doc = "Ends the innermost slot capture scope and returns all child `IAdaptiveLayoutTarget`s registered inside it."
 
 [[members]]
 type = "UIMountContext"
@@ -53648,6 +54198,11 @@ doc = "Reports whether the control decoration is visible."
 
 [[members]]
 type = "UISegmented"
+name = "icons"
+doc = "Assigns optional platform system symbol names to segments by index."
+
+[[members]]
+type = "UISegmented"
 name = "id"
 doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
 
@@ -53659,7 +54214,7 @@ doc = "Option labels configured on this segmented selector."
 [[members]]
 type = "UISegmented"
 name = "mount"
-doc = "Mounts one native `ISelect` backed by two-way selection synchronization."
+doc = "Mounts one native `ISegmentedControl` backed by two-way selection synchronization."
 
 [[members]]
 type = "UISegmented"
@@ -53670,6 +54225,21 @@ doc = "Registers a callback invoked when the active segment changes."
 type = "UISegmented"
 name = "size"
 doc = "Sets an explicit logical size."
+
+[[members]]
+type = "UISegmentedBinding"
+name = "dispose"
+doc = "Unsubscribes from the bound `StateCell<int>` and releases references."
+
+[[members]]
+type = "UISegmentedBinding"
+name = "onStateChanged"
+doc = "Updates the bound native segmented control when `@state` changes."
+
+[[members]]
+type = "UISegmentedBinding"
+name = "segmentSelected"
+doc = "Propagates a user segment selection into the bound cell and change callback."
 
 [[members]]
 type = "UISelect"
@@ -54833,6 +55403,11 @@ doc = "Whether the view was last shown."
 
 [[members]]
 type = "UISwitch"
+name = "accessibilityLabel"
+doc = "Sets an explicit accessibility label when the switch renders without an inline sibling label."
+
+[[members]]
+type = "UISwitch"
 name = "disabled"
 doc = "Sets static disabled state."
 
@@ -55508,6 +56083,11 @@ doc = "Returns the longest main-thread hitch observed since start or reset, in m
 
 [[members]]
 type = "UITelemetry"
+name = "pauseWatchdog"
+doc = "Pauses the background hitch watchdog so harness-only work (such as test screenshot readback) is excluded from app hitch counts."
+
+[[members]]
+type = "UITelemetry"
 name = "physicalFootprintMb"
 doc = "Returns the process physical memory footprint in megabytes (`phys_footprint` on macOS)."
 
@@ -55545,6 +56125,11 @@ doc = "Forgets the recorded frame phases."
 type = "UITelemetry"
 name = "resetFrameWork"
 doc = "Forgets the recorded frame work."
+
+[[members]]
+type = "UITelemetry"
+name = "resumeWatchdog"
+doc = "Resumes the background hitch watchdog after a matching `pauseWatchdog` call."
 
 [[members]]
 type = "UITelemetry"
@@ -57203,8 +57788,18 @@ doc = "Returns the longest observed callback duration in milliseconds since the 
 
 [[members]]
 type = "UIWatchdog"
+name = "pause"
+doc = "Pauses wall-clock stall timing on the UI thread across harness-only work such as screenshot readback."
+
+[[members]]
+type = "UIWatchdog"
 name = "resetMetrics"
 doc = "Clears recorded stall counts, blocking violation counts, maximum duration, and last stall label."
+
+[[members]]
+type = "UIWatchdog"
+name = "resume"
+doc = "Resumes wall-clock stall timing after a matching `pause` call."
 
 [[members]]
 type = "UIWatchdog"

@@ -127,7 +127,9 @@ def test_prepare_async_and_persistent_binary_cache(
     tiny_dir = tmp_path / f"pipeline-cache-tiny-cap-{frontend}"
     tiny = _run_with_cache(executable, tiny_dir, cache_key="app-tiny", max_bytes=16)
     assert tiny["prepared"] == "true" and tiny["values_ok"] == "true"
-    assert _cache_files(tiny_dir) == [], f"expected oversized archive not to be written under 16B cap: {_cache_files(tiny_dir)}"
+    assert _cache_files(tiny_dir) == [], (
+        f"expected oversized archive not to be written under 16B cap: {_cache_files(tiny_dir)}"
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sanitizer concurrency probe requires POSIX threads")

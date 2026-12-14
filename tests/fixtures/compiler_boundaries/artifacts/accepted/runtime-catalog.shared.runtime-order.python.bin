@@ -782,3 +782,7 @@ __btrc_win_desktop_open
 __btrc_arc_frame_begin
 __btrc_arc_frame_end
 __btrc_arc_collect_idle
+__btrc_arc_replace_edge_acyclic_checked
+__btrc_arc_replace_edge_acyclic
+__btrc_arc_try_replace_edge_acyclic
+__btrc_arc_abandon_acyclic

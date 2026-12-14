@@ -1,7 +1,7 @@
 /* Parsed free-function imports preceding the root file of a strict summary
  * build. The complete lexer and all visibility and analysis passes still run. */
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.StringBuilder;
 import Library.Core.Text.Strings;

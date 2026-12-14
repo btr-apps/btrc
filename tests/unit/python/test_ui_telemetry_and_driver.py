@@ -1101,4 +1101,3 @@ int main() {{
             sock_path.unlink()
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "PASS_WATCHDOG_PAUSE_SCREENSHOT" in proc.stdout
-

@@ -400,8 +400,12 @@ def test_polyphonic_dna_conformance_and_compiler_parity(
     if compiler == "btrc":
         py_c = tmp_path / "poly_python_ref.c"
         py_plan = _transpile("python", src, py_c, request)
-        assert gen_c.read_bytes() == py_c.read_bytes(), "btrcc and btrcpy emitted different C for Stage 2 polyphonic DSP!"
-        assert plan.read_bytes() == py_plan.read_bytes(), "btrcc and btrcpy emitted different link plans for Stage 2 polyphonic DSP!"
+        assert gen_c.read_bytes() == py_c.read_bytes(), (
+            "btrcc and btrcpy emitted different C for Stage 2 polyphonic DSP!"
+        )
+        assert plan.read_bytes() == py_plan.read_bytes(), (
+            "btrcc and btrcpy emitted different link plans for Stage 2 polyphonic DSP!"
+        )
 
     cc = "/usr/bin/clang" if sys.platform == "darwin" and Path("/usr/bin/clang").is_file() else shutil.which("clang")
     NativePlanBuilder().build(
@@ -412,7 +416,9 @@ def test_polyphonic_dna_conformance_and_compiler_parity(
         compile_flags=["-O2", "-Werror", "-Wunused-variable"],
     )
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=_plain_environment())
-    assert run.returncode == 0, f"polyphonic DNA conformance failed with rc={run.returncode}\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}"
+    assert run.returncode == 0, (
+        f"polyphonic DNA conformance failed with rc={run.returncode}\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}"
+    )
     assert "PASS: PartialAssigner + PolyphonicAnalysis + PolyphonicResynthesizer" in run.stdout
     assert run.stderr == ""
 
@@ -439,5 +445,7 @@ def test_polyphonic_dna_under_asan_ubsan(tmp_path: Path, request: pytest.Fixture
     env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
     env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=180, env=env)
-    assert run.returncode == 0, f"polyphonic DNA ASan/UBSan failed with rc={run.returncode}\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}"
+    assert run.returncode == 0, (
+        f"polyphonic DNA ASan/UBSan failed with rc={run.returncode}\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}"
+    )
     assert "PASS: PartialAssigner" in run.stdout

@@ -1,4 +1,4 @@
-btrc-symbols 1 5553b4c5-8320069-517
+btrc-symbols 1 244b0f30-8440010-523
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -783,6 +783,7 @@ DIRECTORY_STEP_ENTRY	System/FileSystem/FileSystemHandles.btrc
 DIRECTORY_STEP_ERR	System/FileSystem/FileSystemHandles.btrc
 DISPLAY_FRAME_PACING_DISPLAY	UI/Native/IWindow.btrc
 DISPLAY_FRAME_PACING_UNCAPPED	UI/Native/IWindow.btrc
+DNSResolver	Net/Sockets/DNSResolver.btrc
 DRAW_BADGE	UI/Declarative/PrefabDefinition.btrc
 DRAW_IMAGE	UI/Declarative/PrefabDefinition.btrc
 DRAW_METER	UI/Declarative/PrefabDefinition.btrc
@@ -1171,6 +1172,7 @@ GPUFrameStream	UI/Native/GPUFrameStream.btrc
 GPUIndexFormat	GPU/GPURenderPass.btrc
 GPULoadAction	GPU/GPURenderPass.btrc
 GPUMappedBuffer	GPU/GPUBuffer.btrc
+GPUOcclusionPool	GPU/GPUOcclusionPool.btrc
 GPUPresentMode	GPU/GPUSurfaceRenderer.btrc
 GPUPresentation	GPU/GPUPresentation.btrc
 GPUPresentationReceipts	GPU/GPUPresentation.btrc
@@ -1717,6 +1719,8 @@ IScrollSections	UI/Scroll/ScrollSections.btrc
 IScrollView	UI/Native/IScrollView.btrc
 IScrollVisibility	UI/Scroll/IScrollItems.btrc
 ISearchFieldHandler	UI/Native/SearchField.btrc
+ISegmentedControl	UI/Native/ISegmentedControl.btrc
+ISegmentedControlHandler	UI/Native/ISegmentedControl.btrc
 ISelect	UI/Native/ISelect.btrc
 ISelectionControlEventHandler	UI/Native/ISelect.btrc
 ISessionSink	System/Telemetry/SessionStore.btrc
@@ -2424,6 +2428,7 @@ PartNative	UI/Declarative/PrefabDefinition.btrc
 PartTruncate	UI/Declarative/PrefabDefinition.btrc
 PartValue	UI/Declarative/PrefabDefinition.btrc
 PartValueKind	UI/Declarative/PrefabDefinition.btrc
+PartialAssigner	Media/DSP/PartialAssigner.btrc
 Parts	UI/Declarative/PrefabDefinition.btrc
 Path	System/FileSystem/IO.btrc
 PathTools	System/FileSystem/FileSystem.btrc
@@ -2459,6 +2464,15 @@ PointerMotionEvent	UI/Native/IWindow.btrc
 PollSet	Net/Sockets/TCPStream.btrc
 Poly1305	Crypto/Primitives/Poly1305.btrc
 Poly1305Core	Crypto/Primitives/Poly1305.btrc
+PolyTrackBuilder	Media/DSP/PolyphonicAnalysis.btrc
+PolyphonicAnalysisResult	Media/DSP/PolyphonicAnalysis.btrc
+PolyphonicAnalyzer	Media/DSP/PolyphonicAnalysis.btrc
+PolyphonicConfig	Media/DSP/PolyphonicAnalysis.btrc
+PolyphonicNote	Media/DSP/PolyphonicAnalysis.btrc
+PolyphonicNoteEdit	Media/DSP/PolyphonicResynthesizer.btrc
+PolyphonicRenderPlan	Media/DSP/PolyphonicResynthesizer.btrc
+PolyphonicResynthesizer	Media/DSP/PolyphonicResynthesizer.btrc
+PolyphonicVoiceFrame	Media/DSP/PartialAssigner.btrc
 PoolablePool	Core/Memory/SlabPool.btrc
 Popover	UI/Native/Popover.btrc
 PopoverAttachmentAdapter	UI/Native/Popover.btrc
@@ -3028,6 +3042,7 @@ SlotState	Core/Memory/SlotPool.btrc
 SnapshotEdit	Core/Commands/UndoHistory.btrc
 SocketPrimitives	Net/Sockets/Sockets.btrc
 SpectralEnvelopeFrame	Media/DSP/VocalSpectral.btrc
+SpectralPeak	Media/DSP/PartialAssigner.btrc
 SplitLayoutEvent	UI/Native/ISplitLayout.btrc
 SplitLayoutEventKind	UI/Native/ISplitLayout.btrc
 SplitOrientation	UI/Native/SplitView.btrc
@@ -3485,6 +3500,9 @@ TrustedKeys	Crypto/Keys/TrustedKeys.btrc
 TrustedKeysLine	Crypto/Keys/TrustedKeys.btrc
 UDPDatagram	Net/Sockets/UDPSocket.btrc
 UDPSocket	Net/Sockets/UDPSocket.btrc
+UDPSocketStatus	Net/Sockets/UDPSocket.btrc
+UDP_SOCKET_FAILED	Net/Sockets/UDPSocket.btrc
+UDP_SOCKET_WOULD_BLOCK	Net/Sockets/UDPSocket.btrc
 UI	UI/Declarative/UI.btrc
 UIAdaptiveOpenBinding	UI/Declarative/AdaptivePresets.btrc
 UIAlignment	UI/Layout/UILayoutStyle.btrc
@@ -3598,6 +3616,7 @@ UIScrollDelta	UI/Canvas/Element.btrc
 UIScrollView	UI/Declarative/UINode.btrc
 UIScrollbar	UI/Canvas/Render.btrc
 UISegmented	UI/Declarative/UINode.btrc
+UISegmentedBinding	UI/Declarative/UIBindings.btrc
 UISelect	UI/Canvas/Element.btrc
 UISelectBinding	UI/Declarative/UIBindings.btrc
 UISelectIndicator	UI/Canvas/Render.btrc

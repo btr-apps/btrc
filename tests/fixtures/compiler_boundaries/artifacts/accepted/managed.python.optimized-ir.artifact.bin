@@ -173,7 +173,7 @@
         "$type": "IRHelperDecl",
         "category": "string_ownership",
         "name": "__btrc_string_registry_lock_state",
-        "c_source": "#ifndef __BTRC_STRING_SHARD_COUNT\n#define __BTRC_STRING_SHARD_COUNT 256\n#endif\ntypedef struct __btrc_string_shard_lock {\n    _Alignas(128) _Atomic int word;\n    _Atomic size_t count;\n} __btrc_string_shard_lock;\n\nstatic __btrc_string_shard_lock __btrc_string_shard_locks[__BTRC_STRING_SHARD_COUNT];\n#define __BTRC_STR_LOAD(p, mo) atomic_load_explicit((p), (mo))\n#define __BTRC_STR_STORE(p, v, mo) atomic_store_explicit((p), (v), (mo))",
+        "c_source": "#ifndef __BTRC_STRING_SHARD_COUNT\n#define __BTRC_STRING_SHARD_COUNT 256\n#endif\ntypedef struct __btrc_string_shard_lock {\n    _Alignas(128) _Atomic int word;\n    _Atomic size_t count;\n} __btrc_string_shard_lock;\n\nstatic __btrc_string_shard_lock __btrc_string_shard_locks[__BTRC_STRING_SHARD_COUNT];\n#if defined(__GNUC__) && !defined(__clang__)\n#define __BTRC_STR_LOAD(p, mo) __atomic_load_n((p), (mo))\n#define __BTRC_STR_STORE(p, v, mo) __atomic_store_n((p), (v), (mo))\n#else\n#define __BTRC_STR_LOAD(p, mo) atomic_load_explicit((p), (mo))\n#define __BTRC_STR_STORE(p, v, mo) atomic_store_explicit((p), (v), (mo))\n#endif",
         "depends_on": [],
         "required_headers": [
           "stdatomic.h",

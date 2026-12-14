@@ -1,6 +1,6 @@
 //! Cross-stage application models and persistence boundaries for the compiler pipeline.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes;
 import Library.Core.Data.JSON;
 
 import ../frontend/Models.btrc;

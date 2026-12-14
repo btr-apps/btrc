@@ -1,0 +1,1 @@
+{"asset":"cycles.c","btrc_order":787,"category":"cycles","dependencies":["__btrc_arc_lock_state","__btrc_arc_release_acyclic"],"headers":[],"name":"__btrc_arc_abandon_acyclic","provided_objects":[],"provided_types":[],"python_order":787,"source_sha256":"0d6d9fa126588ef07705b02165fd7291cf193b6778ec716227c4d0d90fa24dfc","source_size":387,"source_visible":false}

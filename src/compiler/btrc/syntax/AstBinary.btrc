@@ -6,7 +6,7 @@
  * format is shared with btrcpy (syntax/ast/binary.py) byte for byte; see
  * docs/design/modular-compilation.md, "Interface file format". */
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 
