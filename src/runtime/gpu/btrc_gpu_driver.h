@@ -1131,6 +1131,12 @@ typedef struct BtrcGpuDriver {
     bool (*batch_occlusion_begin)(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error);
     bool (*batch_occlusion_end)(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error);
     bool (*occlusion_pool_read)(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error);
+
+    /* Optional (ABI v6, BTRC_GPU_BUFFER_READBACK_CONTROL_API >= 1): discrete-GPU
+     * SHARED mirror readback range control. NULL on backends whose SHARED
+     * buffers are directly host-mapped without a separate mirror copy. */
+    void (*buffer_set_readback_limit)(BtrcGpuBuffer* buffer, uint64_t limitBytes);
+    void (*batch_note_readback_range)(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1181,6 +1187,20 @@ uint64_t btrc_gpu_buffer_size(BtrcGpuBuffer* buffer);
 uint32_t btrc_gpu_buffer_storage(BtrcGpuBuffer* buffer);
 void* btrc_gpu_buffer_contents(BtrcGpuBuffer* buffer);
 void btrc_gpu_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
+#define BTRC_GPU_BUFFER_READBACK_CONTROL_API 1u
+/* Caps automatic discrete-GPU host-mirror readbacks of a SHARED buffer to
+ * `[0, limitBytes)` (clamped to `buffer->size`). Passing 0 disables automatic
+ * readback while still allowing explicit per-batch ranges via
+ * `btrc_gpu_batch_note_readback_range`; passing `UINT64_MAX` or `buffer->size`
+ * restores the default full-buffer limit. No-op on unified-memory or
+ * directly-mapped backends. */
+void btrc_gpu_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes);
+/* Hints that `batch` only needs GPU writes within `[offset, offset + size)` of
+ * a discrete-GPU mirrored SHARED `buffer` copied back to `buffer->contents`
+ * when the batch completes, suppressing automatic whole-range mirror readback
+ * for `buffer` in this batch. Multiple calls accumulate; `size == 0` suppresses
+ * automatic mirror readback for `buffer` in this batch without copying bytes. */
+void btrc_gpu_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
 /* Blocks until the last submitted batch that wrote `buffer` completes, or the
  * timeout expires (BTRC_GPU_TIMEOUT). Returns immediately without waiting on
  * unrelated batches when no GPU write to `buffer` is in flight. Any thread. */

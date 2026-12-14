@@ -2114,6 +2114,9 @@ static const BtrcGpuDriver bdx_driver = {
     .batch_occlusion_begin = bdx_batch_occlusion_begin,
     .batch_occlusion_end = bdx_batch_occlusion_end,
     .occlusion_pool_read = bdx_occlusion_pool_read,
+    /* Direct3D 12 SHARED buffers use a directly-mapped CUSTOM L0 heap without a mirror. */
+    .buffer_set_readback_limit = NULL,
+    .batch_note_readback_range = NULL,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

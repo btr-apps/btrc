@@ -2430,6 +2430,122 @@ static void case_non2d_and_ds_copy(void) {
     vk->texture_destroy(t1d);
 }
 
+/* Discrete-GPU SHARED mirror readback control (btrc#357): verifies
+ * buffer_set_readback_limit, batch_note_readback_range (explicit subrange and
+ * zero-length suppression), and automatic subrange tracking on copy_buffer so
+ * host-owned tail regions (such as a lock-free ring) are never clobbered. */
+static void case_shared_mirror_readback_control(void) {
+    enum { TOTAL_WORDS = 1024, RING_BASE_WORDS = 512 };
+    const uint64_t totalBytes = (uint64_t)TOTAL_WORDS * sizeof(uint32_t);
+    const uint64_t ringBaseBytes = (uint64_t)RING_BASE_WORDS * sizeof(uint32_t);
+    BtrcGpuPipeline* pipeline = compute_pipeline(&scaleValues__gpu);
+    BtrcGpuBuffer* input = make_buffer(totalBytes, ALL_BUFFER, BTRC_GPU_STORAGE_SHARED);
+    BtrcGpuBuffer* arena = make_buffer(totalBytes, ALL_BUFFER, BTRC_GPU_STORAGE_SHARED);
+    BtrcGpuBuffer* patch = make_buffer(64u, ALL_BUFFER, BTRC_GPU_STORAGE_SHARED);
+
+    float* inHost = vk->buffer_contents(input);
+    uint32_t* arenaWords = vk->buffer_contents(arena);
+    float* arenaFloats = vk->buffer_contents(arena);
+    uint32_t* patchWords = vk->buffer_contents(patch);
+    check(inHost != NULL && arenaWords != NULL && patchWords != NULL, "SHARED buffers must be host-mapped");
+
+    for (uint32_t i = 0; i < TOTAL_WORDS; i++) { inHost[i] = (float)(i + 1u); }
+    vk->buffer_did_modify(input, 0u, totalBytes);
+
+    /* 1. Host writes sentinel ring words at [ringBaseBytes, totalBytes) without
+     *    uploading them to VRAM, and caps automatic readback at ringBaseBytes. */
+    memset(arenaWords, 0, (size_t)totalBytes);
+    vk->buffer_did_modify(arena, 0u, totalBytes);
+    for (uint32_t i = RING_BASE_WORDS; i < TOTAL_WORDS; i++) { arenaWords[i] = 0xCAFE0000u + i; }
+    vk->buffer_set_readback_limit(arena, ringBaseBytes);
+
+    BtrcGpuBatch* batch = begin();
+    Call call;
+    call_init(&call, &scaleValues__gpu);
+    set_float(&call, STRUCT_scaleValues_GpuUniforms_scale, 3.0f);
+    set_float(&call, STRUCT_scaleValues_GpuUniforms_offset, 2.0f);
+    bind_buffer(&call, 1, input, 0u, totalBytes);
+    bind_buffer(&call, 2, arena, 0u, totalBytes);
+    dispatch(batch, pipeline, &call, TOTAL_WORDS, 1u, 1u);
+    submit_and_wait(batch);
+
+    for (uint32_t i = 0; i < RING_BASE_WORDS; i++) {
+        float expected = (float)(i + 1u) * 3.0f + 2.0f;
+        if (arenaFloats[i] != expected) { fail("limit readback word %u = %g (expected %g)", i, (double)arenaFloats[i], (double)expected); }
+    }
+    for (uint32_t i = RING_BASE_WORDS; i < TOTAL_WORDS; i++) {
+        uint32_t expected = 0xCAFE0000u + i;
+        if (arenaWords[i] != expected) { fail("host ring word %u was clobbered: 0x%08x != 0x%08x", i, arenaWords[i], expected); }
+    }
+
+    /* 2. Disable automatic readback (limit=0) and request only [256, 512) via
+     *    batch_note_readback_range: surrounding host sentinels stay intact. */
+    for (uint32_t i = 0; i < 64u; i++) { arenaWords[i] = 0xDEAD0000u + i; }
+    for (uint32_t i = 128u; i < 256u; i++) { arenaWords[i] = 0xBEEF0000u + i; }
+    vk->buffer_set_readback_limit(arena, 0u);
+
+    batch = begin();
+    call_init(&call, &scaleValues__gpu);
+    set_float(&call, STRUCT_scaleValues_GpuUniforms_scale, 5.0f);
+    set_float(&call, STRUCT_scaleValues_GpuUniforms_offset, 1.0f);
+    bind_buffer(&call, 1, input, 0u, totalBytes);
+    bind_buffer(&call, 2, arena, 0u, totalBytes);
+    dispatch(batch, pipeline, &call, TOTAL_WORDS, 1u, 1u);
+    vk->batch_note_readback_range(batch, arena, 256u, 256u);
+    submit_and_wait(batch);
+
+    for (uint32_t i = 0; i < 64u; i++) {
+        if (arenaWords[i] != 0xDEAD0000u + i) { fail("pre-hint word %u clobbered: 0x%08x", i, arenaWords[i]); }
+    }
+    for (uint32_t i = 64u; i < 128u; i++) {
+        float expected = (float)(i + 1u) * 5.0f + 1.0f;
+        if (arenaFloats[i] != expected) { fail("hinted word %u = %g (expected %g)", i, (double)arenaFloats[i], (double)expected); }
+    }
+    for (uint32_t i = 128u; i < 256u; i++) {
+        if (arenaWords[i] != 0xBEEF0000u + i) { fail("post-hint word %u clobbered: 0x%08x", i, arenaWords[i]); }
+    }
+    for (uint32_t i = RING_BASE_WORDS; i < TOTAL_WORDS; i++) {
+        if (arenaWords[i] != 0xCAFE0000u + i) { fail("ring word %u clobbered during hinted batch", i); }
+    }
+
+    /* 3. Zero-length batch_note_readback_range suppresses automatic readback
+     *    even when readbackLimit is restored to totalBytes. */
+    vk->buffer_set_readback_limit(arena, totalBytes);
+    for (uint32_t i = 0; i < 16u; i++) { arenaWords[i] = 0x12345600u + i; }
+    batch = begin();
+    call_init(&call, &scaleValues__gpu);
+    set_float(&call, STRUCT_scaleValues_GpuUniforms_scale, 7.0f);
+    set_float(&call, STRUCT_scaleValues_GpuUniforms_offset, 0.0f);
+    bind_buffer(&call, 1, input, 0u, totalBytes);
+    bind_buffer(&call, 2, arena, 0u, totalBytes);
+    dispatch(batch, pipeline, &call, TOTAL_WORDS, 1u, 1u);
+    vk->batch_note_readback_range(batch, arena, 0u, 0u);
+    submit_and_wait(batch);
+    for (uint32_t i = 0; i < 16u; i++) {
+        if (arenaWords[i] != 0x12345600u + i) { fail("zero-length hint failed to suppress readback at word %u", i); }
+    }
+
+    /* 4. Automatic subrange tracking on batch_copy_buffer mirrors only [128, 192). */
+    for (uint32_t i = 0; i < 16u; i++) { patchWords[i] = 0x77AA0000u + i; }
+    vk->buffer_did_modify(patch, 0u, 64u);
+    batch = begin();
+    BtrcGpuError error = {0};
+    succeeded(vk->batch_copy_buffer(batch, patch, 0u, arena, 128u, 64u, &error), &error, "batch_copy_buffer");
+    submit_and_wait(batch);
+    for (uint32_t i = 0; i < 16u; i++) {
+        if (arenaWords[32u + i] != 0x77AA0000u + i) { fail("copy subrange word %u = 0x%08x", i, arenaWords[32u + i]); }
+        if (arenaWords[i] != 0x12345600u + i) { fail("copy clobbered untouched prefix word %u", i); }
+    }
+    for (uint32_t i = RING_BASE_WORDS; i < TOTAL_WORDS; i++) {
+        if (arenaWords[i] != 0xCAFE0000u + i) { fail("copy clobbered untouched ring word %u", i); }
+    }
+
+    vk->buffer_destroy(patch);
+    vk->buffer_destroy(arena);
+    vk->buffer_destroy(input);
+    vk->pipeline_destroy(pipeline);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -2492,6 +2608,8 @@ int main(int argc, char** argv) {
         case_occlusion_queries();
     } else if (strcmp(current, "non2d_and_ds_copy") == 0) {
         case_non2d_and_ds_copy();
+    } else if (strcmp(current, "shared_mirror_readback_control") == 0) {
+        case_shared_mirror_readback_control();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {

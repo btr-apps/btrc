@@ -1066,13 +1066,33 @@ EM_JS(void, btrcWgInstallEncode, (void), {
 		E.endCompute();
 		G.resolveOcclusions(E, batch, downloads);
 		/* What the commands wrote goes back to the mirrors after them. */
+		var hinted = new Set();
+		if (batch.readbackHints) {
+			batch.readbackHints.forEach(function(h) {
+				var buffer = h.buffer;
+				if (!buffer || !buffer.mirror) { return; }
+				hinted.add(buffer);
+				if (h.size <= 0 || h.offset >= buffer.size) { return; }
+				var begin = h.offset & ~3;
+				var rawEnd = Math.min(buffer.size, h.offset + h.size);
+				var end = Math.min(buffer.aligned, (rawEnd + 3) & ~3);
+				if (end <= begin) { return; }
+				var staging = G.staging(dev, end - begin);
+				E.commands().copyBufferToBuffer(buffer.gpu, begin, staging, 0, end - begin);
+				downloads.push({ buffer: buffer, staging: staging, begin: begin, end: rawEnd, length: end - begin, mapped: false });
+			});
+		}
 		batch.uses.forEach(function(use, buffer) {
-			if (!buffer.mirror || use.end <= use.begin) { return; }
+			if (!buffer.mirror || hinted.has(buffer)) { return; }
+			var limit = buffer.readbackLimit !== undefined ? buffer.readbackLimit : buffer.size;
+			var capped = Math.min(use.end, limit);
+			if (capped <= use.begin) { return; }
 			var begin = use.begin & ~3;
-			var end = Math.min(buffer.aligned, (use.end + 3) & ~3);
+			var end = Math.min(buffer.aligned, (capped + 3) & ~3);
+			if (end <= begin) { return; }
 			var staging = G.staging(dev, end - begin);
 			E.commands().copyBufferToBuffer(buffer.gpu, begin, staging, 0, end - begin);
-			downloads.push({ buffer: buffer, staging: staging, begin: begin, end: Math.min(buffer.size, use.end), length: end - begin, mapped: false });
+			downloads.push({ buffer: buffer, staging: staging, begin: begin, end: Math.min(buffer.size, capped), length: end - begin, mapped: false });
 		});
 		if (E.encoder) { dev.queue.submit([E.encoder.finish()]); }
 		E.scratch.forEach(function(buffer) { buffer.destroy(); });
@@ -2162,6 +2182,30 @@ static bool wg_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapab
 /* The table                                                           */
 /* ------------------------------------------------------------------ */
 
+EM_JS(void, btrcWgBufferSetReadbackLimit, (int bufferId, double limitBytes), {
+	var buffer = Module.btrcGpu.buffers.get(bufferId);
+	if (buffer) { buffer.readbackLimit = Math.max(0, Math.min(buffer.size, Math.floor(limitBytes))); }
+})
+
+EM_JS(void, btrcWgBatchNoteReadbackRange, (int batchId, int bufferId, double offset, double size), {
+	var G = Module.btrcGpu;
+	var batch = G.batches.get(batchId);
+	var buffer = G.buffers.get(bufferId);
+	if (!batch || !buffer) { return; }
+	if (!batch.readbackHints) { batch.readbackHints = []; }
+	batch.readbackHints.push({ buffer: buffer, offset: Math.max(0, Math.floor(offset)), size: Math.max(0, Math.floor(size)) });
+})
+
+static void wg_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes) {
+    if (buffer == NULL) { return; }
+    btrcWgBufferSetReadbackLimit(buffer->id, (double)limitBytes);
+}
+
+static void wg_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    if (batch == NULL || buffer == NULL) { return; }
+    btrcWgBatchNoteReadbackRange(batch->id, buffer->id, (double)offset, (double)size);
+}
+
 static const BtrcGpuDriver wg_driver = {
     .abi = BTRC_GPU_DRIVER_ABI,
     .backend = BTRC_GPU_BACKEND_WEBGPU,
@@ -2234,6 +2278,8 @@ static const BtrcGpuDriver wg_driver = {
     .batch_occlusion_begin = wg_batch_occlusion_begin,
     .batch_occlusion_end = wg_batch_occlusion_end,
     .occlusion_pool_read = wg_occlusion_pool_read,
+    .buffer_set_readback_limit = wg_buffer_set_readback_limit,
+    .batch_note_readback_range = wg_batch_note_readback_range,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

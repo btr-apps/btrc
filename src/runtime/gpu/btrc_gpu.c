@@ -1682,6 +1682,26 @@ void btrc_gpu_buffer_did_modify(BtrcGpuBuffer* handle, uint64_t offset, uint64_t
     buffer->device->driver->buffer_did_modify(buffer->backend, offset, size);
 }
 
+void btrc_gpu_buffer_set_readback_limit(BtrcGpuBuffer* handle, uint64_t limitBytes) {
+    FrontBuffer* buffer = front_buffer(handle);
+    if (buffer == NULL || buffer->storage != BTRC_GPU_STORAGE_SHARED) { return; }
+    if (limitBytes > buffer->size) { limitBytes = buffer->size; }
+    if (buffer->device->driver->buffer_set_readback_limit != NULL) {
+        buffer->device->driver->buffer_set_readback_limit(buffer->backend, limitBytes);
+    }
+}
+
+void btrc_gpu_batch_note_readback_range(BtrcGpuBatch* batchHandle, BtrcGpuBuffer* bufferHandle, uint64_t offset, uint64_t size) {
+    FrontBatch* batch = front_batch(batchHandle);
+    FrontBuffer* buffer = front_buffer(bufferHandle);
+    if (batch == NULL || buffer == NULL || buffer->device != batch->device || buffer->storage != BTRC_GPU_STORAGE_SHARED) { return; }
+    if (offset > buffer->size) { return; }
+    if (size > buffer->size - offset) { size = buffer->size - offset; }
+    if (batch->device->driver->batch_note_readback_range != NULL) {
+        batch->device->driver->batch_note_readback_range(batch->backend, buffer->backend, offset, size);
+    }
+}
+
 bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     FrontBuffer* buffer = front_buffer(handle);
     FrontFence* fence;

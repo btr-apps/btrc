@@ -27,6 +27,7 @@
 #define FAKE_MEMBERS(X) \
     X(available) X(device_open) X(device_close) X(device_info) X(device_wait_idle) \
     X(buffer_create) X(buffer_wrap_host) X(buffer_destroy) X(buffer_contents) X(buffer_did_modify) \
+    X(buffer_set_readback_limit) X(batch_note_readback_range) \
     X(texture_create) X(texture_destroy) X(sampler_create) X(sampler_destroy) \
     X(compute_pipeline_create) X(render_pipeline_create) X(pipeline_destroy) \
     X(batch_begin) X(batch_discard) X(batch_submit) X(batch_dispatch) X(batch_dispatch_indirect) \
@@ -437,6 +438,17 @@ static void* fake_buffer_contents(BtrcGpuBuffer* handle) {
 static void fake_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
     (void)buffer;
     fake_note(FAKE_buffer_did_modify, "offset=%llu size=%llu", (unsigned long long)offset, (unsigned long long)size);
+}
+
+static void fake_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes) {
+    (void)buffer;
+    fake_note(FAKE_buffer_set_readback_limit, "limit=%llu", (unsigned long long)limitBytes);
+}
+
+static void fake_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    (void)batch;
+    (void)buffer;
+    fake_note(FAKE_batch_note_readback_range, "offset=%llu size=%llu", (unsigned long long)offset, (unsigned long long)size);
 }
 
 static BtrcGpuTexture* fake_texture_create(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuError* error) {
@@ -1166,6 +1178,8 @@ static const BtrcGpuDriver fake_driver = {
     fake_batch_occlusion_begin,
     fake_batch_occlusion_end,
     fake_occlusion_pool_read,
+    fake_buffer_set_readback_limit,
+    fake_batch_note_readback_range,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};

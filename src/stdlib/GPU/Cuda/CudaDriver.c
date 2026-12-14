@@ -196,6 +196,7 @@ struct BtrcGpuBuffer {
     void* host;             /* page-locked host memory, or NULL for DEVICE storage */
     uint64_t dirtyBegin;    /* host bytes the device has not seen: [begin, end) */
     uint64_t dirtyEnd;
+    uint64_t readbackLimit; /* upper byte bound on automatic host mirror readback */
     uint64_t writtenBegin;  /* device bytes the batch being replayed wrote */
     uint64_t writtenEnd;
     uint32_t references;
@@ -264,6 +265,12 @@ typedef struct CudaEvents {
     uint32_t capacity;
 } CudaEvents;
 
+typedef struct CudaReadbackHint {
+    BtrcGpuBuffer* buffer;
+    uint64_t offset;
+    uint64_t size;
+} CudaReadbackHint;
+
 /* One submitted batch, or one piece of external stream work. */
 typedef struct CudaSubmission {
     uint64_t serial;
@@ -273,6 +280,8 @@ typedef struct CudaSubmission {
     CudaEvents events;   /* cross-stream waits recorded for this submission */
     CudaCommand* commands;
     uint32_t commandCount;
+    CudaReadbackHint* readbackHints;
+    uint32_t readbackHintCount;
     BtrcGpuBuffer* external;
     uint32_t state; /* BtrcGpuFenceState */
     bool failed;    /* a command could not be issued; reported when the event completes */
@@ -291,6 +300,9 @@ struct BtrcGpuBatch {
     CudaCommand* commands;
     uint32_t count;
     uint32_t capacity;
+    CudaReadbackHint* readbackHints;
+    uint32_t readbackHintCount;
+    uint32_t readbackHintCapacity;
 };
 
 struct BtrcGpuDevice {
@@ -1149,6 +1161,12 @@ static void cudaSubmissionSettle(BtrcGpuDevice* device, CudaSubmission* submissi
     cudaCommandsRelease(device, submission->commands, submission->commandCount);
     submission->commands = NULL;
     submission->commandCount = 0u;
+    for (uint32_t index = 0u; index < submission->readbackHintCount; index++) {
+        cudaBufferRelease(device, submission->readbackHints[index].buffer);
+    }
+    free(submission->readbackHints);
+    submission->readbackHints = NULL;
+    submission->readbackHintCount = 0u;
     if (submission->external != NULL) {
         cudaBufferRelease(device, submission->external);
         submission->external = NULL;
@@ -1496,6 +1514,7 @@ static BtrcGpuBuffer* cudaBufferCreate(BtrcGpuDevice* device, const BtrcGpuBuffe
         buffer->usage = descriptor->usage;
         buffer->storage = descriptor->storage;
         buffer->dirtyBegin = CUDA_NO_RANGE;
+        buffer->readbackLimit = descriptor->size;
         buffer->writtenBegin = CUDA_NO_RANGE;
         buffer->references = 1u;
     }
@@ -1716,8 +1735,12 @@ static void cudaBatchDiscard(BtrcGpuBatch* batch) {
     /* Releasing a buffer may free page-locked memory, which needs the context. */
     if (cudaEnter(device, &ignored)) {
         cudaCommandsRelease(device, batch->commands, batch->count);
+        for (uint32_t index = 0u; index < batch->readbackHintCount; index++) {
+            cudaBufferRelease(device, batch->readbackHints[index].buffer);
+        }
         cudaLeave(device);
     }
+    free(batch->readbackHints);
     free(batch);
 }
 
@@ -1917,13 +1940,39 @@ static bool cudaUploadDirty(BtrcGpuDevice* device, CudaSubmission* submission, B
                       "cuMemcpyHtoDAsync");
 }
 
+static void cudaBufferSetReadbackLimit(BtrcGpuBuffer* buffer, uint64_t limitBytes) {
+    if (buffer == NULL) { return; }
+    cudaMutexLock(&buffer->device->mutex);
+    buffer->readbackLimit = limitBytes > buffer->size ? buffer->size : limitBytes;
+    cudaMutexUnlock(&buffer->device->mutex);
+}
+
+static void cudaBatchNoteReadbackRange(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    if (batch == NULL || buffer == NULL || offset > buffer->size) { return; }
+    if (size > buffer->size - offset) { size = buffer->size - offset; }
+    if (batch->readbackHintCount == batch->readbackHintCapacity) {
+        uint32_t nextCapacity = batch->readbackHintCapacity == 0u ? 4u : batch->readbackHintCapacity * 2u;
+        CudaReadbackHint* grown = (CudaReadbackHint*)realloc(batch->readbackHints, (size_t)nextCapacity * sizeof *grown);
+        if (grown == NULL) { return; }
+        batch->readbackHints = grown;
+        batch->readbackHintCapacity = nextCapacity;
+    }
+    cudaMutexLock(&buffer->device->mutex);
+    buffer->references++;
+    cudaMutexUnlock(&buffer->device->mutex);
+    batch->readbackHints[batch->readbackHintCount++] = (CudaReadbackHint){buffer, offset, size};
+}
+
 /* Downloads the device bytes this batch wrote into the host mirror. */
 static bool cudaDownloadWritten(BtrcGpuDevice* device, CudaSubmission* submission, BtrcGpuBuffer* buffer) {
     if (buffer->writtenBegin == CUDA_NO_RANGE) { return true; }
     uint64_t begin = buffer->writtenBegin;
-    uint64_t count = buffer->writtenEnd - begin;
+    uint64_t end = buffer->writtenEnd;
     buffer->writtenBegin = CUDA_NO_RANGE;
     buffer->writtenEnd = 0u;
+    if (end > buffer->readbackLimit) { end = buffer->readbackLimit; }
+    if (begin >= end) { return !submission->failed; }
+    uint64_t count = end - begin;
     if (submission->failed || buffer->host == NULL || buffer->block == NULL) { return !submission->failed; }
     return cudaIssued(submission, cudaTransferUse(device, buffer->block, submission->serial), "cuStreamWaitEvent") &&
            cudaIssued(submission,
@@ -2118,6 +2167,17 @@ static void cudaReplay(BtrcGpuDevice* device, CudaSubmission* submission) {
         }
     }
     /* Device writes reach the host mirrors before the fence signals. */
+    for (uint32_t index = 0u; index < submission->readbackHintCount; index++) {
+        CudaReadbackHint* hint = &submission->readbackHints[index];
+        BtrcGpuBuffer* buffer = hint->buffer;
+        buffer->writtenBegin = CUDA_NO_RANGE;
+        buffer->writtenEnd = 0u;
+        if (submission->failed || hint->size == 0u || buffer->host == NULL || buffer->block == NULL) { continue; }
+        (void)(cudaIssued(submission, cudaTransferUse(device, buffer->block, submission->serial), "cuStreamWaitEvent") &&
+               cudaIssued(submission,
+                          cuda.cuMemcpyDtoHAsync((char*)buffer->host + hint->offset, buffer->block->address + hint->offset, (size_t)hint->size, device->transferStream),
+                          "cuMemcpyDtoHAsync"));
+    }
     for (uint32_t index = 0u; index < submission->commandCount; index++) {
         uint32_t count = cudaCommandBuffers(&submission->commands[index], buffers);
         for (uint32_t member = 0u; member < count; member++) { cudaDownloadWritten(device, submission, buffers[member]); }
@@ -2136,7 +2196,11 @@ static BtrcGpuFence* cudaBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* error) {
     cudaReap(device);
     if (cudaRefuseLost(device, error)) {
         cudaCommandsRelease(device, batch->commands, batch->count);
+        for (uint32_t index = 0u; index < batch->readbackHintCount; index++) {
+            cudaBufferRelease(device, batch->readbackHints[index].buffer);
+        }
         cudaLeave(device);
+        free(batch->readbackHints);
         free(batch);
         free(submission);
         return NULL;
@@ -2144,6 +2208,8 @@ static BtrcGpuFence* cudaBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* error) {
     submission->serial = ++device->submitSerial;
     submission->commands = batch->commands;
     submission->commandCount = batch->count;
+    submission->readbackHints = batch->readbackHints;
+    submission->readbackHintCount = batch->readbackHintCount;
     free(batch);
     if (btrcGpuTelemetryIsActive()) {
         submission->trackTelemetry = true;
@@ -2455,6 +2521,8 @@ static const BtrcGpuDriver cudaDriver = {
     .batch_occlusion_begin = NULL,
     .batch_occlusion_end = NULL,
     .occlusion_pool_read = NULL,
+    .buffer_set_readback_limit = cudaBufferSetReadbackLimit,
+    .batch_note_readback_range = cudaBatchNoteReadbackRange,
 };
 
 

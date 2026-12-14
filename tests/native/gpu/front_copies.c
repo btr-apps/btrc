@@ -389,6 +389,51 @@ static void test_swizzle_rb_u8(void) {
     printf("PASS swizzle rb u8\n");
 }
 
+static void test_readback_control(BtrcGpuDevice* plain, BtrcGpuDevice* other) {
+    BtrcGpuBuffer* shared = front_new_buffer(plain, 256u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_SHARED);
+    BtrcGpuBuffer* deviceOnly = front_new_buffer(plain, 256u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_DEVICE);
+    BtrcGpuBuffer* otherShared = front_new_buffer(other, 256u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_SHARED);
+
+    /* NULL / non-SHARED buffers are ignored safely. */
+    uint32_t beforeLimit = btrc_gpu_fake_call_count("buffer_set_readback_limit");
+    btrc_gpu_buffer_set_readback_limit(NULL, 64u);
+    btrc_gpu_buffer_set_readback_limit(deviceOnly, 64u);
+    CHECK(btrc_gpu_fake_call_count("buffer_set_readback_limit") == beforeLimit);
+
+    /* Limits clamp to buffer->size; 0 disables automatic readback cleanly. */
+    btrc_gpu_buffer_set_readback_limit(shared, 128u);
+    CHECK(strstr(btrc_gpu_fake_log(), "buffer_set_readback_limit limit=128") != NULL);
+    btrc_gpu_buffer_set_readback_limit(shared, UINT64_MAX);
+    CHECK(strstr(btrc_gpu_fake_log(), "buffer_set_readback_limit limit=256") != NULL);
+    btrc_gpu_buffer_set_readback_limit(shared, 0u);
+    CHECK(strstr(btrc_gpu_fake_log(), "buffer_set_readback_limit limit=0") != NULL);
+    CHECK(btrc_gpu_fake_call_count("buffer_set_readback_limit") == beforeLimit + 3u);
+
+    /* Per-batch readback hints forward valid clamped ranges and ignore invalid ones. */
+    BtrcGpuBatch* batch = front_new_batch(plain);
+    uint32_t beforeNote = btrc_gpu_fake_call_count("batch_note_readback_range");
+    btrc_gpu_batch_note_readback_range(NULL, shared, 0u, 64u);
+    btrc_gpu_batch_note_readback_range(batch, NULL, 0u, 64u);
+    btrc_gpu_batch_note_readback_range(batch, deviceOnly, 0u, 64u);
+    btrc_gpu_batch_note_readback_range(batch, otherShared, 0u, 64u);
+    btrc_gpu_batch_note_readback_range(batch, shared, 300u, 64u);
+    CHECK(btrc_gpu_fake_call_count("batch_note_readback_range") == beforeNote);
+
+    btrc_gpu_batch_note_readback_range(batch, shared, 64u, 96u);
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_note_readback_range offset=64 size=96") != NULL);
+    btrc_gpu_batch_note_readback_range(batch, shared, 200u, 1000u);
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_note_readback_range offset=200 size=56") != NULL);
+    btrc_gpu_batch_note_readback_range(batch, shared, 0u, 0u);
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_note_readback_range offset=0 size=0") != NULL);
+    CHECK(btrc_gpu_fake_call_count("batch_note_readback_range") == beforeNote + 3u);
+
+    btrc_gpu_batch_discard(batch);
+    btrc_gpu_buffer_destroy(otherShared);
+    btrc_gpu_buffer_destroy(deviceOnly);
+    btrc_gpu_buffer_destroy(shared);
+    printf("PASS readback control\n");
+}
+
 int main(int argumentCount, char** arguments) {
     BtrcGpuDevice* plain;
     BtrcGpuDevice* sharing;
@@ -407,6 +452,7 @@ int main(int argumentCount, char** arguments) {
     test_map_file(plain, sharing, arguments[1]);
     test_blas(plain);
     test_swizzle_rb_u8();
+    test_readback_control(plain, sharing);
     btrc_gpu_device_close(sharing);
     btrc_gpu_device_close(plain);
     return front_finish("front_copies");

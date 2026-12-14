@@ -153,6 +153,12 @@ typedef struct BvkArenaBlock {
  * first. Larger lists stay with their record across subsequent uses. */
 #define BVK_INLINE_REFERENCES 16u
 
+typedef struct BvkReadbackHint {
+    BtrcGpuBuffer* buffer;
+    uint64_t offset;
+    uint64_t size;
+} BvkReadbackHint;
+
 struct BtrcGpuBatch {
     BtrcGpuDevice* device;
     BtrcGpuBatch* next;
@@ -160,6 +166,9 @@ struct BtrcGpuBatch {
     BvkCommand* commands;
     uint32_t commandCount;
     uint32_t commandCapacity;
+    BvkReadbackHint* readbackHints;
+    uint32_t readbackHintCount;
+    uint32_t readbackHintCapacity;
     /* Memory the commands point at: a bump arena reset when the batch retires. */
     BvkArenaBlock* arena;
     BvkArenaBlock* arenaCurrent;
@@ -219,6 +228,7 @@ static void bvk_batch_free(BtrcGpuBatch* batch) {
     }
     free(batch->descriptorPools);
     free(batch->framebuffers);
+    free(batch->readbackHints);
     if (batch->objects != batch->inlineObjects) { free(batch->objects); }
     free(batch->commands);
     free(batch);
@@ -309,6 +319,7 @@ static void bvk_batch_retire(BtrcGpuBatch* batch) {
     batch->framebufferCount = 0;
     for (uint32_t index = 0; index < batch->objectCount; index++) { bvk_object_unuse(batch->objects[index]); }
     batch->objectCount = 0;
+    batch->readbackHintCount = 0;
     for (BvkArenaBlock* block = batch->arena; block != NULL; block = block->next) { block->used = 0; }
     batch->arenaCurrent = batch->arena;
     if (batch->submission != NULL) {
@@ -837,21 +848,44 @@ typedef struct BvkEncoder {
     bool exhausted;
 } BvkEncoder;
 
-/* Declares a use of `buffer` by the command about to be encoded. Uses of the
+static void bvk_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    if (batch == NULL || buffer == NULL || buffer->mirror == VK_NULL_HANDLE || offset > buffer->size) { return; }
+    if (size > buffer->size - offset) { size = buffer->size - offset; }
+    if (!bvk_batch_reference(batch, &buffer->object)) { return; }
+    BvkReadbackHint* grown = bvk_grow(batch->readbackHints, &batch->readbackHintCapacity, batch->readbackHintCount + 1u, sizeof *grown);
+    if (grown == NULL) {
+        batch->exhausted = true;
+        return;
+    }
+    batch->readbackHints = grown;
+    batch->readbackHints[batch->readbackHintCount++] = (BvkReadbackHint){buffer, offset, size};
+}
+
+/* Declares a use of `buffer` (and optionally a written byte subrange
+ * `[offset, offset + size)`) by the command about to be encoded. Uses of the
  * same buffer before `bvk_flush` coalesce so every role sees the buffer's prior
  * writes and a read role never overwrites a write role. */
-static void bvk_use_buffer(BvkEncoder* encoder, BtrcGpuBuffer* buffer, VkPipelineStageFlags stages, VkAccessFlags access) {
+static void bvk_use_buffer_range(BvkEncoder* encoder, BtrcGpuBuffer* buffer, VkPipelineStageFlags stages, VkAccessFlags access, uint64_t offset, uint64_t size) {
     VkAccessFlags writeAccess = access & BVK_WRITE_ACCESS;
     VkAccessFlags readAccess = access & (VkAccessFlags)~BVK_WRITE_ACCESS;
-    if (writeAccess != 0 && buffer->mirror != VK_NULL_HANDLE && !buffer->written) {
-        BtrcGpuBuffer** grown = bvk_grow(encoder->written, &encoder->writtenCapacity, encoder->writtenCount + 1, sizeof *encoder->written);
-        if (grown == NULL) {
-            encoder->exhausted = true;
-            return;
+    if (writeAccess != 0 && buffer->mirror != VK_NULL_HANDLE) {
+        if (!buffer->written) {
+            BtrcGpuBuffer** grown = bvk_grow(encoder->written, &encoder->writtenCapacity, encoder->writtenCount + 1, sizeof *encoder->written);
+            if (grown == NULL) {
+                encoder->exhausted = true;
+                return;
+            }
+            encoder->written = grown;
+            encoder->written[encoder->writtenCount++] = buffer;
+            buffer->written = true;
+            buffer->writtenBegin = UINT64_MAX;
+            buffer->writtenEnd = 0u;
         }
-        encoder->written = grown;
-        encoder->written[encoder->writtenCount++] = buffer;
-        buffer->written = true;
+        if (offset < buffer->size && size > 0u) {
+            uint64_t end = size > buffer->size - offset ? buffer->size : offset + size;
+            if (offset < buffer->writtenBegin) { buffer->writtenBegin = offset; }
+            if (end > buffer->writtenEnd) { buffer->writtenEnd = end; }
+        }
     }
     BvkPendingBuffer* entry = NULL;
     for (uint32_t index = 0; index < encoder->pendingBufferCount; index++) {
@@ -879,6 +913,10 @@ static void bvk_use_buffer(BvkEncoder* encoder, BtrcGpuBuffer* buffer, VkPipelin
         entry->readStages |= stages;
         entry->readAccess |= readAccess;
     }
+}
+
+static void bvk_use_buffer(BvkEncoder* encoder, BtrcGpuBuffer* buffer, VkPipelineStageFlags stages, VkAccessFlags access) {
+    bvk_use_buffer_range(encoder, buffer, stages, access, 0u, buffer->size);
 }
 
 /* The first submission to touch an acquired swapchain image waits for it. */
@@ -1159,7 +1197,8 @@ static void bvk_use_bindings(BvkEncoder* encoder, const BvkBindings* bindings) {
             if (binding->access == BTRC_GPU_ACCESS_WRITE) { access = VK_ACCESS_SHADER_WRITE_BIT; }
             if (binding->access == BTRC_GPU_ACCESS_READ_WRITE) { access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; }
             if (binding->kind == BTRC_GPU_BINDING_BUFFER && resource->buffer != NULL) {
-                bvk_use_buffer(encoder, resource->buffer, stages, access);
+                uint64_t span = resource->size != 0u ? resource->size : (resource->offset < resource->buffer->size ? resource->buffer->size - resource->offset : 0u);
+                bvk_use_buffer_range(encoder, resource->buffer, stages, access, resource->offset, span);
             } else if ((binding->kind == BTRC_GPU_BINDING_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) && resource->texture != NULL) {
                 BtrcGpuTexture* texture = resource->texture;
                 bvk_use_image(encoder, texture, 0, texture->mips, 0, texture->layers, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, VK_ACCESS_SHADER_READ_BIT);
@@ -1467,6 +1506,22 @@ static void bvk_use_region(BvkEncoder* encoder, const BtrcGpuTextureRegion* regi
     bvk_use_image(encoder, region->texture, region->mipLevel, 1, volume ? 0u : region->z, volume ? 1u : region->depth, layout, VK_PIPELINE_STAGE_TRANSFER_BIT, access);
 }
 
+static uint64_t bvk_texel_copy_bytes(const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* region) {
+    BtrcGpuTexture* texture = region->texture;
+    uint32_t texel = bvk_format(texture->descriptor.format)->texelSize;
+    if ((texture->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && region->aspect == BTRC_GPU_ASPECT_STENCIL) {
+        texel = 1u;
+    } else if ((texture->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
+        texel = 4u;
+    }
+    uint64_t rowBytes = layout->bytesPerRow != 0u ? (uint64_t)layout->bytesPerRow : (uint64_t)region->width * (uint64_t)texel;
+    uint64_t rowsPerImage = layout->rowsPerImage != 0u ? (uint64_t)layout->rowsPerImage : (uint64_t)region->height;
+    uint64_t slices = region->depth > 0u ? (uint64_t)region->depth : 1u;
+    uint64_t height = region->height > 0u ? (uint64_t)region->height : 1u;
+    uint64_t lastRowBytes = (uint64_t)region->width * (uint64_t)texel;
+    return (slices - 1u) * rowsPerImage * rowBytes + (height - 1u) * rowBytes + lastRowBytes;
+}
+
 static VkBufferImageCopy bvk_texel_copy(const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* region) {
     BtrcGpuTexture* texture = region->texture;
     VkImageAspectFlags aspect = texture->aspect;
@@ -1746,7 +1801,8 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
         }
         case BVK_COPY_BUFFER: {
             bvk_use_buffer(encoder, command->u.copyBuffer.source, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            bvk_use_buffer(encoder, command->u.copyBuffer.destination, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            bvk_use_buffer_range(encoder, command->u.copyBuffer.destination, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                command->u.copyBuffer.destinationOffset, command->u.copyBuffer.size);
             bvk_flush(encoder);
             VkBufferCopy region = {command->u.copyBuffer.sourceOffset, command->u.copyBuffer.destinationOffset, command->u.copyBuffer.size};
             device->vk.CmdCopyBuffer(encoder->commands, command->u.copyBuffer.source->buffer, command->u.copyBuffer.destination->buffer, 1, &region);
@@ -1780,7 +1836,8 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
         case BVK_COPY_TEXTURE_TO_BUFFER: {
             const BtrcGpuTextureRegion* region = &command->u.copyTexels.region;
             bvk_use_region(encoder, region, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT);
-            bvk_use_buffer(encoder, command->u.copyTexels.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            bvk_use_buffer_range(encoder, command->u.copyTexels.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                command->u.copyTexels.layout.offset, bvk_texel_copy_bytes(&command->u.copyTexels.layout, region));
             bvk_flush(encoder);
             VkBufferImageCopy copy = bvk_texel_copy(&command->u.copyTexels.layout, region);
             device->vk.CmdCopyImageToBuffer(encoder->commands, region->texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, command->u.copyTexels.buffer->buffer, 1, &copy);
@@ -1963,19 +2020,45 @@ static void bvk_encode_uploads(BvkEncoder* encoder) {
         buffer->dirtyEnd = 0;
     }
     /* The upload itself is not a write the host needs back. */
-    for (uint32_t index = 0; index < encoder->writtenCount; index++) { encoder->written[index]->written = false; }
+    for (uint32_t index = 0; index < encoder->writtenCount; index++) {
+        encoder->written[index]->written = false;
+        encoder->written[index]->writtenBegin = UINT64_MAX;
+        encoder->written[index]->writtenEnd = 0u;
+    }
     encoder->writtenCount = 0;
 }
 
 /* Copies every mirrored SHARED buffer the batch wrote back to its mirror,
- * after the batch's own commands. */
+ * after the batch's own commands, respecting per-batch readback hints and
+ * per-buffer readback limits so host-managed regions are never clobbered. */
 static void bvk_encode_readbacks(BvkEncoder* encoder) {
-    for (uint32_t index = 0; index < encoder->writtenCount; index++) {
-        BtrcGpuBuffer* buffer = encoder->written[index];
-        buffer->written = false;
+    BtrcGpuBatch* batch = encoder->batch;
+    uint64_t hintEncoding = ++encoder->device->encodings;
+    for (uint32_t index = 0; index < batch->readbackHintCount; index++) {
+        BvkReadbackHint* hint = &batch->readbackHints[index];
+        BtrcGpuBuffer* buffer = hint->buffer;
+        if (buffer == NULL || buffer->mirror == VK_NULL_HANDLE) { continue; }
+        buffer->readbackHinted = hintEncoding;
+        if (hint->size == 0u || hint->offset >= buffer->size) { continue; }
+        uint64_t length = hint->size > buffer->size - hint->offset ? buffer->size - hint->offset : hint->size;
         bvk_use_buffer(encoder, buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
         bvk_flush(encoder);
-        VkBufferCopy region = {0, 0, buffer->size};
+        VkBufferCopy region = {hint->offset, hint->offset, length};
+        encoder->device->vk.CmdCopyBuffer(encoder->commands, buffer->buffer, buffer->mirror, 1, &region);
+    }
+    for (uint32_t index = 0; index < encoder->writtenCount; index++) {
+        BtrcGpuBuffer* buffer = encoder->written[index];
+        uint64_t begin = buffer->writtenBegin;
+        uint64_t end = buffer->writtenEnd;
+        buffer->written = false;
+        buffer->writtenBegin = UINT64_MAX;
+        buffer->writtenEnd = 0u;
+        if (buffer->readbackHinted == hintEncoding) { continue; }
+        if (end > buffer->readbackLimit) { end = buffer->readbackLimit; }
+        if (begin >= end) { continue; }
+        bvk_use_buffer(encoder, buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        bvk_flush(encoder);
+        VkBufferCopy region = {begin, begin, end - begin};
         encoder->device->vk.CmdCopyBuffer(encoder->commands, buffer->buffer, buffer->mirror, 1, &region);
     }
     encoder->writtenCount = 0;

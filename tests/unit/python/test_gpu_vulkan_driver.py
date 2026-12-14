@@ -173,6 +173,7 @@ def test_shared_buffers_through_a_host_mirror(probe: VulkanProbe, validated: dic
     mirrored = {**validated, "BTRC_GPU_VULKAN_MIRROR_SHARED": "1"}
     assert "unified=0" in _passes(probe, mirrored, "storage")
     _passes(probe, mirrored, "indirect_barriers")
+    _passes(probe, mirrored, "shared_mirror_readback_control")
 
 
 def test_vulkan_1_1_fence_fallback(probe: VulkanProbe, validated: dict[str, str]) -> None:

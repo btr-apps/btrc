@@ -342,6 +342,13 @@ struct BtrcGpuBuffer {
     uint64_t mirrorMemorySize;
     uint64_t dirtyBegin;
     uint64_t dirtyEnd;
+    /* Upper byte limit on automatic mirror readback (defaults to `size`). */
+    uint64_t readbackLimit;
+    /* Byte range [writtenBegin, writtenEnd) written by the batch being encoded. */
+    uint64_t writtenBegin;
+    uint64_t writtenEnd;
+    /* Encoding counter when explicit per-batch readback hints were recorded. */
+    uint64_t readbackHinted;
     /* The encoding (BtrcGpuDevice.encodings) that last looked at this buffer
      * for mirror work. A counter, not the batch's address: a freed batch's
      * address can come back as a new batch. */
@@ -1598,6 +1605,9 @@ static BtrcGpuBuffer* bvk_buffer_create(BtrcGpuDevice* device, const BtrcGpuBuff
     buffer->device = device;
     buffer->size = descriptor->size;
     buffer->storage = descriptor->storage;
+    buffer->readbackLimit = descriptor->size;
+    buffer->writtenBegin = UINT64_MAX;
+    buffer->writtenEnd = 0u;
     VkBufferUsageFlags usage = bvk_buffer_usage(descriptor->usage);
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     bool created = false;
@@ -1723,6 +1733,11 @@ static void bvk_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, uint64
     }
     if (offset < buffer->dirtyBegin) { buffer->dirtyBegin = offset; }
     if (end > buffer->dirtyEnd) { buffer->dirtyEnd = end; }
+}
+
+static void bvk_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes) {
+    if (buffer == NULL) { return; }
+    buffer->readbackLimit = limitBytes > buffer->size ? buffer->size : limitBytes;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3604,6 +3619,8 @@ static const BtrcGpuDriver bvk_driver = {
     .batch_occlusion_begin = bvk_batch_occlusion_begin,
     .batch_occlusion_end = bvk_batch_occlusion_end,
     .occlusion_pool_read = bvk_occlusion_pool_read,
+    .buffer_set_readback_limit = bvk_buffer_set_readback_limit,
+    .batch_note_readback_range = bvk_batch_note_readback_range,
 };
 
 

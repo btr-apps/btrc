@@ -3138,6 +3138,9 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.batch_occlusion_begin = btrcMetalBatchOcclusionBegin,
 		.batch_occlusion_end = btrcMetalBatchOcclusionEnd,
 		.occlusion_pool_read = btrcMetalOcclusionPoolRead,
+		/* Metal SHARED buffers are directly host-mapped without a mirror copy. */
+		.buffer_set_readback_limit = NULL,
+		.batch_note_readback_range = NULL,
 	};
 	return &driver;
 }
