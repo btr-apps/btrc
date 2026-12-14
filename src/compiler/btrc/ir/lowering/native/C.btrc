@@ -52,6 +52,7 @@ class CNativeLowerer {
 		if (contract.callbackTable != null) { self.emitCallbackTableAdapter(declaration, contract, module); return; }
 		if (contract.comSink != null) { self.com.emitComSinkAdapter(declaration, contract, module); return; }
 		if (contract.javaNatives != null) { self.java.emitJavaNativesAdapter(declaration, contract, module); return; }
+		if (contract.vtableCall != null) { self.emitVtableAdapter(declaration, contract, module); return; }
 		var adapter = IRFunction();
 		adapter.name = name;
 		adapter.returnType = self.cTypes.lower(declaration.returnType);
@@ -204,6 +205,65 @@ class CNativeLowerer {
 		} else {
 			statements.push(IRNode.returnStatement(call));
 		}
+		adapter.body = IRNode.block(statements);
+		var prototype = IRFunctionDecl(name, adapter.returnType, true);
+		prototype.params = self.cTypes.copyParameters(adapter.params);
+		module.functionDecls.push(prototype);
+		module.functions.push(adapter);
+	}
+
+	private void emitVtableAdapter(Node declaration, FeNativeCallContract contract, IRModule module) {
+		FeNativeVtableCall? selected = contract.vtableCall;
+		if (selected == null) { throw "vtable adapter requires its vtable call contract"; }
+		FeNativeVtableCall vtable = selected;
+		string name = contract.adapterSymbol(declaration.name);
+		var adapter = IRFunction();
+		adapter.name = name;
+		adapter.returnType = self.cTypes.lower(declaration.returnType);
+		adapter.isStatic = true;
+		Map<string, bool> parameterNames = {};
+		for index in range(declaration.params().length) {
+			IRParam lowered = self.cTypes.lowerParameter(declaration.params().get(index));
+			adapter.params.push(lowered);
+			parameterNames.put(lowered.name, true);
+		}
+		if (contract.realtimeSafe) { module.realtimeSafeExternals.put("__builtin_trap", true); }
+		IRNode receiver = IRNode.variable(adapter.params.get(0).name);
+		string what = vtable.opsName + "." + vtable.slotName;
+		Vector<IRNode> statements = [self.boundary.nativeNullGuard(receiver, f"Native vtable {what}: null receiver", contract.realtimeSafe)];
+		IRNode slotExpr = IRNode.literal("NULL");
+		if (!vtable.tableField.isEmpty()) {
+			string tableName = "__btrc_vtable";
+			while (parameterNames.has(tableName)) { tableName = tableName + "_"; }
+			IRNode tableVar = IRNode.variable(tableName);
+			statements.push(IRNode.variableDeclaration(vtable.tableType, tableName, IRNode.fieldAccess(receiver, vtable.tableField, true)));
+			statements.push(self.boundary.nativeNullGuard(tableVar, f"Native vtable {what}: null vtable", contract.realtimeSafe));
+			slotExpr = IRNode.fieldAccess(tableVar, vtable.slotName, true);
+		} else {
+			slotExpr = IRNode.fieldAccess(receiver, vtable.slotName, true);
+		}
+		statements.push(self.boundary.nativeNullGuard(slotExpr, f"Native vtable {what}: null slot", contract.realtimeSafe));
+		for index in range(contract.nonnullParameters.length) {
+			if (contract.nonnullParameters.get(index)) {
+				string pName = adapter.params.get(index).name;
+				statements.push(self.boundary.nativeNullGuard(IRNode.variable(pName), f"Native vtable {what}: null argument {pName}", contract.realtimeSafe));
+			}
+		}
+		Vector<IRNode> callArgs = [];
+		for index in range(1, adapter.params.length) { callArgs.push(IRNode.variable(adapter.params.get(index).name)); }
+		if (vtable.selfIndex >= 0) {
+			IRNode selfArg = vtable.selfIsVoid ? IRNode.cast(vtable.selfIsConst ? "const void*" : "void*", receiver) : receiver;
+			Vector<IRNode> merged = [];
+			for index in range(callArgs.length + 1) {
+				if (index == vtable.selfIndex) { merged.push(selfArg); }
+				else { merged.push(callArgs.get(index < vtable.selfIndex ? index : index - 1)); }
+			}
+			callArgs = merged;
+		}
+		IRNode call = IRNode.indirectCall(slotExpr, callArgs);
+		if (contract.realtimeSafe) { ((IRCallPayload)call.payload).realtimeProvenance = "typed-realtime-function"; }
+		if (adapter.returnType == "void") { statements.push(IRNode.expressionStatement(call)); }
+		else { statements.push(IRNode.returnStatement(call)); }
 		adapter.body = IRNode.block(statements);
 		var prototype = IRFunctionDecl(name, adapter.returnType, true);
 		prototype.params = self.cTypes.copyParameters(adapter.params);

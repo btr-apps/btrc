@@ -110,6 +110,9 @@ class CNativeLowerer:
         if contract.java_natives is not None:
             self._java.emit_java_natives_adapter(declaration, contract)
             return
+        if contract.vtable_call is not None:
+            self._emit_vtable_adapter(declaration, contract)
+            return
         parameters = [self._signatures.lower_source_param(parameter) for parameter in declaration.params]
         return_type = CType(text=self._types.render(declaration.return_type))
         statements = []
@@ -314,6 +317,76 @@ class CNativeLowerer:
                 )
             statements.extend(cleanup)
             statements.append(IRReturn(value=IRVar(name=result)))
+        else:
+            statements.append(IRReturn(value=call))
+        self._session.module.function_decls.append(
+            IRFunctionDecl(name=name, return_type=return_type, params=parameters, is_static=True)
+        )
+        self._session.module.function_defs.append(
+            IRFunctionDef(
+                name=name, return_type=return_type, params=parameters, body=IRBlock(stmts=statements), is_static=True
+            )
+        )
+
+    def _emit_vtable_adapter(self, declaration, contract):
+        vtable = contract.vtable_call
+        name = contract.adapter_symbol(declaration.name)
+        parameters = [self._signatures.lower_source_param(parameter) for parameter in declaration.params]
+        return_type = CType(text=self._types.render(declaration.return_type))
+        if contract.realtime_safe:
+            self._session.module.realtime_safe_externals.add("__builtin_trap")
+        receiver = IRVar(name=parameters[0].name)
+        what = f"{vtable.ops_name}.{vtable.slot_name}"
+        statements = [
+            self._boundary.native_null_guard(receiver, f"Native vtable {what}: null receiver", contract.realtime_safe)
+        ]
+        if vtable.table_field:
+            table_name = "__btrc_vtable"
+            while any(parameter.name == table_name for parameter in parameters):
+                table_name += "_"
+            table_var = IRVar(name=table_name)
+            statements.append(
+                IRVarDecl(
+                    c_type=CType(text=vtable.table_type),
+                    name=table_name,
+                    init=IRFieldAccess(obj=receiver, field=vtable.table_field, arrow=True),
+                )
+            )
+            statements.append(
+                self._boundary.native_null_guard(
+                    table_var, f"Native vtable {what}: null vtable", contract.realtime_safe
+                )
+            )
+            slot_expr = IRFieldAccess(obj=table_var, field=vtable.slot_name, arrow=True)
+        else:
+            slot_expr = IRFieldAccess(obj=receiver, field=vtable.slot_name, arrow=True)
+        statements.append(
+            self._boundary.native_null_guard(slot_expr, f"Native vtable {what}: null slot", contract.realtime_safe)
+        )
+        for index, nonnull in enumerate(contract.nonnull_parameters):
+            if nonnull:
+                statements.append(
+                    self._boundary.native_null_guard(
+                        IRVar(name=parameters[index].name),
+                        f"Native vtable {what}: null argument {parameters[index].name}",
+                        contract.realtime_safe,
+                    )
+                )
+        call_args = [IRVar(name=parameter.name) for parameter in parameters[1:]]
+        if vtable.self_index >= 0:
+            self_arg = (
+                IRCast(target_type=CType(text="const void*" if vtable.self_is_const else "void*"), expr=receiver)
+                if vtable.self_is_void
+                else receiver
+            )
+            call_args.insert(vtable.self_index, self_arg)
+        call = IRCall(
+            callee=slot_expr,
+            args=call_args,
+            realtime_provenance="typed-realtime-function" if contract.realtime_safe else "",
+        )
+        if return_type.text == "void":
+            statements.append(IRExprStmt(expr=call))
         else:
             statements.append(IRReturn(value=call))
         self._session.module.function_decls.append(

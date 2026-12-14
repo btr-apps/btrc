@@ -328,6 +328,25 @@ class FeNativeMacroWrapperBinding {
 	}
 }
 
+class FeNativeVtableBinding {
+	public string name;
+	public string structName;
+	public string tableField;
+	public int selfIndex;
+	public Vector<string> methods;
+	public Vector<string> realtimeSafe;
+	public Map<string, string> rename;
+	public FeNativeVtableBinding(string name, string structName, string tableField = "", int selfIndex = -1) {
+		self.name = name;
+		self.structName = structName;
+		self.tableField = tableField;
+		self.selfIndex = selfIndex;
+		self.methods = [];
+		self.realtimeSafe = [];
+		self.rename = {};
+	}
+}
+
 class FeNativeBinding {
 	/* Raw record-pointer handles released directly by one selected lifetime
 	 * operation, beside managed resources sharing that name. */
@@ -387,6 +406,7 @@ class FeNativeBinding {
 	public Map<string, string> rename = {};
 	public Vector<FeNativeEnumBinding> enums = [];
 	public Vector<FeNativeMacroWrapperBinding> macroWrappers = [];
+	public Vector<FeNativeVtableBinding> vtables = [];
 	public Vector<string> borrowedParameters;
 
 	public FeNativeBinding(string packageName, string module, string header, string language, string standard, Vector<string> symbols, Vector<string> operatingSystems, Vector<string> architectures) {
@@ -752,6 +772,16 @@ class FeManifestBlock {
 		self.rememberInventoryName("macroWrapperNames", name);
 	}
 
+	public void declareVtable(string name) {
+		if (self.hasInventoryName("vtableNames", name)) { FePackageFailure.fail(f"duplicate vtables table '{name}'"); }
+		self.rememberInventoryName("vtableNames", name);
+	}
+
+	public void declareVtableRename(string name) {
+		if (!self.hasInventoryName("vtableNames", name) || self.hasInventoryName("vtableRenameNames", name)) { FePackageFailure.fail("vtables rename requires one preceding vtable table and may not be duplicated"); }
+		self.rememberInventoryName("vtableRenameNames", name);
+	}
+
 	public void set(string key, string raw) {
 		if (self.fields.has(key)) {
 			FePackageFailure.fail(f"package manifest '{self.manifestPath}' {self.tableName} " + f"duplicates field '{key}'");
@@ -772,7 +802,7 @@ class FeManifestBlock {
 			if (key.startsWith("variadic-calls.")) { return true; }
 			if (key.startsWith("string-views.")) { return true; }
 			if (key.startsWith("unmanaged-handles.")) { return true; }
-			if (key.startsWith("rename.") || key.startsWith("enums.") || key.startsWith("macro-wrappers.")) { return true; }
+			if (key.startsWith("rename.") || key.startsWith("enums.") || key.startsWith("macro-wrappers.") || key.startsWith("vtables.")) { return true; }
 			if (key == "strip-prefix") { return true; }
 			if (key == "main-thread-globals" || key == "error-outputs") { return true; }
 			if (key.startsWith("callbacks.")) { return true; }
@@ -2726,6 +2756,83 @@ class FeManifestBlock {
 				binding.macroWrappers.push(FeNativeMacroWrapperBinding(wrapperName, macro, params, returns, rtSafe));
 			}
 		}
+		if (self.hasInventory("vtableNames")) {
+			if (binding.language != "c") { FePackageFailure.fail(f"{self.context()}.vtables requires a C binding"); }
+			Vector<string> orderedVtables = self.inventoryNames("vtableNames");
+			orderedVtables.sortBy((string left, string right) => Strings.lessThan(left, right));
+			Map<string, bool> occupied = {};
+			for sym in binding.symbols { occupied.put(sym, true); }
+			for target in seenRenameTargets.keys() { occupied.put(target, true); }
+			for ns in enumNamespaceNames.keys() { occupied.put(ns, true); }
+			for mw in binding.macroWrappers { occupied.put(mw.name, true); }
+			for opsName in orderedVtables {
+				string location = f"{self.context()}.vtables.{opsName}";
+				if (!self.identifier(opsName)) { FePackageFailure.fail(f"{self.context()}.vtables must map ASCII names to vtable tables"); }
+				if (occupied.has(opsName)) { FePackageFailure.fail(f"{location} conflicts with another imported name"); }
+				occupied.put(opsName, true);
+				string prefix = "vtables." + opsName + ".";
+				string renamePrefix = prefix + "rename.";
+				for key in self.fields.keys() {
+					if (!key.startsWith(prefix) || key.startsWith(renamePrefix)) { continue; }
+					string field = key.substring(prefix.length, key.length - prefix.length);
+					if (field != "struct" && field != "table-field" && field != "self-index" && field != "methods" && field != "realtime-safe") { FePackageFailure.fail(f"{location} contains unexpected field '{field}'"); }
+				}
+				if (!self.fields.has(prefix + "struct")) { FePackageFailure.fail(f"{location}.struct must name a selected C struct or typedef"); }
+				string structName = self.requiredText(prefix + "struct", true);
+				if (!self.identifier(structName) || !binding.symbols.contains(structName)) { FePackageFailure.fail(f"{location}.struct must name a selected C struct or typedef"); }
+				string tableField = "";
+				if (self.fields.has(prefix + "table-field")) {
+					tableField = self.requiredText(prefix + "table-field", true);
+					if (!self.identifier(tableField)) { FePackageFailure.fail(f"{location}.table-field must be an ASCII identifier"); }
+				}
+				int selfIndex = -1;
+				if (self.fields.has(prefix + "self-index")) {
+					string rawIdx = self.fields.get(prefix + "self-index").trim();
+					if (rawIdx.isEmpty() || rawIdx.length > 9) { FePackageFailure.fail(f"{location}.self-index must be a non-negative integer"); }
+					for ch in rawIdx { if (ch < '0' || ch > '9') { FePackageFailure.fail(f"{location}.self-index must be a non-negative integer"); } }
+					selfIndex = Strings.toInt(rawIdx);
+				}
+				Vector<string> methods = [];
+				if (self.fields.has(prefix + "methods")) {
+					methods = self.stringArray(prefix + "methods", true);
+					if (methods.length == 0) { FePackageFailure.fail(f"{location}.methods must name distinct ASCII slot identifiers"); }
+					Map<string, bool> seenMethods = {};
+					for item in methods {
+						if (!self.identifier(item) || seenMethods.has(item)) { FePackageFailure.fail(f"{location}.methods must name distinct ASCII slot identifiers"); }
+						seenMethods.put(item, true);
+					}
+				}
+				Vector<string> rtSlots = [];
+				if (self.fields.has(prefix + "realtime-safe")) {
+					rtSlots = self.stringArray(prefix + "realtime-safe", true);
+					Map<string, bool> seenRt = {};
+					for item in rtSlots {
+						if (!self.identifier(item) || seenRt.has(item)) { FePackageFailure.fail(f"{location}.realtime-safe must name distinct ASCII slot identifiers"); }
+						seenRt.put(item, true);
+						if (methods.length > 0 && !methods.contains(item)) { FePackageFailure.fail(f"{location}.realtime-safe must name listed methods"); }
+					}
+					rtSlots.sortBy((string left, string right) => Strings.lessThan(left, right));
+				}
+				var vtable = FeNativeVtableBinding(opsName, structName, tableField, selfIndex);
+				vtable.methods = methods;
+				vtable.realtimeSafe = rtSlots;
+				Vector<string> vtRenameKeys = [];
+				for key in self.fields.keys() {
+					if (key.startsWith(renamePrefix)) { vtRenameKeys.push(key); }
+				}
+				vtRenameKeys.sortBy((string left, string right) => Strings.lessThan(left, right));
+				Map<string, bool> seenVtTargets = {};
+				for key in vtRenameKeys {
+					string srcSlot = key.substring(renamePrefix.length, key.length - renamePrefix.length);
+					string dstName = self.requiredText(key, true);
+					if (!self.identifier(srcSlot) || !self.identifier(dstName) || (methods.length > 0 && !methods.contains(srcSlot))) { FePackageFailure.fail(f"{location}.rename must map slot names to ASCII identifiers"); }
+					if (seenVtTargets.has(dstName)) { FePackageFailure.fail(f"{location}.rename contains a duplicate target name"); }
+					seenVtTargets.put(dstName, true);
+					vtable.rename.put(srcSlot, dstName);
+				}
+				binding.vtables.push(vtable);
+			}
+		}
 	}
 
 	/* A `[[native.toolkits]]` entry: a shim toolkit module for Linux or Windows. */
@@ -3152,6 +3259,23 @@ class FePackageManifestParser {
 					section = macroWrappersPrefix + name;
 					continue;
 				}
+				string vtablesPrefix = "native.bindings.vtables.";
+				if (table.startsWith(vtablesPrefix)) {
+					if (block == null || !block.isBinding()) { FePackageFailure.fail("vtables requires a preceding native binding"); }
+					string suffix = table.substring(vtablesPrefix.length, table.length - vtablesPrefix.length);
+					if (suffix.endsWith(".rename")) {
+						string opsName = TOML.unquote(suffix.substring(0, suffix.length - 7));
+						if (!self.identifier(opsName)) { FePackageFailure.fail("vtables requires an ASCII vtable name"); }
+						block.declareVtableRename(opsName);
+						section = vtablesPrefix + opsName + ".rename";
+						continue;
+					}
+					string opsName = TOML.unquote(suffix);
+					if (!self.identifier(opsName)) { FePackageFailure.fail("vtables requires an ASCII vtable name"); }
+					block.declareVtable(opsName);
+					section = vtablesPrefix + opsName;
+					continue;
+				}
 				if (table.startsWith("native.bindings.resources.")) {
 					string name = table.substring(26, table.length - 26);
 					/* A unique resource may carry its callback table and that table's
@@ -3242,7 +3366,7 @@ class FePackageManifestParser {
 				if (section.startsWith("native.bindings.record-snapshots.")) { prefix = section.substring(16, section.length - 16) + "."; }
 				if (section.startsWith("native.bindings.initializers.")) { prefix = section.substring(16, section.length - 16) + "."; }
 				if (section.startsWith("native.bindings.copied-inputs.")) { prefix = section.substring(16, section.length - 16) + "."; }
-				if (section.startsWith("native.bindings.copied-outputs.") || section.startsWith("native.bindings.com-sinks.") || section.startsWith("native.bindings.natives.") || section.startsWith("native.bindings.classes.") || section.startsWith("native.bindings.enums.") || section.startsWith("native.bindings.macro-wrappers.")) { prefix = section.substring(16, section.length - 16) + "."; }
+				if (section.startsWith("native.bindings.copied-outputs.") || section.startsWith("native.bindings.com-sinks.") || section.startsWith("native.bindings.natives.") || section.startsWith("native.bindings.classes.") || section.startsWith("native.bindings.enums.") || section.startsWith("native.bindings.macro-wrappers.") || section.startsWith("native.bindings.vtables.")) { prefix = section.substring(16, section.length - 16) + "."; }
 				if (section == "native.bindings.rename") { prefix = "rename."; }
 				if (block == null) { FePackageFailure.fail(f"package manifest '{self.manifestPath}' field '{key}' requires a preceding native binding"); }
 				block.set(prefix + TOML.unquote(key), raw);
