@@ -75,6 +75,7 @@
 #include <unistd.h>
 #endif
 
+#include "../../../runtime/gpu/btrc_gpu_cache.h"
 #include "../../../runtime/gpu/btrc_gpu_driver.h"
 #include "../../../runtime/gpu/btrc_gpu_spirv_fuse.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
@@ -260,6 +261,8 @@ struct BtrcGpuDevice {
     uint64_t nextObjectId;  /* monotonic id for objects and staging chunks */
     VkDeviceSize hostPointerAlignment; /* zero without VK_EXT_external_memory_host */
     VkPipelineCache pipelineCache;
+    char pipelineCachePath[1024];
+    atomic_bool pipelineCacheDirty;
     VkSampler defaultSampler;
     /* One timeline semaphore when `hasTimeline` is true: submission N signals value N. */
     VkSemaphore timeline;
@@ -1282,6 +1285,27 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     };
     VkSemaphoreCreateInfo timeline = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &timelineType};
     VkPipelineCacheCreateInfo cache = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    void* cacheInitialData = NULL;
+    size_t cacheInitialSize = 0u;
+    atomic_init(&device->pipelineCacheDirty, false);
+    {
+        char cacheDir[768];
+        if (btrc_gpu_cache_resolve_dir(cacheDir, sizeof cacheDir)) {
+            uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "vk-v1");
+            key = btrc_gpu_cache_fnv1a64(key, &properties.properties.vendorID, sizeof properties.properties.vendorID);
+            key = btrc_gpu_cache_fnv1a64(key, &properties.properties.deviceID, sizeof properties.properties.deviceID);
+            key = btrc_gpu_cache_fnv1a64(key, &properties.properties.driverVersion, sizeof properties.properties.driverVersion);
+            key = btrc_gpu_cache_fnv1a64(key, properties.properties.pipelineCacheUUID, sizeof properties.properties.pipelineCacheUUID);
+            int written = snprintf(device->pipelineCachePath, sizeof device->pipelineCachePath, "%s/vk-%08x-%08x-%016llx.bin",
+                cacheDir, (unsigned)properties.properties.vendorID, (unsigned)properties.properties.deviceID, (unsigned long long)key);
+            if (written <= 0 || (size_t)written >= sizeof device->pipelineCachePath) {
+                device->pipelineCachePath[0] = '\0';
+            } else if (btrc_gpu_cache_read_file(device->pipelineCachePath, &cacheInitialData, &cacheInitialSize, 64u * 1024u * 1024u)) {
+                cache.initialDataSize = cacheInitialSize;
+                cache.pInitialData = cacheInitialData;
+            }
+        }
+    }
     VkSamplerCreateInfo sampler = {
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter = VK_FILTER_LINEAR,
@@ -1293,8 +1317,20 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         .maxAnisotropy = 1.0f,
         .maxLod = VK_LOD_CLAMP_NONE,
     };
-    bool created = (!device->hasTimeline || bvk_check(device, device->vk.CreateSemaphore(device->device, &timeline, NULL, &device->timeline), "creating the timeline semaphore", error))
-        && bvk_check(device, device->vk.CreatePipelineCache(device->device, &cache, NULL, &device->pipelineCache), "creating the pipeline cache", error)
+    bool timelineOk = !device->hasTimeline || bvk_check(device, device->vk.CreateSemaphore(device->device, &timeline, NULL, &device->timeline), "creating the timeline semaphore", error);
+    bool cacheOk = false;
+    if (timelineOk) {
+        VkResult cacheResult = device->vk.CreatePipelineCache(device->device, &cache, NULL, &device->pipelineCache);
+        if (cacheResult != VK_SUCCESS && cacheInitialData != NULL) {
+            /* Corrupt or incompatible on-disk cache: discard and start empty. */
+            VkPipelineCacheCreateInfo emptyCache = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+            cacheResult = device->vk.CreatePipelineCache(device->device, &emptyCache, NULL, &device->pipelineCache);
+        }
+        cacheOk = bvk_check(device, cacheResult, "creating the pipeline cache", error);
+    }
+    free(cacheInitialData);
+    bool created = timelineOk
+        && cacheOk
         && bvk_check(device, device->vk.CreateSampler(device->device, &sampler, NULL, &device->defaultSampler), "creating the default sampler", error);
     if (!created) {
         bvk_device_close(device);
@@ -1365,7 +1401,21 @@ static void bvk_device_close(BtrcGpuDevice* device) {
         if (device->timestamps != VK_NULL_HANDLE) { device->vk.DestroyQueryPool(device->device, device->timestamps, NULL); }
         for (uint32_t index = 0; index < device->passCount; index++) { device->vk.DestroyRenderPass(device->device, device->passes[index].pass, NULL); }
         if (device->defaultSampler != VK_NULL_HANDLE) { device->vk.DestroySampler(device->device, device->defaultSampler, NULL); }
-        if (device->pipelineCache != VK_NULL_HANDLE) { device->vk.DestroyPipelineCache(device->device, device->pipelineCache, NULL); }
+        if (device->pipelineCache != VK_NULL_HANDLE) {
+            if (atomic_load_explicit(&device->pipelineCacheDirty, memory_order_acquire) && device->pipelineCachePath[0] != '\0' && device->vk.GetPipelineCacheData != NULL) {
+                size_t dataSize = 0u;
+                if (device->vk.GetPipelineCacheData(device->device, device->pipelineCache, &dataSize, NULL) == VK_SUCCESS && dataSize > 0u && dataSize <= 64u * 1024u * 1024u) {
+                    void* data = malloc(dataSize);
+                    if (data != NULL) {
+                        if (device->vk.GetPipelineCacheData(device->device, device->pipelineCache, &dataSize, data) == VK_SUCCESS && dataSize > 0u) {
+                            (void)btrc_gpu_cache_write_atomic(device->pipelineCachePath, data, dataSize);
+                        }
+                        free(data);
+                    }
+                }
+            }
+            device->vk.DestroyPipelineCache(device->device, device->pipelineCache, NULL);
+        }
         if (device->timeline != VK_NULL_HANDLE) { device->vk.DestroySemaphore(device->device, device->timeline, NULL); }
         device->vk.DestroyDevice(device->device, NULL);
     }
@@ -2765,6 +2815,7 @@ static BtrcGpuPipeline* bvk_compute_pipeline_create(BtrcGpuDevice* device, const
         bvk_pipeline_free(pipeline);
         return NULL;
     }
+    atomic_store_explicit(&device->pipelineCacheDirty, true, memory_order_release);
     return pipeline;
 }
 
@@ -3102,7 +3153,9 @@ static bool bvk_render_pipeline_build(BtrcGpuDevice* device, BtrcGpuPipeline* pi
         .layout = pipeline->layout,
         .renderPass = pass,
     };
-    return bvk_check(device, device->vk.CreateGraphicsPipelines(device->device, device->pipelineCache, 1, &create, NULL, built), "vkCreateGraphicsPipelines", error);
+    bool ok = bvk_check(device, device->vk.CreateGraphicsPipelines(device->device, device->pipelineCache, 1, &create, NULL, built), "vkCreateGraphicsPipelines", error);
+    if (ok) { atomic_store_explicit(&device->pipelineCacheDirty, true, memory_order_release); }
+    return ok;
 }
 
 /* The variant of a render pipeline for a pass that resolves `resolveMask`,

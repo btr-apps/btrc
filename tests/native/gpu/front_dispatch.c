@@ -1,7 +1,9 @@
 /* What the front does for a compute dispatch before the backend sees it:
  * one pipeline per descriptor, the dispatch header, the buffer length words,
  * and extents converted to workgroup counts. */
+#define _POSIX_C_SOURCE 200809L
 #include "front_test.h"
+#include <time.h>
 
 /* A descriptor is identified by its address: the front caches one pipeline
  * per descriptor pointer. Every descriptor here therefore has static
@@ -187,6 +189,93 @@ static void test_indirect_unsupported(void) {
     printf("PASS indirect unsupported\n");
 }
 
+static uint64_t front_now_ns(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+
+/* Asynchronous shader preparation returns immediately without blocking the
+ * caller, deduplicates repeated requests, never blocks dispatches of already
+ * prepared shaders, and joins cleanly on synchronous prepare / dispatch / close. */
+static void test_prepare_async(BtrcGpuDevice* device) {
+    static BtrcGpuShaderDescriptor slowA;
+    static BtrcGpuShaderDescriptor fastB;
+    static BtrcGpuShaderDescriptor vertexOnly;
+    static BtrcGpuShaderDescriptor queued[4];
+    unsigned char uniforms[16];
+    BtrcGpuArguments argsA;
+    BtrcGpuArguments argsB;
+    BtrcGpuBatch* batch;
+    uint32_t beforeCreates;
+    uint64_t t0;
+    uint64_t elapsedNs;
+
+    slowA = front_shader(BTRC_GPU_STAGE_COMPUTE, "asyncSlowA", NULL, 0u, 16u);
+    fastB = front_shader(BTRC_GPU_STAGE_COMPUTE, "asyncFastB", NULL, 0u, 16u);
+    vertexOnly = front_shader(BTRC_GPU_STAGE_VERTEX, "asyncVertexOnly", NULL, 0u, 16u);
+    slowA.dispatchShape = BTRC_GPU_DISPATCH_GROUPS;
+    fastB.dispatchShape = BTRC_GPU_DISPATCH_GROUPS;
+    memset(uniforms, 0, sizeof uniforms);
+    argsA = front_arguments(&slowA, NULL, uniforms, NULL, NULL, 0u);
+    argsB = front_arguments(&fastB, NULL, uniforms, NULL, NULL, 0u);
+
+    /* Validation failures still report synchronously. */
+    REJECTED(btrc_gpu_device_prepare_async(NULL, &slowA, &error_), "GPU device");
+    REJECTED(btrc_gpu_device_prepare_async(device, NULL, &error_), "compute shader");
+    REJECTED(btrc_gpu_device_prepare_async(device, &vertexOnly, &error_), "compute");
+    CHECK(!btrc_gpu_device_is_prepared(device, &slowA));
+
+    /* Pre-warm fastB synchronously first. */
+    ACCEPTED(btrc_gpu_device_prepare(device, &fastB, &error_));
+    CHECK(btrc_gpu_device_is_prepared(device, &fastB));
+    beforeCreates = btrc_gpu_fake_call_count("compute_pipeline_create");
+
+    /* Schedule slowA under a 40ms backend compile delay: prepare_async must
+     * return immediately (< 10ms) and deduplicate a second request. */
+    btrc_gpu_fake_set_pipeline_delay_ms(40u);
+    t0 = front_now_ns();
+    ACCEPTED(btrc_gpu_device_prepare_async(device, &slowA, &error_));
+    ACCEPTED(btrc_gpu_device_prepare_async(device, &slowA, &error_));
+    elapsedNs = front_now_ns() - t0;
+    CHECK(elapsedNs < UINT64_C(10000000));
+
+    /* Dispatching already-cached fastB while slowA compiles in the background
+     * must not block on slowA's compile. */
+    t0 = front_now_ns();
+    batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_dispatch_groups(batch, &argsB, 1u, 1u, 1u, &error_));
+    btrc_gpu_batch_discard(batch);
+    elapsedNs = front_now_ns() - t0;
+    CHECK(elapsedNs < UINT64_C(15000000));
+
+    /* Joining via prepare() waits for the in-flight background compile without
+     * compiling a second copy; subsequent dispatch hits the warm cache. */
+    ACCEPTED(btrc_gpu_device_prepare(device, &slowA, &error_));
+    CHECK(btrc_gpu_device_is_prepared(device, &slowA));
+    CHECK(btrc_gpu_fake_call_count("compute_pipeline_create") == beforeCreates + 1u);
+
+    batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_dispatch_groups(batch, &argsA, 1u, 1u, 1u, &error_));
+    btrc_gpu_batch_discard(batch);
+    CHECK(btrc_gpu_fake_call_count("compute_pipeline_create") == beforeCreates + 1u);
+
+    /* Closing a device while async shaders are queued drops unstarted work and
+     * joins the background worker cleanly without leaking pipelines. */
+    {
+        BtrcGpuDevice* closing = front_open_device();
+        btrc_gpu_fake_set_pipeline_delay_ms(25u);
+        for (uint32_t i = 0u; i < 4u; i++) {
+            queued[i] = front_shader(BTRC_GPU_STAGE_COMPUTE, "asyncQueued", NULL, 0u, 16u);
+            queued[i].dispatchShape = BTRC_GPU_DISPATCH_GROUPS;
+            ACCEPTED(btrc_gpu_device_prepare_async(closing, &queued[i], &error_));
+        }
+        btrc_gpu_device_close(closing);
+    }
+    btrc_gpu_fake_set_pipeline_delay_ms(0u);
+    printf("PASS prepare async\n");
+}
+
 int main(void) {
     BtrcGpuDevice* device;
     btrc_gpu_fake_install();
@@ -195,6 +284,7 @@ int main(void) {
     test_pixels_and_groups(device);
     test_indirect(device);
     test_specializations(device);
+    test_prepare_async(device);
     btrc_gpu_device_close(device);
     test_indirect_unsupported();
     /* Closing a device destroys the pipelines it cached. */

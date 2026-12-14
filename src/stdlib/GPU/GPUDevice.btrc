@@ -226,9 +226,23 @@ class GPUDevice {
 		if (!btrc_gpu_device_prepare(self.driverDevice(), kernel, &error)) { throw GPUDriver.describe(error); }
 	}
 
+	/// Schedules off-thread compilation of a compute pipeline without blocking the caller.
+	/// Safe to call on `@ui` during startup or panel warmup; duplicate or already-cached
+	/// kernels return immediately without redundant work.
+	/// @param kernel a typed compute function
+	/// @throws when the device is closed or the shader descriptor is invalid
+	public void prepareAsync(GPUComputeShader kernel) {
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_device_prepare_async(self.driverDevice(), kernel, &error)) { throw GPUDriver.describe(error); }
+	}
+
+	/// Reports whether a compute pipeline is already compiled and resident in the device cache.
+	/// Never blocks and is safe to poll from `@ui` to observe asynchronous warmup progress.
+	/// @param kernel a typed compute function
+	public bool isPrepared(GPUComputeShader kernel) { return btrc_gpu_device_is_prepared(self.driverDevice(), kernel); }
+
 	/// Blocks until every submitted batch has completed.
-	@blocking(gpuWait)
-	public void waitIdle(long timeoutMilliseconds = 30000) {
+	@blocking(gpuWait) public void waitIdle(long timeoutMilliseconds = 30000) {
 		BlockingGuard.check("GPUDevice.waitIdle");
 		GPUDriver.awaitIdle(self.driverDevice(), timeoutMilliseconds);
 	}

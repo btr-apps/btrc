@@ -82,6 +82,7 @@ static uint32_t fake_counts[FAKE_MEMBER_COUNT];
 static uint32_t fake_groups[3];
 static uint16_t fake_buffer_age = 0u;
 static uint32_t fake_last_damage_count = 0u;
+static uint32_t fake_pipeline_delay_ms = 0u;
 static char fake_log_text[1u << 18];
 static size_t fake_log_length = 0u;
 
@@ -471,7 +472,17 @@ static BtrcGpuPipeline* fake_new_pipeline(const BtrcGpuShaderDescriptor* first, 
 }
 
 static BtrcGpuPipeline* fake_compute_pipeline_create(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
+    uint32_t delayMs;
     (void)device;
+    pthread_mutex_lock(&fake_lock);
+    delayMs = fake_pipeline_delay_ms;
+    pthread_mutex_unlock(&fake_lock);
+    if (delayMs > 0u) {
+        struct timespec req;
+        req.tv_sec = (time_t)(delayMs / 1000u);
+        req.tv_nsec = (long)((delayMs % 1000u) * 1000000u);
+        nanosleep(&req, NULL);
+    }
     fake_note(FAKE_compute_pipeline_create, "shader=%s", fake_shader(shader));
     return fake_new_pipeline(shader, NULL, error);
 }
@@ -1070,6 +1081,7 @@ void btrc_gpu_fake_reset(void) {
     memset(fake_groups, 0, sizeof fake_groups);
     fake_buffer_age = 0u;
     fake_last_damage_count = 0u;
+    fake_pipeline_delay_ms = 0u;
     fake_log_length = 0u;
     fake_log_text[0] = '\0';
     pthread_cond_broadcast(&fake_released);
@@ -1084,6 +1096,12 @@ void btrc_gpu_fake_install(void) {
 void btrc_gpu_fake_set_reject_zero_specialization(bool reject) {
     pthread_mutex_lock(&fake_lock);
     fake_reject_zero_specialization = reject;
+    pthread_mutex_unlock(&fake_lock);
+}
+
+void btrc_gpu_fake_set_pipeline_delay_ms(uint32_t milliseconds) {
+    pthread_mutex_lock(&fake_lock);
+    fake_pipeline_delay_ms = milliseconds;
     pthread_mutex_unlock(&fake_lock);
 }
 

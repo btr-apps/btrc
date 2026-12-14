@@ -45,6 +45,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../../../runtime/gpu/btrc_gpu_cache.h"
 #include "../../../runtime/gpu/btrc_gpu_driver.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
 
@@ -71,6 +72,10 @@ struct BtrcGpuDevice {
 	void* queue;          /* id<MTLCommandQueue> */
 	void* defaultSampler; /* id<MTLSamplerState> */
 	void* depthDisabled;  /* id<MTLDepthStencilState> */
+	void* binaryArchive;  /* id<MTLBinaryArchive>, or NULL */
+	char archivePath[1024];
+	pthread_mutex_t archiveLock;
+	bool archiveDirty;
 	BtrcGpuDeviceInfo info;
 	pthread_mutex_t lock;
 	pthread_cond_t idle;
@@ -422,12 +427,79 @@ static uint64_t btrcMetalDeadline(uint64_t timeoutNanoseconds) {
 	return timeoutNanoseconds > UINT64_MAX - 1u - now ? UINT64_MAX - 1u : now + timeoutNanoseconds;
 }
 
+static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
+	if (@available(macOS 11.0, iOS 14.0, *)) {
+		char dir[768];
+		if (!btrc_gpu_cache_resolve_dir(dir, sizeof dir)) { return; }
+		uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "metal-v1");
+		key = btrc_gpu_cache_fnv1a64_str(key, device.name != nil ? device.name.UTF8String : "");
+		uint64_t registryId = (uint64_t)device.registryID;
+		key = btrc_gpu_cache_fnv1a64(key, &registryId, sizeof registryId);
+		NSString* osVersion = [NSProcessInfo processInfo].operatingSystemVersionString;
+		key = btrc_gpu_cache_fnv1a64_str(key, osVersion != nil ? osVersion.UTF8String : "");
+		int written = snprintf(record->archivePath, sizeof record->archivePath, "%s/metal-%016llx.metallib", dir, (unsigned long long)key);
+		if (written <= 0 || (size_t)written >= sizeof record->archivePath) {
+			record->archivePath[0] = '\0';
+			return;
+		}
+		MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
+		NSError* archiveError = nil;
+		id<MTLBinaryArchive> archive = nil;
+		if (access(record->archivePath, R_OK) == 0) {
+			desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:record->archivePath]];
+			archive = [device newBinaryArchiveWithDescriptor:desc error:&archiveError];
+			if (archive == nil) {
+				/* Corrupt or driver-mismatched archive: discard and rebuild cleanly. */
+				unlink(record->archivePath);
+				desc.url = nil;
+				archiveError = nil;
+			}
+		}
+		if (archive == nil) { archive = [device newBinaryArchiveWithDescriptor:desc error:&archiveError]; }
+		BTRC_METAL_DROP(desc);
+		if (archive != nil) {
+			record->binaryArchive = btrcMetalHold(archive);
+			BTRC_METAL_DROP(archive);
+		}
+	}
+}
+
+static void btrcMetalArchiveFlush(BtrcGpuDevice* device) {
+	if (device == NULL) { return; }
+	if (@available(macOS 11.0, iOS 14.0, *)) {
+		@autoreleasepool {
+			pthread_mutex_lock(&device->archiveLock);
+			if (device->binaryArchive != NULL && device->archiveDirty && device->archivePath[0] != '\0') {
+				char tmpPath[1280];
+				if (btrc_gpu_cache_temp_path(device->archivePath, tmpPath, sizeof tmpPath)) {
+					NSURL* tmpUrl = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmpPath]];
+					NSError* saveError = nil;
+					id<MTLBinaryArchive> archive = BTRC_METAL(id<MTLBinaryArchive>, device->binaryArchive);
+					if ([archive serializeToURL:tmpUrl error:&saveError]) {
+						if (rename(tmpPath, device->archivePath) == 0) {
+							device->archiveDirty = false;
+						} else {
+							unlink(tmpPath);
+						}
+					} else {
+						unlink(tmpPath);
+					}
+				}
+			}
+			pthread_mutex_unlock(&device->archiveLock);
+		}
+	}
+}
+
 static void btrcMetalDeviceRelease(BtrcGpuDevice* device) {
 	if (atomic_fetch_sub(&device->references, 1) != 1) { return; }
+	btrcMetalArchiveFlush(device);
+	btrcMetalUnhold(device->binaryArchive);
 	btrcMetalUnhold(device->depthDisabled);
 	btrcMetalUnhold(device->defaultSampler);
 	btrcMetalUnhold(device->queue);
 	btrcMetalUnhold(device->device);
+	pthread_mutex_destroy(&device->archiveLock);
 	pthread_cond_destroy(&device->idle);
 	pthread_mutex_destroy(&device->lock);
 	free(device);
@@ -690,9 +762,11 @@ static BtrcGpuDevice* btrcMetalDeviceOpen(const BtrcGpuDeviceDescriptor* descrip
 			record->info = info;
 			pthread_mutex_init(&record->lock, NULL);
 			pthread_cond_init(&record->idle, NULL);
+			pthread_mutex_init(&record->archiveLock, NULL);
 			atomic_init(&record->pending, 0u);
 			atomic_init(&record->idleWaiters, 0u);
 			atomic_init(&record->lastGpuEndBits, 0u);
+			btrcMetalArchiveOpen(record, device);
 		}
 		BTRC_METAL_DROP(depthDisabled);
 		BTRC_METAL_DROP(depthDescriptor);
@@ -705,7 +779,10 @@ static BtrcGpuDevice* btrcMetalDeviceOpen(const BtrcGpuDeviceDescriptor* descrip
 }
 
 static void btrcMetalDeviceClose(BtrcGpuDevice* device) {
-	if (device != NULL) { btrcMetalDeviceRelease(device); }
+	if (device != NULL) {
+		btrcMetalArchiveFlush(device);
+		btrcMetalDeviceRelease(device);
+	}
 }
 
 static void btrcMetalDeviceInfo(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info) { *info = device->info; }
@@ -1114,8 +1191,34 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 	@autoreleasepool {
 		id<MTLFunction> function = btrcMetalFunction(device, shader, error);
 		if (function == nil) { return NULL; }
+		id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
 		NSError* failure = nil;
-		id<MTLComputePipelineState> state = [BTRC_METAL(id<MTLDevice>, device->device) newComputePipelineStateWithFunction:function error:&failure];
+		id<MTLComputePipelineState> state = nil;
+		if (@available(macOS 11.0, iOS 14.0, *)) {
+			if (device->binaryArchive != NULL) {
+				MTLComputePipelineDescriptor* desc = [[MTLComputePipelineDescriptor alloc] init];
+				desc.computeFunction = function;
+				id<MTLBinaryArchive> archive = BTRC_METAL(id<MTLBinaryArchive>, device->binaryArchive);
+				desc.binaryArchives = @[archive];
+				NSError* missError = nil;
+				pthread_mutex_lock(&device->archiveLock);
+				state = [metal newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&missError];
+				pthread_mutex_unlock(&device->archiveLock);
+				if (state == nil) {
+					state = [metal newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionNone reflection:nil error:&failure];
+					if (state != nil) {
+						NSError* addError = nil;
+						pthread_mutex_lock(&device->archiveLock);
+						if ([archive addComputePipelineFunctionsWithDescriptor:desc error:&addError]) { device->archiveDirty = true; }
+						pthread_mutex_unlock(&device->archiveLock);
+					}
+				}
+				BTRC_METAL_DROP(desc);
+			}
+		}
+		if (state == nil && failure == nil) {
+			state = [metal newComputePipelineStateWithFunction:function error:&failure];
+		}
 		BTRC_METAL_DROP(function);
 		if (state == nil) {
 			btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no compute pipeline for '%s': %s", shader->name, btrcMetalReason(failure));
@@ -1265,7 +1368,29 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 			pipeline.vertexDescriptor = layout;
 		}
 		NSError* failure = nil;
-		id<MTLRenderPipelineState> state = [metal newRenderPipelineStateWithDescriptor:pipeline error:&failure];
+		id<MTLRenderPipelineState> state = nil;
+		if (@available(macOS 11.0, iOS 14.0, *)) {
+			if (device->binaryArchive != NULL) {
+				id<MTLBinaryArchive> archive = BTRC_METAL(id<MTLBinaryArchive>, device->binaryArchive);
+				pipeline.binaryArchives = @[archive];
+				NSError* missError = nil;
+				pthread_mutex_lock(&device->archiveLock);
+				state = [metal newRenderPipelineStateWithDescriptor:pipeline options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&missError];
+				pthread_mutex_unlock(&device->archiveLock);
+				if (state == nil) {
+					state = [metal newRenderPipelineStateWithDescriptor:pipeline options:MTLPipelineOptionNone reflection:nil error:&failure];
+					if (state != nil) {
+						NSError* addError = nil;
+						pthread_mutex_lock(&device->archiveLock);
+						if ([archive addRenderPipelineFunctionsWithDescriptor:pipeline error:&addError]) { device->archiveDirty = true; }
+						pthread_mutex_unlock(&device->archiveLock);
+					}
+				}
+			}
+		}
+		if (state == nil && failure == nil) {
+			state = [metal newRenderPipelineStateWithDescriptor:pipeline error:&failure];
+		}
 
 		MTLDepthStencilDescriptor* depth = [[MTLDepthStencilDescriptor alloc] init];
 		if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {

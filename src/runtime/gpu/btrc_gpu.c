@@ -68,8 +68,13 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#define BTRC_GPU_THREADS_WIN32 1
 #else
 #include <fcntl.h>
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#include <pthread.h>
+#define BTRC_GPU_THREADS_POSIX 1
+#endif
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -90,10 +95,18 @@ typedef struct FrontSpecializedShader {
     uint64_t values[];
 } FrontSpecializedShader;
 
+typedef enum FrontComputeState {
+    FRONT_COMPUTE_EMPTY = 0,
+    FRONT_COMPUTE_BUILDING = 1,
+    FRONT_COMPUTE_READY = 2,
+    FRONT_COMPUTE_FAILED = 3
+} FrontComputeState;
+
 typedef struct FrontComputeEntry {
     FrontSpecializedShader* specialized;
     const BtrcGpuShaderDescriptor* shader;
     BtrcGpuPipeline* pipeline;
+    uint32_t state; /* FrontComputeState */
 } FrontComputeEntry;
 
 #define FRONT_FUSED_CACHE_MAX 64u
@@ -152,10 +165,34 @@ typedef struct FrontDevice {
     BtrcGpuDevice* backend;
     BtrcGpuDeviceInfo info;
     /* Compute pipelines by descriptor address and specialization values: open addressing, a capacity
-     * that is a power of two, at most half full. */
+     * that is a power of two, at most half full. Guarded by computeLock; backend compilation runs
+     * unlocked so async preparation never blocks cached dispatches or UI warmup calls. */
     FrontComputeEntry* compute;
     uint32_t computeCount;
     uint32_t computeCapacity;
+#if defined(BTRC_GPU_THREADS_WIN32)
+    CRITICAL_SECTION computeLock;
+    CONDITION_VARIABLE computeCond;
+    HANDLE prepareThread;
+    bool computeSyncReady;
+    bool prepareThreadStarted;
+    bool prepareStop;
+    const BtrcGpuShaderDescriptor** prepareQueue;
+    uint32_t prepareHead;
+    uint32_t prepareCount;
+    uint32_t prepareCapacity;
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    pthread_mutex_t computeLock;
+    pthread_cond_t computeCond;
+    pthread_t prepareThread;
+    bool computeSyncReady;
+    bool prepareThreadStarted;
+    bool prepareStop;
+    const BtrcGpuShaderDescriptor** prepareQueue;
+    uint32_t prepareHead;
+    uint32_t prepareCount;
+    uint32_t prepareCapacity;
+#endif
     /* Bounded fused stage-chain pipeline cache (ABI v3). */
     FrontFusedEntry fused[FRONT_FUSED_CACHE_MAX];
     uint32_t fusedCount;
@@ -747,6 +784,26 @@ BtrcGpuDevice* btrc_gpu_device_adopt(const BtrcGpuDriver* driver, BtrcGpuDevice*
     }
     device->driver = driver;
     device->backend = backendDevice;
+#if defined(BTRC_GPU_THREADS_WIN32)
+    InitializeCriticalSection(&device->computeLock);
+    InitializeConditionVariable(&device->computeCond);
+    device->computeSyncReady = true;
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    if (pthread_mutex_init(&device->computeLock, NULL) != 0) {
+        driver->device_close(backendDevice);
+        free(device);
+        front_out_of_memory(error);
+        return NULL;
+    }
+    if (pthread_cond_init(&device->computeCond, NULL) != 0) {
+        pthread_mutex_destroy(&device->computeLock);
+        driver->device_close(backendDevice);
+        free(device);
+        front_out_of_memory(error);
+        return NULL;
+    }
+    device->computeSyncReady = true;
+#endif
     atomic_flag_clear(&device->uploadLock);
     device->uploadNextFlush = 1u;
     driver->device_info(backendDevice, &device->info);
@@ -798,15 +855,82 @@ BtrcGpuDevice* btrc_gpu_device_open(const BtrcGpuDeviceDescriptor* descriptor, B
     return handle;
 }
 
+static void front_compute_lock(FrontDevice* device) {
+#if defined(BTRC_GPU_THREADS_WIN32)
+    EnterCriticalSection(&device->computeLock);
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    pthread_mutex_lock(&device->computeLock);
+#else
+    (void)device;
+#endif
+}
+
+static void front_compute_unlock(FrontDevice* device) {
+#if defined(BTRC_GPU_THREADS_WIN32)
+    LeaveCriticalSection(&device->computeLock);
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    pthread_mutex_unlock(&device->computeLock);
+#else
+    (void)device;
+#endif
+}
+
+static void front_compute_wait(FrontDevice* device) {
+#if defined(BTRC_GPU_THREADS_WIN32)
+    SleepConditionVariableCS(&device->computeCond, &device->computeLock, INFINITE);
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    pthread_cond_wait(&device->computeCond, &device->computeLock);
+#else
+    (void)device;
+#endif
+}
+
+static void front_compute_broadcast(FrontDevice* device) {
+#if defined(BTRC_GPU_THREADS_WIN32)
+    WakeAllConditionVariable(&device->computeCond);
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    pthread_cond_broadcast(&device->computeCond);
+#else
+    (void)device;
+#endif
+}
+
 static void front_upload_close(FrontDevice* device);
 static void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer* buffer, const BtrcGpuTexture* texture);
 
 void btrc_gpu_device_close(BtrcGpuDevice* handle) {
     FrontDevice* device = front_device(handle);
     if (device == NULL) { return; }
+#if defined(BTRC_GPU_THREADS_WIN32) || defined(BTRC_GPU_THREADS_POSIX)
+    if (device->computeSyncReady) {
+        front_compute_lock(device);
+        device->prepareStop = true;
+        device->prepareHead = 0u;
+        device->prepareCount = 0u;
+        front_compute_broadcast(device);
+        bool joinWorker = device->prepareThreadStarted;
+        device->prepareThreadStarted = false;
+        front_compute_unlock(device);
+        if (joinWorker) {
+#if defined(BTRC_GPU_THREADS_WIN32)
+            WaitForSingleObject(device->prepareThread, INFINITE);
+            CloseHandle(device->prepareThread);
+            device->prepareThread = NULL;
+#else
+            pthread_join(device->prepareThread, NULL);
+#endif
+        }
+        free(device->prepareQueue);
+        device->prepareQueue = NULL;
+        device->prepareCapacity = 0u;
+    }
+#endif
     front_upload_close(device);
     for (uint32_t index = 0u; index < device->computeCapacity; index++) {
-        if (device->compute[index].shader != NULL) { device->driver->pipeline_destroy(device->compute[index].pipeline); free(device->compute[index].specialized); }
+        if (device->compute[index].shader != NULL) {
+            if (device->compute[index].pipeline != NULL) { device->driver->pipeline_destroy(device->compute[index].pipeline); }
+            free(device->compute[index].specialized);
+        }
     }
     free(device->compute);
     for (uint32_t fidx = 0u; fidx < device->fusedCount; fidx++) {
@@ -814,6 +938,14 @@ void btrc_gpu_device_close(BtrcGpuDevice* handle) {
             device->driver->pipeline_destroy(device->fused[fidx].pipeline);
         }
     }
+#if defined(BTRC_GPU_THREADS_WIN32)
+    if (device->computeSyncReady) { DeleteCriticalSection(&device->computeLock); }
+#elif defined(BTRC_GPU_THREADS_POSIX)
+    if (device->computeSyncReady) {
+        pthread_cond_destroy(&device->computeCond);
+        pthread_mutex_destroy(&device->computeLock);
+    }
+#endif
     device->driver->device_close(device->backend);
     free(device);
 }
@@ -1017,54 +1149,221 @@ static FrontComputeEntry* front_compute_slot(FrontComputeEntry* entries, uint32_
     return &entries[index];
 }
 
-static BtrcGpuPipeline* front_cached_compute_pipeline(const FrontDevice* device, const BtrcGpuShaderDescriptor* shader, const uint64_t* values) {
-    if (device->computeCapacity == 0u) { return NULL; }
-    return front_compute_slot(device->compute, device->computeCapacity, shader, values)->pipeline;
-}
-
-/* Creates and caches the pipeline of a descriptor that `front_check_shader`
- * accepted and the cache does not hold. */
-static BtrcGpuPipeline* front_create_compute_pipeline(FrontDevice* device, const BtrcGpuShaderDescriptor* shader, const uint64_t* values, BtrcGpuError* error) {
-    FrontComputeEntry* slot;
-    FrontSpecializedShader* specialized;
-    BtrcGpuPipeline* pipeline;
-    if (device->computeCount >= device->computeCapacity / 2u) {
-        if (device->computeCapacity > UINT32_MAX / 2u) { front_out_of_memory(error); return NULL; }
-        uint32_t capacity = device->computeCapacity == 0u ? 16u : device->computeCapacity * 2u;
-        FrontComputeEntry* grown = (FrontComputeEntry*)calloc(capacity, sizeof *grown);
-        if (grown == NULL) {
-            front_out_of_memory(error);
-            return NULL;
-        }
-        for (uint32_t index = 0u; index < device->computeCapacity; index++) {
-            FrontComputeEntry entry = device->compute[index];
-            if (entry.shader != NULL) {
-                const uint64_t* tuple = entry.specialized == NULL ? NULL : entry.specialized->values;
-                *front_compute_slot(grown, capacity, entry.shader, tuple) = entry;
-            }
-        }
-        free(device->compute);
-        device->compute = grown;
-        device->computeCapacity = capacity;
+static BtrcGpuPipeline* front_cached_compute_pipeline(FrontDevice* device, const BtrcGpuShaderDescriptor* shader, const uint64_t* values) {
+    BtrcGpuPipeline* pipeline = NULL;
+    front_compute_lock(device);
+    if (device->computeCapacity != 0u) {
+        FrontComputeEntry* slot = front_compute_slot(device->compute, device->computeCapacity, shader, values);
+        if (slot->shader != NULL && slot->state == FRONT_COMPUTE_READY) { pipeline = slot->pipeline; }
     }
-    specialized = front_specialize(shader, values, error);
-    if (shader->specializationCount != 0u && specialized == NULL) { return NULL; }
-    pipeline = device->driver->compute_pipeline_create(device->backend, specialized == NULL ? shader : &specialized->descriptor, error);
-    if (pipeline == NULL) { free(specialized); return NULL; }
-    slot = front_compute_slot(device->compute, device->computeCapacity, shader, values);
-    slot->specialized = specialized;
-    slot->shader = shader;
-    slot->pipeline = pipeline;
-    device->computeCount++;
+    front_compute_unlock(device);
     return pipeline;
 }
+
+/* Creates (or waits for an in-flight compilation of) the pipeline of a
+ * descriptor that `front_check_shader` accepted. Backend compilation runs
+ * without holding `computeLock` so concurrent lookups and async warmup never
+ * stall on one shader's compile time. */
+static BtrcGpuPipeline* front_create_compute_pipeline(FrontDevice* device, const BtrcGpuShaderDescriptor* shader, const uint64_t* values, BtrcGpuError* error) {
+    FrontComputeEntry* slot;
+    const BtrcGpuShaderDescriptor* target = NULL;
+    BtrcGpuPipeline* pipeline = NULL;
+    front_compute_lock(device);
+    for (;;) {
+        if (device->computeCapacity != 0u) {
+            slot = front_compute_slot(device->compute, device->computeCapacity, shader, values);
+            if (slot->shader != NULL) {
+                if (slot->state == FRONT_COMPUTE_READY) {
+                    pipeline = slot->pipeline;
+                    front_compute_unlock(device);
+                    return pipeline;
+                }
+                if (slot->state == FRONT_COMPUTE_BUILDING) {
+                    front_compute_wait(device);
+                    continue;
+                }
+                /* Previous attempt failed: transition back to BUILDING and retry. */
+                slot->state = FRONT_COMPUTE_BUILDING;
+                target = slot->specialized == NULL ? shader : &slot->specialized->descriptor;
+                break;
+            }
+        }
+        if (device->computeCount >= device->computeCapacity / 2u) {
+            if (device->computeCapacity > UINT32_MAX / 2u) {
+                front_compute_unlock(device);
+                front_out_of_memory(error);
+                return NULL;
+            }
+            uint32_t capacity = device->computeCapacity == 0u ? 16u : device->computeCapacity * 2u;
+            FrontComputeEntry* grown = (FrontComputeEntry*)calloc(capacity, sizeof *grown);
+            if (grown == NULL) {
+                front_compute_unlock(device);
+                front_out_of_memory(error);
+                return NULL;
+            }
+            for (uint32_t index = 0u; index < device->computeCapacity; index++) {
+                FrontComputeEntry entry = device->compute[index];
+                if (entry.shader != NULL) {
+                    const uint64_t* tuple = entry.specialized == NULL ? NULL : entry.specialized->values;
+                    *front_compute_slot(grown, capacity, entry.shader, tuple) = entry;
+                }
+            }
+            free(device->compute);
+            device->compute = grown;
+            device->computeCapacity = capacity;
+        }
+        FrontSpecializedShader* specialized = front_specialize(shader, values, error);
+        if (shader->specializationCount != 0u && specialized == NULL) {
+            front_compute_unlock(device);
+            return NULL;
+        }
+        slot = front_compute_slot(device->compute, device->computeCapacity, shader, values);
+        slot->specialized = specialized;
+        slot->shader = shader;
+        slot->pipeline = NULL;
+        slot->state = FRONT_COMPUTE_BUILDING;
+        device->computeCount++;
+        target = specialized == NULL ? shader : &specialized->descriptor;
+        break;
+    }
+    front_compute_unlock(device);
+
+    pipeline = device->driver->compute_pipeline_create(device->backend, target, error);
+
+    front_compute_lock(device);
+    slot = front_compute_slot(device->compute, device->computeCapacity, shader, values);
+    if (pipeline != NULL) {
+        slot->pipeline = pipeline;
+        slot->state = FRONT_COMPUTE_READY;
+    } else {
+        slot->pipeline = NULL;
+        slot->state = FRONT_COMPUTE_FAILED;
+    }
+    front_compute_broadcast(device);
+    front_compute_unlock(device);
+    return pipeline;
+}
+
+#if defined(BTRC_GPU_THREADS_WIN32) || defined(BTRC_GPU_THREADS_POSIX)
+static void front_prepare_worker_run(FrontDevice* device) {
+    for (;;) {
+        front_compute_lock(device);
+        while (!device->prepareStop && device->prepareCount == 0u) {
+            front_compute_wait(device);
+        }
+        if (device->prepareStop) {
+            front_compute_unlock(device);
+            return;
+        }
+        const BtrcGpuShaderDescriptor* shader = device->prepareQueue[device->prepareHead];
+        device->prepareHead = (device->prepareHead + 1u) % device->prepareCapacity;
+        device->prepareCount--;
+        front_compute_unlock(device);
+        BtrcGpuError ignored;
+        memset(&ignored, 0, sizeof ignored);
+        (void)front_create_compute_pipeline(device, shader, NULL, &ignored);
+    }
+}
+
+#if defined(BTRC_GPU_THREADS_WIN32)
+static DWORD WINAPI front_prepare_worker_main(LPVOID argument) {
+    front_prepare_worker_run((FrontDevice*)argument);
+    return 0u;
+}
+#else
+static void* front_prepare_worker_main(void* argument) {
+    front_prepare_worker_run((FrontDevice*)argument);
+    return NULL;
+}
+#endif
+#endif
 
 bool btrc_gpu_device_prepare(BtrcGpuDevice* handle, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
     FrontDevice* device = front_device(handle);
     if (device == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device"); }
     if (shader == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required"); }
     if (!front_check_shader(device, shader, BTRC_GPU_STAGE_COMPUTE, error)) { return false; }
-    return front_cached_compute_pipeline(device, shader, NULL) != NULL || front_create_compute_pipeline(device, shader, NULL, error) != NULL;
+    return front_create_compute_pipeline(device, shader, NULL, error) != NULL;
+}
+
+bool btrc_gpu_device_prepare_async(BtrcGpuDevice* handle, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
+    FrontDevice* device = front_device(handle);
+    if (device == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device"); }
+    if (shader == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required"); }
+    if (!front_check_shader(device, shader, BTRC_GPU_STAGE_COMPUTE, error)) { return false; }
+#if defined(BTRC_GPU_THREADS_WIN32) || defined(BTRC_GPU_THREADS_POSIX)
+    front_compute_lock(device);
+    if (device->prepareStop) {
+        front_compute_unlock(device);
+        return true;
+    }
+    if (device->computeCapacity != 0u) {
+        FrontComputeEntry* slot = front_compute_slot(device->compute, device->computeCapacity, shader, NULL);
+        if (slot->shader != NULL && (slot->state == FRONT_COMPUTE_READY || slot->state == FRONT_COMPUTE_BUILDING)) {
+            front_compute_unlock(device);
+            return true;
+        }
+    }
+    for (uint32_t offset = 0u; offset < device->prepareCount; offset++) {
+        uint32_t index = (device->prepareHead + offset) % device->prepareCapacity;
+        if (device->prepareQueue[index] == shader) {
+            front_compute_unlock(device);
+            return true;
+        }
+    }
+    if (device->prepareCount == device->prepareCapacity) {
+        if (device->prepareCapacity > UINT32_MAX / 2u) {
+            front_compute_unlock(device);
+            front_out_of_memory(error);
+            return false;
+        }
+        uint32_t capacity = device->prepareCapacity == 0u ? 16u : device->prepareCapacity * 2u;
+        const BtrcGpuShaderDescriptor** grown = (const BtrcGpuShaderDescriptor**)calloc(capacity, sizeof *grown);
+        if (grown == NULL) {
+            front_compute_unlock(device);
+            front_out_of_memory(error);
+            return false;
+        }
+        for (uint32_t offset = 0u; offset < device->prepareCount; offset++) {
+            grown[offset] = device->prepareQueue[(device->prepareHead + offset) % device->prepareCapacity];
+        }
+        free(device->prepareQueue);
+        device->prepareQueue = grown;
+        device->prepareHead = 0u;
+        device->prepareCapacity = capacity;
+    }
+    uint32_t tail = (device->prepareHead + device->prepareCount) % device->prepareCapacity;
+    device->prepareQueue[tail] = shader;
+    device->prepareCount++;
+    if (!device->prepareThreadStarted) {
+#if defined(BTRC_GPU_THREADS_WIN32)
+        device->prepareThread = CreateThread(NULL, 0u, front_prepare_worker_main, device, 0u, NULL);
+        if (device->prepareThread == NULL) {
+            device->prepareCount--;
+            front_compute_unlock(device);
+            return front_fail(error, BTRC_GPU_INTERNAL, "cannot start the background GPU shader preparation thread");
+        }
+#else
+        if (pthread_create(&device->prepareThread, NULL, front_prepare_worker_main, device) != 0) {
+            device->prepareCount--;
+            front_compute_unlock(device);
+            return front_fail(error, BTRC_GPU_INTERNAL, "cannot start the background GPU shader preparation thread");
+        }
+#endif
+        device->prepareThreadStarted = true;
+    }
+    front_compute_broadcast(device);
+    front_compute_unlock(device);
+    return true;
+#else
+    return front_create_compute_pipeline(device, shader, NULL, error) != NULL;
+#endif
+}
+
+bool btrc_gpu_device_is_prepared(BtrcGpuDevice* handle, const BtrcGpuShaderDescriptor* shader) {
+    FrontDevice* device = front_device(handle);
+    if (device == NULL || shader == NULL) { return false; }
+    return front_cached_compute_pipeline(device, shader, NULL) != NULL;
 }
 
 /* ------------------------------------------------------------------ */

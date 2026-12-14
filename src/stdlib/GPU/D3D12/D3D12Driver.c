@@ -56,6 +56,7 @@
 #include "D3D12Api.h"
 #include "D3D12Shaders.h"
 
+#include "../../../runtime/gpu/btrc_gpu_cache.h"
 #include "../../../runtime/gpu/btrc_gpu_driver.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
 
@@ -161,6 +162,7 @@ struct BtrcGpuDevice {
     ID3D12CommandQueue* queue;
     ID3D12Fence* fence;
     BtrcGpuDeviceInfo info;
+    char pipelineCacheDir[1024];
     bool warp;
     bool uma;
     bool tearing; /* DXGI_FEATURE_PRESENT_ALLOW_TEARING */
@@ -727,6 +729,21 @@ static BtrcGpuDevice* bdx_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: device '%s' lacks required features 0x%x", info->name, (unsigned)(descriptor->requiredFeatures & ~features));
         bdx_device_close(device);
         return NULL;
+    }
+    {
+        char rootDir[768];
+        if (btrc_gpu_cache_resolve_dir(rootDir, sizeof rootDir)) {
+            uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "d3d12-v1");
+            key = btrc_gpu_cache_fnv1a64(key, &description.VendorId, sizeof description.VendorId);
+            key = btrc_gpu_cache_fnv1a64(key, &description.DeviceId, sizeof description.DeviceId);
+            key = btrc_gpu_cache_fnv1a64(key, &description.SubSysId, sizeof description.SubSysId);
+            key = btrc_gpu_cache_fnv1a64(key, &description.Revision, sizeof description.Revision);
+            key = btrc_gpu_cache_fnv1a64_str(key, info->name);
+            int written = snprintf(device->pipelineCacheDir, sizeof device->pipelineCacheDir, "%s\\d3d12-%016llx", rootDir, (unsigned long long)key);
+            if (written <= 0 || (size_t)written >= sizeof device->pipelineCacheDir || !btrc_gpu_cache_mkdir_p(device->pipelineCacheDir)) {
+                device->pipelineCacheDir[0] = '\0';
+            }
+        }
     }
     return device;
 }
@@ -1499,12 +1516,52 @@ static BtrcGpuPipeline* bdx_compute_pipeline_create(BtrcGpuDevice* device, const
         return NULL;
     }
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = pipeline->root, .CS = bytecode};
+    char cachePath[1120];
+    cachePath[0] = '\0';
+    void* cachedBlob = NULL;
+    size_t cachedSize = 0u;
+    bool shouldSave = false;
+    if (device->pipelineCacheDir[0] != '\0') {
+        uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "cs-v1");
+        key = btrc_gpu_cache_fnv1a64(key, bytecode.pShaderBytecode, (size_t)bytecode.BytecodeLength);
+        key = btrc_gpu_cache_fnv1a64(key, &shader->uniformSize, sizeof shader->uniformSize);
+        key = btrc_gpu_cache_fnv1a64(key, &shader->bindingCount, sizeof shader->bindingCount);
+        for (uint32_t b = 0u; b < shader->bindingCount; b++) {
+            key = btrc_gpu_cache_fnv1a64(key, &shader->bindings[b].slot, sizeof shader->bindings[b].slot);
+            key = btrc_gpu_cache_fnv1a64(key, &shader->bindings[b].kind, sizeof shader->bindings[b].kind);
+            key = btrc_gpu_cache_fnv1a64(key, &shader->bindings[b].access, sizeof shader->bindings[b].access);
+        }
+        int written = snprintf(cachePath, sizeof cachePath, "%s\\%016llx.bin", device->pipelineCacheDir, (unsigned long long)key);
+        if (written <= 0 || (size_t)written >= sizeof cachePath) {
+            cachePath[0] = '\0';
+        } else if (btrc_gpu_cache_read_file(cachePath, &cachedBlob, &cachedSize, 32u * 1024u * 1024u)) {
+            desc.CachedPSO.pCachedBlob = cachedBlob;
+            desc.CachedPSO.CachedBlobSizeInBytes = cachedSize;
+        } else {
+            shouldSave = true;
+        }
+    }
     HRESULT result = ID3D12Device_CreateComputePipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
+    if (FAILED(result) && cachedBlob != NULL) {
+        /* Driver version mismatch or corrupt PSO blob: rebuild without cache and overwrite. */
+        desc.CachedPSO.pCachedBlob = NULL;
+        desc.CachedPSO.CachedBlobSizeInBytes = 0u;
+        result = ID3D12Device_CreateComputePipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
+        shouldSave = true;
+    }
+    free(cachedBlob);
     char names[160];
     snprintf(names, sizeof names, "compute shader '%.100s'", shader->name != NULL ? shader->name : "");
     if (!bdx_check_pipeline(device, result, "ID3D12Device::CreateComputePipelineState", names, error)) {
         bdx_pipeline_free(pipeline);
         return NULL;
+    }
+    if (shouldSave && cachePath[0] != '\0') {
+        ID3DBlob* blob = NULL;
+        if (SUCCEEDED(ID3D12PipelineState_GetCachedBlob(pipeline->state, &blob)) && blob != NULL) {
+            (void)btrc_gpu_cache_write_atomic(cachePath, ID3D10Blob_GetBufferPointer(blob), (size_t)ID3D10Blob_GetBufferSize(blob));
+            ID3D10Blob_Release(blob);
+        }
     }
     return pipeline;
 }

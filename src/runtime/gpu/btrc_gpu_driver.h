@@ -1104,9 +1104,20 @@ BtrcGpuDevice* btrc_gpu_device_open(const BtrcGpuDeviceDescriptor* descriptor, B
 void btrc_gpu_device_close(BtrcGpuDevice* device);
 void btrc_gpu_device_info(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info);
 bool btrc_gpu_device_wait_idle(BtrcGpuDevice* device, uint64_t timeoutNanoseconds, BtrcGpuError* error);
+#define BTRC_GPU_PREPARE_ASYNC_API 1
+
 /* Creates the compute pipeline for a shader now instead of at first
- * dispatch. Blocks while the backend compiles. */
+ * dispatch. Blocks while the backend compiles. Thread-safe with
+ * `btrc_gpu_device_prepare_async` and compute dispatch. */
 bool btrc_gpu_device_prepare(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error);
+/* Schedules off-thread compilation of `shader` into `device`'s compute
+ * pipeline cache and returns immediately without blocking on the backend
+ * compiler. Duplicate or already-cached shaders are ignored. Backend
+ * compilation errors are deferred until dispatch or `btrc_gpu_device_prepare`. */
+bool btrc_gpu_device_prepare_async(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error);
+/* Reports whether `shader`'s default compute pipeline is already resident in
+ * `device`'s cache. Non-blocking; safe on `@ui`. */
+bool btrc_gpu_device_is_prepared(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader);
 
 BtrcGpuBuffer* btrc_gpu_buffer_create(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error);
 BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, BtrcGpuHostRelease release, void* context, BtrcGpuError* error);

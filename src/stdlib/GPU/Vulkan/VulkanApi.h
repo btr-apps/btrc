@@ -109,6 +109,7 @@ struct wl_surface;
     X(CreatePipelineLayout) \
     X(DestroyPipelineLayout) \
     X(CreatePipelineCache) \
+    X(GetPipelineCacheData) \
     X(DestroyPipelineCache) \
     X(CreateComputePipelines) \
     X(CreateGraphicsPipelines) \

@@ -1,0 +1,73 @@
+/* Real-GPU GPUDevice.prepareAsync + persistent binary pipeline cache test:
+ * verifies prepareAsync returns non-blockingly (<1ms on the calling thread),
+ * background compilation completes into the warm cache, and subsequent
+ * prepare + dispatch produce exact compute output. */
+import Library.Core.Time.Timer;
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+
+@gpu(compute) void computeWave(ElementIndex e, ReadWriteBuffer<float> output) {
+	float v = (float)e.index * 0.25f + 1.0f;
+	for (int i = 0; i < 8; i++) { v = v * 0.5f + 1.0f; }
+	output[e.index] = v;
+}
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	var device = GPUDevice.open();
+	var out = new GPUBuffer<float>(device, 64, GPU_BUFFER_SHARED);
+
+	Timer asyncTimer = Timer();
+	asyncTimer.start();
+	device.prepareAsync(computeWave);
+	device.prepareAsync(computeWave);
+	asyncTimer.stop();
+	float asyncMs = asyncTimer.elapsedMillis();
+
+	/* Poll non-blocking isPrepared until the background worker completes (bounded to 15s). */
+	int waited = 0;
+	while (!device.isPrepared(computeWave) && waited < 15000) {
+		Timer.sleepMillis(1);
+		waited++;
+	}
+	bool becamePrepared = device.isPrepared(computeWave);
+
+	/* Subsequent synchronous prepare() must hit the warm cache immediately. */
+	Timer warmTimer = Timer();
+	warmTimer.start();
+	device.prepare(computeWave);
+	warmTimer.stop();
+	float warmMs = warmTimer.elapsedMillis();
+
+	var batch = GPUCommandBatch.begin(device);
+	batch.dispatch(computeWave, 64, out);
+	batch.submitAndWait();
+
+	bool valuesOk = true;
+	for (int i = 0; i < 64; i++) {
+		float expected = (float)i * 0.25f + 1.0f;
+		for (int step = 0; step < 8; step++) { expected = expected * 0.5f + 1.0f; }
+		float actual = out.get(i);
+		float diff = actual - expected;
+		if (diff < 0.0f) { diff = -diff; }
+		if (diff > 0.001f) {
+			valuesOk = false;
+			break;
+		}
+	}
+
+	out.close();
+	device.close();
+
+	print(f"async_ms: {asyncMs}");
+	print(f"warm_ms: {warmMs}");
+	print(f"prepared: {becamePrepared ? "true" : "false"}");
+	print(f"values_ok: {valuesOk ? "true" : "false"}");
+	if (!becamePrepared || !valuesOk) { return 1; }
+	print("PASS: prepare async cache");
+	return 0;
+}

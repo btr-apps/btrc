@@ -88,6 +88,10 @@ void btrc_gpu_fake_set_buffer_age(uint16_t age);
 /* Damage rect count passed to the last `batch_present_damaged` call. */
 uint32_t btrc_gpu_fake_last_damage_count(void);
 
+/* Artificial delay in milliseconds added inside `compute_pipeline_create`
+ * (outside the fake lock) so tests can verify asynchronous preparation. */
+void btrc_gpu_fake_set_pipeline_delay_ms(uint32_t milliseconds);
+
 #ifdef __cplusplus
 }
 #endif

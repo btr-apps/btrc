@@ -64,6 +64,8 @@ SURFACE: dict[str, list[tuple[str, str, str, tuple[str, ...]]]] = {
         ("public", ULL, "maxStorageBufferBindingSize", ()),
         ("public", ULL, "totalMemory", ()),
         ("public", "void", "prepare", ("GPUComputeShader",)),
+        ("public", "void", "prepareAsync", ("GPUComputeShader",)),
+        ("public", "bool", "isPrepared", ("GPUComputeShader",)),
         ("public", "void", "waitIdle", ("long",)),
         ("public", "CallbackCancellation", "close", ()),
         ("public", "BtrcGpuDevice*", "driverDevice", ()),
