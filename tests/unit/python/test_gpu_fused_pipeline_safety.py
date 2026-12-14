@@ -403,16 +403,17 @@ int main(void) {
         encoder.waits = grownWaits;
         encoder.waits[encoder.waitCount++] = &surfaces[i];
 
-        BtrcGpuSurface** grownPresents = bvk_grow(encoder.presents, &encoder.presentCapacity, encoder.presentCount + 1u, sizeof *encoder.presents);
+        BvkPresentRequest* grownPresents = bvk_grow(encoder.presents, &encoder.presentCapacity, encoder.presentCount + 1u, sizeof *encoder.presents);
         assert(grownPresents != NULL);
         encoder.presents = grownPresents;
-        encoder.presents[encoder.presentCount++] = &surfaces[i];
+        memset(&encoder.presents[encoder.presentCount], 0, sizeof encoder.presents[0]);
+        encoder.presents[encoder.presentCount++].surface = &surfaces[i];
     }
     assert(encoder.waitCount == 12u);
     assert(encoder.presentCount == 12u);
     for (uint32_t i = 0; i < 12u; i++) {
         assert(encoder.waits[i] == &surfaces[i]);
-        assert(encoder.presents[i] == &surfaces[i]);
+        assert(encoder.presents[i].surface == &surfaces[i]);
     }
     free(encoder.waits);
     free(encoder.presents);
