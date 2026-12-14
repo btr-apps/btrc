@@ -1274,6 +1274,14 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (self._selectionHandler != null) {
 			self._selectionHandler.onModeChanged(self, GALLERY_MODE_VIEWER);
 		}
+		if (!self._closed && self.mode == GALLERY_MODE_VIEWER) {
+			float prevVw = self._lastVw;
+			float prevVh = self._lastVh;
+			self.refreshViewportIfIdle();
+			if (self._lastVw != prevVw || self._lastVh != prevVh) {
+				self._scrubber.syncActivePosition(pos, (double)self._lastVw, (double)self._lastVh, self._lastScale, true);
+			}
+		}
 		self.markInteractive(300.0);
 		self.frame0OpenMs = (double)t.elapsedMillis();
 	}
@@ -1363,12 +1371,17 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (self._selectionHandler != null) {
 			self._selectionHandler.onModeChanged(self, GALLERY_MODE_GRID);
 		}
-		/* If onModeChanged synchronously restored the grid viewport width, immediately lock scrollY. */
-		if (g != null && self._restoreGridScrollPending) {
+		/* If onModeChanged synchronously restored the grid viewport width, refresh dimensions and scroll immediately. */
+		if (!self._closed && g != null) {
+			float prevVw = self._lastVw;
+			float prevVh = self._lastVh;
 			float curVw = (float)self._view.pixelWidth();
 			float curVh = (float)self._view.pixelHeight();
 			if (curVw > 0.0f && curVh > 0.0f) {
 				self.syncViewportSize(g, curVw, curVh);
+				if ((curVw != prevVw || curVh != prevVh) && self.mode == GALLERY_MODE_GRID) {
+					self.restoreGridScrollForActiveItem(g, self._lastVw, self._lastVh);
+				}
 			}
 		}
 		self.markInteractive(200.0);
@@ -1441,6 +1454,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 
 		/* Bottom Dock-style scrubber intercepts taps/drags over its pill or expanded bar. */
+		self.refreshViewportIfIdle();
+		scale = self._lastScale > 0.0 ? self._lastScale : 1.0;
+		px = (float)(ev.logicalX * scale);
+		py = (float)(ev.logicalY * scale);
 		if (!self._verifyCapture && !self._pager.isGestureActive() && !self._pager.closing) {
 			var scrubEvent = self._scrubber.onPointer(ev, (double)px, (double)py, (double)self._lastVw, (double)self._lastVh, scale, now);
 			if (self._scrubber.needsFrame(now)) { self.markInteractive(300.0); }
@@ -1514,6 +1531,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Handles the view's contacts in the gallery's own subscription scope: in the viewer they
 	/// page, pan and zoom the photo; in the grid two fingers scroll it and pinch the tile size.
 	public bool touches(AppTouchEvent event) {
+		self.refreshViewportIfIdle();
 		if (self._toolDrag || self._lastVw <= 0 || self._lastVh <= 0) { return false; }
 		double scale = self._lastScale > 0.0 ? self._lastScale : 1.0;
 		if (self.mode != GALLERY_MODE_VIEWER) {
@@ -1566,6 +1584,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			if (self._pager.closing) {
 				return true;
 			}
+			self.refreshViewportIfIdle();
+			scale = self._lastScale > 0.0 ? self._lastScale : 1.0;
 			self._viewerSawScroll = true;
 			if (!self._verifyCapture && self._scrubber.onScroll(ev, scale, (double)self._lastVw, (double)self._lastVh, now)) {
 				return true;
@@ -1640,6 +1660,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self.markInteractive(300.0);
 
 		if (self.mode == GALLERY_MODE_VIEWER) {
+			self.refreshViewportIfIdle();
+			scale = self._lastScale > 0.0 ? self._lastScale : 1.0;
 			self._viewerSawMagnify = true;
 			bool handled = self._pager.magnify(ev, scale, (double)self._lastVw, (double)self._lastVh, now);
 			if (self._pager.isDismissPending()) { self.dismissViewer(); }
@@ -1783,6 +1805,26 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self.renderFrame(false);
 		if (self._frameLoopStarted && !self._closed && (self._beforePresent.length > 0 || self._needsRender || self._pager.needsFrame() || self._zoomGrid.active || self._wheelScrollActive || self._gridTouch.isMomentumActive() || self.nowMs() < self._activeUntilMs)) {
 			self.wakeDisplayLink();
+		}
+	}
+
+	private void refreshViewportIfIdle() {
+		if (self._closed || self._pager.closing || self._pager.isGestureActive()) { return; }
+		float curVw = (float)self._view.pixelWidth();
+		float curVh = (float)self._view.pixelHeight();
+		if (curVw <= 0.0f || curVh <= 0.0f) { return; }
+		var g = self._grid;
+		if (g != null) {
+			self.syncViewportSize(g, curVw, curVh);
+			return;
+		}
+		double curScale = self._view.backingScale();
+		if (curScale < 1.0) { curScale = 1.0; }
+		self._lastScale = curScale;
+		if (curVw != self._lastVw || curVh != self._lastVh) {
+			self._lastVw = curVw;
+			self._lastVh = curVh;
+			self._pager.onResize((double)curVw, (double)curVh);
 		}
 	}
 

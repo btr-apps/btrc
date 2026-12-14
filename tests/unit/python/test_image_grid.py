@@ -984,10 +984,51 @@ int main() {
 
 	gallery.openViewer(targetItem);
 	Expect.isTrue(!host.sidebarVisible, "host collapsed sidebar on openViewer");
+
+	// Regression (#358): openViewer() MUST refresh _lastVw/_lastVh right after onModeChanged
+	// collapses the 276 pt sidebar so an immediate viewer pinch before the next renderNow() is
+	// never rescaled by syncViewportSize -> remapForStageResize.
+	var noMods = AppKeyModifiers(false, false, false, false);
+	Expect.isTrue(gallery.onMagnify(AppMagnifyEvent(0.0, 640.0, 400.0, APP_GESTURE_BEGAN, noMods)), "immediate magnify began");
+	Expect.isTrue(gallery.onMagnify(AppMagnifyEvent(Math.log(2.0), 640.0, 400.0, APP_GESTURE_CHANGED, noMods)), "immediate magnify 2x");
+	expectNear(gallery.viewerZoom(), 2.0, 0.02, "viewer zoom immediately after 2x magnify");
+	gallery.renderNow();
+	expectNear(gallery.viewerZoom(), 2.0, 0.02, "viewer zoom preserved across first renderNow after sidebar collapse (#358)");
+	Expect.isTrue(gallery.onMagnify(AppMagnifyEvent(0.0, 640.0, 400.0, APP_GESTURE_ENDED, noMods)), "immediate magnify ended");
+
+	// Also verify two-finger raw touches pinch immediately after openViewer() before renderNow() (#358).
+	gallery.closeViewer();
+	gallery.renderNow();
+	gallery.openViewer(targetItem);
+	Expect.isTrue(!host.sidebarVisible, "host collapsed sidebar on touch-pinch openViewer");
+	Vector<AppTouch> tBegan = [
+		AppTouch(1LL, APP_TOUCH_BEGAN, 0.40, 0.50, 40.0, 50.0),
+		AppTouch(2LL, APP_TOUCH_BEGAN, 0.60, 0.50, 60.0, 50.0)
+	];
+	Vector<AppTouch> tMoved = [
+		AppTouch(1LL, APP_TOUCH_MOVED, 0.30, 0.50, 30.0, 50.0),
+		AppTouch(2LL, APP_TOUCH_MOVED, 0.70, 0.50, 70.0, 50.0)
+	];
+	Vector<AppTouch> tEnded = [
+		AppTouch(1LL, APP_TOUCH_ENDED, 0.30, 0.50, 30.0, 50.0),
+		AppTouch(2LL, APP_TOUCH_ENDED, 0.70, 0.50, 70.0, 50.0)
+	];
+	Expect.isTrue(gallery.touches(AppTouchEvent(1.000, tBegan, 100.0, 100.0, noMods)), "immediate touch pinch began");
+	Expect.isTrue(gallery.touches(AppTouchEvent(1.016, tMoved, 100.0, 100.0, noMods)), "immediate touch pinch 2x");
+	double zoomBeforeFrame = gallery.viewerZoom();
+	Expect.isTrue(zoomBeforeFrame > 1.85 && zoomBeforeFrame < 2.15, f"touch pinch reached ~2x (got {zoomBeforeFrame})");
+	gallery.renderNow();
+	expectNear(gallery.viewerZoom(), zoomBeforeFrame, 0.02, "touch pinch zoom preserved across first renderNow (#358)");
+	Expect.isTrue(gallery.touches(AppTouchEvent(1.032, tEnded, 100.0, 100.0, noMods)), "immediate touch pinch ended");
+
+	// Re-open fitted for the #353 interactive drag-to-dismiss check.
+	gallery.closeViewer();
+	gallery.renderNow();
+	gallery.openViewer(targetItem);
+	Expect.isTrue(!host.sidebarVisible, "host collapsed sidebar on drag-to-dismiss openViewer");
 	gallery.renderNow();
 
 	// Drive a pointer pull-down drag past dismiss threshold -> release triggers dismissViewer().
-	var noMods = AppKeyModifiers(false, false, false, false);
 	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 640.0, 220.0, noMods)), "pointer down");
 	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 640.0, 320.0, noMods)), "pointer drag 1");
 	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 640.0, 520.0, noMods)), "pointer drag 2");
