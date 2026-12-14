@@ -2808,10 +2808,10 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         }
         for (uint32_t earlier = 0u; earlier < index; earlier++) {
             if (objects[index] != NULL && objects[earlier] == objects[index] && (writes[index] || writes[earlier])) {
-                bool crossStageStorageBuffer = kinds[earlier] == BTRC_GPU_BINDING_BUFFER
-                    && kinds[index] == BTRC_GPU_BINDING_BUFFER
-                    && boundStages[earlier] != boundStages[index];
-                if (!crossStageStorageBuffer) {
+                bool sameStorageKind = (kinds[earlier] == BTRC_GPU_BINDING_BUFFER && kinds[index] == BTRC_GPU_BINDING_BUFFER)
+                    || (kinds[earlier] == BTRC_GPU_BINDING_STORAGE_TEXTURE && kinds[index] == BTRC_GPU_BINDING_STORAGE_TEXTURE);
+                bool crossStageStorage = sameStorageKind && boundStages[earlier] != boundStages[index];
+                if (!crossStageStorage) {
                     return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': one object is bound to '%.60s' and to '%.60s', and one of them writes it", front_shader_name(shader), parameters[earlier], parameters[index]);
                 }
             }
