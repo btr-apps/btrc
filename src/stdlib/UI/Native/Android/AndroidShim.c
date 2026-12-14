@@ -1096,7 +1096,7 @@ int btrcShimAutomationTextFocused(unsigned int window) {
 
 /* Controls (ShimControls.h). */
 
-enum { BTRC_ANDROID_BUTTON = 1, BTRC_ANDROID_LABEL, BTRC_ANDROID_SPINNER, BTRC_ANDROID_LEVEL, BTRC_ANDROID_SLIDER, BTRC_ANDROID_SELECT, BTRC_ANDROID_TEXT, BTRC_ANDROID_PICTURE, BTRC_ANDROID_FILL, BTRC_ANDROID_SCROLLBAR, BTRC_ANDROID_SWITCH = 15 };
+enum { BTRC_ANDROID_BUTTON = 1, BTRC_ANDROID_LABEL, BTRC_ANDROID_SPINNER, BTRC_ANDROID_LEVEL, BTRC_ANDROID_SLIDER, BTRC_ANDROID_SELECT, BTRC_ANDROID_TEXT, BTRC_ANDROID_PICTURE, BTRC_ANDROID_FILL, BTRC_ANDROID_SCROLLBAR, BTRC_ANDROID_SWITCH = 15, BTRC_ANDROID_SEGMENTED = 16 };
 
 BtrcShimControl* btrcAndroidControlNew(int kind, unsigned int id, const char* text, const char* more, bool flag) {
 	BtrcShimControl* control = calloc(1, sizeof *control);
@@ -1533,6 +1533,38 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
 BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) { return btrcAndroidControlNew(BTRC_ANDROID_SWITCH, id, "", "", on); }
 
 void btrcShimSwitchSet(BtrcShimControl* control, bool on) { static jmethodID method; btrcAndroidSetFlag("switchSetOn", &method, control, on); }
+
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SEGMENTED, id, "", "", false); }
+
+void btrcShimSegmentedClear(BtrcShimControl* control) {
+	BTRC_ANDROID_CALL(env, "segmentedClear", "(I)V");
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle);
+	BTRC_ANDROID_DONE(env);
+}
+
+void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	BTRC_ANDROID_CALL(env, "segmentedAppend", "(ILjava/lang/String;Ljava/lang/String;Z)V");
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, btrcAndroidString(env, label), btrcAndroidString(env, symbol), (jboolean)(enabled ? JNI_TRUE : JNI_FALSE));
+	BTRC_ANDROID_DONE(env);
+}
+
+void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
+	BTRC_ANDROID_CALL(env, "segmentedSetSelected", "(II)V");
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)index);
+	BTRC_ANDROID_DONE(env);
+}
+
+void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
+	BTRC_ANDROID_CALL(env, "segmentedSetSegmentIcon", "(IILjava/lang/String;)V");
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)index, btrcAndroidString(env, symbol));
+	BTRC_ANDROID_DONE(env);
+}
+
+void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
+	BTRC_ANDROID_CALL(env, "segmentedSetSegmentEnabled", "(IIZ)V");
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)index, (jboolean)(enabled ? JNI_TRUE : JNI_FALSE));
+	BTRC_ANDROID_DONE(env);
+}
 
 static BtrcShimWindow* btrcAndroidWindowById(unsigned int windowId) {
 	for (BtrcShimWindow* window = btrcAndroidWindows; window != NULL; window = window->next) {

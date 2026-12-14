@@ -1,0 +1,132 @@
+//! Live native test exercising `GUI.createSegmentedControl`, `ISegmentedControl`,
+//! `UISegmented`, `UISegmentedBinding`, and `TabsPrefab.mount` on the host OS.
+
+import Library.Core.Reactive.StateCell;
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Native;
+import Library.UI.Native.ViewportMetrics;
+import Library.UI.Prefabs;
+
+class SegmentRecorder implements ISegmentedControlHandler {
+	public int calls = 0;
+	public int last = -1;
+
+	@ui
+	public void segmentSelected(int index) {
+		self.calls++;
+		self.last = index;
+	}
+}
+
+class IntRecorder implements IIntHandler {
+	public int calls = 0;
+	public int last = -1;
+
+	public void accept(int value) {
+		self.calls++;
+		self.last = value;
+	}
+}
+
+int main() {
+	GUI.initialize();
+	try {
+		var scope = CallbackScope();
+		var recorder = SegmentRecorder();
+		ISegmentedControl seg = GUI.createSegmentedControl(["Fit", "100%", "Split"], 0);
+		Expect.isTrue(seg.segmentCount() == 3, "initial segment count");
+		Expect.isTrue(seg.selectedIndex() == 0, "initial selected index");
+		Expect.isTrue(seg.segmentLabel(0) == "Fit" && seg.segmentLabel(1) == "100%" && seg.segmentLabel(2) == "Split", "segment labels match");
+		Expect.isTrue(seg.isEnabled(), "initially enabled");
+		Expect.isTrue(seg.isSegmentEnabled(0) && seg.isSegmentEnabled(1) && seg.isSegmentEnabled(2), "all segments enabled");
+		Expect.isTrue(seg.fittingWidth() > 0.0, "positive fitting width");
+		Expect.isTrue(seg.fittingHeight() >= ControlMetrics.minimumHitTarget(), f"fitting height honors minimumHitTarget: {seg.fittingHeight()} >= {ControlMetrics.minimumHitTarget()}");
+
+		// Optional system icons
+		seg.setSegmentIcon(0, "magnifyingglass");
+		Expect.isTrue(seg.fittingWidth() > 0.0 && seg.fittingHeight() >= ControlMetrics.minimumHitTarget(), "fitting size valid with icon");
+		seg.setSegmentIcon(0, "");
+
+		var reg = seg.onCommit(recorder, scope);
+
+		// Programmatic updates never synthesize user commit callbacks
+		seg.setSelectedIndex(2);
+		Expect.isTrue(seg.selectedIndex() == 2 && recorder.calls == 0, "setSelectedIndex does not fire onCommit");
+		seg.setSelectedIndex(2);
+		Expect.isTrue(seg.selectedIndex() == 2 && recorder.calls == 0, "redundant setSelectedIndex is a no-op");
+		seg.setSelectedIndex(-1);
+		Expect.isTrue(seg.selectedIndex() == -1 && recorder.calls == 0, "clearing selection does not fire onCommit");
+
+		// User-equivalent selection delivers onCommit
+		Expect.isTrue(seg.selectSegment(1), "enabled segment selection succeeds");
+		Expect.isTrue(seg.selectedIndex() == 1 && recorder.calls == 1 && recorder.last == 1, "selectSegment fired onCommit");
+
+		// Per-segment disable blocks selection
+		seg.setSegmentEnabled(2, false);
+		Expect.isTrue(!seg.isSegmentEnabled(2), "segment 2 disabled");
+		Expect.isTrue(!seg.selectSegment(2) && seg.selectedIndex() == 1 && recorder.calls == 1, "disabled segment refuses selection");
+
+		// Control-level disable blocks all segments
+		seg.setEnabled(false);
+		Expect.isTrue(!seg.isEnabled(), "control disabled");
+		Expect.isTrue(!seg.selectSegment(0) && seg.selectedIndex() == 1 && recorder.calls == 1, "disabled control refuses selection");
+		seg.setEnabled(true);
+		Expect.isTrue(seg.selectSegment(0), "re-enabled control selects segment 0");
+		Expect.isTrue(seg.selectedIndex() == 0 && recorder.calls == 2 && recorder.last == 0, "second selection fired onCommit");
+
+		// Replacing segments updates labels and resets enabled flags without firing onCommit
+		seg.setSegments(["All", "Flagged"], 1);
+		Expect.isTrue(seg.segmentCount() == 2 && seg.selectedIndex() == 1, "setSegments updated count and selection");
+		Expect.isTrue(seg.segmentLabel(0) == "All" && seg.segmentLabel(1) == "Flagged", "new labels match");
+		Expect.isTrue(seg.isSegmentEnabled(0) && seg.isSegmentEnabled(1) && recorder.calls == 2, "setSegments did not fire onCommit");
+
+		// Out-of-range throws cleanly
+		bool threwRange = false;
+		try { seg.setSelectedIndex(4); } catch (string err) { threwRange = true; }
+		Expect.isTrue(threwRange, "out-of-range index rejected");
+
+		// Mount in a real native window and arrange
+		var win = GUI.createWindow("ISegmentedControl live", 360.0, 120.0);
+		var root = GUI.createContainer();
+		win.attachRoot(root);
+		root.attach(seg);
+		seg.arrange(20.0, 20.0, seg.fittingWidth(), seg.fittingHeight());
+
+		// Empty segment list normalizes selection to -1
+		seg.setSegments([], 0);
+		Expect.isTrue(seg.segmentCount() == 0 && seg.selectedIndex() == -1, "empty segment list normalizes to -1");
+
+		(void)reg.cancel();
+		(void)scope.cancel();
+		(void)win.close();
+
+		// 2. Declarative UISegmented two-way StateCell<int> binding + TabsPrefab
+		var cell = new StateCell<int>(0);
+		var intRec = IntRecorder();
+		var context = UIMountContext();
+		IView mounted = UI.segmented(["Library", "Develop", "Export"], cell).icons(["photo", "slider.horizontal.3", "square.and.arrow.up"]).onChange(intRec).mount(context);
+		Expect.isTrue(mounted.isOpen(), "UISegmented mounted cleanly");
+		var nativeSeg = (ISegmentedControl?)mounted;
+		Expect.isTrue(nativeSeg != null, "UISegmented mounts native ISegmentedControl");
+		if (nativeSeg != null) {
+			Expect.isTrue(nativeSeg.segmentCount() == 3 && nativeSeg.selectedIndex() == 0, "initial declarative state");
+			cell.set(2);
+			Expect.isTrue(nativeSeg.selectedIndex() == 2 && context.stats().patchCount() >= 1, "StateCell write patched native segmented control");
+			Expect.isTrue(nativeSeg.selectSegment(1), "user selection on mounted UISegmented succeeds");
+			Expect.isTrue(cell.peek() == 1 && intRec.calls == 1 && intRec.last == 1, "user selection synced back to StateCell and onChange");
+		}
+
+		var props = PrefabProps(TabsPrefab().schema()).setList("tabs", ["Mix", "Edit"]).setInt("selected", 0);
+		IView tabsView = TabsPrefab().mount(props, PrefabBindings(), context);
+		Expect.isTrue(tabsView.isOpen(), "TabsPrefab mounted native segmented control");
+		context.dispose();
+
+		print("PASS: SegmentedControlLive");
+	} finally {
+		GUI.close();
+	}
+	return 0;
+}

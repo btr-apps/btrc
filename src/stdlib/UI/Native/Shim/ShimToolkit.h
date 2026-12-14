@@ -571,6 +571,20 @@ typedef struct BtrcShimPictureCropFamily {
 	BTRC_SHIM_PICTURE_CROP(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimPictureCropFamily;
 
+/* Single-selection segmented control (ShimControls.h). Optional; appended after pictureCrop. */
+#define BTRC_SHIM_SEGMENTED(F, V) \
+	F(BtrcShimControl*, btrcShimSegmentedCreate, segmentedCreate, (unsigned int id), (id)) \
+	V(btrcShimSegmentedClear, segmentedClear, (BtrcShimControl* control), (control)) \
+	V(btrcShimSegmentedAppend, segmentedAppend, (BtrcShimControl* control, const char* label, const char* symbol, bool enabled), (control, label, symbol, enabled)) \
+	V(btrcShimSegmentedSetSelected, segmentedSetSelected, (BtrcShimControl* control, int index), (control, index)) \
+	V(btrcShimSegmentedSetSegmentIcon, segmentedSetSegmentIcon, (BtrcShimControl* control, int index, const char* symbol), (control, index, symbol)) \
+	V(btrcShimSegmentedSetSegmentEnabled, segmentedSetSegmentEnabled, (BtrcShimControl* control, int index, bool enabled), (control, index, enabled))
+
+typedef struct BtrcShimSegmentedFamily {
+	unsigned int size;
+	BTRC_SHIM_SEGMENTED(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimSegmentedFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -644,6 +658,7 @@ typedef struct BtrcShimToolkit {
 	const BtrcShimChildSurfaceFamily* childSurface;
 	const BtrcShimSwitchFamily* switches;
 	const BtrcShimPictureCropFamily* pictureCrop;
+	const BtrcShimSegmentedFamily* segmented;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

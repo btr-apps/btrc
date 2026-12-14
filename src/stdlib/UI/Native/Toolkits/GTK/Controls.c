@@ -1115,3 +1115,125 @@ const BtrcShimPictureCropFamily btrcGtkPictureCropFamily = {
 	.size = sizeof(BtrcShimPictureCropFamily),
 	.pictureSetSourceRect = btrcShimPictureSetSourceRect,
 };
+
+/* Native linked GtkToggleButton group (ShimControls.h). */
+static void applyGtkSegmentContent(GtkWidget* button, const char* label, const char* symbol) {
+	const char* text = label != NULL ? label : "";
+	g_object_set_data_full(G_OBJECT(button), "btrc-seg-label", g_strdup(text), g_free);
+	if (symbol != NULL && symbol[0] != '\0') {
+		GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+		gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
+		GtkWidget* icon = gtk_image_new_from_icon_name(symbol);
+		gtk_box_append(GTK_BOX(row), icon);
+		if (text[0] != '\0') {
+			GtkWidget* lbl = gtk_label_new(text);
+			gtk_box_append(GTK_BOX(row), lbl);
+		}
+		gtk_button_set_child(GTK_BUTTON(button), row);
+	} else {
+		gtk_button_set_label(GTK_BUTTON(button), text);
+	}
+}
+
+static GtkWidget* gtkSegmentAt(BtrcShimControl* control, int index) {
+	if (control == NULL || control->destroyed || index < 0) { return NULL; }
+	int pos = 0;
+	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child), pos++) {
+		if (pos == index) { return child; }
+	}
+	return NULL;
+}
+
+static void onSegmentedToggled(GtkToggleButton* toggled, gpointer data) {
+	BtrcShimControl* control = data;
+	if (control->destroyed || control->silent) { return; }
+	int pos = 0;
+	int chosen = -1;
+	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child), pos++) {
+		if (child == GTK_WIDGET(toggled)) { chosen = pos; break; }
+	}
+	if (chosen < 0) { return; }
+	control->silent = true;
+	if (!gtk_toggle_button_get_active(toggled)) {
+		gtk_toggle_button_set_active(toggled, TRUE);
+		control->silent = false;
+		return;
+	}
+	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+		if (child != GTK_WIDGET(toggled) && GTK_IS_TOGGLE_BUTTON(child)) {
+			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(child), FALSE);
+		}
+	}
+	control->silent = false;
+	btrcGtkControlPushText(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, chosen, NULL);
+}
+
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+	GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(box, "linked");
+	gtk_box_set_homogeneous(GTK_BOX(box), TRUE);
+	gtk_widget_set_size_request(box, -1, 34);
+	BtrcShimControl* control = btrcGtkControlNew(id, box);
+	if (control == NULL) { return NULL; }
+	reportFocus(control);
+	return control;
+}
+
+void btrcShimSegmentedClear(BtrcShimControl* control) {
+	if (control == NULL || control->destroyed) { return; }
+	control->silent = true;
+	GtkWidget* child = gtk_widget_get_first_child(control->widget);
+	while (child != NULL) {
+		GtkWidget* next = gtk_widget_get_next_sibling(child);
+		gtk_box_remove(GTK_BOX(control->widget), child);
+		child = next;
+	}
+	control->silent = false;
+}
+
+void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	if (control == NULL || control->destroyed) { return; }
+	control->silent = true;
+	GtkWidget* button = gtk_toggle_button_new();
+	applyGtkSegmentContent(button, label, symbol);
+	gtk_widget_set_sensitive(button, enabled ? TRUE : FALSE);
+	gtk_widget_set_size_request(button, -1, 34);
+	g_signal_connect(button, "toggled", G_CALLBACK(onSegmentedToggled), control);
+	gtk_box_append(GTK_BOX(control->widget), button);
+	control->silent = false;
+}
+
+void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
+	if (control == NULL || control->destroyed) { return; }
+	control->silent = true;
+	int pos = 0;
+	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child), pos++) {
+		if (GTK_IS_TOGGLE_BUTTON(child)) {
+			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(child), pos == index ? TRUE : FALSE);
+		}
+	}
+	control->silent = false;
+}
+
+void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
+	GtkWidget* child = gtkSegmentAt(control, index);
+	if (child == NULL) { return; }
+	const char* label = g_object_get_data(G_OBJECT(child), "btrc-seg-label");
+	applyGtkSegmentContent(child, label, symbol);
+}
+
+void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
+	GtkWidget* child = gtkSegmentAt(control, index);
+	if (child == NULL) { return; }
+	gtk_widget_set_sensitive(child, enabled ? TRUE : FALSE);
+}
+
+const BtrcShimSegmentedFamily btrcGtkSegmentedFamily = {
+	.size = sizeof(BtrcShimSegmentedFamily),
+	.segmentedCreate = btrcShimSegmentedCreate,
+	.segmentedClear = btrcShimSegmentedClear,
+	.segmentedAppend = btrcShimSegmentedAppend,
+	.segmentedSetSelected = btrcShimSegmentedSetSelected,
+	.segmentedSetSegmentIcon = btrcShimSegmentedSetSegmentIcon,
+	.segmentedSetSegmentEnabled = btrcShimSegmentedSetSegmentEnabled,
+};

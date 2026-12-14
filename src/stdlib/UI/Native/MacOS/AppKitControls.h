@@ -28,3 +28,13 @@
 - (void)btrcSetSourceRectX:(double)x y:(double)y width:(double)width height:(double)height;
 - (void)btrcClearSourceRect;
 @end
+
+@interface NSSegmentedControl (BtrcSegmented)
++ (NSSegmentedControl *)btrcSegmentedControl;
+- (void)btrcSetSegmentCount:(NSInteger)count;
+- (void)btrcSetLabel:(NSString *)label forSegment:(NSInteger)index;
+- (void)btrcSetSymbol:(NSString *)symbolName forSegment:(NSInteger)index;
+- (void)btrcSetEnabled:(BOOL)enabled forSegment:(NSInteger)index;
+- (void)btrcSelectSegmentProgrammatic:(NSInteger)index;
+- (BOOL)btrcActivateSegment:(NSInteger)index;
+@end

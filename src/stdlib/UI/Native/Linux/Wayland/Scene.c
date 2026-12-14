@@ -1471,6 +1471,18 @@ static bool controlKey(BtrcShimWindow *w, const BtrcShimEvent *e, bool *handled)
         return !e->down || btrcWaylandQueueEvent(w->native->display, (BtrcShimEvent){.type=BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED,
             .window=e->window, .control=button->id, .data1=action, .value=button->slider.value});
     }
+    if (button->type == BUTTON && button->button && button->buttonMethods && button->buttonMethods->onStepKey &&
+        (e->key == BTRC_SHIM_KEY_LEFT || e->key == BTRC_SHIM_KEY_RIGHT)) {
+        *handled = true;
+        if (!e->down) { return true; }
+        int delta = e->key == BTRC_SHIM_KEY_RIGHT ? 1 : -1;
+        int chosen = button->buttonMethods->onStepKey(button->button, delta);
+        if (chosen >= 0) {
+            w->sceneDirty = true;
+            return btrcWaylandQueueEvent(w->native->display, (BtrcShimEvent){.type=BTRC_SHIM_EVENT_CONTROL_ACTIVATED, .window=btrcShimWindowId(w), .control=button->id, .data1=chosen});
+        }
+        return true;
+    }
     if (e->key == BTRC_SHIM_KEY_ESCAPE && w->pressed == button) {
         w->pressed = NULL;
         w->pressKey = 0;
@@ -1488,7 +1500,7 @@ static bool controlKey(BtrcShimWindow *w, const BtrcShimEvent *e, bool *handled)
     return true;
 }
 
-static bool buttonPointer(BtrcShimWindow *w, BtrcShimControl *button, const BtrcShimEvent *e, bool *handled) {
+static bool buttonPointer(BtrcShimWindow *w, BtrcShimControl *button, const BtrcWaylandPlacement *placement, const BtrcShimEvent *e, bool *handled) {
     bool changed = button != w->hovered;
     w->hovered = button;
     if (e->type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN && e->button == 1) {
@@ -1497,7 +1509,15 @@ static bool buttonPointer(BtrcShimWindow *w, BtrcShimControl *button, const Btrc
     } else if (e->type == BTRC_SHIM_EVENT_MOUSE_BUTTON_UP && e->button == 1 && w->pressed && !w->pressKey) {
         BtrcShimControl *pressed = w->pressed;
         w->pressed = NULL;
-        if (button == pressed && !controlEvent(w, pressed, BTRC_SHIM_EVENT_CONTROL_ACTIVATED)) { return false; }
+        if (button == pressed) {
+            if (pressed->type == BUTTON && pressed->button && pressed->buttonMethods && pressed->buttonMethods->onActivateAt && placement) {
+                int chosen = pressed->buttonMethods->onActivateAt(pressed->button, e->x - placement->frame.x, placement->frame.width);
+                if (chosen >= 0) {
+                    w->sceneDirty = true;
+                    if (!btrcWaylandQueueEvent(w->native->display, (BtrcShimEvent){.type=BTRC_SHIM_EVENT_CONTROL_ACTIVATED, .window=btrcShimWindowId(w), .control=pressed->id, .data1=chosen})) { return false; }
+                }
+            } else if (!controlEvent(w, pressed, BTRC_SHIM_EVENT_CONTROL_ACTIVATED)) { return false; }
+        }
         *handled = changed = true;
     } else if (e->type == BTRC_SHIM_EVENT_MOUSE_MOTION && w->pressed && !w->pressKey) { *handled = true; }
     if (changed) { w->sceneDirty = true; }
@@ -1618,7 +1638,7 @@ bool btrcWaylandSceneInput(BtrcWaylandDisplay *display, const BtrcShimEvent *eve
             .window=event->window, .control=control->id, .data1=(int)change, .value=value});
     }
     BtrcShimControl *button = p && p->control->button ? p->control : NULL;
-    if (!buttonPointer(w, button, event, handled)) { return false; }
+    if (!buttonPointer(w, button, p, event, handled)) { return false; }
     if (*handled || !p || p->control->type != SCROLLBAR) { return true; }
     BtrcShimControl *bar = p->control;
     ScrollThumb thumb = scrollThumb(bar, p->frame);

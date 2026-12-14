@@ -150,4 +150,15 @@ void btrcShimSwitchSet(BtrcShimControl* control, bool on);
 /* Optional sub-rectangle crop for a picture in top-left normalized coordinates
  * [0, 1]. When active is false, full-image presentation is restored. */
 void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height);
+
+/* A single-selection segmented control (UISegmentedControl, linked toggle/button
+ * group on GTK/Qt/WinUI/Android, or native segmented pill bar on Wayland/Win32).
+ * User selection pushes BTRC_SHIM_EVENT_CONTROL_ACTIVATED with data1 = selected
+ * zero-based index; programmatic Set/Clear/Append never queue an event. */
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id);
+void btrcShimSegmentedClear(BtrcShimControl* control);
+void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled);
+void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index);
+void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol);
+void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled);
 #endif

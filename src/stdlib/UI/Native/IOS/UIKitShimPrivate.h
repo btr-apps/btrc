@@ -26,7 +26,9 @@ enum {
 	/* A recycling list (UIKitList.m) whose cells hold other controls. */
 	BTRC_UIKIT_LIST,
 	/* A native two-state on/off UISwitch. */
-	BTRC_UIKIT_SWITCH
+	BTRC_UIKIT_SWITCH,
+	/* A native single-selection UISegmentedControl. */
+	BTRC_UIKIT_SEGMENTED
 };
 
 @class BtrcUIKitWindow;

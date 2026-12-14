@@ -27,7 +27,8 @@ enum BtrcWebDomElementKind {
 	BTRC_WEB_DOM_ELEMENT_SLIDER = 10,
 	BTRC_WEB_DOM_ELEMENT_SELECT = 11,
 	BTRC_WEB_DOM_ELEMENT_IFRAME = 12,
-	BTRC_WEB_DOM_ELEMENT_SWITCH = 13
+	BTRC_WEB_DOM_ELEMENT_SWITCH = 13,
+	BTRC_WEB_DOM_ELEMENT_SEGMENTED = 14
 };
 
 enum BtrcWebDomCursorKind {
@@ -301,6 +302,8 @@ double btrcWebDomElementSliderDefault(int elementId);
 void btrcWebDomElementClearOptions(int elementId);
 void btrcWebDomElementAddOption(int elementId, const char* key, const char* title, bool enabled);
 void btrcWebDomElementSetSelectedIndex(int elementId, int index);
+void btrcWebDomElementSetOptionEnabled(int elementId, int index, bool enabled);
+void btrcWebDomElementSetOptionSymbol(int elementId, int index, const char* symbolName, const char* svgMarkup);
 void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels);
 void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, double y, double width, double height);
 void btrcWebDomElementSetIframeSrcDoc(int elementId, const char* htmlDocument);

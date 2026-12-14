@@ -10,6 +10,7 @@ import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.MacOS.MacOSWindow;
 import Library.UI.Native.IButton;
+import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.ISwitch;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
@@ -17,6 +18,7 @@ import Library.UI.Native.ITextField;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSButton;
+import Library.UI.Native.MacOS.MacOSSegmentedControl;
 import Library.UI.Native.MacOS.MacOSSwitch;
 import Library.UI.Native.MacOS.MacOSDirectoryPicker;
 import Library.UI.Native.MacOS.MacOSFilePicker;
@@ -416,6 +418,7 @@ class MacOSHostAttachment implements IApplicationHostAttachment {
 interface IMacOSApplication extends IApplication {
 	void adopt(IView view);
 	ISwitch createSwitch(bool on = false);
+	ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0);
 }
 
 /* Bridges opt-in UIAppDriver commands into MacOSApplication without creating an
@@ -761,6 +764,8 @@ class MacOSApplication implements IMacOSApplication {
 	public IButton createButton(string title) { self.requireCreation(); var button = MacOSButton(title, self._actions); self.rememberView(button); return button; }
 
 	public ISwitch createSwitch(bool on = false) { self.requireCreation(); var sw = MacOSSwitch(on); self.rememberView(sw); return sw; }
+
+	public ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0) { self.requireCreation(); var seg = MacOSSegmentedControl(labels, selectedIndex); self.rememberView(seg); return seg; }
 
 	public ITextField createTextField(string text, string placeholder) { self.requireCreation(); var field = MacOSTextField(text, placeholder); self.rememberView(field); return field; }
 

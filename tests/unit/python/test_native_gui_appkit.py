@@ -307,6 +307,7 @@ PROVIDER_GUI_FIXTURES = {
         ("ImageGridIncrementalLayoutCheck", "PASS: ImageGridIncrementalLayoutCheck"),
         ("ImageViewSourceRectLive", "PASS: ImageViewSourceRectLive"),
         ("MacOSRecycledTableInputLive", "PASS: MacOSRecycledTableInputLive"),
+        ("SegmentedControlLive", "PASS: SegmentedControlLive"),
         ("SwitchNativeLive", "PASS: native ISwitch, UISwitch and SwitchPrefab live check"),
         ("UIGPUCanvasLiveMount", "PASS: UIGPUCanvasLiveMount"),
         ("VirtualLogViewerLiveMount", "PASS: VirtualLogViewerLiveMount"),

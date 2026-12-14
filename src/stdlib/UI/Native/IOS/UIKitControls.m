@@ -261,6 +261,13 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 	btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, sender.isOn ? 1 : 0, 0.0, nil);
 }
 
+- (void)segmentedChanged:(UISegmentedControl*)sender {
+	NSInteger index = sender.selectedSegmentIndex;
+	if (index >= 0) {
+		btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, (int)index, 0.0, nil);
+	}
+}
+
 /* Text fields. UIKit owns the editing; what it leaves is reported. */
 
 - (void)textChanged:(UITextField*)field {
@@ -801,6 +808,11 @@ static BtrcShimControl* btrcUIKitControlNew(int kind, unsigned int identifier, c
 			view = sw;
 			break;
 		}
+		case BTRC_UIKIT_SEGMENTED: {
+			UISegmentedControl* seg = [[[UISegmentedControl alloc] initWithFrame:CGRectZero] autorelease];
+			view = seg;
+			break;
+		}
 		default:
 			return;
 		}
@@ -834,6 +846,9 @@ static BtrcShimControl* btrcUIKitControlNew(int kind, unsigned int identifier, c
 			break;
 		case BTRC_UIKIT_SWITCH:
 			[(UISwitch*)view addTarget:made action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+			break;
+		case BTRC_UIKIT_SEGMENTED:
+			[(UISegmentedControl*)view addTarget:made action:@selector(segmentedChanged:) forControlEvents:UIControlEventValueChanged];
 			break;
 		default:
 			break;
@@ -944,6 +959,10 @@ static void btrcUIKitNatural(BtrcShimControl* handle, int forWidth, int* width, 
 			size.width += widest - shown;
 			break;
 		}
+		case BTRC_UIKIT_SEGMENTED:
+			size = [control->view sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+			if (size.height < 44.0) { size.height = 44.0; }
+			break;
 		default:
 			size = [control->view sizeThatFits:CGSizeMake(forWidth > 0 ? (CGFloat)forWidth : CGFLOAT_MAX, CGFLOAT_MAX)];
 			if (forWidth > 0) { size.width = (CGFloat)forWidth; }
@@ -1497,5 +1516,78 @@ void btrcShimSwitchSet(BtrcShimControl* handle, bool on) {
 	btrcUIKitOnMain(^{
 		UISwitch* sw = (UISwitch*)control->view;
 		if (sw.isOn != (on ? YES : NO)) { [sw setOn:(on ? YES : NO) animated:NO]; }
+	});
+}
+
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+	return btrcUIKitControlNew(BTRC_UIKIT_SEGMENTED, id, "", "", false);
+}
+
+void btrcShimSegmentedClear(BtrcShimControl* handle) {
+	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	if (control == NULL) { return; }
+	btrcUIKitOnMain(^{
+		[(UISegmentedControl*)control->view removeAllSegments];
+	});
+}
+
+void btrcShimSegmentedAppend(BtrcShimControl* handle, const char* label, const char* symbol, bool enabled) {
+	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	if (control == NULL) { return; }
+	NSString* title = btrcUIKitString(label);
+	NSString* sym = btrcUIKitString(symbol);
+	btrcUIKitOnMain(^{
+		UISegmentedControl* seg = (UISegmentedControl*)control->view;
+		NSUInteger index = seg.numberOfSegments;
+		UIImage* img = nil;
+		if (sym.length > 0u) {
+			if (@available(iOS 13.0, *)) { img = [UIImage systemImageNamed:sym]; }
+		}
+		if (img != nil && title.length == 0u) {
+			[seg insertSegmentWithImage:img atIndex:index animated:NO];
+		} else {
+			[seg insertSegmentWithTitle:title atIndex:index animated:NO];
+		}
+		[seg setEnabled:(enabled ? YES : NO) forSegmentAtIndex:index];
+	});
+	[title release];
+	[sym release];
+}
+
+void btrcShimSegmentedSetSelected(BtrcShimControl* handle, int index) {
+	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	if (control == NULL) { return; }
+	btrcUIKitOnMain(^{
+		UISegmentedControl* seg = (UISegmentedControl*)control->view;
+		NSInteger target = (index >= 0 && (NSUInteger)index < seg.numberOfSegments) ? (NSInteger)index : UISegmentedControlNoSegment;
+		if (seg.selectedSegmentIndex != target) { seg.selectedSegmentIndex = target; }
+	});
+}
+
+void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* handle, int index, const char* symbol) {
+	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	if (control == NULL) { return; }
+	NSString* sym = btrcUIKitString(symbol);
+	btrcUIKitOnMain(^{
+		UISegmentedControl* seg = (UISegmentedControl*)control->view;
+		if (index < 0 || (NSUInteger)index >= seg.numberOfSegments) { return; }
+		if (sym.length > 0u) {
+			if (@available(iOS 13.0, *)) {
+				UIImage* img = [UIImage systemImageNamed:sym];
+				if (img != nil) { [seg setImage:img forSegmentAtIndex:(NSUInteger)index]; }
+			}
+		}
+	});
+	[sym release];
+}
+
+void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* handle, int index, bool enabled) {
+	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	if (control == NULL) { return; }
+	btrcUIKitOnMain(^{
+		UISegmentedControl* seg = (UISegmentedControl*)control->view;
+		if (index >= 0 && (NSUInteger)index < seg.numberOfSegments) {
+			[seg setEnabled:(enabled ? YES : NO) forSegmentAtIndex:(NSUInteger)index];
+		}
 	});
 }

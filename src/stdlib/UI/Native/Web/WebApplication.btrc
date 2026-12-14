@@ -29,6 +29,7 @@ import Library.UI.Native.ILevelIndicator;
 import Library.UI.Native.IPanel;
 import Library.UI.Native.IProgressIndicator;
 import Library.UI.Native.IScrollView;
+import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.ISlider;
 import Library.UI.Native.IStack;
@@ -656,13 +657,15 @@ class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 	}
 }
 
-/// Browser DOM application owning windows, views, menus, pickers, event dispatch and scheduled UI work.
 /// Internal web provider extension interface for controls created through `GUIProvider`.
 interface IWebApplication {
 	/// Creates a browser DOM `<input type="checkbox" role="switch">` control.
 	ISwitch createSwitch(bool on = false);
+	/// Creates a browser DOM `<div role="radiogroup">` segmented control.
+	ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0);
 }
 
+/// Browser DOM application owning windows, views, menus, pickers, event dispatch and scheduled UI work.
 class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IWebMenuSource, IWebWindowFinder {
 	private ApplicationScheduler _scheduler;
 	private WebNativeWake _wake = WebNativeWake();
@@ -1358,6 +1361,9 @@ class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IW
 	/// Creates a browser DOM `<input type="checkbox" role="switch">` control.
 	public ISwitch createSwitch(bool on = false) { self.requireOpen(); return WebSwitch(on); }
 
+	/// Creates a browser DOM `<div role="radiogroup">` segmented control.
+	public ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0) { self.requireOpen(); return WebSegmentedControl(labels, selectedIndex); }
+
 	/// Creates a browser DOM `<input type="text">` control.
 	public ITextField createTextField(string text, string placeholder) { self.requireOpen(); return WebTextField(text, placeholder); }
 
@@ -1667,6 +1673,13 @@ class GUIProvider {
 		var web = (IWebApplication?)application;
 		if (web == null) { throw "GUI application belongs to another provider"; }
 		return web.createSwitch(on);
+	}
+
+	/// Creates a browser DOM `<div role="radiogroup">` segmented control.
+	class ISegmentedControl createSegmentedControl(IApplication application, Vector<string> labels, int selectedIndex) {
+		var web = (IWebApplication?)application;
+		if (web == null) { throw "GUI application belongs to another provider"; }
+		return web.createSegmentedControl(labels, selectedIndex);
 	}
 
 	/// Reports direct touch availability in the browser DOM.

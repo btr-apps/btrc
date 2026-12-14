@@ -1765,6 +1765,7 @@ EM_JS(void, btrcJsElementCreate, (int elementId, int kind, const char* textPtr, 
 	else if (kind === 11) tag = "select";
 	else if (kind === 12) tag = "iframe";
 	else if (kind === 13) tag = "input";
+	else if (kind === 14) tag = "div";
 	var el = document.createElement(tag);
 	el.dataset.btrcId = String(elementId);
 	el.style.boxSizing = "border-box";
@@ -1776,6 +1777,12 @@ EM_JS(void, btrcJsElementCreate, (int elementId, int kind, const char* textPtr, 
 		el.setAttribute("role", "switch");
 		el.setAttribute("aria-checked", "false");
 		el.className = "btrc-switch";
+	} else if (kind === 14) {
+		el.setAttribute("role", "radiogroup");
+		el.className = "btrc-segmented";
+		el.style.display = "flex";
+		el.style.alignItems = "stretch";
+		el.style.minHeight = "44px";
 	} else if (kind === 8) {
 		el.className = "btrc-progress";
 	} else if (kind === 10) {
@@ -2440,6 +2447,33 @@ EM_JS(void, btrcJsElementAddOption, (int elementId, const char* keyPtr, const ch
 	if (!el) {
 		return;
 	}
+	if (el.getAttribute("role") === "radiogroup") {
+		var segIndex = el.children.length;
+		var seg = document.createElement("button");
+		seg.type = "button";
+		seg.setAttribute("role", "radio");
+		seg.setAttribute("aria-checked", "false");
+		seg.className = "btrc-segment";
+		seg.style.flex = "1 1 0";
+		seg.style.minHeight = "44px";
+		seg.disabled = !enabled;
+		seg.dataset.btrcSegmentIndex = String(segIndex);
+		seg.dataset.btrcSegmentLabel = UTF8ToString(titlePtr);
+		seg.textContent = seg.dataset.btrcSegmentLabel;
+		seg.addEventListener("click", function() {
+			if (seg.disabled || el.getAttribute("aria-disabled") === "true") return;
+			var chosen = parseInt(seg.dataset.btrcSegmentIndex || "0", 10);
+			for (var i = 0; i < el.children.length; i++) {
+				var ch = el.children[i];
+				var active = i === chosen;
+				ch.setAttribute("aria-checked", active ? "true" : "false");
+				ch.classList.toggle("btrc-segment-selected", active);
+			}
+			window.__btrcWebDom.pushEvent(18, elementId, 0, 0, 0, 0, 0, 0, window.__btrcWebDom.modifiers, chosen, chosen, "");
+		});
+		el.appendChild(seg);
+		return;
+	}
 	var opt = document.createElement("option");
 	opt.value = UTF8ToString(keyPtr);
 	opt.textContent = UTF8ToString(titlePtr);
@@ -2452,8 +2486,58 @@ EM_JS(void, btrcJsElementSetSelectedIndex, (int elementId, int index), {
 		return;
 	}
 	var el = window.__btrcWebDom.nodes[elementId];
-	if (el) {
-		el.selectedIndex = index;
+	if (!el) {
+		return;
+	}
+	if (el.getAttribute("role") === "radiogroup") {
+		for (var i = 0; i < el.children.length; i++) {
+			var ch = el.children[i];
+			var active = i === index;
+			ch.setAttribute("aria-checked", active ? "true" : "false");
+			ch.classList.toggle("btrc-segment-selected", active);
+		}
+		return;
+	}
+	el.selectedIndex = index;
+});
+
+EM_JS(void, btrcJsElementSetOptionEnabled, (int elementId, int index, int enabled), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) {
+		return;
+	}
+	var el = window.__btrcWebDom.nodes[elementId];
+	if (!el || index < 0 || index >= el.children.length) {
+		return;
+	}
+	el.children[index].disabled = !enabled;
+});
+
+EM_JS(void, btrcJsElementSetOptionSymbol, (int elementId, int index, const char* symbolPtr, const char* svgPtr), {
+	if (typeof document === "undefined" || !window.__btrcWebDom) {
+		return;
+	}
+	var el = window.__btrcWebDom.nodes[elementId];
+	if (!el || index < 0 || index >= el.children.length) {
+		return;
+	}
+	var seg = el.children[index];
+	var sym = UTF8ToString(symbolPtr);
+	var svg = UTF8ToString(svgPtr);
+	var label = seg.dataset.btrcSegmentLabel || "";
+	seg.dataset.btrcSymbol = sym;
+	if (svg.length > 0) {
+		var iconSpan = document.createElement("span");
+		iconSpan.className = "btrc-segment-icon";
+		iconSpan.innerHTML = svg;
+		seg.textContent = "";
+		seg.appendChild(iconSpan);
+		if (label.length > 0) {
+			var txt = document.createElement("span");
+			txt.textContent = label;
+			seg.appendChild(txt);
+		}
+	} else {
+		seg.textContent = label;
 	}
 });
 
@@ -3843,6 +3927,17 @@ static void btrcHostCompositeSubtree(
 		int knob = rh > 4 ? rh - 4 : rh;
 		int kx = node->selected ? (rx + rw - knob - 2) : (rx + 2);
 		btrcHostFillRect(dst, dstW, dstH, kx, ry + 2, knob, knob, 255, 255, 255, 255);
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED && rw > 0 && rh > 0) {
+		int tr = nodeDark ? 44 : 226;
+		btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, tr, tr, tr + 4, 255);
+		btrcHostStrokeRect(dst, dstW, dstH, rx, ry, rw, rh, 1, 120, 120, 128, 255);
+		if (node->optionCount > 0 && node->selectedIndex >= 0 && node->selectedIndex < node->optionCount) {
+			int sx0 = rx + (node->selectedIndex * rw) / node->optionCount + 2;
+			int sx1 = rx + ((node->selectedIndex + 1) * rw) / node->optionCount - 2;
+			int sw = sx1 > sx0 ? sx1 - sx0 : 1;
+			int pr = nodeDark ? 84 : 255;
+			btrcHostFillRect(dst, dstW, dstH, sx0, ry + 2, sw, rh > 4 ? rh - 4 : rh, pr, pr, nodeDark ? 92 : 255, 255);
+		}
 	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_BUTTON && rw > 0 && rh > 0) {
 		if (!node->transparent) {
 			int br = 224, bg = 224, bb = 228;
@@ -5583,6 +5678,31 @@ void btrcWebDomElementSetSelectedIndex(int elementId, int index) {
 	node->selectedIndex = index;
 #ifdef __EMSCRIPTEN__
 	btrcJsElementSetSelectedIndex(elementId, index);
+#endif
+}
+
+void btrcWebDomElementSetOptionEnabled(int elementId, int index, bool enabled) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == NULL || index < 0 || index >= node->optionCount) {
+		return;
+	}
+#ifdef __EMSCRIPTEN__
+	btrcJsElementSetOptionEnabled(elementId, index, enabled ? 1 : 0);
+#else
+	(void)enabled;
+#endif
+}
+
+void btrcWebDomElementSetOptionSymbol(int elementId, int index, const char* symbolName, const char* svgMarkup) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == NULL || index < 0 || index >= node->optionCount) {
+		return;
+	}
+#ifdef __EMSCRIPTEN__
+	btrcJsElementSetOptionSymbol(elementId, index, symbolName != NULL ? symbolName : "", svgMarkup != NULL ? svgMarkup : "");
+#else
+	(void)symbolName;
+	(void)svgMarkup;
 #endif
 }
 
@@ -7403,6 +7523,7 @@ static const char* btrcWebDomElementKindName(int kind) {
 	case BTRC_WEB_DOM_ELEMENT_SELECT: return "select";
 	case BTRC_WEB_DOM_ELEMENT_IFRAME: return "webview";
 	case BTRC_WEB_DOM_ELEMENT_SWITCH: return "switch";
+	case BTRC_WEB_DOM_ELEMENT_SEGMENTED: return "segmented";
 	default: return "view";
 	}
 }

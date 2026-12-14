@@ -25,6 +25,7 @@ enum BtrcWinKind {
 	BTRC_WIN_FILL,
 	BTRC_WIN_SCROLLBAR,
 	BTRC_WIN_SWITCH,
+	BTRC_WIN_SEGMENTED,
 	/* A window another source file fills (Win32Web.c). */
 	BTRC_WIN_HOSTED
 };
@@ -117,6 +118,12 @@ struct BtrcShimControl {
 	double cropY;
 	double cropW;
 	double cropH;
+	/* A segmented control. */
+	wchar_t** segLabels;
+	char** segSymbols;
+	bool* segEnabled;
+	int segCount;
+	int segSelected;
 	/* A fill. */
 	int red, green, blue, alpha;
 	double radius;
@@ -297,9 +304,71 @@ static RECT btrcWinPictureArea(const BtrcShimControl* picture, int width, int he
 	return area;
 }
 
+static void btrcWinPaintSegmented(BtrcShimControl* control, HDC drawing, const RECT* client) {
+	double scale = btrcWinControlScale(control);
+	bool dark = btrcWinIsDark();
+	bool enabled = IsWindowEnabled(control->handle) != 0;
+	int width = client->right - client->left;
+	int height = client->bottom - client->top;
+	if (width <= 0 || height <= 0) { return; }
+	FillRect(drawing, client, btrcWinBackgroundBrush());
+	COLORREF trackBg = dark ? RGB(44, 44, 48) : RGB(226, 226, 230);
+	COLORREF trackBorder = dark ? RGB(78, 78, 84) : RGB(192, 192, 198);
+	int radius = (int)(10.0 * scale + 0.5);
+	HBRUSH trackBrush = CreateSolidBrush(trackBg);
+	HPEN borderPen = CreatePen(PS_SOLID, 1, trackBorder);
+	HGDIOBJ prevBrush = SelectObject(drawing, trackBrush);
+	HGDIOBJ prevPen = SelectObject(drawing, borderPen);
+	RoundRect(drawing, client->left, client->top, client->right, client->bottom, radius, radius);
+	SelectObject(drawing, prevPen);
+	SelectObject(drawing, prevBrush);
+	DeleteObject(borderPen);
+	DeleteObject(trackBrush);
+	if (control->segCount <= 0) { return; }
+	HGDIOBJ prevFont = SelectObject(drawing, btrcWinControlFont(control));
+	SetBkMode(drawing, TRANSPARENT);
+	int pad = (int)(2.0 * scale + 0.5);
+	if (pad < 1) { pad = 1; }
+	int pillRadius = (int)(8.0 * scale + 0.5);
+	for (int i = 0; i < control->segCount; i++) {
+		int x0 = client->left + (i * width) / control->segCount;
+		int x1 = client->left + ((i + 1) * width) / control->segCount;
+		bool active = i == control->segSelected;
+		bool segEnabled = enabled && control->segEnabled != NULL && control->segEnabled[i];
+		if (active) {
+			COLORREF pillBg = dark ? RGB(84, 84, 92) : RGB(255, 255, 255);
+			HBRUSH pillBrush = CreateSolidBrush(pillBg);
+			HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
+			HGDIOBJ oldB = SelectObject(drawing, pillBrush);
+			HGDIOBJ oldP = SelectObject(drawing, nullPen);
+			RoundRect(drawing, x0 + pad, client->top + pad, x1 - pad + 1, client->bottom - pad + 1, pillRadius, pillRadius);
+			SelectObject(drawing, oldP);
+			SelectObject(drawing, oldB);
+			DeleteObject(pillBrush);
+		} else if (i > 0 && (i - 1) != control->segSelected) {
+			HPEN divPen = CreatePen(PS_SOLID, 1, trackBorder);
+			HGDIOBJ oldP = SelectObject(drawing, divPen);
+			int inset = (int)(6.0 * scale + 0.5);
+			MoveToEx(drawing, x0, client->top + inset, NULL);
+			LineTo(drawing, x0, client->bottom - inset);
+			SelectObject(drawing, oldP);
+			DeleteObject(divPen);
+		}
+		RECT textRect = {x0 + pad, client->top, x1 - pad, client->bottom};
+		SetTextColor(drawing, segEnabled ? btrcWinTextColour() : GetSysColor(COLOR_GRAYTEXT));
+		const wchar_t* label = control->segLabels != NULL && control->segLabels[i] != NULL ? control->segLabels[i] : L"";
+		DrawTextW(drawing, label, -1, &textRect, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+	}
+	SelectObject(drawing, prevFont);
+}
+
 static void btrcWinPaintDrawn(BtrcShimControl* control, HDC drawing) {
 	RECT client;
 	GetClientRect(control->handle, &client);
+	if (control->kind == BTRC_WIN_SEGMENTED) {
+		btrcWinPaintSegmented(control, drawing, &client);
+		return;
+	}
 	COLORREF under = btrcWinIsDark() ? RGB(30, 30, 33) : RGB(238, 238, 240);
 	if (!btrcWinPaintBegin(drawing, &client, true, control->kind == BTRC_WIN_FILL ? btrcWinFillColour(control) : under)) {
 		FillRect(drawing, &client, btrcWinBackgroundBrush());
@@ -326,7 +395,8 @@ static void btrcWinPaintDrawn(BtrcShimControl* control, HDC drawing) {
 static LRESULT CALLBACK btrcWinDrawnProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value) {
 	BtrcShimControl* control = btrcWinControlOf(handle);
 	switch (message) {
-	case WM_NCHITTEST: return HTTRANSPARENT;
+	case WM_NCHITTEST:
+		return (control != NULL && control->kind == BTRC_WIN_SEGMENTED) ? HTCLIENT : HTTRANSPARENT;
 	case WM_ERASEBKGND: return 1;
 	case WM_PAINT: {
 		PAINTSTRUCT paint;
@@ -688,6 +758,40 @@ static LRESULT CALLBACK btrcWinControlProcedure(HWND handle, UINT message, WPARA
 		}
 	}
 	/* Return presses the button that has the keyboard, as Space does. */
+	if (control->kind == BTRC_WIN_SEGMENTED) {
+		if (message == WM_LBUTTONDOWN && control->segCount > 0 && IsWindowEnabled(handle)) {
+			SetFocus(handle);
+			RECT client;
+			GetClientRect(handle, &client);
+			int width = client.right - client.left;
+			if (width > 0) {
+				int x = GET_X_LPARAM(value);
+				int idx = (x * control->segCount) / width;
+				if (idx < 0) { idx = 0; }
+				if (idx >= control->segCount) { idx = control->segCount - 1; }
+				if (control->segEnabled != NULL && control->segEnabled[idx]) {
+					control->segSelected = idx;
+					InvalidateRect(handle, NULL, TRUE);
+					btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, idx, 0.0, NULL);
+				}
+			}
+			return 0;
+		}
+		if (message == WM_KEYDOWN && (wide == VK_LEFT || wide == VK_RIGHT) && control->segCount > 0 && IsWindowEnabled(handle)) {
+			int delta = wide == VK_RIGHT ? 1 : -1;
+			int idx = control->segSelected < 0 ? (delta > 0 ? 0 : control->segCount - 1) : control->segSelected + delta;
+			while (idx >= 0 && idx < control->segCount) {
+				if (control->segEnabled != NULL && control->segEnabled[idx]) {
+					control->segSelected = idx;
+					InvalidateRect(handle, NULL, TRUE);
+					btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, idx, 0.0, NULL);
+					break;
+				}
+				idx += delta;
+			}
+			return 0;
+		}
+	}
 	if (control->kind == BTRC_WIN_BUTTON && message == WM_KEYDOWN && wide == VK_RETURN) { SendMessageW(handle, BM_CLICK, 0u, 0); return 0; }
 	if (control->kind == BTRC_WIN_BUTTON && control->transparent && (message == WM_PAINT || message == WM_ERASEBKGND)) {
 		if (message == WM_PAINT) { ValidateRect(handle, NULL); return 0; }
@@ -707,6 +811,7 @@ static BtrcShimControl* btrcWinControlNew(unsigned int id, int kind, const wchar
 	control->kind = kind;
 	control->bordered = true;
 	control->selected = -1;
+	control->segSelected = -1;
 	control->handle = CreateWindowExW(extended, class, text, WS_CHILD | WS_CLIPSIBLINGS | style, 0, 0, 0, 0, btrcWinNursery, NULL, btrcWinModule(), NULL);
 	if (control->handle == NULL) { free(control); return NULL; }
 	SetPropW(control->handle, L"BtrcShimControl", control);
@@ -750,6 +855,22 @@ static HWND btrcWinUnlink(BtrcShimControl* control) {
 	return control->containsHosts ? placement->parent : NULL;
 }
 
+static void btrcWinFreeSegments(BtrcShimControl* control) {
+	if (control == NULL) { return; }
+	for (int i = 0; i < control->segCount; i++) {
+		if (control->segLabels != NULL) { free(control->segLabels[i]); }
+		if (control->segSymbols != NULL) { free(control->segSymbols[i]); }
+	}
+	free(control->segLabels);
+	free(control->segSymbols);
+	free(control->segEnabled);
+	control->segLabels = NULL;
+	control->segSymbols = NULL;
+	control->segEnabled = NULL;
+	control->segCount = 0;
+	control->segSelected = -1;
+}
+
 void btrcShimControlDestroy(BtrcShimControl* control) {
 	if (control == NULL) { return; }
 	HWND reshape = control->in != NULL ? btrcWinUnlink(control) : NULL;
@@ -765,6 +886,7 @@ void btrcShimControlDestroy(BtrcShimControl* control) {
 	free(control->pixels);
 	free(control->accessibleLabel);
 	free(control->textPlaceholder);
+	btrcWinFreeSegments(control);
 	free(control);
 }
 
@@ -912,6 +1034,20 @@ static SIZE btrcWinNatural(BtrcShimControl* control, int width) {
 		size.cx = (LONG)(40.0 * scale);
 		size.cy = (LONG)(24.0 * scale);
 		break;
+	case BTRC_WIN_SEGMENTED: {
+		LONG total = 0;
+		for (int i = 0; i < control->segCount; i++) {
+			const wchar_t* text = control->segLabels != NULL && control->segLabels[i] != NULL ? control->segLabels[i] : L"";
+			SIZE measured = btrcWinMeasure(control, text, 0);
+			LONG segW = measured.cx + (LONG)(24.0 * scale);
+			LONG minSeg = (LONG)(56.0 * scale);
+			total += segW > minSeg ? segW : minSeg;
+		}
+		if (total <= 0) { total = (LONG)(64.0 * scale); }
+		size.cx = total;
+		size.cy = (LONG)(40.0 * scale);
+		break;
+	}
 	case BTRC_WIN_LABEL: {
 		wchar_t* text = btrcWinControlText(control->handle);
 		size = btrcWinMeasure(control, text == NULL ? L"" : text, width);
@@ -1808,4 +1944,67 @@ void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
 	SendMessageW(control->handle, BM_SETCHECK, (WPARAM)(on ? BST_CHECKED : BST_UNCHECKED), 0);
 	control->silent = false;
 	InvalidateRect(control->handle, NULL, TRUE);
+}
+
+static char* btrcWinCopyNarrow(const char* src) {
+	if (src == NULL) { src = ""; }
+	size_t len = strlen(src);
+	char* out = malloc(len + 1u);
+	if (out != NULL) { memcpy(out, src, len + 1u); }
+	return out;
+}
+
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+	return btrcWinControlNew(id, BTRC_WIN_SEGMENTED, L"BtrcShimDrawn", L"", WS_TABSTOP, 0u);
+}
+
+void btrcShimSegmentedClear(BtrcShimControl* control) {
+	if (control == NULL || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	btrcWinFreeSegments(control);
+	InvalidateRect(control->handle, NULL, TRUE);
+}
+
+void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	if (control == NULL || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	int nextCount = control->segCount + 1;
+	wchar_t** labels = realloc(control->segLabels, (size_t)nextCount * sizeof *labels);
+	if (labels == NULL) { return; }
+	control->segLabels = labels;
+	char** symbols = realloc(control->segSymbols, (size_t)nextCount * sizeof *symbols);
+	if (symbols == NULL) { return; }
+	control->segSymbols = symbols;
+	bool* flags = realloc(control->segEnabled, (size_t)nextCount * sizeof *flags);
+	if (flags == NULL) { return; }
+	control->segEnabled = flags;
+	control->segLabels[control->segCount] = btrcWinWide(label != NULL ? label : "");
+	control->segSymbols[control->segCount] = btrcWinCopyNarrow(symbol);
+	control->segEnabled[control->segCount] = enabled;
+	control->segCount = nextCount;
+	InvalidateRect(control->handle, NULL, TRUE);
+}
+
+void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
+	if (control == NULL || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	int clamped = (index >= 0 && index < control->segCount) ? index : -1;
+	if (control->segSelected != clamped) {
+		control->segSelected = clamped;
+		InvalidateRect(control->handle, NULL, TRUE);
+	}
+}
+
+void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
+	if (control == NULL || control->kind != BTRC_WIN_SEGMENTED || index < 0 || index >= control->segCount) { return; }
+	char* copy = btrcWinCopyNarrow(symbol);
+	if (copy == NULL) { return; }
+	free(control->segSymbols[index]);
+	control->segSymbols[index] = copy;
+	InvalidateRect(control->handle, NULL, TRUE);
+}
+
+void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
+	if (control == NULL || control->kind != BTRC_WIN_SEGMENTED || index < 0 || index >= control->segCount) { return; }
+	if (control->segEnabled[index] != enabled) {
+		control->segEnabled[index] = enabled;
+		InvalidateRect(control->handle, NULL, TRUE);
+	}
 }

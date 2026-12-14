@@ -627,3 +627,67 @@ static BtrcAccentSliderCell *btrcEnsureAccentCell(NSSlider *slider) {
 }
 
 @end
+
+/* ── Native NSSegmentedControl helpers ──────────────────────────────────── */
+
+@implementation NSSegmentedControl (BtrcSegmented)
+
++ (NSSegmentedControl *)btrcSegmentedControl {
+	NSSegmentedControl *control = [[[NSSegmentedControl alloc] initWithFrame:NSZeroRect] autorelease];
+	if (control != nil) {
+		[control setTrackingMode:NSSegmentSwitchTrackingSelectOne];
+		[control setSegmentStyle:NSSegmentStyleAutomatic];
+		[control setSegmentDistribution:NSSegmentDistributionFit];
+		[control setControlSize:NSControlSizeRegular];
+	}
+	return control;
+}
+
+- (void)btrcSetSegmentCount:(NSInteger)count {
+	[self setSegmentCount:(count < 0 ? 0 : count)];
+}
+
+- (void)btrcSetLabel:(NSString *)label forSegment:(NSInteger)index {
+	if (index < 0 || index >= [self segmentCount]) { return; }
+	[self setLabel:(label != nil ? label : @"") forSegment:index];
+}
+
+- (void)btrcSetSymbol:(NSString *)symbolName forSegment:(NSInteger)index {
+	if (index < 0 || index >= [self segmentCount]) { return; }
+	if (symbolName == nil || [symbolName length] == 0) {
+		[self setImage:nil forSegment:index];
+		return;
+	}
+	NSImage *image = nil;
+	if (@available(macOS 11.0, *)) {
+		image = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil];
+	}
+	[self setImage:image forSegment:index];
+	if (image != nil) {
+		[self setImageScaling:NSImageScaleProportionallyDown forSegment:index];
+	}
+}
+
+- (void)btrcSetEnabled:(BOOL)enabled forSegment:(NSInteger)index {
+	if (index < 0 || index >= [self segmentCount]) { return; }
+	[self setEnabled:enabled forSegment:index];
+}
+
+- (void)btrcSelectSegmentProgrammatic:(NSInteger)index {
+	if (index < 0 || index >= [self segmentCount]) {
+		[self setSelectedSegment:-1];
+		return;
+	}
+	[self setSelected:YES forSegment:index];
+}
+
+- (BOOL)btrcActivateSegment:(NSInteger)index {
+	if (![self isEnabled] || index < 0 || index >= [self segmentCount] || ![self isEnabledForSegment:index]) { return NO; }
+	[self setSelectedSegment:index];
+	if ([self action] != NULL && [self target] != nil) {
+		[self sendAction:[self action] to:[self target]];
+	}
+	return YES;
+}
+
+@end

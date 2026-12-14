@@ -15,8 +15,10 @@
 #include <QtGui/QStandardItemModel>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
+#include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QProgressBar>
@@ -89,6 +91,8 @@ struct BtrcShimControl {
 	bool vertical = false;
 	/* A part of a composite view, which BTRC never places. */
 	bool part = false;
+	/* A segmented control's exclusive button group. */
+	QButtonGroup* segmentedGroup = nullptr;
 };
 
 namespace {
@@ -1039,4 +1043,89 @@ const BtrcShimSwitchFamily btrcQtSwitchFamily = {
 const BtrcShimPictureCropFamily btrcQtPictureCropFamily = {
 	.size = sizeof(BtrcShimPictureCropFamily),
 	.pictureSetSourceRect = btrcShimPictureSetSourceRect,
+};
+
+/* Native linked QPushButton / QButtonGroup segmented control (ShimControls.h). */
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+	auto* container = new QWidget();
+	auto* layout = new QHBoxLayout(container);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
+	container->setMinimumHeight(34);
+	auto* group = new QButtonGroup(container);
+	group->setExclusive(false);
+	BtrcShimControl* control = btrcQtControlNew(id, container);
+	control->segmentedGroup = group;
+	QObject::connect(group, &QButtonGroup::idClicked, container, [control, group](int chosen) {
+		const auto buttons = group->buttons();
+		for (QAbstractButton* btn : buttons) {
+			QSignalBlocker quiet(btn);
+			btn->setChecked(group->id(btn) == chosen);
+		}
+		btrcQtControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, chosen);
+	});
+	return control;
+}
+
+void btrcShimSegmentedClear(BtrcShimControl* control) {
+	if (control == nullptr || control->widget == nullptr || control->segmentedGroup == nullptr) { return; }
+	auto* layout = static_cast<QHBoxLayout*>(control->widget->layout());
+	const auto buttons = control->segmentedGroup->buttons();
+	for (QAbstractButton* btn : buttons) {
+		control->segmentedGroup->removeButton(btn);
+		if (layout != nullptr) { layout->removeWidget(btn); }
+		delete btn;
+	}
+}
+
+void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	if (control == nullptr || control->widget == nullptr || control->segmentedGroup == nullptr) { return; }
+	auto* layout = static_cast<QHBoxLayout*>(control->widget->layout());
+	int index = static_cast<int>(control->segmentedGroup->buttons().size());
+	auto* btn = new QPushButton(QString::fromUtf8(label != nullptr ? label : ""), control->widget);
+	btn->setCheckable(true);
+	btn->setEnabled(enabled);
+	btn->setMinimumHeight(34);
+	if (symbol != nullptr && symbol[0] != '\0') {
+		btn->setIcon(QIcon::fromTheme(QString::fromUtf8(symbol)));
+	}
+	control->segmentedGroup->addButton(btn, index);
+	if (layout != nullptr) { layout->addWidget(btn); }
+}
+
+void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
+	if (control == nullptr || control->segmentedGroup == nullptr) { return; }
+	const auto buttons = control->segmentedGroup->buttons();
+	for (QAbstractButton* btn : buttons) {
+		QSignalBlocker quiet(btn);
+		btn->setChecked(control->segmentedGroup->id(btn) == index);
+	}
+}
+
+void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
+	if (control == nullptr || control->segmentedGroup == nullptr) { return; }
+	QAbstractButton* btn = control->segmentedGroup->button(index);
+	if (btn == nullptr) { return; }
+	if (symbol != nullptr && symbol[0] != '\0') {
+		btn->setIcon(QIcon::fromTheme(QString::fromUtf8(symbol)));
+	} else {
+		btn->setIcon(QIcon());
+	}
+}
+
+void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
+	if (control == nullptr || control->segmentedGroup == nullptr) { return; }
+	QAbstractButton* btn = control->segmentedGroup->button(index);
+	if (btn == nullptr) { return; }
+	btn->setEnabled(enabled);
+}
+
+const BtrcShimSegmentedFamily btrcQtSegmentedFamily = {
+	.size = sizeof(BtrcShimSegmentedFamily),
+	.segmentedCreate = btrcShimSegmentedCreate,
+	.segmentedClear = btrcShimSegmentedClear,
+	.segmentedAppend = btrcShimSegmentedAppend,
+	.segmentedSetSelected = btrcShimSegmentedSetSelected,
+	.segmentedSetSegmentIcon = btrcShimSegmentedSetSegmentIcon,
+	.segmentedSetSegmentEnabled = btrcShimSegmentedSetSegmentEnabled,
 };

@@ -8,6 +8,7 @@ import Library.UI.Native.MacOS.MacOSSystemText;
 import Library.UI.Native.MacOS.MacOSImageHandle;
 import Library.UI.Native.App;
 import Library.UI.Native.IApplication;
+import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.ISwitch;
 import Library.UI.Native.IView;
 import Library.UI.Native.IDirectoryPicker;
@@ -34,6 +35,12 @@ class GUIProvider {
 		var mac = (IMacOSApplication?)application;
 		if (mac == null) { throw "GUI application belongs to another provider"; }
 		return mac.createSwitch(on);
+	}
+
+	class ISegmentedControl createSegmentedControl(IApplication application, Vector<string> labels, int selectedIndex) {
+		var mac = (IMacOSApplication?)application;
+		if (mac == null) { throw "GUI application belongs to another provider"; }
+		return mac.createSegmentedControl(labels, selectedIndex);
 	}
 
 	/* Trackpad touches through NSTouch; a Mac has no touchscreen. */

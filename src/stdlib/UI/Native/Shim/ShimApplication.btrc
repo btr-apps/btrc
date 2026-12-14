@@ -15,6 +15,7 @@ import Library.UI.Native.IWindow;
 import Library.UI.Native.Menu;
 import Library.UI.Native.IView;
 import Library.UI.Native.IButton;
+import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.ISwitch;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
@@ -54,6 +55,7 @@ import Library.UI.Native.Shim.ShimGrid;
 import Library.UI.Native.Shim.ShimScrollView;
 import Library.UI.Native.Shim.ShimLabel;
 import Library.UI.Native.Shim.ShimButton;
+import Library.UI.Native.Shim.ShimSegmentedControl;
 import Library.UI.Native.Shim.ShimSwitch;
 import Library.UI.Native.Shim.ShimSlider;
 import Library.UI.Native.Shim.ShimImageView;
@@ -156,6 +158,7 @@ interface IShimApplication extends IApplication {
 	ShimWindow? firstWindow();
 	ShimWindow? windowOwning(IShimView view);
 	ISwitch createSwitch(bool on = false);
+	ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0);
 }
 
 /* System clipboard backed by the portable Shim C contract (Wayland, Win32, iOS, Android). */
@@ -624,6 +627,8 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	public IButton createButton(string title) { self.requireViewCreation(); var view = ShimButton(self._context, title); self.rememberView(view); return view; }
 
 	public ISwitch createSwitch(bool on = false) { self.requireViewCreation(); var view = ShimSwitch(self._context, on); self.rememberView(view); return view; }
+
+	public ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0) { self.requireViewCreation(); var view = ShimSegmentedControl(self._context, labels, selectedIndex); self.rememberView(view); return view; }
 
 	public ITextField createTextField(string text, string placeholder) { self.requireViewCreation(); var view = ShimFeatures.createTextField(self._context, text, placeholder); self.rememberView(view); return view; }
 

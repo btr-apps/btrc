@@ -1,0 +1,316 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.ISegmentedControl;
+import Library.UI.Native.Shim;
+import Library.UI.Native.Shim.ShimContext;
+import Library.UI.Native.Shim.ShimControls;
+import Library.UI.Native.Shim.ShimPainter;
+import Library.UI.Native.Shim.ShimView;
+import Library.UI.Native.ViewportMetrics;
+
+/* Registration for one ShimSegmentedControl commit handler owned by a CallbackScope. */
+class ShimSegmentedRegistration implements ICallbackRegistration {
+	private ShimSegmentedControl? _owner;
+	private ISegmentedControlHandler? _handler;
+	private bool _open = true;
+
+	public ShimSegmentedRegistration(ShimSegmentedControl owner, ISegmentedControlHandler handler) {
+		self._owner = owner;
+		self._handler = handler;
+	}
+
+	public bool isOpen() { return self._open; }
+
+	@ui
+	public void deliver(int index) {
+		if (!self._open) { return; }
+		var handler = self._handler;
+		if (handler != null) { handler.segmentSelected(index); }
+	}
+
+	public CallbackCancellation cancel() {
+		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._open = false;
+		var owner = self._owner;
+		self._owner = null;
+		self._handler = null;
+		if (owner != null) { owner.detachRegistration(self); }
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/* Native shim segmented control (UISegmentedControl, Android segmented button
+ * group, GTK linked toggle group, Qt exclusive QButtonGroup, WinUI linked
+ * Fluent button strip, or Wayland/Win32 segmented pill bar). Falls back to
+ * select if an older loaded module lacks the optional segmented family. */
+@RequireNodeOpen(self.node())
+class ShimSegmentedControl extends ShimNodeView implements ISegmentedControl {
+	private BtrcShimControl* _control;
+	private bool _nativeSegmented = false;
+	private Vector<string> _labels = [];
+	private Vector<string> _icons = [];
+	private Vector<bool> _segmentEnabled = [];
+	private int _selected = -1;
+	private bool _enabled = true;
+	private ShimSegmentedRegistration? _registration = null;
+	private double _cachedWidth = -1.0;
+	private double _cachedHeight = -1.0;
+	private double _cachedScale = -1.0;
+
+	public ShimSegmentedControl(ShimContext context, Vector<string> labels, int selectedIndex = 0) {
+		if (labels == null) { throw "Segment labels are missing"; }
+		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "SegmentedControl";
+		self.node().role = "radiogroup";
+		self._control = btrcShimSegmentedCreate((unsigned int)self.node().id);
+		if (self._control != null) {
+			self._nativeSegmented = true;
+		} else {
+			self._control = btrcShimSelectCreate((unsigned int)self.node().id);
+			if (self._control == null) { throw "Cannot create native segmented control"; }
+		}
+		self.setSegments(labels, selectedIndex);
+	}
+
+	private BtrcShimControl* control() {
+		if (self._control == null) { throw "Native segmented control is closed"; }
+		return self._control;
+	}
+
+	private void requireSegmentIndex(int index) {
+		if (index < 0 || index >= self._labels.length) { throw "Segmented control index out of range"; }
+	}
+
+	private void invalidateFitting() {
+		self._cachedWidth = -1.0;
+		self._cachedHeight = -1.0;
+	}
+
+	private void syncFallbackSelect() {
+		if (self._nativeSegmented) { return; }
+		var ctrl = self.control();
+		btrcShimSelectClear(ctrl);
+		for (int i = 0; i < self._labels.length; i++) {
+			btrcShimSelectAppend(ctrl, self._labels.get(i), self._segmentEnabled.get(i));
+		}
+		string shown = self._selected >= 0 && self._selected < self._labels.length ? self._labels.get(self._selected) : "";
+		btrcShimSelectShow(ctrl, self._selected, shown, self._enabled && self._labels.length > 0);
+	}
+
+	@skip(RequireNodeOpen)
+	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
+
+	@skip(RequireNodeOpen)
+	public void controlEvent(BtrcShimEvent* event) {
+		if (!self._enabled || !self.node().effectiveEligible()) { return; }
+		bool chosen = self._nativeSegmented ? event->type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED : event->type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN;
+		if (!chosen) { return; }
+		int next = event->data1;
+		if (next < 0 || next >= self._labels.length || !self._segmentEnabled.get(next)) { return; }
+		self._selected = next;
+		if (!self._nativeSegmented) { self.syncFallbackSelect(); }
+		var reg = self._registration;
+		if (reg != null && reg.isOpen()) { reg.deliver(next); }
+	}
+
+	private double currentScale() {
+		var host = self.node().host;
+		return host != null ? host.scale : 1.0;
+	}
+
+	public double fittingWidth() {
+		double scale = self.currentScale();
+		if (self._cachedWidth >= 0.0 && self._cachedScale == scale) { return self._cachedWidth; }
+		double measured = self._nativeSegmented ? (double)btrcShimControlNaturalWidth(self.control()) : (double)btrcShimSelectNaturalWidth(self.control());
+		if (measured <= 0.0) { measured = (double)self._labels.length * 64.0; }
+		if (self._cachedScale != scale) { self._cachedHeight = -1.0; }
+		self._cachedScale = scale;
+		self._cachedWidth = measured;
+		return measured;
+	}
+
+	public double fittingHeight() {
+		double scale = self.currentScale();
+		if (self._cachedHeight >= 0.0 && self._cachedScale == scale) { return self._cachedHeight; }
+		double measured = (double)btrcShimControlNaturalHeight(self.control());
+		double minimum = ControlMetrics.minimumHitTarget();
+		if (measured < minimum) { measured = minimum; }
+		if (self._cachedScale != scale) { self._cachedWidth = -1.0; }
+		self._cachedScale = scale;
+		self._cachedHeight = measured;
+		return measured;
+	}
+
+	@skip(RequireNodeOpen)
+	public bool locallyEnabled() { return self._enabled; }
+
+	@skip(RequireNodeOpen)
+	public void eligibilityLost() { self.node().cancelOwnPointerCapture(); }
+
+	public int segmentCount() { return self._labels.length; }
+
+	public int selectedIndex() { return self._selected; }
+
+	public void setSelectedIndex(int index) {
+		if (self._labels.length == 0) {
+			if (index != -1 && index != 0) { throw "Segmented control index out of range"; }
+			index = -1;
+		} else if (index < -1 || index >= self._labels.length) {
+			throw "Segmented control index out of range";
+		}
+		if (index == self._selected) { return; }
+		self._selected = index;
+		if (self._nativeSegmented) { btrcShimSegmentedSetSelected(self.control(), index); }
+		else { self.syncFallbackSelect(); }
+		self.node().invalidate();
+	}
+
+	public void setSegments(Vector<string> labels, int selectedIndex = 0) {
+		if (labels == null) { throw "Segment labels are missing"; }
+		int count = labels.length;
+		int resolved = selectedIndex;
+		if (count == 0) {
+			if (resolved != -1 && resolved != 0) { throw "Segmented control index out of range"; }
+			resolved = -1;
+		} else if (resolved < -1 || resolved >= count) {
+			throw "Segmented control index out of range";
+		}
+		Vector<string> nextLabels = [];
+		Vector<string> nextIcons = [];
+		Vector<bool> nextEnabled = [];
+		for (int i = 0; i < count; i++) {
+			string raw = labels.get(i);
+			nextLabels.push(raw == null ? "" : raw);
+			nextIcons.push("");
+			nextEnabled.push(true);
+		}
+		self._labels = nextLabels;
+		self._icons = nextIcons;
+		self._segmentEnabled = nextEnabled;
+		self._selected = resolved;
+		self.invalidateFitting();
+		if (self._nativeSegmented) {
+			var ctrl = self.control();
+			btrcShimSegmentedClear(ctrl);
+			for (int i = 0; i < count; i++) {
+				btrcShimSegmentedAppend(ctrl, nextLabels.get(i), "", true);
+			}
+			btrcShimSegmentedSetSelected(ctrl, resolved);
+		} else {
+			self.syncFallbackSelect();
+		}
+		self.node().invalidate();
+	}
+
+	public string segmentLabel(int index) {
+		self.requireSegmentIndex(index);
+		return self._labels.get(index);
+	}
+
+	public void setSegmentIcon(int index, string symbolName) {
+		self.requireSegmentIndex(index);
+		string next = symbolName == null ? "" : symbolName;
+		if (next == self._icons.get(index)) { return; }
+		self._icons.set(index, next);
+		self.invalidateFitting();
+		if (self._nativeSegmented) { btrcShimSegmentedSetSegmentIcon(self.control(), index, next); }
+		self.node().invalidate();
+	}
+
+	public bool isEnabled() { return self._enabled; }
+
+	public void setEnabled(bool enabled) {
+		if (enabled == self._enabled) { return; }
+		self._enabled = enabled;
+		self.node().localEligibilityChanged();
+		btrcShimControlSetEnabled(self.control(), enabled);
+		if (!self._nativeSegmented) { self.syncFallbackSelect(); }
+	}
+
+	public bool isSegmentEnabled(int index) {
+		self.requireSegmentIndex(index);
+		return self._segmentEnabled.get(index);
+	}
+
+	public void setSegmentEnabled(int index, bool enabled) {
+		self.requireSegmentIndex(index);
+		if (enabled == self._segmentEnabled.get(index)) { return; }
+		self._segmentEnabled.set(index, enabled);
+		if (self._nativeSegmented) { btrcShimSegmentedSetSegmentEnabled(self.control(), index, enabled); }
+		else { self.syncFallbackSelect(); }
+		self.node().invalidate();
+	}
+
+	public void setToolTip(string text) {
+		string value = text == null ? "" : text;
+		if (self.node().toolTip == value) { return; }
+		self.node().toolTip = value;
+		btrcShimControlSetToolTip(self.control(), value);
+	}
+
+	public void setAccessibilityLabel(string label) {
+		string value = label == null ? "" : label;
+		if (self.node().accessibilityLabel == value) { return; }
+		self.node().accessibilityLabel = value;
+		btrcShimControlSetAccessibilityLabel(self.control(), value);
+	}
+
+	public bool selectSegment(int index) {
+		if (!self._enabled || !self.node().effectiveEligible()) { return false; }
+		if (index < 0 || index >= self._labels.length || !self._segmentEnabled.get(index)) { return false; }
+		self._selected = index;
+		if (self._nativeSegmented) { btrcShimSegmentedSetSelected(self.control(), index); }
+		else { self.syncFallbackSelect(); }
+		self.node().invalidate();
+		var reg = self._registration;
+		if (reg != null && reg.isOpen()) { reg.deliver(index); }
+		return true;
+	}
+
+	@skip(RequireNodeOpen)
+	public void detachRegistration(ShimSegmentedRegistration reg) {
+		if (self._registration == reg) { self._registration = null; }
+	}
+
+	public ICallbackRegistration onCommit(ISegmentedControlHandler handler, CallbackScope scope) {
+		if (handler == null) { throw "Segmented control handler is missing"; }
+		if (scope == null) { throw "Segmented control callback scope is missing"; }
+		scope.requireExecutor();
+		if (!scope.isOpen()) { throw "Segmented control callback scope is closing"; }
+		if (self._registration != null && self._registration.isOpen()) { throw "Cancel the existing segmented control handler before replacing it"; }
+		var reg = ShimSegmentedRegistration(self, handler);
+		scope.track(reg);
+		self.node().ownCallback(reg);
+		self._registration = reg;
+		return reg;
+	}
+
+	@skip(RequireNodeOpen)
+	public CallbackCancellation close() {
+		var reg = self._registration;
+		self._registration = null;
+		if (reg != null) { (void)reg.cancel(); }
+		var state = self.node().close();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); }
+		return state;
+	}
+
+	private void releaseNative() {
+		if (self._control != null) { btrcShimControlDestroy(self._control); self._control = null; }
+	}
+
+	@skip(RequireNodeOpen)
+	public CallbackCancellation pollClose() {
+		var state = self.node().pollClose();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); }
+		return state;
+	}
+
+	public void __del__() {
+		if (self.node() != null && !self.node().attached) { (void)self.close(); }
+		if (self._control != null) { btrcShimControlDestroy(self._control); self._control = null; }
+	}
+}

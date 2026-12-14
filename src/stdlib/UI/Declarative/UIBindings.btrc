@@ -1305,3 +1305,76 @@ class UISwitchBinding implements IReactiveObserver, ISwitchHandler, IUIDisposabl
 		self._stats = null;
 	}
 }
+
+/// Two-way selection binding between a native `ISegmentedControl` and a `StateCell<int>`.
+class UISegmentedBinding implements IReactiveObserver, ISegmentedControlHandler, IUIDisposable {
+	private ISegmentedControl? _segmented;
+	private StateCell<int>? _cell;
+	private IIntHandler? _onChange;
+	private UIMountStats? _stats;
+	private int _subscriptionId = 0;
+	private int _selected = -1;
+	private bool _syncing = false;
+	private bool _disposed = false;
+
+	/// Creates a two-way selection binding for `segmented` backed by optional `cell`.
+	public UISegmentedBinding(ISegmentedControl segmented, StateCell<int>? cell, int initialIndex, IIntHandler? onChange, UIMountStats stats) {
+		self._segmented = segmented;
+		self._cell = cell;
+		self._onChange = onChange;
+		self._stats = stats;
+		self._selected = cell != null ? cell.peek() : initialIndex;
+		if (cell != null) { self._subscriptionId = cell.subscribe(self); }
+	}
+
+	/// Updates the bound native segmented control when `@state` changes.
+	public void onStateChanged() {
+		if (self._disposed || self._syncing) { return; }
+		ISegmentedControl? seg = self._segmented;
+		StateCell<int>? cell = self._cell;
+		if (seg == null || cell == null || !seg.isOpen()) { return; }
+		int next = cell.peek();
+		if (next < -1 || next >= seg.segmentCount()) { return; }
+		self._selected = next;
+		self._syncing = true;
+		try {
+			seg.setSelectedIndex(next);
+			UIMountStats? stats = self._stats;
+			if (stats != null) { stats.recordPatch(); }
+		} finally {
+			self._syncing = false;
+		}
+	}
+
+	/// Propagates a user segment selection into the bound cell and change callback.
+	@ui
+	public void segmentSelected(int index) {
+		if (self._disposed || self._syncing) { return; }
+		self._selected = index;
+		StateCell<int>? cell = self._cell;
+		self._syncing = true;
+		try {
+			if (cell != null) { cell.set(index); }
+			UIMountStats? stats = self._stats;
+			if (stats != null) { stats.recordPatch(); }
+		} finally {
+			self._syncing = false;
+		}
+		IIntHandler? handler = self._onChange;
+		if (handler != null) { handler.accept(index); }
+	}
+
+	/// Unsubscribes from the bound `StateCell<int>` and releases references.
+	public void dispose() {
+		self._disposed = true;
+		StateCell<int>? cell = self._cell;
+		if (cell != null && self._subscriptionId > 0) {
+			cell.unsubscribe(self._subscriptionId);
+			self._subscriptionId = 0;
+		}
+		self._segmented = null;
+		self._cell = null;
+		self._onChange = null;
+		self._stats = null;
+	}
+}

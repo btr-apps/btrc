@@ -59,6 +59,7 @@ static const BtrcShimToolkit toolkit = {
 	.childSurface = &btrcGtkChildSurfaceFamily,
 	.switches = &btrcGtkSwitchFamily,
 	.pictureCrop = &btrcGtkPictureCropFamily,
+	.segmented = &btrcGtkSegmentedFamily,
 };
 
 BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned int abiVersion);

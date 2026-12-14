@@ -63,6 +63,7 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ListPopupWindow;
@@ -108,7 +109,7 @@ public final class Shim {
     private static volatile int heldModifiers;
     static int modState() { return heldModifiers; }
 
-    static final int BUTTON = 1, LABEL = 2, SPINNER = 3, LEVEL = 4, SLIDER = 5, SELECT = 6, TEXT = 7, PICTURE = 8, FILL = 9, SCROLLBAR = 10, WEB = 11, FRAME = 12, CANVAS = 13, MATERIAL = 14, SWITCH = 15;
+    static final int BUTTON = 1, LABEL = 2, SPINNER = 3, LEVEL = 4, SLIDER = 5, SELECT = 6, TEXT = 7, PICTURE = 8, FILL = 9, SCROLLBAR = 10, WEB = 11, FRAME = 12, CANVAS = 13, MATERIAL = 14, SWITCH = 15, SEGMENTED = 16;
     /* How far the screen behind a window with materials is blurred, in points. */
     static final float MATERIAL_BLUR = 30.0f;
 
@@ -1986,6 +1987,14 @@ public final class Shim {
                         watchFocus(control);
                         break;
                     }
+                    case SEGMENTED: {
+                        LinearLayout bar = new LinearLayout(themed());
+                        bar.setOrientation(LinearLayout.HORIZONTAL);
+                        bar.setMinimumHeight((int) Math.round(48.0 * density));
+                        control.view = bar;
+                        watchFocus(control);
+                        break;
+                    }
                     case LABEL: {
                         TextView label = new TextView(themed());
                         label.setText(text);
@@ -2312,7 +2321,9 @@ public final class Shim {
         onUi(new Runnable() {
             @Override
             public void run() {
-                control(handle).view.setEnabled(enabled);
+                Control c = control(handle);
+                c.view.setEnabled(enabled);
+                if (c.kind == SEGMENTED) { c.view.setAlpha(enabled ? 1.0f : 0.45f); }
             }
         });
     }
@@ -3055,6 +3066,103 @@ public final class Shim {
                     c.silent = true;
                     ((android.widget.Switch) c.view).setChecked(on);
                     c.silent = false;
+                }
+            }
+        });
+    }
+
+    private static void styleSegmented(LinearLayout bar, int selectedIndex) {
+        int count = bar.getChildCount();
+        for (int i = 0; i < count; i++) {
+            View child = bar.getChildAt(i);
+            boolean active = i == selectedIndex;
+            child.setSelected(active);
+            child.setAlpha(child.isEnabled() ? (active ? 1.0f : 0.72f) : 0.4f);
+        }
+    }
+
+    static void segmentedClear(final int handle) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                Control c = control(handle);
+                if (c != null && c.view instanceof LinearLayout) {
+                    ((LinearLayout) c.view).removeAllViews();
+                }
+            }
+        });
+    }
+
+    static void segmentedAppend(final int handle, final String label, final String symbol, final boolean enabled) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                final Control c = control(handle);
+                if (c == null || !(c.view instanceof LinearLayout)) { return; }
+                final LinearLayout bar = (LinearLayout) c.view;
+                final int index = bar.getChildCount();
+                Button seg = new Button(themed());
+                seg.setAllCaps(false);
+                seg.setText(label != null ? label : "");
+                seg.setEnabled(enabled);
+                seg.setMinimumHeight((int) Math.round(48.0 * density));
+                seg.setContentDescription((label != null && !label.isEmpty()) ? label : (symbol != null ? symbol : ""));
+                seg.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        if (!c.silent && bar.isEnabled() && view.isEnabled()) {
+                            styleSegmented(bar, index);
+                            pushControl(c, CONTROL_ACTIVATED, index, 0.0, null);
+                        }
+                    }
+                });
+                bar.addView(seg, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f));
+            }
+        });
+    }
+
+    static void segmentedSetSelected(final int handle, final int index) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                Control c = control(handle);
+                if (c != null && c.view instanceof LinearLayout) {
+                    styleSegmented((LinearLayout) c.view, index);
+                }
+            }
+        });
+    }
+
+    static void segmentedSetSegmentIcon(final int handle, final int index, final String symbol) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                Control c = control(handle);
+                if (c != null && c.view instanceof LinearLayout) {
+                    LinearLayout bar = (LinearLayout) c.view;
+                    if (index >= 0 && index < bar.getChildCount() && symbol != null && !symbol.isEmpty()) {
+                        View child = bar.getChildAt(index);
+                        if (child.getContentDescription() == null || child.getContentDescription().length() == 0) {
+                            child.setContentDescription(symbol);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    static void segmentedSetSegmentEnabled(final int handle, final int index, final boolean enabled) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                Control c = control(handle);
+                if (c != null && c.view instanceof LinearLayout) {
+                    LinearLayout bar = (LinearLayout) c.view;
+                    if (index >= 0 && index < bar.getChildCount()) {
+                        View child = bar.getChildAt(index);
+                        child.setEnabled(enabled);
+                        child.setAlpha(enabled ? (child.isSelected() ? 1.0f : 0.72f) : 0.4f);
+                    }
                 }
             }
         });

@@ -1807,9 +1807,10 @@ class UISwitch implements IUINode {
 	}
 }
 
-/// Declarative segmented option selector backed by `ISelect` with two-way `StateCell<int>` binding.
+/// Declarative segmented option selector backed by native `ISegmentedControl` with two-way `StateCell<int>` binding.
 class UISegmented implements IUINode {
 	private Vector<string> _items;
+	private Vector<string>? _icons = null;
 	private StateCell<int>? _selectedCell;
 	private int _initialIndex;
 	private IIntHandler? _onChange = null;
@@ -1821,6 +1822,9 @@ class UISegmented implements IUINode {
 		self._selectedCell = selected;
 		self._initialIndex = initialIndex;
 	}
+
+	/// Assigns optional platform system symbol names to segments by index.
+	public UISegmented icons(Vector<string> symbolNames) { self._icons = symbolNames; return self; }
 
 	/// Registers a callback invoked when the active segment changes.
 	public UISegmented onChange(IIntHandler handler) { self._onChange = handler; return self; }
@@ -1834,12 +1838,27 @@ class UISegmented implements IUINode {
 	/// Option labels configured on this segmented selector.
 	public Vector<string> items() { return self._items; }
 
-	/// Mounts one native `ISelect` backed by two-way selection synchronization.
+	/// Mounts one native `ISegmentedControl` backed by two-way selection synchronization.
 	public IView mount(UIMountContext context) {
-		var inner = UISelectNode(self._items, self._selectedCell, self._initialIndex);
-		IIntHandler? handler = self._onChange;
-		if (handler != null) { inner.onChange(handler); }
-		IView mounted = inner.mount(context);
-		return self._style.apply(mounted, context);
+		int start = self._selectedCell != null ? self._selectedCell.peek() : self._initialIndex;
+		if (self._items.length == 0) {
+			start = -1;
+		} else if (start < -1 || start >= self._items.length) {
+			start = 0;
+		}
+		ISegmentedControl seg = GUI.createSegmentedControl(self._items, start);
+		Vector<string>? icons = self._icons;
+		if (icons != null) {
+			int limit = icons.length < self._items.length ? icons.length : self._items.length;
+			for (int i = 0; i < limit; i++) {
+				string sym = icons.get(i);
+				if (sym != null && !sym.isEmpty()) { seg.setSegmentIcon(i, sym); }
+			}
+		}
+		context.stats().recordNativeControl();
+		var binding = UISegmentedBinding(seg, self._selectedCell, start, self._onChange, context.stats());
+		context.track(binding);
+		(void)seg.onCommit(binding, context.scope());
+		return self._style.apply(seg, context);
 	}
 }

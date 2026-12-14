@@ -1,0 +1,62 @@
+//! Native single-selection segmented control across all 7 UI platforms.
+//!
+//! Renders as `NSSegmentedControl` on macOS, `UISegmentedControl` on iOS, a
+//! linked toggle button group on GTK, an exclusive linked button group on Qt,
+//! a native segmented pill bar on Wayland and Win32, a linked Fluent button
+//! strip on WinUI 3, a segmented toggle group on Android, and a
+//! `<div role="radiogroup">` with `<button role="radio">` children on the web.
+//! Every provider enforces at least `ControlMetrics.minimumHitTarget()` as its
+//! natural height.
+//!
+//! @example Create and update a native segmented control
+//! ```btrc no-run
+//! import Library.UI.Native;
+//!
+//! GUI.initialize();
+//! var seg = GUI.createSegmentedControl(["Fit", "100%"], 0);
+//! seg.setSelectedIndex(1);
+//! GUI.close();
+//! ```
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.IView;
+
+/// Receives a user-initiated segment selection through its callback registration.
+interface ISegmentedControlHandler {
+	/// Handles delivery of the newly selected zero-based segment index.
+	@ui void segmentSelected(int index);
+}
+
+/// Native single-selection segmented control with optional per-segment icons.
+///
+/// Programmatic `setSelectedIndex` and `setSegments` update visual state without
+/// synthesizing a user `ISegmentedControlHandler.segmentSelected` callback, and
+/// skip redundant native calls when the state is unchanged. Natural height honors
+/// `ControlMetrics.minimumHitTarget()` on every platform.
+interface ISegmentedControl extends IView {
+	/// Returns the number of segments currently configured.
+	int segmentCount();
+	/// Returns the zero-based selected segment index, or `-1` when none is selected.
+	int selectedIndex();
+	/// Selects segment `index` (or `-1` to clear selection) without firing `onCommit`.
+	void setSelectedIndex(int index);
+	/// Replaces the segment labels and initial selection without firing `onCommit`.
+	void setSegments(Vector<string> labels, int selectedIndex = 0);
+	/// Returns the label of segment `index`.
+	string segmentLabel(int index);
+	/// Assigns a platform system symbol name to segment `index`, or clears the icon when empty.
+	void setSegmentIcon(int index, string symbolName);
+	/// Reports whether the control currently accepts user interaction.
+	bool isEnabled();
+	/// Enables or disables the entire segmented control.
+	void setEnabled(bool enabled);
+	/// Reports whether segment `index` is individually enabled.
+	bool isSegmentEnabled(int index);
+	/// Enables or disables segment `index` individually.
+	void setSegmentEnabled(int index, bool enabled);
+	/// Attempts a user selection of segment `index`; returns false when disabled or out of range.
+	bool selectSegment(int index);
+	/// Registers a handler invoked on the UI executor when the user chooses a segment.
+	ICallbackRegistration onCommit(ISegmentedControlHandler handler, CallbackScope scope);
+}

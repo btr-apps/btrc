@@ -28,6 +28,7 @@ static const BtrcShimColorFamily color = {.size = sizeof(BtrcShimColorFamily), B
 static const BtrcShimChildSurfaceFamily childSurface = {.size = sizeof(BtrcShimChildSurfaceFamily), BTRC_SHIM_CHILD_SURFACE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimSwitchFamily switches = {.size = sizeof(BtrcShimSwitchFamily), BTRC_SHIM_SWITCH(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimPictureCropFamily pictureCrop = {.size = sizeof(BtrcShimPictureCropFamily), BTRC_SHIM_PICTURE_CROP(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimSegmentedFamily segmented = {.size = sizeof(BtrcShimSegmentedFamily), BTRC_SHIM_SEGMENTED(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 /* A compositor is reachable when the socket Wire.c would connect to exists,
  * or the session handed over a connected one. */
@@ -72,4 +73,5 @@ const BtrcShimToolkit btrcShimBuiltinToolkit = {
 	.childSurface = &childSurface,
 	.switches = &switches,
 	.pictureCrop = &pictureCrop,
+	.segmented = &segmented,
 };

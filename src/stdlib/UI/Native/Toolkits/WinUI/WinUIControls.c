@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { XAML_BUTTON, XAML_LABEL, XAML_SPINNER, XAML_LEVEL, XAML_SLIDER, XAML_SELECT, XAML_TEXT, XAML_PICTURE, XAML_FILL, XAML_SCROLLBAR, XAML_SWITCH };
+enum { XAML_BUTTON, XAML_LABEL, XAML_SPINNER, XAML_LEVEL, XAML_SLIDER, XAML_SELECT, XAML_TEXT, XAML_PICTURE, XAML_FILL, XAML_SCROLLBAR, XAML_SWITCH, XAML_SEGMENTED };
 
 typedef struct BtrcXamlControl {
 	BtrcShimControl* control;
@@ -53,6 +53,12 @@ typedef struct BtrcXamlControl {
 	double cropY;
 	double cropW;
 	double cropH;
+	/* A segmented control: horizontal StackPanel holding linked Button children. */
+	void** segButtons;
+	bool* segEnabled;
+	int segCount;
+	int segSelected;
+	bool controlEnabled;
 } BtrcXamlControl;
 
 #define XAML_HOST_CLASS L"BtrcXamlHost"
@@ -212,9 +218,23 @@ static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LP
 	return DefWindowProcW(handle, message, wide, value);
 }
 
+static void releaseSegButtons(BtrcXamlControl* xaml) {
+	if (xaml == NULL) { return; }
+	for (int i = 0; i < xaml->segCount; i++) {
+		btrcRtRelease(xaml->segButtons[i]);
+	}
+	free(xaml->segButtons);
+	free(xaml->segEnabled);
+	xaml->segButtons = NULL;
+	xaml->segEnabled = NULL;
+	xaml->segCount = 0;
+	xaml->segSelected = -1;
+}
+
 static void forget(void* extension) {
 	BtrcXamlControl* xaml = extension;
 	btrcXamlIslandClose(&xaml->island);
+	releaseSegButtons(xaml);
 	btrcRtRelease(xaml->pictureImage);
 	btrcRtRelease(xaml->titleBlock);
 	btrcRtRelease(xaml->symbol);
@@ -256,6 +276,8 @@ static BtrcShimControl* make(unsigned int id, int kind, void* element) {
 	xaml->element = element;
 	xaml->bordered = true;
 	xaml->shown = -1;
+	xaml->segSelected = -1;
+	xaml->controlEnabled = true;
 	xaml->control = btrcWinControlHost(id, XAML_HOST_CLASS, xaml, forget);
 	if (xaml->control == NULL) { forget(xaml); return NULL; }
 	(void)btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_HorizontalAlignment, BTRC_XAML_ALIGN_STRETCH);
@@ -264,7 +286,7 @@ static BtrcShimControl* make(unsigned int id, int kind, void* element) {
 	/* The detached element can already be measured. A DesktopWindowXamlSource
 	 * created here would belong to the nursery after the host moves. */
 	btrcWinControlSetAdopt(xaml->control, mount, false);
-	if (kind == XAML_BUTTON || kind == XAML_SLIDER || kind == XAML_SELECT || kind == XAML_TEXT || kind == XAML_SCROLLBAR || kind == XAML_SWITCH) {
+	if (kind == XAML_BUTTON || kind == XAML_SLIDER || kind == XAML_SELECT || kind == XAML_TEXT || kind == XAML_SCROLLBAR || kind == XAML_SWITCH || kind == XAML_SEGMENTED) {
 		listen(xaml, BTRC_RT_M_UIElement_add_GotFocus, btrcRtIid(BTRC_RT_RoutedEventHandler), onFocusGained);
 		listen(xaml, BTRC_RT_M_UIElement_add_LostFocus, btrcRtIid(BTRC_RT_RoutedEventHandler), onFocusLost);
 	} else {
@@ -277,7 +299,17 @@ static BtrcShimControl* make(unsigned int id, int kind, void* element) {
 
 void btrcXamlControlSetEnabled(BtrcShimControl* control, bool enabled) {
 	BtrcXamlControl* xaml = xamlOf(control);
-	if (xaml != NULL) { (void)btrcRtSetBool(xaml->element, BTRC_RT_M_Control_put_IsEnabled, enabled); }
+	if (xaml != NULL) {
+		xaml->controlEnabled = enabled;
+		if (xaml->kind == XAML_SEGMENTED) {
+			for (int i = 0; i < xaml->segCount; i++) {
+				bool allow = enabled && xaml->segEnabled != NULL && xaml->segEnabled[i];
+				(void)btrcRtSetBool(xaml->segButtons[i], BTRC_RT_M_Control_put_IsEnabled, allow);
+			}
+		} else {
+			(void)btrcRtSetBool(xaml->element, BTRC_RT_M_Control_put_IsEnabled, enabled);
+		}
+	}
 	btrcShimControlSetEnabled(control, enabled);
 }
 
@@ -345,7 +377,10 @@ int btrcXamlControlNaturalWidth(BtrcShimControl* control) {
 
 int btrcXamlControlNaturalHeight(BtrcShimControl* control) {
 	BtrcXamlControl* xaml = xamlOf(control);
-	return xaml == NULL ? btrcShimControlNaturalHeight(control) : (int)ceilf(measure(xaml, 0).height);
+	if (xaml == NULL) { return btrcShimControlNaturalHeight(control); }
+	int measured = (int)ceilf(measure(xaml, 0).height);
+	if (xaml->kind == XAML_SEGMENTED && measured < 40) { return 40; }
+	return measured;
 }
 
 int btrcXamlControlNaturalHeightFor(BtrcShimControl* control, int width) {
@@ -1114,4 +1149,116 @@ void btrcXamlSwitchSet(BtrcShimControl* control, bool on) {
 	xaml->quiet++;
 	(void)btrcRtSetBool(xaml->element, BTRC_RT_M_ToggleSwitch_put_IsOn, on);
 	xaml->quiet--;
+}
+
+/* Native WinUI 3 segmented control: horizontal StackPanel of linked Fluent buttons. */
+static const IID btrcXamlIUnknownIid = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+static bool sameXamlObject(void* a, void* b) {
+	if (a == b) { return a != NULL; }
+	if (a == NULL || b == NULL) { return false; }
+	void* ua = NULL;
+	void* ub = NULL;
+	HRESULT ha = ((IUnknown*)a)->lpVtbl->QueryInterface((IUnknown*)a, &btrcXamlIUnknownIid, &ua);
+	HRESULT hb = ((IUnknown*)b)->lpVtbl->QueryInterface((IUnknown*)b, &btrcXamlIUnknownIid, &ub);
+	bool same = SUCCEEDED(ha) && SUCCEEDED(hb) && ua == ub;
+	if (ua != NULL) { ((IUnknown*)ua)->lpVtbl->Release((IUnknown*)ua); }
+	if (ub != NULL) { ((IUnknown*)ub)->lpVtbl->Release((IUnknown*)ub); }
+	return same;
+}
+
+static void styleXamlSegments(BtrcXamlControl* xaml) {
+	if (xaml == NULL) { return; }
+	for (int i = 0; i < xaml->segCount; i++) {
+		if (xaml->segButtons[i] != NULL) {
+			btrcXamlSetStyle(xaml->segButtons[i], i == xaml->segSelected ? "AccentButtonStyle" : "DefaultButtonStyle");
+		}
+	}
+}
+
+static void onSegmentedClick(void* context, void* sender, void* args) {
+	(void)args;
+	BtrcXamlControl* xaml = context;
+	if (xaml == NULL || xaml->quiet > 0 || !xaml->controlEnabled) { return; }
+	for (int i = 0; i < xaml->segCount; i++) {
+		if (sameXamlObject(sender, xaml->segButtons[i])) {
+			if (xaml->segEnabled != NULL && xaml->segEnabled[i]) {
+				xaml->segSelected = i;
+				styleXamlSegments(xaml);
+				push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, i, 0.0, NULL);
+			}
+			return;
+		}
+	}
+}
+
+BtrcShimControl* btrcXamlSegmentedCreate(unsigned int id) {
+	void* stack = btrcRtCompose(L"Microsoft.UI.Xaml.Controls.StackPanel", BTRC_RT_StackPanelFactory, BTRC_RT_M_StackPanelFactory_CreateInstance);
+	if (stack != NULL) {
+		(void)btrcRtSetInt(stack, BTRC_RT_M_StackPanel_put_Orientation, BTRC_XAML_ORIENTATION_HORIZONTAL);
+		(void)btrcRtSetDouble(stack, BTRC_RT_M_StackPanel_put_Spacing, 2.0);
+		(void)btrcRtSetDouble(stack, BTRC_RT_M_FrameworkElement_put_MinHeight, 40.0);
+	}
+	return make(id, XAML_SEGMENTED, stack);
+}
+
+void btrcXamlSegmentedClear(BtrcShimControl* control) {
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL || xaml->kind != XAML_SEGMENTED) { return; }
+	xaml->quiet++;
+	clearChildren(xaml->element);
+	releaseSegButtons(xaml);
+	xaml->quiet--;
+}
+
+void btrcXamlSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	(void)symbol;
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL || xaml->kind != XAML_SEGMENTED) { return; }
+	void* btn = btrcRtCompose(L"Microsoft.UI.Xaml.Controls.Button", BTRC_RT_ButtonFactory, BTRC_RT_M_ButtonFactory_CreateInstance);
+	if (btn == NULL) { return; }
+	int nextCount = xaml->segCount + 1;
+	void** buttons = realloc(xaml->segButtons, (size_t)nextCount * sizeof *buttons);
+	if (buttons == NULL) { btrcRtRelease(btn); return; }
+	xaml->segButtons = buttons;
+	bool* flags = realloc(xaml->segEnabled, (size_t)nextCount * sizeof *flags);
+	if (flags == NULL) { btrcRtRelease(btn); return; }
+	xaml->segEnabled = flags;
+	btrcXamlSetStyle(btn, "DefaultButtonStyle");
+	(void)btrcRtSetDouble(btn, BTRC_RT_M_FrameworkElement_put_MinHeight, 40.0);
+	void* boxed = btrcRtBoxText(label != NULL ? label : "");
+	(void)btrcRtSetObject(btn, BTRC_RT_M_ContentControl_put_Content, boxed);
+	btrcRtRelease(boxed);
+	(void)btrcRtSetBool(btn, BTRC_RT_M_Control_put_IsEnabled, xaml->controlEnabled && enabled);
+	void* handler = btrcRtDelegate(btrcRtIid(BTRC_RT_RoutedEventHandler), onSegmentedClick, xaml);
+	INT64 token = 0;
+	if (handler != NULL) { (void)btrcRtListen(btn, BTRC_RT_M_ButtonBase_add_Click, handler, &token); }
+	btrcRtRelease(handler);
+	adopt(xaml->element, btn);
+	xaml->segButtons[xaml->segCount] = btn;
+	xaml->segEnabled[xaml->segCount] = enabled;
+	xaml->segCount = nextCount;
+}
+
+void btrcXamlSegmentedSetSelected(BtrcShimControl* control, int index) {
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL || xaml->kind != XAML_SEGMENTED) { return; }
+	int clamped = (index >= 0 && index < xaml->segCount) ? index : -1;
+	xaml->segSelected = clamped;
+	styleXamlSegments(xaml);
+}
+
+void btrcXamlSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
+	(void)control;
+	(void)index;
+	(void)symbol;
+}
+
+void btrcXamlSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL || xaml->kind != XAML_SEGMENTED || index < 0 || index >= xaml->segCount) { return; }
+	xaml->segEnabled[index] = enabled;
+	if (xaml->segButtons[index] != NULL) {
+		(void)btrcRtSetBool(xaml->segButtons[index], BTRC_RT_M_Control_put_IsEnabled, xaml->controlEnabled && enabled);
+	}
 }

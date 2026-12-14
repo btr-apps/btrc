@@ -258,5 +258,6 @@ extern const BtrcShimBackdropFamily btrcQtBackdropFamily;
 extern const BtrcShimChildSurfaceFamily btrcQtChildSurfaceFamily;
 extern const BtrcShimSwitchFamily btrcQtSwitchFamily;
 extern const BtrcShimPictureCropFamily btrcQtPictureCropFamily;
+extern const BtrcShimSegmentedFamily btrcQtSegmentedFamily;
 #pragma GCC visibility pop
 #endif

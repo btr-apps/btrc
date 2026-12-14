@@ -148,6 +148,15 @@ static const BtrcShimPictureCropFamily pictureCrop = {
 	.size = sizeof(BtrcShimPictureCropFamily),
 	.pictureSetSourceRect = btrcXamlPictureSetSourceRect,
 };
+static const BtrcShimSegmentedFamily segmented = {
+	.size = sizeof(BtrcShimSegmentedFamily),
+	.segmentedCreate = btrcXamlSegmentedCreate,
+	.segmentedClear = btrcXamlSegmentedClear,
+	.segmentedAppend = btrcXamlSegmentedAppend,
+	.segmentedSetSelected = btrcXamlSegmentedSetSelected,
+	.segmentedSetSegmentIcon = btrcXamlSegmentedSetSegmentIcon,
+	.segmentedSetSegmentEnabled = btrcXamlSegmentedSetSegmentEnabled,
+};
 
 static void connect(const BtrcShimHostServices* services);
 
@@ -180,6 +189,7 @@ static BtrcShimToolkit toolkit = {
 	.childSurface = &childSurface,
 	.switches = &switches,
 	.pictureCrop = &pictureCrop,
+	.segmented = &segmented,
 };
 
 /* Drawn accessibility answers from the module's windows over the program's

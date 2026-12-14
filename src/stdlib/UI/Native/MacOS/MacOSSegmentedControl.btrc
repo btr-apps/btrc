@@ -1,0 +1,322 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.ISegmentedControl;
+import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSViewState;
+import Library.UI.Native.ViewportMetrics;
+
+/* Registration for one segmented control commit handler owned by a CallbackScope. */
+class MacOSSegmentedRegistration implements ICallbackRegistration {
+	private MacOSSegmentedControl? _owner;
+	private ISegmentedControlHandler? _handler;
+	private bool _open = true;
+
+	public MacOSSegmentedRegistration(MacOSSegmentedControl owner, ISegmentedControlHandler handler) {
+		self._owner = owner;
+		self._handler = handler;
+	}
+
+	public bool isOpen() { return self._open; }
+
+	@ui
+	public void deliver(int index) {
+		if (!self._open) { return; }
+		var handler = self._handler;
+		if (handler != null) { handler.segmentSelected(index); }
+	}
+
+	public CallbackCancellation cancel() {
+		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._open = false;
+		var owner = self._owner;
+		self._owner = null;
+		self._handler = null;
+		if (owner != null) { owner.detachRegistration(self); }
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/* Native AppKit target-action receiver forwarding NSSegmentedControl selection into MacOSSegmentedControl. */
+class MacOSSegmentedTarget implements IAppKitSegmentedAction {
+	private MacOSSegmentedControl? _owner;
+
+	public MacOSSegmentedTarget(MacOSSegmentedControl owner) { self._owner = owner; }
+
+	public void detach() { self._owner = null; }
+
+	public void invoke() {
+		var owner = self._owner;
+		if (owner != null) { owner.nativeSelected(); }
+	}
+}
+
+/* Native macOS NSSegmentedControl implementing ISegmentedControl. */
+class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
+	private NSSegmentedControl? _segmented;
+	private MacOSView _view;
+	private CallbackScope _nativeScope = CallbackScope();
+	private MacOSSegmentedTarget? _target = null;
+	private MacOSSegmentedRegistration? _registration = null;
+	private Vector<string> _labels = [];
+	private Vector<string> _icons = [];
+	private Vector<bool> _segmentEnabled = [];
+	private int _selected = -1;
+	private bool _enabled = true;
+	private bool _suppressAction = false;
+	private bool _closing = false;
+	private bool _fittingValid = false;
+	private double _fittingWidth = 0.0;
+	private double _fittingHeight = 0.0;
+
+	public MacOSSegmentedControl(Vector<string> labels, int selectedIndex = 0) {
+		if (!NSThread.isMainThread()) { throw "Native segmented controls require the main thread"; }
+		if (labels == null) { throw "Segment labels are missing"; }
+		var control = NSSegmentedControl.btrcSegmentedControl();
+		if (control == null) { throw "Cannot create native segmented control"; }
+		self._segmented = control;
+		self._view = MacOSView(control);
+		var target = MacOSSegmentedTarget(self);
+		self._target = target;
+		control.setTarget(target, self._nativeScope);
+		self.setSegments(labels, selectedIndex);
+	}
+
+	private NSSegmentedControl control() {
+		self._view.nativeView();
+		if (self._segmented == null) { throw "Native segmented control is closed"; }
+		return self._segmented;
+	}
+
+	private void requireSegmentIndex(int index) {
+		if (index < 0 || index >= self._labels.length) { throw "Segmented control index out of range"; }
+	}
+
+	public MacOSViewState stateNode() { return self._view.stateNode(); }
+
+	public ViewInteractionState interactionState() { return self._view.interactionState(); }
+
+	public ICallbackRegistration onInteractionStateChanged(IViewInteractionStateHandler handler, CallbackScope owner) { return self._view.onInteractionStateChanged(handler, owner); }
+
+	public NSView nativeView() { return self._view.nativeView(); }
+
+	public void attachTo(NSView parent) { self._view.attachTo(parent); }
+
+	public void detachFrom(NSView parent) { self._view.detachFrom(parent); }
+
+	public bool isOpen() { return self._view.isOpen(); }
+
+	private void ensureFitting() {
+		if (self._fittingValid) { return; }
+		var size = self._view.nativeView().fittingSize();
+		self._fittingWidth = Math.maxDouble(0.0, size.width);
+		self._fittingHeight = Math.maxDouble(ControlMetrics.minimumHitTarget(), size.height);
+		self._fittingValid = true;
+	}
+
+	public double fittingWidth() { self.ensureFitting(); return self._fittingWidth; }
+
+	public double fittingHeight() { self.ensureFitting(); return self._fittingHeight; }
+
+	public void arrange(double x, double y, double width, double height) { self._view.arrange(x, y, width, height); }
+
+	public bool isVisible() { return self._view.isVisible(); }
+
+	public void setVisible(bool visible) { self._view.setVisible(visible); }
+
+	public ICallbackRegistration onPointer(IViewPointerHandler handler, CallbackScope owner) { return self._view.onPointer(handler, owner); }
+
+	public ICallbackRegistration onScroll(IViewScrollHandler handler, CallbackScope owner) { return self._view.onScroll(handler, owner); }
+
+	public ICallbackRegistration onMagnify(IViewMagnifyHandler handler, CallbackScope owner) { return self._view.onMagnify(handler, owner); }
+
+	public ICallbackRegistration onTouch(IViewTouchHandler handler, CallbackScope owner) { return self._view.onTouch(handler, owner); }
+
+	public ICallbackRegistration onContextAction(IViewContextActionHandler handler, CallbackScope owner) { return self._view.onContextAction(handler, owner); }
+
+	public void cancelPointerCapture() { self._view.cancelPointerCapture(); }
+
+	public void setCursor(ViewCursorKind kind) { self._view.setCursor(kind); }
+
+	public bool setPixelCursor(CursorImage? image) { return self._view.setPixelCursor(image); }
+
+	public void setToolTip(string text) { self._view.setToolTip(text); }
+
+	public string toolTip() { return self._view.toolTip(); }
+
+	public void setAccessibilityLabel(string label) { self._view.setAccessibilityLabel(label); }
+
+	public string accessibilityLabel() { return self._view.accessibilityLabel(); }
+
+	public int segmentCount() {
+		self.control();
+		return self._labels.length;
+	}
+
+	public int selectedIndex() {
+		self.control();
+		return self._selected;
+	}
+
+	public void setSelectedIndex(int index) {
+		var control = self.control();
+		if (self._labels.length == 0) {
+			if (index != -1 && index != 0) { throw "Segmented control index out of range"; }
+			index = -1;
+		} else if (index < -1 || index >= self._labels.length) {
+			throw "Segmented control index out of range";
+		}
+		if (index == self._selected) { return; }
+		self._selected = index;
+		self._suppressAction = true;
+		try {
+			control.btrcSelectSegmentProgrammatic((long)index);
+		} finally {
+			self._suppressAction = false;
+		}
+	}
+
+	public void setSegments(Vector<string> labels, int selectedIndex = 0) {
+		var control = self.control();
+		if (labels == null) { throw "Segment labels are missing"; }
+		int count = labels.length;
+		int resolved = selectedIndex;
+		if (count == 0) {
+			if (resolved != -1 && resolved != 0) { throw "Segmented control index out of range"; }
+			resolved = -1;
+		} else if (resolved < -1 || resolved >= count) {
+			throw "Segmented control index out of range";
+		}
+		Vector<string> nextLabels = [];
+		Vector<string> nextIcons = [];
+		Vector<bool> nextEnabled = [];
+		for (int i = 0; i < count; i++) {
+			string raw = labels.get(i);
+			nextLabels.push(raw == null ? "" : raw);
+			nextIcons.push("");
+			nextEnabled.push(true);
+		}
+		self._labels = nextLabels;
+		self._icons = nextIcons;
+		self._segmentEnabled = nextEnabled;
+		self._selected = resolved;
+		self._fittingValid = false;
+		self._suppressAction = true;
+		try {
+			control.btrcSetSegmentCount((long)count);
+			for (int i = 0; i < count; i++) {
+				control.btrcSetLabel(AppKitText.nativeValue(nextLabels.get(i)), (long)i);
+				control.btrcSetSymbol(AppKitText.nativeValue(""), (long)i);
+				control.btrcSetEnabled(true, (long)i);
+			}
+			control.btrcSelectSegmentProgrammatic((long)resolved);
+		} finally {
+			self._suppressAction = false;
+		}
+	}
+
+	public string segmentLabel(int index) {
+		self.control();
+		self.requireSegmentIndex(index);
+		return self._labels.get(index);
+	}
+
+	public void setSegmentIcon(int index, string symbolName) {
+		var control = self.control();
+		self.requireSegmentIndex(index);
+		string next = symbolName == null ? "" : symbolName;
+		if (next == self._icons.get(index)) { return; }
+		self._icons.set(index, next);
+		self._fittingValid = false;
+		control.btrcSetSymbol(AppKitText.nativeValue(next), (long)index);
+	}
+
+	public bool isEnabled() {
+		self.control();
+		return self._enabled;
+	}
+
+	public void setEnabled(bool enabled) {
+		var control = self.control();
+		if (enabled == self._enabled) { return; }
+		self._enabled = enabled;
+		control.setEnabled(enabled);
+	}
+
+	public bool isSegmentEnabled(int index) {
+		self.control();
+		self.requireSegmentIndex(index);
+		return self._segmentEnabled.get(index);
+	}
+
+	public void setSegmentEnabled(int index, bool enabled) {
+		var control = self.control();
+		self.requireSegmentIndex(index);
+		if (enabled == self._segmentEnabled.get(index)) { return; }
+		self._segmentEnabled.set(index, enabled);
+		control.btrcSetEnabled(enabled, (long)index);
+	}
+
+	public bool selectSegment(int index) {
+		var control = self.control();
+		if (!self._enabled || index < 0 || index >= self._labels.length || !self._segmentEnabled.get(index)) { return false; }
+		return control.btrcActivateSegment((long)index);
+	}
+
+	@ui
+	public void nativeSelected() {
+		if (self._closing || self._suppressAction || self._segmented == null) { return; }
+		int next = (int)self._segmented.selectedSegment();
+		if (next < 0 || next >= self._labels.length) { return; }
+		if (!self._enabled || !self._segmentEnabled.get(next)) { return; }
+		self._selected = next;
+		var reg = self._registration;
+		if (reg != null && reg.isOpen()) { reg.deliver(next); }
+	}
+
+	public void detachRegistration(MacOSSegmentedRegistration reg) {
+		if (self._registration == reg) { self._registration = null; }
+	}
+
+	public ICallbackRegistration onCommit(ISegmentedControlHandler handler, CallbackScope scope) {
+		self.control();
+		if (handler == null) { throw "Segmented control handler is missing"; }
+		if (scope == null) { throw "Segmented control callback scope is missing"; }
+		scope.requireExecutor();
+		if (!scope.isOpen()) { throw "Segmented control callback scope is closing"; }
+		if (self._registration != null && self._registration.isOpen()) { throw "Cancel the existing segmented control handler before replacing it"; }
+		var reg = MacOSSegmentedRegistration(self, handler);
+		scope.track(reg);
+		self._registration = reg;
+		return reg;
+	}
+
+	public CallbackCancellation close() {
+		if (!self._view.isOpen()) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._closing) {
+			self._closing = true;
+			var reg = self._registration;
+			self._registration = null;
+			if (reg != null) { (void)reg.cancel(); }
+			var target = self._target;
+			self._target = null;
+			if (target != null) { target.detach(); }
+			(void)self._nativeScope.cancel();
+			self._segmented = null;
+		}
+		return self._view.close();
+	}
+
+	public CallbackCancellation pollClose() {
+		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		return self._view.pollClose();
+	}
+
+	public void __del__() {
+		if (self._view == null) { return; }
+		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native segmented control destroyed before native work drained"; }
+	}
+}

@@ -65,4 +65,10 @@ BtrcShimControl* btrcXamlScrollbarCreate(unsigned int id, bool vertical);
 void btrcXamlScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content);
 BtrcShimControl* btrcXamlSwitchCreate(unsigned int id, bool on);
 void btrcXamlSwitchSet(BtrcShimControl* control, bool on);
+BtrcShimControl* btrcXamlSegmentedCreate(unsigned int id);
+void btrcXamlSegmentedClear(BtrcShimControl* control);
+void btrcXamlSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled);
+void btrcXamlSegmentedSetSelected(BtrcShimControl* control, int index);
+void btrcXamlSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol);
+void btrcXamlSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled);
 #endif
