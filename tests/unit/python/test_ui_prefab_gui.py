@@ -29,11 +29,26 @@ def test_one_prefab_renders_native_and_themed_and_runs_the_same_commands(native_
     assert _run_prefab("PrefabThemedLive", native_project, native_compile) == EXPECTED
 
 
+FOCUS_EXPECTED = [
+    "PASS: before the fonts arrive the themed prefab draws its placeholder state, with no text",
+    "PASS: the fonts arrive from the background task and both themed prefabs redraw with text",
+    "PASS: a press gives the themed toggle keyboard focus and only it draws the focus ring",
+    "PASS: focus moves with the press, and keys go to the focused host only",
+    "PASS: the window's pixels show the focus ring in the theme's focus colour",
+    "PASS: a key a native editor owns takes focus from the themed controls and the ring goes",
+]
+
+
 @pytest.mark.macos_gui
 def test_gallery_recycles_native_cards(native_project, native_compile):
     assert _run_prefab("PrefabGalleryLive", native_project, native_compile) == [
         "PASS: mounted gallery recycles native cards and releases bindings",
     ]
+
+
+@pytest.mark.macos_gui
+def test_themed_focus_rings_key_routing_and_background_fonts(native_project, native_compile):
+    assert _run_prefab("PrefabFocusLive", native_project, native_compile) == FOCUS_EXPECTED
 
 
 def _run_prefab(name, native_project, native_compile):

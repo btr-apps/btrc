@@ -28,15 +28,16 @@ MODULES = (
     "PrefabColumns",
     "PrefabDefinition",
     "PrefabTemplate",
+    "PrefabCompiler",
     "PrefabCollection",
     "PrefabBatch",
-    "PrefabCompiler",
     "GalleryCards",
     "AdaptivePresets",
     "UI",
     "UITOMLTemplate",
     "UITemplate",
     "TOMLPrefab",
+    "PrefabHotReload",
 )
 IMPORT_RE = re.compile(r"^import Library\.UI\.Declarative\.(\w+);$", re.MULTILINE)
 

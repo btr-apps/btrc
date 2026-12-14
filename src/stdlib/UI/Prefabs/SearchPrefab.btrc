@@ -59,8 +59,8 @@ class SearchPrefab implements IUIPrefab {
 	/// @param context the mount's lifetime
 	/// @returns the search field's root view
 	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
-		int debounce_ms = props.integer("debounce_ms");
-		double debounceSeconds = debounce_ms > 0 ? (double)debounce_ms / 1000.0 : 0.0;
+		int debounceMs = props.integer("debounce_ms");
+		double debounceSeconds = debounceMs > 0 ? (double)debounceMs / 1000.0 : 0.0;
 		var search = SearchField(props.text("placeholder"), context.scope(), debounceSeconds);
 		string initial = props.text("query");
 		if (!initial.isEmpty()) { search.setQuery(initial); }
