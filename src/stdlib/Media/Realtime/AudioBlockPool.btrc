@@ -334,6 +334,34 @@ class AudioBlockPool {
 	/// not have
 	public float* channel(struct AudioBlock block, uint channel) { return AudioBlockPools.channel(self._pool, block, channel); }
 
+	/// Returns a mutable zero-copy view of one channel's samples in a block.
+	///
+	/// The view borrows the pool's storage and stays valid while the caller
+	/// holds `block` and the pool remains open.
+	///
+	/// @param block a block on loan
+	/// @param channel the channel, from 0
+	/// @returns a mutable span of `blockFrames` samples, or an empty span for an invalid block or channel
+	public Span<float> asSpan(struct AudioBlock block, uint channel) {
+		float* samples = AudioBlockPools.channel(self._pool, block, channel);
+		if (samples == null) { return Span((float*)null, (size_t)0); }
+		return Span(samples, (size_t)self._pool->blockFrames);
+	}
+
+	/// Returns a read-only zero-copy view of one channel's samples in a block.
+	///
+	/// The view borrows the pool's storage and stays valid while the caller
+	/// holds `block` and the pool remains open.
+	///
+	/// @param block a block on loan
+	/// @param channel the channel, from 0
+	/// @returns a read-only span of `blockFrames` samples, or an empty span for an invalid block or channel
+	public Span<const float> asConstSpan(struct AudioBlock block, uint channel) {
+		float* samples = AudioBlockPools.channel(self._pool, block, channel);
+		if (samples == null) { return Span((const float*)null, (size_t)0); }
+		return Span((const float*)samples, (size_t)self._pool->blockFrames);
+	}
+
 	/// Frees the pool; later calls do nothing.
 	///
 	/// Call it only after every thread has stopped using the pool.

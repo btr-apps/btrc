@@ -293,6 +293,30 @@ class OwnedBuffer<T> {
 	/// @returns the storage, or null when the buffer is not open
 	public T* borrow() { return (T*)OwnedBuffers.borrow(self._storage, sizeof(T)); }
 
+	/// Returns a mutable zero-copy view of the buffer's elements.
+	///
+	/// The view borrows this buffer's storage and stays valid until the buffer
+	/// is closed or released. Returns an empty span when the buffer is closed.
+	///
+	/// @returns a mutable span over all elements, or an empty span when closed
+	public Span<T> asSpan() {
+		T* ptr = self.borrow();
+		if (ptr == null) { return Span((T*)null, (size_t)0); }
+		return Span(ptr, self.length);
+	}
+
+	/// Returns a read-only zero-copy view of the buffer's elements.
+	///
+	/// The view borrows this buffer's storage and stays valid until the buffer
+	/// is closed or released. Returns an empty span when the buffer is closed.
+	///
+	/// @returns a read-only span over all elements, or an empty span when closed
+	public Span<const T> asConstSpan() {
+		T* ptr = self.borrow();
+		if (ptr == null) { return Span((const T*)null, (size_t)0); }
+		return Span((const T*)ptr, self.length);
+	}
+
 	/// Finds the address of one element.
 	///
 	/// @param index the element, from 0
