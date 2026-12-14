@@ -502,6 +502,152 @@ int testResynthesizerTransparencyShiftsAndPolyphony() {
 	return 0;
 }
 
+double measureSineToneAmp(Array<float> x, int start, int len, int sr, double hz) {
+	double tau = Math.TAUDouble();
+	double w = tau * hz / (double)sr;
+	double re = 0.0;
+	double im = 0.0;
+	double ws = 0.0;
+	for (int i = 0; i < len; i++) {
+		double win = 0.5 * (1.0 - Math.cosDouble(tau * (double)i / (double)(len - 1)));
+		double v = (double)x.get(start + i) * win;
+		re += v * Math.cosDouble(w * (double)i);
+		im -= v * Math.sinDouble(w * (double)i);
+		ws += win;
+	}
+	return 2.0 * Math.sqrtDouble(re * re + im * im) / ws;
+}
+
+/* Regression test for btr-apps/btrc#356: pure sine & sparse-harmonic pitch shift
+ * must achieve < -65 dB THD+N, flat fundamental amplitude (< 0.2 dB error),
+ * < 2 cents pitch accuracy, and zero hallucinated upper harmonics across -5..+7 st. */
+int testPureSineAndSparseHarmonicPrecision() {
+	int sr = 48000;
+	int n = 48000;
+	double tau = Math.TAUDouble();
+	var pt = PitchContourTracker(PitchTrackerConfig(sr, 256));
+	var et = GlottalEpochTracker(8);
+	var ha = HarmonicAperiodicAnalyzer(512, 512, 127);
+	var rs = HarmonicResynthesizer(512);
+
+	Array<double> freqs = Array(2);
+	freqs.set(0, 220.0);
+	freqs.set(1, 440.0);
+	Array<float> shifts = Array(5);
+	shifts.set(0, -5.0f);
+	shifts.set(1, -2.0f);
+	shifts.set(2, 1.0f);
+	shifts.set(3, 3.0f);
+	shifts.set(4, 7.0f);
+
+	for (int fi = 0; fi < 2; fi++) {
+		double f0 = freqs.get(fi);
+		Array<float> dry = Array(n);
+		for (int i = 0; i < n; i++) {
+			dry.set(i, (float)(0.50 * Math.sinDouble(tau * f0 * (double)i / (double)sr)));
+		}
+		PitchContourResult contour = pt.trackMono(dry, n);
+		GlottalEpochTrack epochs = et.trackEpochs(dry, n, contour);
+		HarmonicTrack track = ha.analyzeTrack(dry, n, epochs);
+
+		// Residual subtraction dry - h_orig on pure sine must cancel below -80 dB!
+		Array<float> res = Array(n);
+		for (int i = 0; i < n; i++) { res.set(i, dry.get(i)); }
+		rs.subtractHarmonicTrack(track, res, n);
+		double dryE = 0.0;
+		double resE = 0.0;
+		for (int i = 8000; i < n - 8000; i++) {
+			dryE += (double)dry.get(i) * (double)dry.get(i);
+			resE += (double)res.get(i) * (double)res.get(i);
+		}
+		if (10.0 * Math.log10Double((resE + 1e-18) / (dryE + 1e-18)) > -80.0) { return 60; }
+
+		for (int si = 0; si < 5; si++) {
+			float st = shifts.get(si);
+			VocalRenderControl ctrl = VocalRenderControl.uniformShift(contour, st, 0.0f);
+			Array<float> out = Array(n);
+			rs.renderResidualDelta(dry, n, track, ctrl, out);
+
+			double expectedHz = f0 * Math.powDouble(2.0, (double)st / 12.0);
+			int aStart = 10000;
+			int aLen = 24000;
+			// Locate exact output tone peak around expectedHz
+			double bestHz = expectedHz;
+			double bestAmp = 0.0;
+			for (int k = -30; k <= 30; k++) {
+				double hz = expectedHz + (double)k * 0.05;
+				double a = measureSineToneAmp(out, aStart, aLen, sr, hz);
+				if (a > bestAmp) { bestAmp = a; bestHz = hz; }
+			}
+			double coarse = bestHz;
+			for (int k = -25; k <= 25; k++) {
+				double hz = coarse + (double)k * 0.002;
+				double a = measureSineToneAmp(out, aStart, aLen, sr, hz);
+				if (a > bestAmp) { bestAmp = a; bestHz = hz; }
+			}
+			double centsErr = Math.absDouble(1200.0 * Math.log2Double(bestHz / expectedHz));
+			if (centsErr > 1.5) { return 61; }
+
+			// Least-squares single-sine fit over Hann window -> exact amplitude & THD+N
+			double w = tau * bestHz / (double)sr;
+			double cc = 0.0; double ss = 0.0; double cs = 0.0; double xc = 0.0; double xs = 0.0;
+			for (int i = 0; i < aLen; i++) {
+				double win = 0.5 * (1.0 - Math.cosDouble(tau * (double)i / (double)(aLen - 1)));
+				double c = Math.cosDouble(w * (double)i);
+				double s = Math.sinDouble(w * (double)i);
+				double v = (double)out.get(aStart + i);
+				cc += win * c * c;
+				ss += win * s * s;
+				cs += win * c * s;
+				xc += win * v * c;
+				xs += win * v * s;
+			}
+			double det = cc * ss - cs * cs;
+			double aC = (ss * xc - cs * xs) / det;
+			double bS = (cc * xs - cs * xc) / det;
+			double fitAmp = Math.sqrtDouble(aC * aC + bS * bS);
+			// Flat amplitude within < 0.2 dB of 0.50 ([0.49, 0.51])!
+			if (fitAmp < 0.49 || fitAmp > 0.51) { return 62; }
+
+			double sigE = 0.0;
+			double errE = 0.0;
+			for (int i = 0; i < aLen; i++) {
+				double win = 0.5 * (1.0 - Math.cosDouble(tau * (double)i / (double)(aLen - 1)));
+				double fit = aC * Math.cosDouble(w * (double)i) + bS * Math.sinDouble(w * (double)i);
+				double d = (double)out.get(aStart + i) - fit;
+				sigE += win * fit * fit;
+				errE += win * d * d;
+			}
+			double thdnDb = 10.0 * Math.log10Double((errE + 1e-18) / (sigE + 1e-18));
+			if (thdnDb > -65.0) { return 63; }
+
+			// Zero hallucinated H2 / H3 (< -68 dB below H1 = 0.0002)!
+			double h2 = measureSineToneAmp(out, aStart, aLen, sr, 2.0 * expectedHz);
+			double h3 = measureSineToneAmp(out, aStart, aLen, sr, 3.0 * expectedHz);
+			if (h2 > 0.0002 || h3 > 0.0002) { return 64; }
+		}
+	}
+
+	// Sparse 2-harmonic tone (220 Hz H1=0.45 + H2=0.12, zero H3+) shifted +3 st:
+	// must preserve RMS without hallucinating strong H4/H5 above active spectral support!
+	Array<float> sparse = Array(n);
+	for (int i = 0; i < n; i++) {
+		double th = tau * 220.0 * (double)i / (double)sr;
+		sparse.set(i, (float)(0.45 * Math.sinDouble(th) + 0.12 * Math.sinDouble(2.0 * th)));
+	}
+	PitchContourResult cSp = pt.trackMono(sparse, n);
+	GlottalEpochTrack eSp = et.trackEpochs(sparse, n, cSp);
+	HarmonicTrack tSp = ha.analyzeTrack(sparse, n, eSp);
+	Array<float> spOut = Array(n);
+	rs.renderResidualDelta(sparse, n, tSp, VocalRenderControl.uniformShift(cSp, 3.0f, 0.0f), spOut);
+	double spTgt = 220.0 * Math.powDouble(2.0, 3.0 / 12.0);
+	double spH1 = measureSineToneAmp(spOut, 10000, 24000, sr, spTgt);
+	double spH4 = measureSineToneAmp(spOut, 10000, 24000, sr, 4.0 * spTgt);
+	if (spH1 < 0.35 || spH4 > 0.003) { return 65; }
+	if (rs.allocationCount() != 1) { return 66; }
+	return 0;
+}
+
 int main() {
 	int rc = testSpectralAndTrueEnvelope();
 	if (rc != 0) { print(f"FAIL testSpectralAndTrueEnvelope rc={rc}"); return rc; }
@@ -513,6 +659,8 @@ int main() {
 	if (rc != 0) { print(f"FAIL testHarmonicAperiodicSeparation rc={rc}"); return rc; }
 	rc = testResynthesizerTransparencyShiftsAndPolyphony();
 	if (rc != 0) { print(f"FAIL testResynthesizerTransparencyShiftsAndPolyphony rc={rc}"); return rc; }
+	rc = testPureSineAndSparseHarmonicPrecision();
+	if (rc != 0) { print(f"FAIL testPureSineAndSparseHarmonicPrecision rc={rc}"); return rc; }
 	print("PASS: VocalSpectral + PitchContour + GlottalEpochTracker + HarmonicAperiodic + HarmonicResynthesizer");
 	return 0;
 }

@@ -329,6 +329,13 @@ class HarmonicAperiodicAnalyzer {
 		// 3. Smooth total bin power (harmonic + noise) and sidelobe-cancelled noise power across
 		// a 5-harmonic window to reduce Rayleigh estimation variance, then compute exact band
 		// aperiodicity `ap = clamp(P_noise / P_total, 0, 1)` and full-authority Wiener harmonic mask.
+		// Gate `mask` by each harmonic's own spectral support (`-60 dB` below peak) so 5-harmonic
+		// smoothing never bleeds `mask = 1.0` into absent upper harmonics on pure/sparse tones!
+		double peakHarmPow = 0.0;
+		for (int i = 0; i < kCount; i++) {
+			double hp = self._harmPower.get(i);
+			if (hp > peakHarmPow) { peakHarmPow = hp; }
+		}
 		double vConf = Math.clampDouble((double)voicingConfidence, 0.0, 1.0);
 		double vGate = Math.clampDouble(vConf / 0.25, 0.0, 1.0);
 		for (int i = 0; i < kCount; i++) {
@@ -350,6 +357,11 @@ class HarmonicAperiodicAnalyzer {
 			}
 			double ap = phSm > 1e-18 ? Math.clampDouble(pnSm / phSm, 0.0, 1.0) : 1.0;
 
+			// Own-harmonic spectral support guard: unity for all harmonics within -60 dB of peak,
+			// smoothly drops to 0.0 for truly absent upper harmonics (pure sine / sparse tones).
+			double ownPow = self._harmPower.get(i);
+			double ownSupport = peakHarmPow > 1e-24 ? Math.clampDouble(Math.sqrtDouble(ownPow / (peakHarmPow * 1e-6)), 0.0, 1.0) : 0.0;
+
 			// Frequency-aware Wiener harmonic mask: full cancellation of voiced harmonics (eliminates
 			// dry ghosting on raspy/breathy voices) while leaving unpitched breath/sibilance untouched!
 			double fk = (double)(i + 1) * f0;
@@ -359,6 +371,7 @@ class HarmonicAperiodicAnalyzer {
 			if (ap < 0.10 && vConf > 0.35 && fk <= 6500.0) {
 				mask = Math.maxDouble(mask, 1.0 - ap);
 			}
+			mask *= ownSupport;
 
 			outFrame.aperiodicity.set(i, (float)ap);
 			outFrame.harmonicMask.set(i, (float)mask);

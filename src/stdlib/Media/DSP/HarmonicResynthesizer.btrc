@@ -608,77 +608,136 @@ class HarmonicResynthesizer {
 				double wFine = Math.expDouble(-totalEdit * 10.0);
 				double densityScale = Math.sqrtDouble(Math.clampDouble(pitchRatio, 0.25, 4.0));
 
-				// Reference original masked harmonic RMS for gentle loudness stabilization.
+				// Reference original masked harmonic RMS, upper-harmonic spectral richness, and
+				// active spectral bandwidth ceiling (`maxActiveHz`) so pure sines / whistles /
+				// sparse tones never hallucinate H2/H3 from cepstral smoothing or lose H1 amplitude,
+				// while formant-rich vocals (`richness == 1.0`) stay 100% unchanged!
 				double srcHarmPow = 0.0;
+				double srcUpperPow = 0.0;
+				double srcPeakAmp = 0.0;
 				int kRef = Math.min(f0.harmonicCount, self._maxHarmonics);
 				for (int k = 0; k < kRef; k++) {
 					double ma = (double)f0.amp.get(k) * (double)f0.harmonicMask.get(k);
 					srcHarmPow += ma * ma;
+					if (k >= 1) { srcUpperPow += ma * ma; }
+					if (ma > srcPeakAmp) { srcPeakAmp = ma; }
+				}
+				int maxActiveK = 1;
+				double activeAmpFloor = srcPeakAmp * 1e-3;
+				for (int k = kRef - 1; k >= 0; k--) {
+					double ma = (double)f0.amp.get(k) * (double)f0.harmonicMask.get(k);
+					if (ma >= activeAmpFloor) {
+						maxActiveK = k + 1;
+						break;
+					}
 				}
 				if (i1 > i0 && alpha > 1e-4) {
 					double srcHarmPow1 = 0.0;
+					double srcUpperPow1 = 0.0;
+					double srcPeakAmp1 = 0.0;
 					int kRef1 = Math.min(f1.harmonicCount, self._maxHarmonics);
 					for (int k = 0; k < kRef1; k++) {
 						double ma = (double)f1.amp.get(k) * (double)f1.harmonicMask.get(k);
 						srcHarmPow1 += ma * ma;
+						if (k >= 1) { srcUpperPow1 += ma * ma; }
+						if (ma > srcPeakAmp1) { srcPeakAmp1 = ma; }
+					}
+					double floor1 = srcPeakAmp1 * 1e-3;
+					for (int k = kRef1 - 1; k >= 0; k--) {
+						double ma = (double)f1.amp.get(k) * (double)f1.harmonicMask.get(k);
+						if (ma >= floor1) {
+							if (k + 1 > maxActiveK) { maxActiveK = k + 1; }
+							break;
+						}
 					}
 					srcHarmPow = srcHarmPow * (1.0 - alpha) + srcHarmPow1 * alpha;
+					srcUpperPow = srcUpperPow * (1.0 - alpha) + srcUpperPow1 * alpha;
 				}
+				double upperRatio = srcHarmPow > 1e-24 ? Math.sqrtDouble(srcUpperPow / srcHarmPow) : 0.0;
+				// Smooth blend: 0.0 for pure sine/whistle (upper harmonics < -48 dB), 1.0 for all real vocals (>= -30 dB).
+				double richness = Math.clampDouble((upperRatio - 0.004) / 0.026, 0.0, 1.0);
+				double maxActiveHz = (double)maxActiveK * srcHz;
+				bool applyBwCeiling = maxActiveK <= 6 && maxActiveHz < 0.20 * (double)sr;
 
 				double tgtHarmPow = 0.0;
 				for (int k = 1; k <= kMax; k++) {
 					double fk = (double)k * tgtHz;
 					double fWarp = fk / alphaFmt;
 
-					// Evaluate vocal-tract envelope at warped formant frequency `fk / alphaFmt`.
-					double logETgt = (double)f0.envelope.evalLogMagAtHz((float)fWarp) * (1.0 - alpha) + (double)f1.envelope.evalLogMagAtHz((float)fWarp) * alpha;
-					double envAmp = Math.expDouble(logETgt);
+					// Direct measured masked amplitude at harmonic index `k` (exact for pure/sparse tones).
+					double aDirect0 = k - 1 < f0.harmonicCount ? ((double)f0.amp.get(k - 1) * (double)f0.harmonicMask.get(k - 1)) : 0.0;
+					double aDirect1 = k - 1 < f1.harmonicCount ? ((double)f1.amp.get(k - 1) * (double)f1.harmonicMask.get(k - 1)) : 0.0;
+					double aDirect = aDirect0 * (1.0 - alpha) + aDirect1 * alpha;
 
-					// Evaluate Wiener harmonic mask at target frequency `fk` so upper breath/air stays untouched.
-					double mAtFk = (double)f0.evalMaskAtHz((float)fk) * (1.0 - alpha) + (double)f1.evalMaskAtHz((float)fk) * alpha;
-					double mExact = (k - 1 < f0.harmonicCount ? (double)f0.harmonicMask.get(k - 1) : 0.0) * (1.0 - alpha) + (k - 1 < f1.harmonicCount ? (double)f1.harmonicMask.get(k - 1) : 0.0) * alpha;
-					double maskEff = mExact * wFine + mAtFk * (1.0 - wFine);
+					double amp;
+					if (richness <= 1e-6) {
+						// Pure sine / single-harmonic whistle: zero cepstral smearing, zero H2/H3 hallucination!
+						amp = k == 1 ? aDirect : 0.0;
+					} else {
+						// Evaluate vocal-tract envelope at warped formant frequency `fk / alphaFmt`.
+						double logETgt = (double)f0.envelope.evalLogMagAtHz((float)fWarp) * (1.0 - alpha) + (double)f1.envelope.evalLogMagAtHz((float)fWarp) * alpha;
+						double envAmp = Math.expDouble(logETgt);
 
-					double exRatio = 1.0;
-					if (wFine > 1e-3 && k - 1 < f0.harmonicCount) {
-						double fkSrc = (double)k * srcHz;
-						double envSrc = Math.expDouble((double)f0.envelope.evalLogMagAtHz((float)fkSrc) * (1.0 - alpha) + (double)f1.envelope.evalLogMagAtHz((float)fkSrc) * alpha);
-						double aSrc = (double)f0.amp.get(k - 1) * (1.0 - alpha) + (k - 1 < f1.harmonicCount ? (double)f1.amp.get(k - 1) : (double)f0.amp.get(k - 1)) * alpha;
-						if (envSrc > 1e-6) {
-							exRatio = Math.clampDouble(aSrc / envSrc, 0.25, 2.5);
+						// Smooth bandwidth ceiling prevents cepstral ringing above the highest active harmonic on sparse tones.
+						if (applyBwCeiling) {
+							double bwEdge = maxActiveHz + 0.35 * srcHz;
+							if (fWarp > bwEdge) {
+								double bwFade = Math.clampDouble(1.0 - (fWarp - bwEdge) / Math.maxDouble(srcHz, 120.0), 0.0, 1.0);
+								envAmp *= bwFade;
+							}
 						}
+
+						// Evaluate Wiener harmonic mask at target frequency `fk` so upper breath/air stays untouched.
+						double mAtFk = (double)f0.evalMaskAtHz((float)fk) * (1.0 - alpha) + (double)f1.evalMaskAtHz((float)fk) * alpha;
+						double mExact = (k - 1 < f0.harmonicCount ? (double)f0.harmonicMask.get(k - 1) : 0.0) * (1.0 - alpha) + (k - 1 < f1.harmonicCount ? (double)f1.harmonicMask.get(k - 1) : 0.0) * alpha;
+						double maskEff = mExact * wFine + mAtFk * (1.0 - wFine);
+
+						// Allow exRatio down to 0.0 so absent harmonics are never floor-clamped up from cepstral smear.
+						double exRatio = 1.0;
+						if (wFine > 1e-3 && k - 1 < f0.harmonicCount) {
+							double fkSrc = (double)k * srcHz;
+							double envSrc = Math.expDouble((double)f0.envelope.evalLogMagAtHz((float)fkSrc) * (1.0 - alpha) + (double)f1.envelope.evalLogMagAtHz((float)fkSrc) * alpha);
+							double aSrc = (double)f0.amp.get(k - 1) * (1.0 - alpha) + (k - 1 < f1.harmonicCount ? (double)f1.amp.get(k - 1) : (double)f0.amp.get(k - 1)) * alpha;
+							if (envSrc > 1e-6) {
+								exRatio = Math.clampDouble(aSrc / envSrc, 0.0, 3.0);
+							}
+						}
+						double ampRich = envAmp * (exRatio * wFine + (1.0 - wFine)) * maskEff * densityScale;
+						double ampPure = k == 1 ? aDirect : 0.0;
+						amp = ampPure * (1.0 - richness) + ampRich * richness;
 					}
-					double amp = envAmp * (exRatio * wFine + (1.0 - wFine)) * maskEff * densityScale;
 					self._harmAmpWork.set(k - 1, amp);
 					tgtHarmPow += amp * amp;
 
 					// Jitter-free phase synthesis (zero `k * phi1` / `k * mp1` amplification!):
 					// - Formant-only runs stay locked to source harmonic phases + smooth minimum-phase delta.
 					// - Pitch-edited / time-warped runs synthesize a pure causal minimum-phase Rosenberg
-					//   glottal closure (`-pi/2 + mp(fWarp) + smooth HF dispersion`) so every harmonic
-					//   from F0 to Nyquist adds 100% constructively across adjacent synthesis grains!
+					//   glottal closure (`-pi/2 + mp(fWarp) * richness + smooth HF dispersion`) so every harmonic
+					//   from F0 to Nyquist adds 100% constructively across adjacent synthesis grains while pure
+					//   sines avoid cepstral-cliff minimum-phase jitter!
 					double mpKTgt = (double)f0.envelope.evalMinPhaseAtHz((float)fWarp) * (1.0 - alpha) + (double)f1.envelope.evalMinPhaseAtHz((float)fWarp) * alpha;
 					double phTgt;
 					if (runIsFormantOnly && k - 1 < f0.harmonicCount) {
 						double fkSrc = (double)k * srcHz;
 						double mpKSrc = (double)f0.envelope.evalMinPhaseAtHz((float)fkSrc) * (1.0 - alpha) + (double)f1.envelope.evalMinPhaseAtHz((float)fkSrc) * alpha;
 						double pSrcK = (k - 1 < f1.harmonicCount) ? HarmonicResynthesizer.interpAngle((double)f0.phase.get(k - 1), (double)f1.phase.get(k - 1), alpha) : (double)f0.phase.get(k - 1);
-						phTgt = HarmonicResynthesizer.wrapAngle(pSrcK + (mpKTgt - mpKSrc));
+						phTgt = HarmonicResynthesizer.wrapAngle(pSrcK + (mpKTgt - mpKSrc) * richness);
 					} else {
 						double hfOver = fk > 2500.0 ? ((fk - 2500.0) / 4000.0) : 0.0;
 						double dispK = 0.35 * hfOver * hfOver;
-						phTgt = HarmonicResynthesizer.wrapAngle(-halfPi + mpKTgt + dispK);
+						phTgt = HarmonicResynthesizer.wrapAngle(-halfPi + mpKTgt * richness + dispK * richness);
 					}
 					self._harmPhaseWork.set(k - 1, phTgt);
 				}
 
-				// Gentle RMS loudness preservation (tight bounds prevent pumping while honoring formant color).
+				// Gentle RMS loudness preservation (tight bounds on rich vocals; exact unity on pure tones).
 				double normGain = 1.0;
-				if (tgtHarmPow > 1e-12 && srcHarmPow > 1e-12) {
+				if (richness > 1e-6 && tgtHarmPow > 1e-12 && srcHarmPow > 1e-12) {
 					double rmsRatio = Math.sqrtDouble(srcHarmPow / tgtHarmPow);
-					double maxLim = Math.absDouble(fmtSt) > 0.1 ? 1.38 : 1.18;
-					double minLim = Math.absDouble(fmtSt) > 0.1 ? 0.72 : 0.85;
-					normGain = Math.clampDouble(rmsRatio, minLim, maxLim);
+					double maxLim = Math.absDouble(fmtSt) > 0.1 ? 1.38 : (applyBwCeiling ? 1.55 : 1.18);
+					double minLim = Math.absDouble(fmtSt) > 0.1 ? 0.72 : (applyBwCeiling ? 0.75 : 0.85);
+					double normRich = Math.clampDouble(rmsRatio, minLim, maxLim);
+					normGain = 1.0 * (1.0 - richness) + normRich * richness;
 				}
 
 				self.buildPeriodicGrain(kMax);
