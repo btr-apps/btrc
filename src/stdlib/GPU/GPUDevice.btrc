@@ -242,7 +242,8 @@ class GPUDevice {
 	public bool isPrepared(GPUComputeShader kernel) { return btrc_gpu_device_is_prepared(self.driverDevice(), kernel); }
 
 	/// Blocks until every submitted batch has completed.
-	@blocking(gpuWait) public void waitIdle(long timeoutMilliseconds = 30000) {
+	@blocking(gpuWait)
+	public void waitIdle(long timeoutMilliseconds = 30000) {
 		BlockingGuard.check("GPUDevice.waitIdle");
 		GPUDriver.awaitIdle(self.driverDevice(), timeoutMilliseconds);
 	}

@@ -1065,4 +1065,3 @@ int main() {
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "PASS_COLD_START_AND_ZERO_SHIFT_DISMISS" in res.stdout, (res.stdout, res.stderr)
-

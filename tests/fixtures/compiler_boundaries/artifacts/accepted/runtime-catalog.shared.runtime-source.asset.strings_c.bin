@@ -33,7 +33,7 @@ typedef struct __btrc_string_shard_lock {
 } __btrc_string_shard_lock;
 
 #ifdef BTRC_BATCH_FAST_RUNTIME
-#define __BTRC_FAST_SLAB_SHIFT 20u
+#define __BTRC_FAST_SLAB_SHIFT 18u
 #define __BTRC_FAST_SLAB_SIZE ((size_t)1u << __BTRC_FAST_SLAB_SHIFT)
 #define __BTRC_FAST_SLAB_MASK (~((uintptr_t)__BTRC_FAST_SLAB_SIZE - 1u))
 #define __BTRC_FAST_SLAB_CLASSES 8u
@@ -324,6 +324,16 @@ static inline char* __btrc_fast_slab_alloc(int length) {
     } else {
         char* cur = __btrc_fast_str.bump_cur[cls];
         if (cur == NULL || cur + block > __btrc_fast_str.bump_end[cls]) {
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L \
+        && !defined(_WIN32) && !defined(BTRC_FREESTANDING) \
+        && (!defined(__ANDROID_API__) || __ANDROID_API__ >= 28)
+            void* raw = aligned_alloc(__BTRC_FAST_SLAB_SIZE, __BTRC_FAST_SLAB_SIZE);
+            if (!raw) {
+                fprintf(stderr, "btrc: out of memory (string slab)\n");
+                exit(1);
+            }
+            uintptr_t base = (uintptr_t)raw;
+#else
             void* raw = malloc(__BTRC_FAST_SLAB_SIZE * 2u);
             if (!raw) {
                 fprintf(stderr, "btrc: out of memory (string slab)\n");
@@ -331,6 +341,7 @@ static inline char* __btrc_fast_slab_alloc(int length) {
             }
             uintptr_t base = ((uintptr_t)raw + (uintptr_t)__BTRC_FAST_SLAB_SIZE - 1u)
                 & __BTRC_FAST_SLAB_MASK;
+#endif
             __btrc_fast_slab_register(base);
             cur = (char*)base;
             __btrc_fast_str.bump_end[cls] = cur + __BTRC_FAST_SLAB_SIZE;
@@ -499,7 +510,10 @@ static inline void __btrc_string_release(const char* value) {
     for (;;) {
         __btrc_fast_large_slot* entry = &__btrc_fast_str.large[hole];
         if (!entry->value) return;
-        if (entry->value == value) {
+        /* Compared as addresses: equal pointers would let GCC, inlining a
+         * caller that releases a literal, treat the slot's string as that
+         * literal and reject the free below (-Wfree-nonheap-object). */
+        if ((uintptr_t)(const void*)entry->value == addr) {
             if (entry->rc > 1u) {
                 entry->rc--;
                 return;
@@ -595,10 +609,15 @@ static inline int __btrc_string_length(const char* s) {
     size_t length = 0;
     while (length < 64 && s[length] != '\0') length++;
     if (length >= 64) {
+        /* The tail is read through an integer address for the reason given
+         * at __btrc_fast_str_header: for a literal shorter than 64 bytes GCC
+         * keeps this branch and reports `s + 64` as past the literal
+         * (-Warray-bounds). */
+        const char* tail = (const char*)((uintptr_t)(const void*)s + (uintptr_t)64u);
         __btrc_fast_large_slot* entry = __btrc_fast_large_find(s);
         if (entry) {
             if (entry->length == 0xFFFFFFFFu) {
-                size_t full = 64 + strlen(s + 64);
+                size_t full = 64 + strlen(tail);
                 if (full > (size_t)INT_MAX) {
                     fprintf(stderr, "btrc: string length overflow\n"); exit(1);
                 }
@@ -606,7 +625,7 @@ static inline int __btrc_string_length(const char* s) {
             }
             return (int)entry->length;
         }
-        length = 64 + strlen(s + 64);
+        length = 64 + strlen(tail);
     }
     if (length > (size_t)INT_MAX) {
         fprintf(stderr, "btrc: string length overflow\n"); exit(1);
@@ -662,7 +681,15 @@ static inline char* __btrc_string_alloc(int length) {
     if (!adopted) {
         fprintf(stderr, "btrc: string allocation adoption failed\n"); exit(1);
     }
-    return adopted;
+    /* Generated code indexes strings behind length checks the C compiler
+     * cannot see. Once this helper is inlined, GCC 16 follows the path where
+     * the string is empty to the one-byte allocation above and reports the
+     * index as past it (-Warray-bounds), which -Werror makes a failed build.
+     * Returning through a volatile slot hides the allocation's size; an
+     * integer round trip does not, since GCC folds it back to the pointer.
+     * The fast runtime's slab strings carry no size GCC can see. */
+    char* volatile unsized = adopted;
+    return unsized;
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_alloc */
@@ -712,7 +739,10 @@ static inline char* __btrc_trim(const char* s) {
     while (end > start && __btrc_ascii_space(s[end - 1])) end--;
     int length = end - start;
     char* result = __btrc_string_alloc(length);
-    memcpy(result, s + start, (size_t)length);
+    /* An integer address, as in __btrc_substring: GCC 16 otherwise reports
+     * the copy as reading past a literal (-Warray-bounds). */
+    const char* from = (const char*)((uintptr_t)(const void*)s + (uintptr_t)start);
+    memcpy(result, from, (size_t)length);
     return result;
 }
 /* btrc-runtime-helper:end __btrc_trim */

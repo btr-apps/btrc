@@ -772,8 +772,12 @@ def test_ui_native_web_sineater_end_to_end_execution(tmp_path: Path, monkeypatch
     text = text.replace('implementation = "Shim.GUIProvider"', 'implementation = "DomHost.WebApplication"')
     text = text.replace('implementation = "MacOS.WebViewProvider"', 'implementation = "DomHost.WebView"')
     text = text.replace('implementation = "Shim.WebViewProvider"', 'implementation = "DomHost.WebView"')
-    text = text.replace('implementation = "MacOS.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"')
-    text = text.replace('implementation = "Shim.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"')
+    text = text.replace(
+        'implementation = "MacOS.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"'
+    )
+    text = text.replace(
+        'implementation = "Shim.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"'
+    )
     # The overlay's DOM host also answers the accessibility and text input bridges on every host.
     for bridge in ("AccessibilityProvider", "TextInputProvider"):
         for host in ("MacOS", "Shim"):

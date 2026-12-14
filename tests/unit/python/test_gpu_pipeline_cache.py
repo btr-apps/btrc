@@ -39,7 +39,9 @@ def _run_with_cache(executable: Path, cache_dir: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("frontend", FRONTENDS)
-def test_prepare_async_and_persistent_binary_cache(frontend: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
+def test_prepare_async_and_persistent_binary_cache(
+    frontend: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
     """prepareAsync returns non-blockingly (<1ms), warms cache, persists binary archive, and recovers from corruption."""
     program = GpuLibraryProgram.create("PrepareAsyncCache", tmp_path, fake=False)
     generated, plan = program.transpile(frontend, request)

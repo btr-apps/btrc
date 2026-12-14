@@ -1,4 +1,4 @@
-btrc-symbols 1 461c0221-8133463-509
+btrc-symbols 1 5553b4c5-8320069-517
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -805,6 +805,11 @@ DSP_AGG_WEIGHTED_SUM	Media/DSP/Signal.btrc
 DSP_BACKEND_AUTO	Media/DSP/Signal.btrc
 DSP_BACKEND_CPU	Media/DSP/Signal.btrc
 DSP_BACKEND_GPU	Media/DSP/Signal.btrc
+DSP_INSTRUCTION_SET_AVX2	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_NEON	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_SCALAR	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_SSE2	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_WASM_SIMD	Media/DSP/RealFft.btrc
 DSP_OSC_SAW	Media/DSP/Signal.btrc
 DSP_OSC_SINE	Media/DSP/Signal.btrc
 DSP_OSC_SQUARE	Media/DSP/Signal.btrc
@@ -871,6 +876,7 @@ DspCpuModDelayArgs	Media/DSP/Signal.btrc
 DspCpuReverbArgs	Media/DSP/Signal.btrc
 DspCpuReverbRing	Media/DSP/Signal.btrc
 DspDynamicsParams	Media/DSP/Signal.btrc
+DspInstructionSet	Media/DSP/RealFft.btrc
 DspLoudnessMetrics	Media/DSP/Signal.btrc
 DspMixSlot	Media/DSP/Signal.btrc
 DspModDelayParams	Media/DSP/Signal.btrc
@@ -1370,6 +1376,9 @@ GestureEvent	UI/Interaction/GestureArbiter.btrc
 GestureKind	UI/Interaction/GestureArbiter.btrc
 GesturePhase	UI/Interaction/GestureArbiter.btrc
 Glob	Core/Text/Glob.btrc
+GlottalEpochRun	Media/DSP/GlottalEpochTracker.btrc
+GlottalEpochTrack	Media/DSP/GlottalEpochTracker.btrc
+GlottalEpochTracker	Media/DSP/GlottalEpochTracker.btrc
 GoalBudget	Testing/Goals/GoalManifest.btrc
 GoalGraph	Testing/Goals/GoalGraph.btrc
 GoalManifest	Testing/Goals/GoalManifest.btrc
@@ -1394,6 +1403,8 @@ GoalsCoverageQuery	Testing/Goals/GoalsMCP.btrc
 GoalsDrawer	UI/Prefabs/GoalsDrawer.btrc
 GoalsDrawerButtonAction	UI/Prefabs/GoalsDrawer.btrc
 GoalsDrawerController	UI/Prefabs/GoalsDrawer.btrc
+GoalsDrawerLayoutNode	UI/Prefabs/GoalsDrawer.btrc
+GoalsDrawerLayoutTarget	UI/Prefabs/GoalsDrawer.btrc
 GoalsDrawerLifecycleAdapter	UI/Prefabs/GoalsDrawer.btrc
 GoalsDrawerPrefab	UI/Prefabs/GoalsDrawer.btrc
 GoalsEventRecycledRows	UI/Prefabs/GoalsDrawer.btrc
@@ -1402,6 +1413,7 @@ GoalsGapsQuery	Testing/Goals/GoalsMCP.btrc
 GoalsIntEqualsProvider	UI/Prefabs/GoalsDrawer.btrc
 GoalsListQuery	Testing/Goals/GoalsMCP.btrc
 GoalsMCP	Testing/Goals/GoalsMCP.btrc
+GoalsManifestSaveCompletion	UI/Prefabs/GoalsDrawer.btrc
 GoalsManifestSaveWork	UI/Prefabs/GoalsDrawer.btrc
 GoalsPlayCommand	Testing/Goals/GoalsMCP.btrc
 GoalsRecycledButtonSlot	UI/Prefabs/GoalsDrawer.btrc
@@ -1409,13 +1421,16 @@ GoalsRecycledEventSlot	UI/Prefabs/GoalsDrawer.btrc
 GoalsRecycledListBinding	UI/Prefabs/GoalsDrawer.btrc
 GoalsRecycledListNode	UI/Prefabs/GoalsDrawer.btrc
 GoalsRunCommand	Testing/Goals/GoalsMCP.btrc
+GoalsSandboxOpenCompletion	UI/Prefabs/GoalsDrawer.btrc
 GoalsSandboxOpenWork	UI/Prefabs/GoalsDrawer.btrc
 GoalsSelectSessionRowAction	UI/Prefabs/GoalsDrawer.btrc
 GoalsSelectTreeRowAction	UI/Prefabs/GoalsDrawer.btrc
+GoalsSessionEventsCompletion	UI/Prefabs/GoalsDrawer.btrc
 GoalsSessionEventsWork	UI/Prefabs/GoalsDrawer.btrc
 GoalsSessionRowBuilder	UI/Prefabs/GoalsDrawer.btrc
 GoalsStopCommand	Testing/Goals/GoalsMCP.btrc
 GoalsStoreAccess	Testing/Goals/GoalsMCP.btrc
+GoalsStoreRefreshCompletion	UI/Prefabs/GoalsDrawer.btrc
 GoalsStoreRefreshWork	UI/Prefabs/GoalsDrawer.btrc
 GoalsTreeQuery	Testing/Goals/GoalsMCP.btrc
 GoalsTreeRow	UI/Prefabs/GoalsDrawer.btrc
@@ -1481,6 +1496,11 @@ HTTPServer	Net/HTTP/HTTPServer.btrc
 HTTPSocket	Net/HTTP/HTTPSocket.btrc
 HTTPStatus	Net/HTTP/HTTPStatus.btrc
 HTTPUrl	Net/HTTP/HTTPUrl.btrc
+HarmonicAperiodicAnalyzer	Media/DSP/HarmonicAperiodic.btrc
+HarmonicFrame	Media/DSP/HarmonicAperiodic.btrc
+HarmonicResynthesizer	Media/DSP/HarmonicResynthesizer.btrc
+HarmonicRun	Media/DSP/HarmonicAperiodic.btrc
+HarmonicTrack	Media/DSP/HarmonicAperiodic.btrc
 HistoryCommand	Core/Commands/Commands.btrc
 HistoryList	Core/Commands/Commands.btrc
 HistoryPreparationKind	Core/Commands/Commands.btrc
@@ -1493,6 +1513,7 @@ HybridDspScheduler	Media/DSP/HybridDspScheduler.btrc
 IAccessibilityHost	UI/Native/AccessibilityBridge.btrc
 IAccessibleActions	UI/Native/AccessibilityTree.btrc
 IAdaptiveLayoutTarget	UI/Declarative/UIBindings.btrc
+IAdaptiveOpenTarget	UI/Declarative/AdaptivePresets.btrc
 IAdaptiveUINode	UI/Declarative/AdaptivePresets.btrc
 IAppearanceObserver	UI/Theme/SystemAppearance.btrc
 IApplication	UI/Native/IApplication.btrc
@@ -1578,6 +1599,7 @@ IHTTPResponseHandler	Net/HTTP/HTTP.btrc
 IHistoryAuthority	Core/Commands/Commands.btrc
 IHistoryPreparation	Core/Commands/Commands.btrc
 IIdentifierDomain	Core/Commands/Arguments.btrc
+IImageGalleryDismissHandler	UI/Native/ImageGallery.btrc
 IImageGalleryGridOverlayRenderer	UI/Native/ImageGallery.btrc
 IImageGalleryGridPointerInterceptor	UI/Native/ImageGallery.btrc
 IImageGalleryKeyHandler	UI/Native/ImageGallery.btrc
@@ -2313,6 +2335,8 @@ PCM_INT16	Media/Transport/StreamingCache.btrc
 PCM_INT24	Media/Transport/StreamingCache.btrc
 PCM_INT32	Media/Transport/StreamingCache.btrc
 PCM_INT8	Media/Transport/StreamingCache.btrc
+PITCH_MPM	Media/DSP/PitchDetector.btrc
+PITCH_YIN	Media/DSP/PitchDetector.btrc
 PLURAL_CARDINAL	Core/Text/Plurals.btrc
 PLURAL_FEW	Core/Text/Plurals.btrc
 PLURAL_MANY	Core/Text/Plurals.btrc
@@ -2410,9 +2434,20 @@ PeakTileAddress	Media/DSP/PeakTileUpload.btrc
 PeakTileCache	Media/DSP/PeakTileUpload.btrc
 PeakTileUpload	Media/DSP/PeakTileUpload.btrc
 PeakWindow	Media/DSP/PeakPyramid.btrc
+PerceptualPitchStats	Media/DSP/PitchContour.btrc
 PinchGesture	UI/Native/TouchGestures.btrc
 PinchGestureRecognizer	UI/Native/TouchGestures.btrc
 PipeProcess	System/Process/PipeProcess.btrc
+PitchContourFrame	Media/DSP/PitchContour.btrc
+PitchContourResult	Media/DSP/PitchContour.btrc
+PitchContourTracker	Media/DSP/PitchContour.btrc
+PitchDetector	Media/DSP/PitchDetector.btrc
+PitchDetectorOptions	Media/DSP/PitchDetector.btrc
+PitchDetectorView	Media/DSP/PitchDetector.btrc
+PitchDetectors	Media/DSP/PitchDetector.btrc
+PitchEstimate	Media/DSP/PitchDetector.btrc
+PitchMethod	Media/DSP/PitchDetector.btrc
+PitchTrackerConfig	Media/DSP/PitchContour.btrc
 Platform	System/Platform/Platform.btrc
 PlatformAudioDeviceProvider	Media/Audio/AudioDevice.btrc
 PlatformLocale	System/Platform/Locale.btrc
@@ -2592,6 +2627,9 @@ Random	Core/Math/Random.btrc
 RawMosaic	Media/Image/RawMosaic.btrc
 ReactiveFrame	Core/Reactive/StateCell.btrc
 ReactiveScope	Core/Reactive/StateCell.btrc
+RealFft	Media/DSP/RealFft.btrc
+RealFftView	Media/DSP/RealFft.btrc
+RealFfts	Media/DSP/RealFft.btrc
 RealtimeAudioFormat	Media/Audio/RealtimeAudio.btrc
 RealtimeAudioInputSamples	Media/Audio/RealtimeAudio.btrc
 RealtimeAudioOutputSamples	Media/Audio/RealtimeAudio.btrc
@@ -2989,6 +3027,7 @@ SlotPool	Core/Memory/SlotPool.btrc
 SlotState	Core/Memory/SlotPool.btrc
 SnapshotEdit	Core/Commands/UndoHistory.btrc
 SocketPrimitives	Net/Sockets/Sockets.btrc
+SpectralEnvelopeFrame	Media/DSP/VocalSpectral.btrc
 SplitLayoutEvent	UI/Native/ISplitLayout.btrc
 SplitLayoutEventKind	UI/Native/ISplitLayout.btrc
 SplitOrientation	UI/Native/SplitView.btrc
@@ -3315,6 +3354,7 @@ TelemetryAsyncWorker	System/Telemetry/SessionRecorder.btrc
 TelemetryAttach	UI/Prefabs/TelemetryAttach.btrc
 TelemetryAttachOptions	UI/Prefabs/TelemetryAttach.btrc
 TelemetryCellText	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryClearCompletion	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetryClearDataAction	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetryClearWork	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetryCommandBridge	System/Telemetry/Telemetry.btrc
@@ -3328,6 +3368,7 @@ TelemetryOpenFolderAction	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetrySessionsQuery	Testing/Goals/GoalsMCP.btrc
 TelemetrySettingsController	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetrySettingsRow	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryStatsCompletion	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetryStatsWork	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetryStatus	System/Telemetry/Telemetry.btrc
 TelemetryStatusQuery	Testing/Goals/GoalsMCP.btrc
@@ -3408,6 +3449,10 @@ ThumbnailSelectionEdit	UI/Collections/ThumbnailGridCommands.btrc
 ThumbnailSelectionQuery	UI/Collections/ThumbnailGridCommands.btrc
 ThumbnailTile	UI/Collections/ThumbnailSource.btrc
 ThumbnailVaryings	UI/Collections/ThumbnailGrid.btrc
+TimeStretchOptions	Media/DSP/TimeStretcher.btrc
+TimeStretcher	Media/DSP/TimeStretcher.btrc
+TimeStretcherView	Media/DSP/TimeStretcher.btrc
+TimeStretchers	Media/DSP/TimeStretcher.btrc
 Timer	Core/Time/Timer.btrc
 TogglePrefab	UI/Prefabs/TogglePrefab.btrc
 TooLarge	Net/IPC/LocalApplicationChannel.btrc
@@ -3434,12 +3479,14 @@ TraySignal	UI/Native/Tray/TrayModel.btrc
 TraySymbol	UI/Native/ITrayItem.btrc
 TraySymbols	UI/Icons/TraySymbols.btrc
 TreeVisibleRow	UI/Scroll/VirtualTree.btrc
+TrueEnvelopeEstimator	Media/DSP/VocalSpectral.btrc
 TrustedKey	Crypto/Keys/TrustedKeys.btrc
 TrustedKeys	Crypto/Keys/TrustedKeys.btrc
 TrustedKeysLine	Crypto/Keys/TrustedKeys.btrc
 UDPDatagram	Net/Sockets/UDPSocket.btrc
 UDPSocket	Net/Sockets/UDPSocket.btrc
 UI	UI/Declarative/UI.btrc
+UIAdaptiveOpenBinding	UI/Declarative/AdaptivePresets.btrc
 UIAlignment	UI/Layout/UILayoutStyle.btrc
 UIAppDriver	UI/Native/UIAppDriver.btrc
 UIAppDriverDragWork	UI/Native/UIAppDriver.btrc
@@ -4010,6 +4057,8 @@ VirtualLogView	UI/Prefabs/LogViewerPrefab.btrc
 VirtualTable	UI/Scroll/VirtualTable.btrc
 VirtualTimeline	UI/Scroll/VirtualTimeline.btrc
 VirtualTree	UI/Scroll/VirtualTree.btrc
+VocalFftScratch	Media/DSP/VocalSpectral.btrc
+VocalRenderControl	Media/DSP/HarmonicResynthesizer.btrc
 WAKE_LOCK_DISPLAY	System/Power/Power.btrc
 WAKE_LOCK_SYSTEM	System/Power/Power.btrc
 WEB_NAVIGATION_ALLOWED	UI/Native/IWebView.btrc

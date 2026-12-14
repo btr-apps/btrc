@@ -1235,6 +1235,14 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("createGpu", "GPUDSP", "method", (), "Creates a hardware-accelerated `GPUDSP` backend directly."),
         BuiltinMemberSpec("createHybrid", "HybridDspScheduler", "method", (("int", "smallFrameThreshold"), ("int", "smallTrackThreshold"), ("int", "statefulGpuTrackThreshold"),), "Creates an adaptive `HybridDspScheduler` with custom live-monitoring and stateful GPU crossover thresholds."),
     )),
+    ("PitchDetectors", (
+        BuiltinMemberSpec("detect", "PitchEstimate", "method", (("struct PitchDetectorView", "detector"), ("float*", "samples"), ("int", "count"),), "`PitchDetector.detect` through a view."),
+    )),
+    ("RealFfts", (
+        BuiltinMemberSpec("forward", "void", "method", (("struct RealFftView", "fft"), ("float*", "input"), ("float*", "spectrum"),), "`RealFft.forward` through a view."),
+        BuiltinMemberSpec("inverse", "void", "method", (("struct RealFftView", "fft"), ("float*", "spectrum"), ("float*", "output"),), "`RealFft.inverse` through a view."),
+        BuiltinMemberSpec("powerSpectrum", "void", "method", (("struct RealFftView", "fft"), ("float*", "input"), ("float*", "power"),), "`RealFft.powerSpectrum` through a view."),
+    )),
     ("DspBiquadParams", (
         BuiltinMemberSpec("bypass", "DspBiquadParams", "method", (), "Unity passthrough biquad descriptor."),
     )),
@@ -1281,6 +1289,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("fftConvolve", "SignalGraphNode", "method", (("string", "id"), ("SignalBuffer", "irBuffer"), ("string", "irTag"), ("int", "latencySamples"),), "Partitioned FFT convolution node (IR Reverb / Speaker Cab)."),
         BuiltinMemberSpec("pitchShift", "SignalGraphNode", "method", (("string", "id"), ("DspPitchShiftParams", "params"), ("int", "latencySamples"),), "TD-PSOLA pitch/formant shift node."),
         BuiltinMemberSpec("custom", "SignalGraphNode", "method", (("string", "id"), ("ISignalNodeProcessor", "processor"), ("int", "latencySamples"),), "Custom processor node."),
+    )),
+    ("TimeStretchers", (
+        BuiltinMemberSpec("inputFramesNeeded", "int", "method", (("struct TimeStretcherView", "stretcher"), ("int", "outputFrames"), ("double", "speed"),), "`TimeStretcher.inputFramesNeeded` through a view."),
+        BuiltinMemberSpec("process", "int", "method", (("struct TimeStretcherView", "stretcher"), ("float*", "input"), ("int", "inputFrames"), ("float*", "output"), ("int", "outputFrames"), ("double", "speed"),), "`TimeStretcher.process` through a view."),
+        BuiltinMemberSpec("reset", "void", "method", (("struct TimeStretcherView", "stretcher"),), "`TimeStretcher.reset` through a view."),
+        BuiltinMemberSpec("position", "double", "method", (("struct TimeStretcherView", "stretcher"),), "`TimeStretcher.position` through a view."),
     )),
     ("EncodedImageSignature", (
         BuiltinMemberSpec("sniff", "EncodedImageFormat", "method", (("Bytes", "encoded"),), "Recognizes a format by the bytes it starts with."),

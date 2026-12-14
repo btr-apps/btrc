@@ -46,19 +46,59 @@ static __btrc_weak_registry __btrc_weak_table;
 static inline void* btrc_weak_retain(void* object) {
     if (!object) return NULL;
     __btrc_arc_header* header = __btrc_arc_header_of(object);
+#ifdef __BTRC_ARC_BIASED
+    {
+        size_t stripe = __btrc_arc_my_stripe();
+        __btrc_arc_mutator_enter(stripe);
+        __btrc_arc_obj_lock(object);
+        unsigned int bo = __btrc_arc_bias_unbias_locked(object);
+        int live = atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE;
+        if (live) {
+            int pin = header->bias_queued ? 1 : 0;
+            int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
+            if (bo == __BTRC_BIAS_SHARED) {
+                live = rc > pin;
+            } else {
+                live = rc + (int)atomic_load_explicit(&header->biased_rc, memory_order_acquire) > pin;
+            }
+        }
+        __btrc_arc_obj_unlock(object);
+        __btrc_arc_mutator_leave(stripe);
+        if (!live) return NULL;
+    }
+#else
     if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE
             || __BTRC_AL(&header->rc, memory_order_acquire) <= 0)
         return NULL;
+#endif
     size_t hash = __btrc_ptr_hash(object);
     size_t shard_idx = hash & (__BTRC_WEAK_SHARDS - 1u);
     size_t bucket_idx = (hash >> 6) & (__BTRC_WEAK_BUCKETS - 1u);
     __btrc_weak_shard* shard = &__btrc_weak_table.shards[shard_idx];
     __btrc_arc_spin_lock(&shard->lock);
+#ifdef __BTRC_ARC_BIASED
+    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
+        __btrc_arc_spin_unlock(&shard->lock);
+        return NULL;
+    }
+    {
+        unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
+        int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
+        int eff = bo == __BTRC_BIAS_SHARED
+            ? rc
+            : rc + (int)atomic_load_explicit(&header->biased_rc, memory_order_acquire);
+        if (eff <= 0) {
+            __btrc_arc_spin_unlock(&shard->lock);
+            return NULL;
+        }
+    }
+#else
     if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE
             || __BTRC_AL(&header->rc, memory_order_acquire) <= 0) {
         __btrc_arc_spin_unlock(&shard->lock);
         return NULL;
     }
+#endif
     for (__btrc_weak_box* cur = shard->buckets[bucket_idx]; cur; cur = cur->next) {
         if (cur->target == object) {
 #ifdef BTRC_SINGLE_THREADED
@@ -139,6 +179,62 @@ static inline void* btrc_weak_load(void* weak_handle) {
         __btrc_arc_mutator_enter(stripe);
         __btrc_arc_header* header = __btrc_arc_header_of(obj);
         const __btrc_arc_type* arc_type = header->type;
+#ifdef __BTRC_ARC_BIASED
+        int obj_locked = 1;
+        __btrc_arc_obj_lock(obj);
+        if (atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
+            unsigned int bo = __btrc_arc_bias_unbias_locked(obj);
+            int pin = header->bias_queued ? 1 : 0;
+            if (bo == __BTRC_BIAS_SHARED) {
+                int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
+                while (rc > pin) {
+                    if (rc == INT_MAX) {
+                        __btrc_arc_obj_unlock(obj);
+                        __btrc_arc_mutator_leave(stripe);
+                        atomic_fetch_sub_explicit(&box->load_state, 1u, memory_order_release);
+                        fprintf(stderr, "btrc: reference count overflow\n");
+                        exit(1);
+                    }
+                    if (atomic_compare_exchange_weak_explicit(
+                            &header->rc, &rc, rc + 1,
+                            memory_order_acq_rel, memory_order_acquire)) {
+                        if (!arc_type || arc_type->visit != NULL) {
+                            void* witness = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
+                            if (witness == obj) {
+                                atomic_compare_exchange_strong_explicit(
+                                    &header->live_witness, &witness, NULL,
+                                    memory_order_relaxed, memory_order_relaxed);
+                            }
+                        }
+                        result = obj;
+                        break;
+                    }
+                }
+            } else {
+                int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
+                int b = (int)atomic_load_explicit(&header->biased_rc, memory_order_acquire);
+                if (rc + b > pin) {
+                    if (rc == INT_MAX) {
+                        __btrc_arc_obj_unlock(obj);
+                        __btrc_arc_mutator_leave(stripe);
+                        atomic_fetch_sub_explicit(&box->load_state, 1u, memory_order_release);
+                        fprintf(stderr, "btrc: reference count overflow\n");
+                        exit(1);
+                    }
+                    atomic_fetch_add_explicit(&header->rc, 1, memory_order_acq_rel);
+                    if (!arc_type || arc_type->visit != NULL) {
+                        void* witness = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
+                        if (witness == obj) {
+                            atomic_compare_exchange_strong_explicit(
+                                &header->live_witness, &witness, NULL,
+                                memory_order_relaxed, memory_order_relaxed);
+                        }
+                    }
+                    result = obj;
+                }
+            }
+        }
+#else
         int obj_locked = !arc_type || arc_type->visit != NULL;
         if (obj_locked) __btrc_arc_obj_lock(obj);
         if (atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
@@ -167,6 +263,7 @@ static inline void* btrc_weak_load(void* weak_handle) {
                 }
             }
         }
+#endif
         if (obj_locked) __btrc_arc_obj_unlock(obj);
         __btrc_arc_mutator_leave(stripe);
     }

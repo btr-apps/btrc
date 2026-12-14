@@ -15588,6 +15588,11 @@ doc = "Whether any backend of this platform can open a device. Never throws."
 
 [[members]]
 type = "GPUDevice"
+name = "isPrepared"
+doc = "Reports whether a compute pipeline is already compiled and resident in the device cache. Never blocks and is safe to poll from `@ui` to observe asynchronous warmup progress."
+
+[[members]]
+type = "GPUDevice"
 name = "maxBufferSize"
 doc = "Returns the largest supported buffer allocation in bytes."
 
@@ -15650,6 +15655,11 @@ doc = "Kept: returns state()."
 type = "GPUDevice"
 name = "prepare"
 doc = "Compiles a compute pipeline immediately. A specialized kernel prepares the all-zero tuple. Dispatch compiles any other tuple on its first use."
+
+[[members]]
+type = "GPUDevice"
+name = "prepareAsync"
+doc = "Schedules off-thread compilation of a compute pipeline without blocking the caller. Safe to call on `@ui` during startup or panel warmup; duplicate or already-cached kernels return immediately without redundant work."
 
 [[members]]
 type = "GPUDevice"
@@ -18882,6 +18892,66 @@ name = "matches"
 doc = "Whether `text` matches `pattern` from start to end."
 
 [[members]]
+type = "GlottalEpochRun"
+name = "endFrame"
+doc = "Exclusive end sample index covered by this voiced run."
+
+[[members]]
+type = "GlottalEpochRun"
+name = "epochCount"
+doc = "Returns the number of GCI epochs inside this voiced run."
+
+[[members]]
+type = "GlottalEpochRun"
+name = "periods"
+doc = "Local pitch period in samples (`sampleRate / f0Hz`) at each GCI epoch."
+
+[[members]]
+type = "GlottalEpochRun"
+name = "positions"
+doc = "Sub-sample GCI positions in source sample coordinates (strictly increasing)."
+
+[[members]]
+type = "GlottalEpochRun"
+name = "startFrame"
+doc = "First sample index covered by this voiced run."
+
+[[members]]
+type = "GlottalEpochRun"
+name = "voicing"
+doc = "Voicing confidence in `[0.0, 1.0]` at each GCI epoch."
+
+[[members]]
+type = "GlottalEpochTrack"
+name = "runs"
+doc = "Contiguous voiced GCI epoch runs in chronological order."
+
+[[members]]
+type = "GlottalEpochTrack"
+name = "sampleRate"
+doc = "Sample rate in Hz of the analyzed signal."
+
+[[members]]
+type = "GlottalEpochTrack"
+name = "totalEpochs"
+doc = "Returns the total number of GCI epochs across all voiced runs."
+
+[[members]]
+type = "GlottalEpochTrack"
+name = "totalFrames"
+doc = "Total length of the source audio buffer in samples."
+
+[[members]]
+type = "GlottalEpochTracker"
+name = "allocationCount"
+doc = "Returns how many times this tracker allocated scratch storage (always `1`)."
+
+[[members]]
+type = "GlottalEpochTracker"
+name = "trackEpochs"
+doc = "Detects sub-sample Glottal Closure Instant (GCI) epochs across all voiced runs in `contour`."
+
+[[members]]
 type = "GoalBudget"
 name = "audioDeadlineMs"
 doc = "Maximum realtime audio callback deadline in milliseconds (0 if no audio)."
@@ -19982,6 +20052,31 @@ name = "togglePause"
 doc = "Toggles between paused and running playback states."
 
 [[members]]
+type = "GoalsDrawerLayoutNode"
+name = "mount"
+doc = "Mounts the native drawer controls once and registers adaptive viewport layout."
+
+[[members]]
+type = "GoalsDrawerLayoutTarget"
+name = "applyViewport"
+doc = "Re-arranges every visible section to fit `metrics` without leaving blank hidden gaps."
+
+[[members]]
+type = "GoalsDrawerLayoutTarget"
+name = "dispose"
+doc = "Unsubscribes reactive layout observers on unmount."
+
+[[members]]
+type = "GoalsDrawerLayoutTarget"
+name = "onStateChanged"
+doc = "Re-runs drawer layout when the active tab or sandbox playback banner changes."
+
+[[members]]
+type = "GoalsDrawerLayoutTarget"
+name = "relayout"
+doc = "Computes exact top-down frames for every visible drawer section and recycled list."
+
+[[members]]
 type = "GoalsDrawerLifecycleAdapter"
 name = "onPlaybackFinished"
 doc = "Completion is handled once by `GoalsDrawerController.onPlaybackFinished` via `IGoalPlayObserver`."
@@ -20082,12 +20177,12 @@ name = "attachApp"
 doc = "Single-line app integration: attaches `Telemetry.attach(...)`, creates a `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically."
 
 [[members]]
-type = "GoalsManifestSaveWork"
+type = "GoalsManifestSaveCompletion"
 name = "onComplete"
 doc = "Delivers the save outcome back onto `@ui`."
 
 [[members]]
-type = "GoalsManifestSaveWork"
+type = "GoalsManifestSaveCompletion"
 name = "onError"
 doc = "Reports a save failure back onto `@ui`."
 
@@ -20095,6 +20190,16 @@ doc = "Reports a save failure back onto `@ui`."
 type = "GoalsManifestSaveWork"
 name = "run"
 doc = "Writes canonical TOML atomically on a worker thread."
+
+[[members]]
+type = "GoalsManifestSaveWork"
+name = "saved"
+doc = "Reports whether the atomic write succeeded."
+
+[[members]]
+type = "GoalsManifestSaveWork"
+name = "workerError"
+doc = "Optional error captured during `run()`."
 
 [[members]]
 type = "GoalsPlayCommand"
@@ -20167,19 +20272,39 @@ name = "perform"
 doc = "Runs one journey (when `journey` is provided) or all journeys in `goals.toml`, returning individual run results and refreshed coverage counts."
 
 [[members]]
-type = "GoalsSandboxOpenWork"
+type = "GoalsSandboxOpenCompletion"
 name = "onComplete"
 doc = "Hands the opened sandbox back to `controller` on `@ui`."
 
 [[members]]
-type = "GoalsSandboxOpenWork"
+type = "GoalsSandboxOpenCompletion"
 name = "onError"
 doc = "Reports sandbox creation failure to `controller` on `@ui`."
 
 [[members]]
 type = "GoalsSandboxOpenWork"
+name = "journeyId"
+doc = "Target journey identifier for the opened sandbox."
+
+[[members]]
+type = "GoalsSandboxOpenWork"
 name = "run"
 doc = "Copies the seed fixture into a private `GoalSandbox` on a worker thread."
+
+[[members]]
+type = "GoalsSandboxOpenWork"
+name = "sandbox"
+doc = "Opened isolated `GoalSandbox`, or null on failure."
+
+[[members]]
+type = "GoalsSandboxOpenWork"
+name = "variant"
+doc = "Scenario variant resolved for this sandbox run."
+
+[[members]]
+type = "GoalsSandboxOpenWork"
+name = "workerError"
+doc = "Optional error captured during `run()`."
 
 [[members]]
 type = "GoalsSelectSessionRowAction"
@@ -20192,19 +20317,34 @@ name = "invoke"
 doc = "Selects the target row in `controller` on `@ui`."
 
 [[members]]
-type = "GoalsSessionEventsWork"
+type = "GoalsSessionEventsCompletion"
 name = "onComplete"
 doc = "Publishes the loaded event trace onto `@ui`."
 
 [[members]]
-type = "GoalsSessionEventsWork"
+type = "GoalsSessionEventsCompletion"
 name = "onError"
 doc = "Reports a session-trace read failure onto `@ui`."
 
 [[members]]
 type = "GoalsSessionEventsWork"
+name = "loadedEvents"
+doc = "Ordered session events loaded on the worker thread."
+
+[[members]]
+type = "GoalsSessionEventsWork"
 name = "run"
 doc = "Reads ordered session events from SQLite on a worker thread."
+
+[[members]]
+type = "GoalsSessionEventsWork"
+name = "sessionId"
+doc = "Target session identifier queried on the worker thread."
+
+[[members]]
+type = "GoalsSessionEventsWork"
+name = "workerError"
+doc = "Optional error captured during `run()`."
 
 [[members]]
 type = "GoalsSessionRowBuilder"
@@ -20247,19 +20387,34 @@ name = "resolvePath"
 doc = "Resolves the database path used for lazy read-only queries."
 
 [[members]]
-type = "GoalsStoreRefreshWork"
+type = "GoalsStoreRefreshCompletion"
 name = "onComplete"
 doc = "Publishes loaded check and session snapshots onto `@ui`."
 
 [[members]]
-type = "GoalsStoreRefreshWork"
+type = "GoalsStoreRefreshCompletion"
 name = "onError"
 doc = "Reports a SQLite refresh error onto `@ui`."
 
 [[members]]
 type = "GoalsStoreRefreshWork"
+name = "loadedChecks"
+doc = "Latest check receipts loaded on the worker thread."
+
+[[members]]
+type = "GoalsStoreRefreshWork"
+name = "loadedSessions"
+doc = "Recent local telemetry sessions loaded on the worker thread."
+
+[[members]]
+type = "GoalsStoreRefreshWork"
 name = "run"
 doc = "Queries latest checks and recent sessions on a worker thread."
+
+[[members]]
+type = "GoalsStoreRefreshWork"
+name = "workerError"
+doc = "Optional error captured during `run()`."
 
 [[members]]
 type = "GoalsTreeQuery"
@@ -21392,6 +21547,186 @@ name = "encode"
 doc = "Percent-encodes every byte except the unreserved characters."
 
 [[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "allocationCount"
+doc = "Returns how many times this analyzer allocated scratch storage (always `1`)."
+
+[[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "analysisFftSize"
+doc = "Returns the 2-period analysis FFT size."
+
+[[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "analyzeEpochAsymmetricInto"
+doc = "Analyzes one GCI epoch with exact asymmetric left/right inter-epoch spans into preallocated `outFrame`."
+
+[[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "analyzeEpochInto"
+doc = "Analyzes one symmetric GCI epoch into preallocated `outFrame` with zero heap allocations."
+
+[[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "analyzeTrack"
+doc = "Analyzes every GCI epoch in `epochs` for one audio channel into a complete `HarmonicTrack`."
+
+[[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "envelopeFftSize"
+doc = "Returns the True Envelope FFT size."
+
+[[members]]
+type = "HarmonicAperiodicAnalyzer"
+name = "maxHarmonics"
+doc = "Returns the maximum harmonic index extracted per epoch."
+
+[[members]]
+type = "HarmonicFrame"
+name = "amp"
+doc = "Linear harmonic amplitudes `A_1..A_K`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "aperiodicity"
+doc = "Per-harmonic band aperiodicity `ap_1..ap_K` in `[0.0, 1.0]` (`0` = pure tone, `1` = pure noise)."
+
+[[members]]
+type = "HarmonicFrame"
+name = "dcOffset"
+doc = "DC component extracted from the 2-period Hann window."
+
+[[members]]
+type = "HarmonicFrame"
+name = "envelope"
+doc = "Vocal-tract True Envelope (log-magnitude + minimum phase) decoupled from `f0Hz`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "epochPos"
+doc = "Exact sub-sample Glottal Closure Instant position in source samples."
+
+[[members]]
+type = "HarmonicFrame"
+name = "evalAperiodicityAtHz"
+doc = "Evaluates the interpolated per-band aperiodicity in `[0, 1]` at query frequency `hz`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "evalMaskAtHz"
+doc = "Evaluates the interpolated Wiener harmonic mask in `[0, 1]` at query frequency `hz`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "f0Hz"
+doc = "Fundamental frequency in Hz (`sampleRate / periodSamples`)."
+
+[[members]]
+type = "HarmonicFrame"
+name = "harmonicCount"
+doc = "Number of valid harmonic partials stored (`k = 1..harmonicCount` at index `k - 1`)."
+
+[[members]]
+type = "HarmonicFrame"
+name = "harmonicMask"
+doc = "Per-harmonic Wiener mask `mask_1..mask_K` in `[0.0, 1.0]` applied during residual-delta synthesis."
+
+[[members]]
+type = "HarmonicFrame"
+name = "periodSamples"
+doc = "Pitch period in samples at this epoch."
+
+[[members]]
+type = "HarmonicFrame"
+name = "phase"
+doc = "Harmonic phases `phi_1..phi_K` in radians relative to `epochPos`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "rms"
+doc = "Local RMS level over the 2-period analysis window."
+
+[[members]]
+type = "HarmonicFrame"
+name = "sibilanceScore"
+doc = "High-frequency sibilance/breath dominance score in `[0.0, 1.0]`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "transientScore"
+doc = "Short-time energy jump transient score in `[0.0, 1.0]`."
+
+[[members]]
+type = "HarmonicFrame"
+name = "voicingConfidence"
+doc = "Voicing confidence in `[0.0, 1.0]`."
+
+[[members]]
+type = "HarmonicResynthesizer"
+name = "addTargetHarmonicTrack"
+doc = "Synthesizes and adds the edited phase-locked, formant-matched harmonic voice (`h_target`) onto `buffer` with continuous phase across every voiced run."
+
+[[members]]
+type = "HarmonicResynthesizer"
+name = "allocationCount"
+doc = "Returns how many times this resynthesizer allocated scratch storage (always `1`)."
+
+[[members]]
+type = "HarmonicResynthesizer"
+name = "renderResidualDelta"
+doc = "Renders a complete monophonic vocal track using Residual-Delta synthesis (`out = dry - h_orig + h_target`)."
+
+[[members]]
+type = "HarmonicResynthesizer"
+name = "subtractHarmonicTrack"
+doc = "Subtracts the analyzed original masked harmonic component (`h_orig`) of `track` from `buffer`."
+
+[[members]]
+type = "HarmonicResynthesizer"
+name = "synthFftSize"
+doc = "Returns the 1-period synthesis IFFT table size."
+
+[[members]]
+type = "HarmonicRun"
+name = "endFrame"
+doc = "Exclusive end source sample covered by this run."
+
+[[members]]
+type = "HarmonicRun"
+name = "frameCount"
+doc = "Returns the number of analyzed epochs in this run."
+
+[[members]]
+type = "HarmonicRun"
+name = "frames"
+doc = "Per-epoch harmonic + aperiodic analysis frames in chronological order."
+
+[[members]]
+type = "HarmonicRun"
+name = "startFrame"
+doc = "First source sample covered by this run."
+
+[[members]]
+type = "HarmonicTrack"
+name = "runs"
+doc = "Contiguous voiced harmonic runs."
+
+[[members]]
+type = "HarmonicTrack"
+name = "sampleRate"
+doc = "Sample rate in Hz of the analyzed clip."
+
+[[members]]
+type = "HarmonicTrack"
+name = "totalFrames"
+doc = "Total length of the source clip in samples."
+
+[[members]]
+type = "HarmonicTrack"
+name = "totalFramesAnalyzed"
+doc = "Returns the total number of analyzed epochs across all voiced runs."
+
+[[members]]
 type = "HistoryCommand"
 name = "availability"
 doc = "Enabled when there is a step to undo or redo."
@@ -22503,6 +22838,11 @@ doc = "Returns from the viewer to the grid."
 
 [[members]]
 type = "ImageGallery"
+name = "dismissTargetRect"
+doc = "Returns a copy of the most recent dismiss target tile rectangle in physical stage pixels, or null if no dismiss target has been computed for the current viewer session."
+
+[[members]]
+type = "ImageGallery"
 name = "dismissViewer"
 doc = "Starts dismissal of the single-image viewer."
 
@@ -22565,6 +22905,11 @@ doc = "Number of micro-thumbnail uploads recorded by the tile pipeline."
 type = "ImageGallery"
 name = "mode"
 doc = "Mode selected for this operation."
+
+[[members]]
+type = "ImageGallery"
+name = "noteDismissStageShift"
+doc = "Reports the logical-point shift of the gallery GPU view's top-left origin applied during `IImageGalleryDismissHandler.onViewerDismissStarting`."
 
 [[members]]
 type = "ImageGallery"
@@ -22670,6 +23015,11 @@ doc = "Assigns an alternate texture to display for an item, or clears the overri
 type = "ImageGallery"
 name = "setCornerRadius"
 doc = "Sets the radius used to round the panel or tile corners."
+
+[[members]]
+type = "ImageGallery"
+name = "setDismissHandler"
+doc = "Installs an optional hook invoked at the start of `dismissViewer()` before target tile measurement."
 
 [[members]]
 type = "ImageGallery"
@@ -23355,6 +23705,11 @@ doc = "Number of cells that fit across one atlas page."
 type = "ImageMicroAtlas"
 name = "close"
 doc = "Closes the GPU texture backing the micro-thumbnail atlas."
+
+[[members]]
+type = "ImageMicroAtlas"
+name = "ensureCapacity"
+doc = "Grows the micro-thumbnail atlas texture array when catalog size exceeds `totalSlots`."
 
 [[members]]
 type = "ImageMicroAtlas"
@@ -27378,8 +27733,18 @@ doc = "Width-to-height ratio of the active photo."
 
 [[members]]
 type = "MediaPagerInteraction"
+name = "remapForStageResize"
+doc = "Remaps the active photo's live `(zoom, x, y)` transform from `(oldStageW, oldStageH)` to `(newStageW, newStageH)` with an optional stage-origin shift `(originShiftPxX, originShiftPxY)` in physical pixels so the photo preserves its exact window-space rectangle with zero pop."
+
+[[members]]
+type = "MediaPagerInteraction"
 name = "resetToFitted"
 doc = "Restores the image to the fitted scale and clears pan offsets."
+
+[[members]]
+type = "MediaPagerInteraction"
+name = "retargetDismiss"
+doc = "Updates the endpoint of an in-flight dismiss animation when the target tile rect changes mid-flight."
 
 [[members]]
 type = "MediaPagerInteraction"
@@ -29507,6 +29872,41 @@ name = "targets"
 doc = "Whether commits from this worker go into the given pool."
 
 [[members]]
+type = "PerceptualPitchStats"
+name = "attackScoopSemitones"
+doc = "Initial attack scoop deviation relative to steady pitch center in semitones."
+
+[[members]]
+type = "PerceptualPitchStats"
+name = "driftSlopeSemitones"
+doc = "Linear pitch drift across the steady note core in semitones (end minus start)."
+
+[[members]]
+type = "PerceptualPitchStats"
+name = "meanMidi"
+doc = "Simple RMS-weighted arithmetic mean MIDI pitch across the entire note."
+
+[[members]]
+type = "PerceptualPitchStats"
+name = "perceptualCenterMidi"
+doc = "Huber-weighted steady-core perceptual pitch center in fractional MIDI semitones."
+
+[[members]]
+type = "PerceptualPitchStats"
+name = "releaseFallSemitones"
+doc = "Final release tail deviation relative to steady pitch center in semitones."
+
+[[members]]
+type = "PerceptualPitchStats"
+name = "vibratoDepthCents"
+doc = "Estimated vibrato depth (peak-to-center amplitude in cents) in the 3.5..9 Hz band."
+
+[[members]]
+type = "PerceptualPitchStats"
+name = "vibratoRateHz"
+doc = "Estimated vibrato oscillation rate in Hz (`0.0` if no clear vibrato is present)."
+
+[[members]]
 type = "PinchGesture"
 name = "centroidX"
 doc = "Horizontal center of the active fingers."
@@ -29620,6 +30020,241 @@ doc = "Writes a line and a line feed to the child's standard input."
 type = "PipeProcess"
 name = "writeText"
 doc = "Writes text to the child's standard input."
+
+[[members]]
+type = "PitchContourFrame"
+name = "centerFrame"
+doc = "Center sample index of this frame inside the source audio buffer."
+
+[[members]]
+type = "PitchContourFrame"
+name = "f0Hz"
+doc = "Tracked fundamental frequency in Hz (`0.0` when unvoiced)."
+
+[[members]]
+type = "PitchContourFrame"
+name = "hfNoiseRatio"
+doc = "Normalized high-frequency difference ratio (elevated on sibilants and breath)."
+
+[[members]]
+type = "PitchContourFrame"
+name = "lowBandRatio"
+doc = "Ratio of low-band (`< 2.6 kHz`) RMS to broadband RMS in `[0.0, 1.0]`."
+
+[[members]]
+type = "PitchContourFrame"
+name = "midi"
+doc = "Tracked fundamental pitch in fractional MIDI semitones (`0.0` when unvoiced)."
+
+[[members]]
+type = "PitchContourFrame"
+name = "periodicity"
+doc = "Low-band periodicity score (`1.0 - bestCmndfDip`) in `[0.0, 1.0]`."
+
+[[members]]
+type = "PitchContourFrame"
+name = "rms"
+doc = "Broadband frame RMS amplitude."
+
+[[members]]
+type = "PitchContourFrame"
+name = "voiced"
+doc = "Viterbi-decoded voicing decision."
+
+[[members]]
+type = "PitchContourFrame"
+name = "voicingProb"
+doc = "Continuous voicing probability in `[0.0, 1.0]`."
+
+[[members]]
+type = "PitchContourResult"
+name = "frames"
+doc = "Per-hop pitch and voicing estimates."
+
+[[members]]
+type = "PitchContourResult"
+name = "hopSize"
+doc = "Hop size in samples between consecutive frames."
+
+[[members]]
+type = "PitchContourResult"
+name = "midiAtSample"
+doc = "Evaluates the interpolated voiced MIDI pitch at fractional sample `samplePos`, or `0.0` if unvoiced."
+
+[[members]]
+type = "PitchContourResult"
+name = "sampleRate"
+doc = "Sample rate in Hz of the analyzed signal."
+
+[[members]]
+type = "PitchContourResult"
+name = "totalFrames"
+doc = "Total number of source audio samples analyzed."
+
+[[members]]
+type = "PitchContourResult"
+name = "voicingProbAtSample"
+doc = "Evaluates the interpolated voicing probability in `[0, 1]` at sample `samplePos`."
+
+[[members]]
+type = "PitchContourTracker"
+name = "allocationCount"
+doc = "Returns how many times this tracker allocated scratch storage (always `1`)."
+
+[[members]]
+type = "PitchContourTracker"
+name = "analyzeNoteContour"
+doc = "Computes perceptual steady-core pitch center, drift slope, vibrato depth/rate, and attack scoop / release fall for one note's pitch and RMS contour."
+
+[[members]]
+type = "PitchContourTracker"
+name = "fftSize"
+doc = "Returns the internal FFT correlation size used by this tracker."
+
+[[members]]
+type = "PitchContourTracker"
+name = "hzToMidi"
+doc = "Converts frequency in Hz to fractional MIDI note number (`A4 = 440 Hz -> 69.0`)."
+
+[[members]]
+type = "PitchContourTracker"
+name = "midiToHz"
+doc = "Converts fractional MIDI note number to frequency in Hz (`69.0 -> 440.0 Hz`)."
+
+[[members]]
+type = "PitchContourTracker"
+name = "trackMono"
+doc = "Tracks a mono audio buffer into a smooth multi-candidate Viterbi `PitchContourResult`."
+
+[[members]]
+type = "PitchDetector"
+name = "close"
+doc = "Frees the detector; later detections are empty and unvoiced."
+
+[[members]]
+type = "PitchDetector"
+name = "detect"
+doc = "Finds the pitch of the first `window()` samples, or of all of them when there are fewer."
+
+[[members]]
+type = "PitchDetector"
+name = "instructionSet"
+doc = "The instruction set the FFT and spectrum loops run on."
+
+[[members]]
+type = "PitchDetector"
+name = "method"
+doc = "The method the detector uses."
+
+[[members]]
+type = "PitchDetector"
+name = "minimumWindow"
+doc = "The shortest window that holds two periods of `minimumHz`."
+
+[[members]]
+type = "PitchDetector"
+name = "view"
+doc = "The detector as realtime code holds it."
+
+[[members]]
+type = "PitchDetector"
+name = "window"
+doc = "The most samples one detection analyzes, or 0 after `close`."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "maximumHz"
+doc = "The highest pitch to look for, in hertz; 1400 by default."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "method"
+doc = "The method; `PITCH_MPM` by default."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "minimumClarity"
+doc = "The least clarity, from 0 to 1, a voiced estimate has; 0.5 by default."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "minimumHz"
+doc = "The lowest pitch to look for, in hertz; 60 by default. The window must hold two of its periods: see `PitchDetector.minimumWindow`."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "minimumLevel"
+doc = "The least RMS level a voiced estimate has; quieter windows are not analyzed. 0.001 (-60 dBFS) by default."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "mpmCutoff"
+doc = "MPM's cutoff: the share of the highest key maximum the chosen one must reach, above 0 and at most 1; 0.93 by default. Lower favours shorter periods (higher octaves)."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "sampleRate"
+doc = "Samples per second."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "window"
+doc = "The most samples one detection analyzes."
+
+[[members]]
+type = "PitchDetectorOptions"
+name = "yinThreshold"
+doc = "YIN's absolute threshold on the normalized difference, above 0 and at most 1; 0.15 by default. Lower is stricter."
+
+[[members]]
+type = "PitchDetectors"
+name = "detect"
+doc = "`PitchDetector.detect` through a view."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "candidateCount"
+doc = "Number of top voiced F0 candidates tracked per frame by Viterbi (default `6`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "hopSize"
+doc = "Analysis hop size in samples (default `256`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "lowBandCutoffHz"
+doc = "Low-pass prefilter cutoff in Hz used to isolate F0 from high-frequency breath and sibilants (default `2600.0`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "maxHz"
+doc = "Highest fundamental frequency to track in Hz (default `1250.0`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "minHz"
+doc = "Lowest fundamental frequency to track in Hz (default `55.0`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "octavePenalty"
+doc = "Transition penalty against spurious +/- 12 semitone octave flips (default `3.6`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "sampleRate"
+doc = "Sample rate in Hz."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "voicingBias"
+doc = "Soft voicing bias; positive values favour retaining breathy/fry voicing (default `0.0`)."
+
+[[members]]
+type = "PitchTrackerConfig"
+name = "windowSize"
+doc = "YIN correlation integration window in samples (default `1024`)."
 
 [[members]]
 type = "Platform"
@@ -33530,6 +34165,61 @@ doc = "Pushes `observer` with an explicit deduplication identifier `observerId`.
 type = "ReactiveScope"
 name = "track"
 doc = "Records a read dependency from the active observer to `source`."
+
+[[members]]
+type = "RealFft"
+name = "bins"
+doc = "The number of complex bins a transform gives: `size() / 2 + 1`, or 0 after `close`."
+
+[[members]]
+type = "RealFft"
+name = "close"
+doc = "Frees the tables and work space; later calls do nothing."
+
+[[members]]
+type = "RealFft"
+name = "forward"
+doc = "Transforms `size()` reals into `bins()` complex bins."
+
+[[members]]
+type = "RealFft"
+name = "instructionSet"
+doc = "The instruction set the butterflies run on."
+
+[[members]]
+type = "RealFft"
+name = "inverse"
+doc = "Transforms `bins()` complex bins back into `size()` reals, scaled by `1 / size()`."
+
+[[members]]
+type = "RealFft"
+name = "powerSpectrum"
+doc = "The squared magnitude of each of the `bins()` bins of `size()` reals."
+
+[[members]]
+type = "RealFft"
+name = "size"
+doc = "The number of reals a transform takes, or 0 after `close`."
+
+[[members]]
+type = "RealFft"
+name = "view"
+doc = "The FFT as realtime code holds it."
+
+[[members]]
+type = "RealFfts"
+name = "forward"
+doc = "`RealFft.forward` through a view."
+
+[[members]]
+type = "RealFfts"
+name = "inverse"
+doc = "`RealFft.inverse` through a view."
+
+[[members]]
+type = "RealFfts"
+name = "powerSpectrum"
+doc = "`RealFft.powerSpectrum` through a view."
 
 [[members]]
 type = "RealtimeAudioFormat"
@@ -40857,6 +41547,56 @@ name = "waitFor"
 doc = "Waits until a socket is ready for `events` or the deadline passes."
 
 [[members]]
+type = "SpectralEnvelopeFrame"
+name = "bins"
+doc = "Returns the number of frequency bins (`fftSize / 2 + 1`)."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "clone"
+doc = "Creates an independent deep copy of this envelope frame."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "evalLinearAtHz"
+doc = "Evaluates the linear magnitude envelope `exp(evalLogMagAtHz(hz))` at frequency `hz`."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "evalLogMagAtHz"
+doc = "Evaluates the interpolated natural-log magnitude envelope at frequency `hz`."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "evalMinPhaseAtHz"
+doc = "Evaluates the interpolated minimum-phase vocal-tract phase response (radians) at `hz`."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "f0Hz"
+doc = "Fundamental frequency in Hz at which this envelope was estimated."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "fftSize"
+doc = "Underlying envelope FFT size (`bins = fftSize / 2 + 1`)."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "logMag"
+doc = "Natural-log magnitude envelope `log(|E(f_b)|)` across `0..fftSize/2`."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "minPhase"
+doc = "Minimum-phase vocal-tract phase response in radians across `0..fftSize/2`."
+
+[[members]]
+type = "SpectralEnvelopeFrame"
+name = "sampleRate"
+doc = "Sample rate in Hz of the analyzed signal."
+
+[[members]]
 type = "SplitLayoutEvent"
 name = "collapsed"
 doc = "For a collapse, whether the pane is collapsed now."
@@ -43987,24 +44727,34 @@ name = "get"
 doc = "Returns the current string stored in the bound cell."
 
 [[members]]
+type = "TelemetryClearCompletion"
+name = "onComplete"
+doc = "Publishes the post-clear database size onto the UI thread."
+
+[[members]]
+type = "TelemetryClearCompletion"
+name = "onError"
+doc = "Reports a background clear failure onto the UI thread."
+
+[[members]]
 type = "TelemetryClearDataAction"
 name = "invoke"
 doc = "Dispatches asynchronous database clearing on `@ui`."
 
 [[members]]
 type = "TelemetryClearWork"
-name = "onComplete"
-doc = "Publishes the post-clear database size onto the UI thread."
-
-[[members]]
-type = "TelemetryClearWork"
-name = "onError"
-doc = "Reports a background clear failure onto the UI thread."
+name = "bytesAfter"
+doc = "Database size in bytes measured after clearing."
 
 [[members]]
 type = "TelemetryClearWork"
 name = "run"
 doc = "Deletes recorded telemetry sessions and vacuums the local database on a worker thread."
+
+[[members]]
+type = "TelemetryClearWork"
+name = "workerError"
+doc = "Optional error captured during `run()`."
 
 [[members]]
 type = "TelemetryCommandBridge"
@@ -44237,19 +44987,34 @@ name = "themed"
 doc = "Returns the themed GPU-drawn renderer for `TelemetrySettingsRow`."
 
 [[members]]
-type = "TelemetryStatsWork"
+type = "TelemetryStatsCompletion"
 name = "onComplete"
 doc = "Publishes the measured database size back onto the UI thread."
 
 [[members]]
-type = "TelemetryStatsWork"
+type = "TelemetryStatsCompletion"
 name = "onError"
 doc = "Reports a background stat error onto the UI thread."
 
 [[members]]
 type = "TelemetryStatsWork"
+name = "fileExists"
+doc = "Reports whether the database or WAL file existed on disk."
+
+[[members]]
+type = "TelemetryStatsWork"
+name = "measuredBytes"
+doc = "Total database plus WAL byte size measured on the worker thread."
+
+[[members]]
+type = "TelemetryStatsWork"
 name = "run"
 doc = "Reads the SQLite main file and WAL byte sizes on a worker thread."
+
+[[members]]
+type = "TelemetryStatsWork"
+name = "workerError"
+doc = "Optional error captured during `run()`."
 
 [[members]]
 type = "TelemetryStatus"
@@ -47007,6 +47772,126 @@ name = "writeRecord"
 doc = "Writes a record from `record` back, unscaled."
 
 [[members]]
+type = "TimeStretchOptions"
+name = "channels"
+doc = "Samples per frame, from 1 to 64."
+
+[[members]]
+type = "TimeStretchOptions"
+name = "maximumBlockFrames"
+doc = "The most output frames one `process` call writes, from 1 to 65,536."
+
+[[members]]
+type = "TimeStretchOptions"
+name = "maximumSpeed"
+doc = "The fastest speed, from 1 to 8; 4 by default. With the block size it sizes the input buffer."
+
+[[members]]
+type = "TimeStretchOptions"
+name = "sampleRate"
+doc = "Frames per second; it sets the window. From 1 to 1,000,000."
+
+[[members]]
+type = "TimeStretcher"
+name = "capacityFrames"
+doc = "How many source frames the input buffer holds."
+
+[[members]]
+type = "TimeStretcher"
+name = "channels"
+doc = "Samples per frame, or 0 after `close`."
+
+[[members]]
+type = "TimeStretcher"
+name = "close"
+doc = "Frees the stretcher; later calls do nothing."
+
+[[members]]
+type = "TimeStretcher"
+name = "droppedInputFrames"
+doc = "Input frames dropped because the buffer had no room."
+
+[[members]]
+type = "TimeStretcher"
+name = "grains"
+doc = "Grains placed since the stretcher was made."
+
+[[members]]
+type = "TimeStretcher"
+name = "hopFrames"
+doc = "The distance between grains in the output: half a window."
+
+[[members]]
+type = "TimeStretcher"
+name = "inputFramesNeeded"
+doc = "How many more source frames `process` needs to write `outputFrames` frames at `speed`."
+
+[[members]]
+type = "TimeStretcher"
+name = "instructionSet"
+doc = "The instruction set the FFT, windowing and overlap-add loops run on."
+
+[[members]]
+type = "TimeStretcher"
+name = "lateSearchSteps"
+doc = "Search steps that ran when their grain was already due instead of in the callbacks before it: none when every block is shorter than a quarter hop and the input asked for is given."
+
+[[members]]
+type = "TimeStretcher"
+name = "mostSearchStepsPerCall"
+doc = "The most search steps one `process` call has run, out of the four each grain needs."
+
+[[members]]
+type = "TimeStretcher"
+name = "position"
+doc = "The source frame, counted from the last `reset`, that the next output frame plays; fractional between frames."
+
+[[members]]
+type = "TimeStretcher"
+name = "process"
+doc = "Takes source frames, then writes up to `outputFrames` stretched frames."
+
+[[members]]
+type = "TimeStretcher"
+name = "reset"
+doc = "Forgets all input and output, for a seek or a new stream."
+
+[[members]]
+type = "TimeStretcher"
+name = "searchFrames"
+doc = "How far either way of its nominal place a grain may start: a quarter window."
+
+[[members]]
+type = "TimeStretcher"
+name = "view"
+doc = "The stretcher as realtime code holds it."
+
+[[members]]
+type = "TimeStretcher"
+name = "windowFrames"
+doc = "The grain length, in frames, or 0 after `close`."
+
+[[members]]
+type = "TimeStretchers"
+name = "inputFramesNeeded"
+doc = "`TimeStretcher.inputFramesNeeded` through a view."
+
+[[members]]
+type = "TimeStretchers"
+name = "position"
+doc = "`TimeStretcher.position` through a view."
+
+[[members]]
+type = "TimeStretchers"
+name = "process"
+doc = "`TimeStretcher.process` through a view."
+
+[[members]]
+type = "TimeStretchers"
+name = "reset"
+doc = "`TimeStretcher.reset` through a view."
+
+[[members]]
 type = "Timer"
 name = "elapsed"
 doc = "The measured time in seconds."
@@ -47742,6 +48627,21 @@ name = "named"
 doc = "The tray symbol for a logical icon name."
 
 [[members]]
+type = "TrueEnvelopeEstimator"
+name = "allocationCount"
+doc = "Returns how many times this estimator allocated storage (always `1`)."
+
+[[members]]
+type = "TrueEnvelopeEstimator"
+name = "estimateFromHarmonicsInto"
+doc = "Estimates the vocal-tract True Envelope and minimum-phase response from harmonic amplitudes."
+
+[[members]]
+type = "TrueEnvelopeEstimator"
+name = "fftSize"
+doc = "Returns the fixed envelope FFT size."
+
+[[members]]
 type = "TrustedKey"
 name = "key"
 doc = "The trusted key."
@@ -48020,6 +48920,16 @@ doc = "Creates a declarative window specification with title and logical content
 type = "UI"
 name = "workspaceShell"
 doc = "Creates a 5-slot adaptive pro-app shell (`top_bar`, `primary_canvas`, `leading_drawer`, `trailing_inspector`, `bottom_dock`)."
+
+[[members]]
+type = "UIAdaptiveOpenBinding"
+name = "dispose"
+doc = "Unsubscribes from `cell` and releases all references so unmount leaks nothing."
+
+[[members]]
+type = "UIAdaptiveOpenBinding"
+name = "onStateChanged"
+doc = "Synchronizes the target's collapsible slots when `cell` changes."
 
 [[members]]
 type = "UIAppDriver"
@@ -53373,13 +54283,33 @@ doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
 
 [[members]]
 type = "UIStageHud"
+name = "isOverlayDrawerOpen"
+doc = "Reports whether the overlay drawer is currently open, reading the bound cell when present."
+
+[[members]]
+type = "UIStageHud"
 name = "mount"
 doc = "Mounts the full-bleed stage and floating HUD overlays into a native `IContainer`."
 
 [[members]]
 type = "UIStageHud"
 name = "overlayDrawer"
-doc = "Configures the collapsible floating overlay drawer (Studio / Quick-Menu / Tab drawer)."
+doc = "Configures the collapsible floating overlay drawer (Studio / Quick-Menu / Tab drawer), optionally bound to a reactive `openCell` for live show/hide toggling."
+
+[[members]]
+type = "UIStageHud"
+name = "overlayDrawerOpen"
+doc = "Binds a reactive `StateCell<bool>` controlling whether the overlay drawer is open."
+
+[[members]]
+type = "UIStageHud"
+name = "overlayDrawerWidth"
+doc = "Sets responsive width for the floating overlay drawer."
+
+[[members]]
+type = "UIStageHud"
+name = "setOverlayDrawerOpen"
+doc = "Shows or hides the overlay drawer at runtime without rebuilding the mounted view tree."
 
 [[members]]
 type = "UIStageHud"
@@ -53398,8 +54328,18 @@ doc = "Sets the minimum viewport share guaranteed for the stage canvas (`0.85` .
 
 [[members]]
 type = "UIStageHud"
+name = "syncOpenSlots"
+doc = "Synchronizes the mounted overlay drawer visibility and bounds with `isOverlayDrawerOpen()`."
+
+[[members]]
+type = "UIStageHud"
 name = "theme"
 doc = "Sets explicit theme tokens for this stage HUD. When unset, an empty stage inherits the native OS window appearance rather than forcing `studioDark()`."
+
+[[members]]
+type = "UIStageHud"
+name = "toggleOverlayDrawer"
+doc = "Toggles the overlay drawer open or closed at runtime."
 
 [[members]]
 type = "UIStageHud"
@@ -56504,7 +57444,7 @@ doc = "Re-solves and applies slot rectangles onto all mounted native child views
 [[members]]
 type = "UIWorkspaceShell"
 name = "bottomDock"
-doc = "Configures the bottom dock slot (`Mixer`, `Plugin FX`, `Filmstrip`, `Piano Roll`)."
+doc = "Configures the bottom dock slot (`Mixer`, `Plugin FX`, `Filmstrip`, `Piano Roll`), optionally bound to a reactive `openCell`."
 
 [[members]]
 type = "UIWorkspaceShell"
@@ -56523,8 +57463,23 @@ doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
 
 [[members]]
 type = "UIWorkspaceShell"
+name = "isBottomDockOpen"
+doc = "Reports whether the bottom dock is currently open."
+
+[[members]]
+type = "UIWorkspaceShell"
+name = "isLeadingDrawerOpen"
+doc = "Reports whether the leading drawer is currently open."
+
+[[members]]
+type = "UIWorkspaceShell"
+name = "isTrailingInspectorOpen"
+doc = "Reports whether the trailing inspector is currently open."
+
+[[members]]
+type = "UIWorkspaceShell"
 name = "leadingDrawer"
-doc = "Configures the leading drawer slot (`Library`, track list, project browser)."
+doc = "Configures the leading drawer slot (`Library`, track list, project browser), optionally bound to a reactive `openCell` for live open/close toggling."
 
 [[members]]
 type = "UIWorkspaceShell"
@@ -56553,6 +57508,11 @@ doc = "Deterministically solves the 5-slot workspace shell for any `ViewportMetr
 
 [[members]]
 type = "UIWorkspaceShell"
+name = "syncOpenSlots"
+doc = "Re-applies the shell layout using the last applied viewport when a bound drawer/dock state toggles."
+
+[[members]]
+type = "UIWorkspaceShell"
 name = "theme"
 doc = "Applies studio theme tokens."
 
@@ -56574,7 +57534,7 @@ doc = "Sets responsive height for the top bar slot."
 [[members]]
 type = "UIWorkspaceShell"
 name = "trailingInspector"
-doc = "Configures the trailing inspector slot."
+doc = "Configures the trailing inspector slot, optionally bound to a reactive `openCell`."
 
 [[members]]
 type = "UIWorkspaceShell"
@@ -61215,6 +62175,111 @@ doc = "Finds the visible row index of `nodeId`, or -1 when collapsed or absent."
 type = "VirtualTree"
 name = "visibleWindow"
 doc = "Returns the sliding visible + overscan row window with direction, velocity and generation."
+
+[[members]]
+type = "VocalFftScratch"
+name = "allocationCount"
+doc = "Returns how many times this workspace allocated storage (always `1` after construction)."
+
+[[members]]
+type = "VocalFftScratch"
+name = "bins"
+doc = "Returns the number of non-negative real-FFT bins (`fftSize / 2 + 1`)."
+
+[[members]]
+type = "VocalFftScratch"
+name = "fftSize"
+doc = "Returns the fixed power-of-two transform size."
+
+[[members]]
+type = "VocalFftScratch"
+name = "forwardReal"
+doc = "Computes the forward real-to-complex FFT of `timeIn[0..fftSize()-1]`."
+
+[[members]]
+type = "VocalFftScratch"
+name = "inverseReal"
+doc = "Computes the inverse complex-to-real FFT from `bins()` Hermitian-symmetric bins."
+
+[[members]]
+type = "VocalFftScratch"
+name = "powerSpectrum"
+doc = "Computes the real FFT squared magnitude spectrum `re[k]^2 + im[k]^2` for `k = 0..bins()-1`."
+
+[[members]]
+type = "VocalFftScratch"
+name = "runComplexInPlace"
+doc = "Executes an in-place radix-2 complex FFT on `re` and `im` of length `fftSize()`."
+
+[[members]]
+type = "VocalRenderControl"
+name = "controlCount"
+doc = "Returns the number of control frames in this contour."
+
+[[members]]
+type = "VocalRenderControl"
+name = "formantShiftSemitones"
+doc = "Per-hop independent formant shift in semitones (`[-12.0, +12.0]`)."
+
+[[members]]
+type = "VocalRenderControl"
+name = "harmonicGain"
+doc = "Per-hop linear gain applied to pitched harmonic component (`1.0` = unity)."
+
+[[members]]
+type = "VocalRenderControl"
+name = "hopSize"
+doc = "Control sample spacing in audio samples (matches analysis hop size)."
+
+[[members]]
+type = "VocalRenderControl"
+name = "mapToSourceFrame"
+doc = "Maps output sample `outPos` to source sample coordinates (identity when `sourceFrameMap` is empty)."
+
+[[members]]
+type = "VocalRenderControl"
+name = "modulationEdit"
+doc = "Builds a vibrato- and drift-scaled control contour across each contiguous voiced run."
+
+[[members]]
+type = "VocalRenderControl"
+name = "outputFrames"
+doc = "Output length in audio samples."
+
+[[members]]
+type = "VocalRenderControl"
+name = "sampleArrayAt"
+doc = "Evaluates a linearly interpolated control array value at output sample `outPos`."
+
+[[members]]
+type = "VocalRenderControl"
+name = "sampleRate"
+doc = "Sample rate in Hz."
+
+[[members]]
+type = "VocalRenderControl"
+name = "sibilanceGain"
+doc = "Per-hop linear gain applied to unpitched/sibilant residual (`1.0` = unity)."
+
+[[members]]
+type = "VocalRenderControl"
+name = "sourceFrameMap"
+doc = "Optional per-hop source frame coordinate for non-destructive timing moves/stretches. Leave empty (`length == 0`) for 1:1 identity timing."
+
+[[members]]
+type = "VocalRenderControl"
+name = "targetF0At"
+doc = "Evaluates target F0 in Hz at output sample `outPos`, falling back to `origF0Hz` when unedited."
+
+[[members]]
+type = "VocalRenderControl"
+name = "targetF0Hz"
+doc = "Per-hop target fundamental frequency in Hz (`<= 1.0` keeps original F0)."
+
+[[members]]
+type = "VocalRenderControl"
+name = "uniformShift"
+doc = "Builds a uniform pitch/formant/gain/sibilance shift control directly from `contour`."
 
 [[members]]
 type = "WakeLock"

@@ -15,6 +15,9 @@ typedef struct {
     int arc_topology_depth;
     int arc_draining;
     int arc_stripe;
+    unsigned int arc_bias_tag;
+    unsigned int arc_bias_tick;
+    void* arc_bias_ctx;
     void* arc_deferred_head;
     void* arc_deferred_tail;
     void* arc_incoming_free;
