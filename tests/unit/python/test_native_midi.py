@@ -497,6 +497,36 @@ def test_core_midi_conformance_leaks_nothing(tmp_path: Path, request: pytest.Fix
     assert re.search(r"^Process \d+: 0 leaks for 0 total leaked bytes\.$", output, re.M), output
 
 
+def _zig_linux_sysroot(tmp_path: Path, row: object, toolchain: object) -> Path | None:
+    """Assemble a Linux glibc sysroot from Zig's bundled libc for macOS cross-target header reads."""
+    zig_libc = toolchain._zig_libc()
+    if not zig_libc:
+        return None
+    include_root = Path(zig_libc) / "include"
+    zig_arch = "x86" if row.architecture == "x86_64" else row.architecture
+    overlays = (
+        include_root / f"{zig_arch}-linux-gnu",
+        include_root / "generic-glibc",
+        include_root / f"{zig_arch}-linux-any",
+        include_root / "any-linux-any",
+    )
+    sysroot = tmp_path / f"sysroot-{row.label}"
+    usr_include = sysroot / "usr" / "include"
+    usr_include.mkdir(parents=True, exist_ok=True)
+    for source_dir in overlays:
+        if not source_dir.is_dir():
+            continue
+        for root_dir, _, filenames in os.walk(source_dir):
+            relative = Path(root_dir).relative_to(source_dir)
+            target_dir = usr_include / relative
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for filename in filenames:
+                link_path = target_dir / filename
+                if not link_path.exists():
+                    link_path.symlink_to(Path(root_dir) / filename)
+    return sysroot
+
+
 @pytest.mark.parametrize("label", ["linux-x86_64", "linux-aarch64", "windows-x86_64", "windows-aarch64"])
 def test_midi_builds_for_linux_and_windows(tmp_path: Path, request: pytest.FixtureRequest, label: str) -> None:
     """The ALSA sequencer and WinMM providers compile and link through each target's own toolchain.
@@ -510,8 +540,23 @@ def test_midi_builds_for_linux_and_windows(tmp_path: Path, request: pytest.Fixtu
     toolchain = TargetRows.toolchain(row)
     executable = tmp_path / f"midi{TargetRows.suffix(row)}"
     with TargetEnvironment(row, toolchain, tmp_path / "target").applied():
-        generated, plan = _transpiled(tmp_path, "python", request, label)
-        NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
+        saved_sysroot = os.environ.get("BTRC_NATIVE_SYSROOT")
+        cross_sysroot = (
+            _zig_linux_sysroot(tmp_path, row, toolchain)
+            if row.operating_system == "linux" and sys.platform == "darwin"
+            else None
+        )
+        if cross_sysroot is not None:
+            os.environ["BTRC_NATIVE_SYSROOT"] = str(cross_sysroot)
+        try:
+            generated, plan = _transpiled(tmp_path, "python", request, label)
+            NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
+        finally:
+            if cross_sysroot is not None:
+                if saved_sysroot is None:
+                    os.environ.pop("BTRC_NATIVE_SYSROOT", None)
+                else:
+                    os.environ["BTRC_NATIVE_SYSROOT"] = saved_sysroot
     assert executable.is_file()
     if TargetRows.is_host(row):
         ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
