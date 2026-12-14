@@ -1,4 +1,4 @@
-btrc-symbols 1 69a2cb88-8443793-523
+btrc-symbols 1 9c09a2e2-8456476-523
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1601,6 +1601,7 @@ IHTTPResponseHandler	Net/HTTP/HTTP.btrc
 IHistoryAuthority	Core/Commands/Commands.btrc
 IHistoryPreparation	Core/Commands/Commands.btrc
 IIdentifierDomain	Core/Commands/Arguments.btrc
+IImageGalleryBackdropRevealHandler	UI/Native/ImageGallery.btrc
 IImageGalleryDismissHandler	UI/Native/ImageGallery.btrc
 IImageGalleryGridOverlayRenderer	UI/Native/ImageGallery.btrc
 IImageGalleryGridPointerInterceptor	UI/Native/ImageGallery.btrc

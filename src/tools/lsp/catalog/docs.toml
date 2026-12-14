@@ -13179,7 +13179,7 @@ doc = "The revision of everything added so far; adding more afterwards is allowe
 [[members]]
 type = "FileSnapshot"
 name = "cacheToken"
-doc = "The snapshot as bytes, for use in a cache key."
+doc = "The snapshot's content-version identity as bytes, for use in a cache key."
 
 [[members]]
 type = "FileSnapshot"
@@ -13218,13 +13218,23 @@ doc = "Whether two snapshots describe the same object: the same device and inode
 
 [[members]]
 type = "FileSnapshot"
+name = "sameStatusVersion"
+doc = "Whether two snapshots describe the same object in the exact same inode state, including status-change time (`st_ctime` / NTFS `ChangeTime`)."
+
+[[members]]
+type = "FileSnapshot"
 name = "sameVersion"
-doc = "Whether two snapshots describe the same object in the same state."
+doc = "Whether two snapshots describe the same object with the same content metadata."
 
 [[members]]
 type = "FileSnapshot"
 name = "size"
 doc = "The entry's size."
+
+[[members]]
+type = "FileSnapshot"
+name = "statusCacheToken"
+doc = "The full snapshot including status-change time as bytes, for tamper-evident receipts that must detect `utime`-restored writes or inode metadata changes."
 
 [[members]]
 type = "FileSnapshotRead"
@@ -22988,6 +22998,11 @@ doc = "Reports whether the thumbnail grid is actively scrolling or settling from
 
 [[members]]
 type = "ImageGallery"
+name = "isViewerBackdropRevealed"
+doc = "Reports whether the viewer backdrop is currently revealed (translucent drag/pinch or active dismiss)."
+
+[[members]]
+type = "ImageGallery"
 name = "isViewerInMotion"
 doc = "True while the viewer pager phase is not `PAGER_IDLE`. Heavy GPU work (a full-resolution swap) waits until this is false so motion never stutters."
 
@@ -23019,7 +23034,7 @@ doc = "Mode selected for this operation."
 [[members]]
 type = "ImageGallery"
 name = "noteDismissStageShift"
-doc = "Reports the logical-point shift of the gallery GPU view's top-left origin applied during `IImageGalleryDismissHandler.onViewerDismissStarting`."
+doc = "Reports the logical-point shift of the gallery GPU view's top-left origin applied during `IImageGalleryBackdropRevealHandler.onViewerBackdropRevealChanged` or `IImageGalleryDismissHandler.onViewerDismissStarting`."
 
 [[members]]
 type = "ImageGallery"
@@ -23120,6 +23135,11 @@ doc = "Returns the filmstrip interaction state associated with the viewer."
 type = "ImageGallery"
 name = "setActiveViewerTextureOverride"
 doc = "Assigns an alternate texture to display for an item, or clears the override with null."
+
+[[members]]
+type = "ImageGallery"
+name = "setBackdropRevealHandler"
+doc = "Installs an optional hook notified when the underlying grid backdrop becomes visible behind the viewer (`revealed == true`) or settles back to opaque (`revealed == false`)."
 
 [[members]]
 type = "ImageGallery"
@@ -27723,6 +27743,11 @@ doc = "Current opacity factor used during viewer transitions."
 
 [[members]]
 type = "MediaPagerInteraction"
+name = "finishBackdropHide"
+doc = "Finalizes pager base-transform state after the host hides the viewer backdrop following a cancelled dismiss gesture."
+
+[[members]]
+type = "MediaPagerInteraction"
 name = "geometry"
 doc = "Calculates the fitted photo dimensions and panning limits for the stage."
 
@@ -27835,6 +27860,11 @@ doc = "Returns true if this release was a tap/click (caller handles double-click
 type = "MediaPagerInteraction"
 name = "pull"
 doc = "Vertical displacement toward dismissal."
+
+[[members]]
+type = "MediaPagerInteraction"
+name = "pullDistance"
+doc = "Returns the current interactive vertical pull-down distance in physical pixels, or zero when no interactive pull-down is active."
 
 [[members]]
 type = "MediaPagerInteraction"

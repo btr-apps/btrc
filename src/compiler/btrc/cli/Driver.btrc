@@ -1713,7 +1713,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 				if (!name.startsWith(stem) || !name.endsWith(".c") || name.length <= stem.length + 2) { continue; }
 				string row = rows.get(path);
 				var current = FileSystem.inspectExact(path);
-				if (!current.ok() || row.substring(65, row.length - 65) != current.value().cacheToken().toHex()) { continue; }
+				if (!current.ok() || row.substring(65, row.length - 65) != current.value().statusCacheToken().toHex()) { continue; }
 				held.put(name.substring(stem.length, name.length - stem.length - 2), row.substring(0, 64));
 			}
 		} catch (string error) {
@@ -1757,7 +1757,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 			var row = JSONValue.makeObject();
 			row.set("path", JSONValue.makeString(destinations.get(index)));
 			row.set("sha256", JSONValue.makeString(digests.get(index)));
-			row.set("revision", JSONValue.makeString(current.value().cacheToken().toHex()));
+			row.set("revision", JSONValue.makeString(current.value().statusCacheToken().toHex()));
 			files.push(row);
 		}
 		record.set("files", files);
@@ -1810,7 +1810,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 					string path = destinations.get(index);
 					string digest = self.payloadDigest(index, contents.get(index));
 					var current = FileSystem.inspectExact(path);
-					if (current.ok() && receipt.has(path) && receipt.get(path) == digest + " " + current.value().cacheToken().toHex()) {
+					if (current.ok() && receipt.has(path) && receipt.get(path) == digest + " " + current.value().statusCacheToken().toHex()) {
 						held = current.value();
 					} else {
 						string? text = unreadOutputs.text(index);
