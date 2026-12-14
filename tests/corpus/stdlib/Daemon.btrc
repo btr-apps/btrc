@@ -169,7 +169,9 @@ int main(Vector<string> args) {
 	// Let the child exit itself after start has returned. Its nonzero exit
 	// must retire the supervisor and record without restarting the command.
 	DaemonSpec once = DaemonSpec("once", Command(executable).arg("--once").arg(dir)).control(PathTools.join(dir, "once.control")).log(PathTools.join(dir, "once.log"));
-	Expect.isTrue(controller.start(once).ok());
+	ExecResult onceStart = controller.start(once);
+	if (!onceStart.ok()) { fprintf(stderr, "daemon once start failed (%d): %s\n", onceStart.code, onceStart.err); }
+	Expect.isTrue(onceStart.ok());
 	Expect.isTrue(waitForTextLength(PathTools.join(dir, "once-count"), 1, 6000));
 	Expect.isTrue(Path.writeAll(PathTools.join(dir, "once-exit"), "exit"));
 	int exitAttempts = 300;
@@ -180,7 +182,9 @@ int main(Vector<string> args) {
 
 	string restartCount = PathTools.join(dir, "restart-count");
 	DaemonSpec restarting = DaemonSpec("restart", Command(executable).arg("--restart").arg(restartCount)).control(PathTools.join(dir, "restart.control")).log(PathTools.join(dir, "restart.log")).restart(true);
-	Expect.isTrue(controller.start(restarting).ok());
+	ExecResult restartStart = controller.start(restarting);
+	if (!restartStart.ok()) { fprintf(stderr, "daemon restart start failed (%d): %s\n", restartStart.code, restartStart.err); }
+	Expect.isTrue(restartStart.ok());
 	bool restarted = waitForTextLength(restartCount, 2, 15000); // hosted Windows stalled past three seconds
 	string restartLog = Path.readAll(restarting.logFile);
 	bool childFailed = restartLog.contains("Assertion"); // a crashed child must not pass as slow
@@ -232,7 +236,9 @@ int main(Vector<string> args) {
 	Expect.isTrue(controller.status(defaultLive).code == 1 && controller.stop(defaultLive).code == 1);
 	Expect.isTrue(FileSystem.isDir(defaultState) == stateExisted);
 	Expect.isTrue(!FileSystem.exists(defaultLive.controlFile) && !FileSystem.exists(defaultLive.logFile));
-	Expect.isTrue(controller.start(defaultLive).ok());
+	ExecResult defaultStart = controller.start(defaultLive);
+	if (!defaultStart.ok()) { fprintf(stderr, "daemon default start failed (%d): %s (state=%s)\n", defaultStart.code, defaultStart.err, defaultState); }
+	Expect.isTrue(defaultStart.ok());
 	Expect.isTrue(waitForTextLength(PathTools.join(defaultCwd.path(), "worker.ready"), 1, 6000));
 	Expect.isTrue(controller.status(defaultLive).ok() && controller.stop(defaultLive).ok());
 	Expect.isTrue(!FileSystem.exists(defaultLive.controlFile));
@@ -246,7 +252,9 @@ int main(Vector<string> args) {
 	Expect.isTrue(Path.readAll(descendant) == "survived");
 	Expect.isTrue(FileSystem.removeRecursive(descendant) == 0);
 	DaemonSpec tree = DaemonSpec("tree", Command(executable).arg("--tree").arg(descendant)).control(PathTools.join(dir, "tree.control")).log(PathTools.join(dir, "tree.log"));
-	Expect.isTrue(controller.start(tree).ok());
+	ExecResult treeStart = controller.start(tree);
+	if (!treeStart.ok()) { fprintf(stderr, "daemon tree start failed (%d): %s\n", treeStart.code, treeStart.err); }
+	Expect.isTrue(treeStart.ok());
 	Expect.isTrue(waitForTextLength(descendant, 1, 6000));
 	Expect.isTrue(Path.readAll(descendant) == "ready");
 	Expect.isTrue(controller.stop(tree).ok() && !FileSystem.exists(tree.controlFile));
