@@ -1932,7 +1932,9 @@ class StatementLowerer implements ITryBodyLowering {
 		IRNode init = IRNode.variableDeclaration("size_t", indexName, IRNode.literal("0"));
 		IRNode condition = IRNode.binary(IRNode.variable(indexName), "<", IRNode.fieldAccess(IRNode.variable(iterName), "length", false));
 		IRNode update = IRNode.unary("++", IRNode.variable(indexName), false);
-		out.push(self.controlFlow.materializeFor(ForPlan(init, condition, update, body)));
+		IRNode loop = self.controlFlow.materializeFor(ForPlan(init, condition, update, body));
+		((IRControlPayload)loop.payload).realtimeBounded = true;
+		out.push(loop);
 	}
 
 	/* for-in via Iterable protocol (iterLen/iterGet/iterValueAt). */

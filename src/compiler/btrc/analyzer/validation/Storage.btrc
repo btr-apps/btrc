@@ -1091,6 +1091,7 @@ class StorageValidator {
 		if (receiverType == null) { return false; }
 		if (receiverType.isArray || SemanticTypeSystem.isString(receiverType)) { return false; }
 		if (self.rawLvaluePointer(receiverType)) { return false; }
+		if (receiverType.base == "Span" && receiverType.pointerDepth == 0 && receiverType.genericArgs().length == 1) { return true; }
 		Node? getter = self.lvalueMember(receiverType, "get");
 		Node? setter = self.lvalueMember(receiverType, "set");
 		return (getter != null && getter.kind == NK_METHOD_DECL) || (setter != null && setter.kind == NK_METHOD_DECL);
@@ -1240,6 +1241,9 @@ class StorageValidator {
 		if (self.rawIndexedPointerInState(objectType)) {
 			return TypeShape.withoutOuterPointers(objectType, 1);
 		}
+		if (!objectType.isArray && objectType.base == "Span" && objectType.pointerDepth == 0 && objectType.genericArgs().length == 1) {
+			return objectType.genericArgs().get(0);
+		}
 		Node? getter = self.indexedMethodInState(objectType, "get");
 		Node? result = null;
 		string methodName = "";
@@ -1285,7 +1289,7 @@ class StorageValidator {
 		if (concreteObject.base == "Tuple" && !concreteObject.isArray && concreteObject.pointerDepth == 0) {
 			TypeValidator.fail("Tuple values are not dynamically indexable; use ._N fields", expression);
 		}
-		bool rawIntegral = SemanticTypeSystem.isString(concreteObject) || concreteObject.isArray || self.rawIndexedPointerInState(concreteObject) || self.gpuValues.indexType(concreteObject) != null;
+		bool rawIntegral = SemanticTypeSystem.isString(concreteObject) || concreteObject.isArray || self.rawIndexedPointerInState(concreteObject) || self.gpuValues.indexType(concreteObject) != null || (!concreteObject.isArray && concreteObject.base == "Span" && concreteObject.pointerDepth == 0 && concreteObject.genericArgs().length == 1);
 		if (rawIntegral) {
 			if (indexType != null && !self.types.integralType(indexType, self.state.analyzed)) {
 				TypeValidator.fail("Index expression must have an integral type", expression.index);
@@ -1321,7 +1325,7 @@ class StorageValidator {
 	public void validateIndexedMutation(Node target, bool requireGetter, Map<string, Node> vars, Node site) {
 		if (target.kind != NK_INDEX_EXPR) { return; }
 		Node? receiver = self.types.inferType(target.obj,  vars);
-		if (receiver == null || receiver.isArray || SemanticTypeSystem.isString(receiver) || self.rawIndexedPointerInState(receiver) || self.gpuValues.indexType(receiver) != null) {
+		if (receiver == null || receiver.isArray || SemanticTypeSystem.isString(receiver) || self.rawIndexedPointerInState(receiver) || self.gpuValues.indexType(receiver) != null || (receiver.base == "Span" && receiver.pointerDepth == 0 && receiver.genericArgs().length == 1)) {
 			return;
 		}
 		Node? setter = self.indexedMethodInState(receiver, "set");

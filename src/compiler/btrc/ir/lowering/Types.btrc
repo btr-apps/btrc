@@ -28,11 +28,13 @@ class GpuValueLowering {
 	private Analyzed analyzed;
 	public GpuValueSemantics values;
 	private GpuCatalog catalog;
+	private IRTemporaryNames temporaryNames;
 
-	public GpuValueLowering(Analyzed analyzed) {
+	public GpuValueLowering(Analyzed analyzed, IRTemporaryNames temporaryNames) {
 		self.analyzed = analyzed;
 		self.values = GpuValueSemantics(analyzed.typedefTable);
 		self.catalog = GpuCatalog.shared();
+		self.temporaryNames = temporaryNames;
 	}
 
 	/* The built-in vector or matrix type of a plain value, or null. */
@@ -83,10 +85,10 @@ class GpuValueLowering {
 		string writableName = TypeIdentity.mangleGenericSymbol("Span", writable);
 		element.isConst = true;
 		if (writableName != TypeIdentity.mangleGenericSymbol("Span", source.genericArgs())) { return null; }
-		return self.retargetSpan(value, TypeIdentity.mangleGenericSymbol("Span", target.genericArgs()));
+		return self.retargetSpan(value, writableName, TypeIdentity.mangleGenericSymbol("Span", target.genericArgs()));
 	}
 
-	private IRNode retargetSpan(IRNode value, string cType) {
+	private IRNode retargetSpan(IRNode value, string sourceCType, string cType) {
 		if (value.kind == IRK_COMPOUND_LITERAL) {
 			Vector<string> names = [];
 			Vector<IRNode> values = [];
@@ -98,14 +100,22 @@ class GpuValueLowering {
 		}
 		if (value.kind == IRK_TERNARY) {
 			var parts = (IRControlPayload)value.payload;
-			return IRNode.ternary(parts.condition, self.retargetSpan(parts.trueExpr, cType), self.retargetSpan(parts.falseExpr, cType));
+			return IRNode.ternary(parts.condition, self.retargetSpan(parts.trueExpr, sourceCType, cType), self.retargetSpan(parts.falseExpr, sourceCType, cType));
 		}
 		if (value.kind == IRK_VAR) {
 			Vector<string> names = ["data", "length"];
 			Vector<IRNode> fields = [IRNode.fieldAccess(IRNode.variable(value.name), "data", false), IRNode.fieldAccess(IRNode.variable(value.name), "length", false)];
 			return IRNode.compoundLiteral(cType, names, fields);
 		}
-		return IRNode.invalidExpression("a Span<T> converts to Span<const T> only from a named or constructed span");
+		string tempName = self.temporaryNames.fresh("__btrc_span_ro");
+		IRNode decl = IRNode.variableDeclaration(sourceCType, tempName, null);
+		IRNode varNode = IRNode.variable(tempName);
+		Vector<string> names = ["data", "length"];
+		Vector<IRNode> fields = [IRNode.fieldAccess(IRNode.variable(tempName), "data", false), IRNode.fieldAccess(IRNode.variable(tempName), "length", false)];
+		IRNode rebuilt = IRNode.compoundLiteral(cType, names, fields);
+		Vector<IRNode> decls = [decl];
+		Vector<IRNode> seq = [IRNode.binary(varNode, "=", value), rebuilt];
+		return IRNode.statementExpression(decls, IRNode.commaExpression(seq));
 	}
 
 	/* The implicit conversion of a value stored to, or read from, a 16-bit storage type.
@@ -260,10 +270,10 @@ class CTypeLowerer {
 	 * (gpu-native.md 2.10); the GPU lowering then includes the driver header. */
 	public bool usesGpuDriver = false;
 
-	public CTypeLowerer(Analyzed analyzed, HostedAbiRepository hostedAbi) {
+	public CTypeLowerer(Analyzed analyzed, HostedAbiRepository hostedAbi, IRTemporaryNames temporaryNames) {
 		self.analyzed = analyzed;
 		self.hostedAbi = hostedAbi;
-		self.gpuValues = GpuValueLowering(analyzed);
+		self.gpuValues = GpuValueLowering(analyzed, temporaryNames);
 		self.functionPointerTypes = {};
 		self.functionPointerOrder = [];
 		self.spanTypes = {};

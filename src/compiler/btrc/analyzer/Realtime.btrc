@@ -764,6 +764,16 @@ class RealtimeAnalyzer {
 			return;
 		}
 		if (node.kind == NK_FOR_IN_STMT) {
+			Node? rawIterable = self.expressionTypes.infer(node.iterable, callable.variables);
+			Node? iterableType = rawIterable == null ? null : SemanticTypeSystem.resolveTypedefType(rawIterable, self.analyzed.typedefTable);
+			if (iterableType != null && iterableType.base == "Span" && iterableType.pointerDepth == 0 && !iterableType.isArray && iterableType.genericArgs().length == 1) {
+				self.visit(node.iterable, callable);
+				callable.openScope();
+				callable.bindLocal(node.varName, iterableType.genericArgs().get(0));
+				self.visit(node.bodyNode, callable);
+				callable.closeScope();
+				return;
+			}
 			self.effect(callable, "blocking", "unproven for-in loop", node);
 			self.visit(node.iterable, callable);
 			self.iterationEvents(node, callable);
@@ -1099,6 +1109,9 @@ class RealtimeAnalyzer {
 			return;
 		}
 		if (callee.kind == NK_FIELD_ACCESS_EXPR) {
+			if (callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && callee.obj.type.base == "Span" && self.runtimeSymbols.intrinsicRealtimeEffect("Span", callee.field) == "safe") {
+				return;
+			}
 			Node? receiver = self.expressionTypes.infer(callee.obj, callable.variables);
 			if (receiver != null && self.runtimeSymbols.intrinsicRealtimeEffect(receiver.base, callee.field) == "safe") {
 				return;
@@ -1328,6 +1341,16 @@ class RealtimeAnalyzer {
 			if (direction == "++" && startInfo.magnitude < boundInfo.magnitude && !RealtimeIntegralRange.containsUnsigned(indRange, boundInfo.magnitude)) {
 				return proof;
 			}
+		} else if (bound.kind == NK_FIELD_ACCESS_EXPR && !bound.arrow && !bound.optional && bound.field == "length" && bound.obj != null && bound.obj.kind == NK_IDENTIFIER) {
+			Node? rawSpan = self.expressionTypes.infer(bound.obj, callable.variables);
+			Node? spanType = rawSpan == null ? null : SemanticTypeSystem.resolveTypedefType(rawSpan, self.analyzed.typedefTable);
+			RealtimeIntegralRange boundRange = self.integralRange(SemanticTypeSystem.primitive("size_t"), {});
+			if (bound.obj.name == declaration.name || !callable.localNames.has(bound.obj.name) || callable.addressTakenNames.has(bound.obj.name) || spanType == null || spanType.base != "Span" || spanType.pointerDepth != 0 || spanType.isArray || spanType.genericArgs().length != 1 || !boundRange.valid) {
+				return proof;
+			}
+			if (direction == "++" && RealtimeIntegralRange.exceedsMax(boundRange, indRange)) { return proof; }
+			if (direction == "--" && RealtimeIntegralRange.belowMin(boundRange, indRange)) { return proof; }
+			boundName = bound.obj.name;
 		} else {
 			return proof;
 		}
@@ -3532,7 +3555,33 @@ class VerifiabilityAnalyzer {
 				self.scanNothrowNode(c, node.args().get(a), catchDepth);
 				a = a + 1;
 			}
-			if (catchDepth == 0) { self.resolveCallEdges(c, node, false); }
+			if (catchDepth == 0) {
+				if (!c.declaration.isRealtime && node.callee.kind == NK_FIELD_ACCESS_EXPR) {
+					if (node.callee.obj != null && node.callee.obj.kind == NK_GENERIC_TYPE_REF && node.callee.obj.type != null && node.callee.obj.type.base == "Span" && node.callee.field == "reinterpret") {
+						self.addEffect(c, "throw", "Span.reinterpret", node);
+						return;
+					}
+					Node? rawReceiver = self.expressionTypes.infer(node.callee.obj, c.variables);
+					Node? receiverType = rawReceiver == null ? null : SemanticTypeSystem.resolveTypedefType(rawReceiver, self.analyzed.typedefTable);
+					if (receiverType != null && receiverType.base == "Span" && (node.callee.field == "slice" || node.callee.field == "sliceFrom" || node.callee.field == "asBytes")) {
+						self.addEffect(c, "throw", "Span." + node.callee.field, node);
+						return;
+					}
+				}
+				self.resolveCallEdges(c, node, false);
+			}
+			return;
+		}
+		if (node.kind == NK_INDEX_EXPR) {
+			self.scanNothrowNode(c, node.obj, catchDepth);
+			self.scanNothrowNode(c, node.index, catchDepth);
+			if (catchDepth == 0 && !c.declaration.isRealtime) {
+				Node? rawObj = self.expressionTypes.infer(node.obj, c.variables);
+				Node? objType = rawObj == null ? null : SemanticTypeSystem.resolveTypedefType(rawObj, self.analyzed.typedefTable);
+				if (objType != null && objType.base == "Span" && objType.pointerDepth == 0 && !objType.isArray) {
+					self.addEffect(c, "throw", "Span indexing", node);
+				}
+			}
 			return;
 		}
 		if (node.kind == NK_NEW_EXPR) {

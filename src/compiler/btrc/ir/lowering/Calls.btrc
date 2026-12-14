@@ -451,18 +451,58 @@ class CallTargetResolver {
 			}
 			return signature;
 		}
+		if (callee != null && callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && receiverType != null && receiverType.base == "Span" && receiverType.genericArgs().length == 1) {
+			if ((callee.field == "reinterpret" || callee.field == "tryReinterpret") && call.args().length > 0) {
+				Node? sourceType = self.expressionType(call.args().get(0), variableTypes);
+				if (sourceType != null) {
+					signature.parameters.push(self.syntheticParameter("source", self.bodyType(sourceType)));
+				}
+				if (callee.field == "tryReinterpret") {
+					signature.parameters.push(self.syntheticParameter("ok", TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"))));
+				}
+			}
+			return signature;
+		}
 		if (callee != null && callee.kind == NK_FIELD_ACCESS_EXPR && receiverType != null && receiverType.base == "Span" && receiverType.genericArgs().length == 1) {
 			Node element = receiverType.genericArgs().get(0);
+			Node outputElement = element;
+			if (element.pointerDepth == 0) {
+				outputElement = TypeShape.copy(element);
+				outputElement.isConst = false;
+				outputElement.isVolatile = false;
+			}
+			Node constElement = element;
+			if (element.pointerDepth == 0) {
+				constElement = TypeShape.copy(element);
+				constElement.isConst = true;
+			}
+			Node constSpan = SemanticTypeSystem.primitive("Span");
+			constSpan.genericArgsMut().push(constElement);
 			if (callee.field == "tryGet" || callee.field == "trySet") {
 				signature.parameters.push(self.syntheticParameter("index", SemanticTypeSystem.primitive("size_t")));
 				if (callee.field == "tryGet") {
-					Node outputElement = TypeShape.copy(element);
-					outputElement.isConst = false;
-					outputElement.isVolatile = false;
 					signature.parameters.push(self.syntheticParameter("output", TypeShape.withOuterPointer(outputElement)));
 				} else {
 					signature.parameters.push(self.syntheticParameter("value", element));
 				}
+			} else if (callee.field == "slice") {
+				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
+				signature.parameters.push(self.syntheticParameter("count", SemanticTypeSystem.primitive("size_t")));
+			} else if (callee.field == "sliceFrom") {
+				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
+			} else if (callee.field == "trySlice") {
+				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
+				signature.parameters.push(self.syntheticParameter("count", SemanticTypeSystem.primitive("size_t")));
+				signature.parameters.push(self.syntheticParameter("ok", TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"))));
+			} else if (callee.field == "trySliceFrom") {
+				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
+				signature.parameters.push(self.syntheticParameter("ok", TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"))));
+			} else if (callee.field == "copyFrom") {
+				signature.parameters.push(self.syntheticParameter("source", constSpan));
+			} else if (callee.field == "fill") {
+				signature.parameters.push(self.syntheticParameter("value", outputElement));
+			} else if (callee.field == "compare" || callee.field == "equals") {
+				signature.parameters.push(self.syntheticParameter("other", constSpan));
 			}
 			return signature;
 		}
@@ -679,6 +719,9 @@ class CallTargetResolver {
 		Node receiver = callee.obj;
 		if (receiver != null && receiver.kind == NK_GENERIC_TYPE_REF && receiver.type != null) {
 			Node ownerType = self.bodyType(receiver.type);
+			if (ownerType.base == "Span") {
+				return self.builtinTarget(call, callee.field, null, ownerType, variableTypes);
+			}
 			if (self.analyzed.isAnyClass(ownerType.base)) {
 				Node? member = self.analyzed.isGenericClass(ownerType.base) ? SemanticTypeSystem.genericMember(self.analyzed, ownerType.base, callee.field) : self.analyzed.classMember(ownerType.base, callee.field);
 				if (member == null || !((member.kind == NK_FIELD_DECL || member.kind == NK_PROPERTY_DECL) && member.access == "class")) {

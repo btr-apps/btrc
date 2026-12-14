@@ -604,6 +604,12 @@ class Parser:
         end = self._scan_angle_group(position)
         return end is not None and self._token_kind_at(end) == TokenKind.DOT
 
+    def _is_generic_call_start(self, position: int) -> bool:
+        """Whether the ``<`` at *position* opens a generic argument list before ``(``."""
+
+        end = self._scan_angle_group(position)
+        return end is not None and self._token_kind_at(end) == TokenKind.LPAREN
+
     def _scan_integer_base(self, position: int) -> int | None:
         token_kind = self._token_kind_at(position)
         if token_kind in (TokenKind.UNSIGNED, TokenKind.SIGNED):
@@ -3993,7 +3999,45 @@ class Parser:
                 else:
                     field_name = self._member_name().value
                     self._refuse_numeric_member(expr, field_name)
-                expr = FieldAccessExpr(obj=expr, field=field_name, arrow=False, line=expr.line, col=expr.col)
+                if (
+                    field_name in ("reinterpret", "tryReinterpret")
+                    and self._check(TokenKind.LT)
+                    and self._is_generic_call_start(self.pos)
+                ):
+                    lt_tok = self._advance()
+                    target_type = self._parse_generic_arg()
+                    self._expect_gt()
+                    self._expect(TokenKind.LPAREN)
+                    args, arg_names = self._parse_arg_list()
+                    self._expect(TokenKind.RPAREN)
+                    span_ref = GenericTypeRef(
+                        type=TypeExpr(
+                            base="Span",
+                            generic_args=[target_type],
+                            line=lt_tok.line,
+                            col=lt_tok.col,
+                        ),
+                        line=expr.line,
+                        col=expr.col,
+                    )
+                    callee = FieldAccessExpr(
+                        obj=span_ref,
+                        field=field_name,
+                        arrow=False,
+                        line=expr.line,
+                        col=expr.col,
+                    )
+                    call_args = [expr, *args]
+                    call_arg_names = ["", *arg_names] if arg_names else []
+                    expr = CallExpr(
+                        callee=callee,
+                        args=call_args,
+                        arg_names=call_arg_names,
+                        line=expr.line,
+                        col=expr.col,
+                    )
+                else:
+                    expr = FieldAccessExpr(obj=expr, field=field_name, arrow=False, line=expr.line, col=expr.col)
 
             elif self._tuple_field_token(tok):
                 # After ")" or "}" the lexer reads ".0" as one floating token;
@@ -4114,8 +4158,12 @@ class Parser:
                 while self._match(TokenKind.COMMA):
                     generic_args.append(self._parse_generic_arg())
                 self._expect_gt()
+                base_name = tok.value
+                if base_name == "ReadOnlySpan" and len(generic_args) == 1:
+                    base_name = "Span"
+                    generic_args[0].is_const = True
                 return GenericTypeRef(
-                    type=TypeExpr(base=tok.value, generic_args=generic_args, line=tok.line, col=tok.col),
+                    type=TypeExpr(base=base_name, generic_args=generic_args, line=tok.line, col=tok.col),
                     line=tok.line,
                     col=tok.col,
                 )

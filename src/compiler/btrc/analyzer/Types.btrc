@@ -1766,6 +1766,9 @@ class SemanticTypeSystem {
 		if (SemanticTypeSystem.rawIndexedPointer(objectType, analyzed)) {
 			return TypeShape.withoutOuterPointers(objectType, 1);
 		}
+		if (!objectType.isArray && objectType.base == "Span" && objectType.pointerDepth == 0 && objectType.genericArgs().length == 1) {
+			return objectType.genericArgs().get(0);
+		}
 		Node? getter = SemanticTypeSystem.indexedMethod(objectType, "get", analyzed);
 		Node? result = null;
 		string methodName = "";

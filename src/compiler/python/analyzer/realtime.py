@@ -542,6 +542,17 @@ class RealtimeAnalyzer:
                 self._effect(callable_, "ARC", "managed return value", node)
             return
         if isinstance(node, ast.ForInStmt):
+            iterable_type = self.session.node_types.get(id(node.iterable))
+            if (
+                iterable_type is not None
+                and iterable_type.base == "Span"
+                and iterable_type.pointer_depth == 0
+                and not iterable_type.is_array
+                and len(iterable_type.generic_args) == 1
+            ):
+                self._visit(callable_, node.iterable)
+                self._visit(callable_, node.body)
+                return
             self._effect(callable_, "blocking", "unproven for-in loop", node)
             self._visit(callable_, node.iterable)
             self._iteration_events(callable_, node)
@@ -677,6 +688,12 @@ class RealtimeAnalyzer:
             self._external_call(callable_, name, call)
             return
         if isinstance(callee, ast.FieldAccessExpr):
+            if (
+                isinstance(callee.obj, ast.GenericTypeRef)
+                and callee.obj.type.base == "Span"
+                and self.runtime.intrinsic_realtime_effect("Span", callee.field) == "safe"
+            ):
+                return
             receiver = self.session.node_types.get(id(callee.obj))
             if receiver is not None and self.runtime.intrinsic_realtime_effect(receiver.base, callee.field) == "safe":
                 return
@@ -924,6 +941,33 @@ class RealtimeAnalyzer:
                 return None
             if direction == "--" and start_val > bound_val and bound_val < ind_min:
                 return None
+        elif (
+            isinstance(bound, ast.FieldAccessExpr)
+            and not bound.arrow
+            and not bound.optional
+            and bound.field == "length"
+            and isinstance(bound.obj, ast.Identifier)
+            and bound.obj.name != declaration.name
+            and bound.obj.name in callable_.local_names
+            and bound.obj.name not in callable_.address_taken_names
+        ):
+            span_type = self.session.node_types.get(id(bound.obj))
+            bound_range = self._integral_range(ast.TypeExpr(base="size_t"))
+            if (
+                span_type is None
+                or span_type.base != "Span"
+                or span_type.pointer_depth != 0
+                or span_type.is_array
+                or len(span_type.generic_args) != 1
+                or bound_range is None
+            ):
+                return None
+            bound_min, bound_max = bound_range
+            if direction == "++" and bound_max > ind_max:
+                return None
+            if direction == "--" and bound_min < ind_min:
+                return None
+            protected.add(bound.obj.name)
         else:
             return None
 
@@ -2812,6 +2856,24 @@ class VerifiabilityAnalyzer:
             for arg in expr.args:
                 self._scan_nothrow_expr(callable_, arg, catch_depth)
             if catch_depth == 0:
+                if not getattr(callable_.declaration, "is_realtime", False) and isinstance(
+                    expr.callee, ast.FieldAccessExpr
+                ):
+                    if (
+                        isinstance(expr.callee.obj, ast.GenericTypeRef)
+                        and expr.callee.obj.type.base == "Span"
+                        and expr.callee.field == "reinterpret"
+                    ):
+                        self._add_effect(callable_, "throw", "Span.reinterpret", expr)
+                        return
+                    receiver_type = self.session.node_types.get(id(expr.callee.obj))
+                    if (
+                        receiver_type is not None
+                        and receiver_type.base == "Span"
+                        and expr.callee.field in {"slice", "sliceFrom", "asBytes"}
+                    ):
+                        self._add_effect(callable_, "throw", f"Span.{expr.callee.field}", expr)
+                        return
                 self._resolve_call_edges(callable_, expr, arena_allowed=False)
             return
         if isinstance(expr, ast.NewExpr):
@@ -2835,6 +2897,19 @@ class VerifiabilityAnalyzer:
             self._scan_nothrow_expr(callable_, expr.obj, catch_depth)
             if catch_depth == 0:
                 self._resolve_property_edge(callable_, expr, "get")
+            return
+        if isinstance(expr, ast.IndexExpr):
+            self._scan_nothrow_expr(callable_, expr.obj, catch_depth)
+            self._scan_nothrow_expr(callable_, expr.index, catch_depth)
+            if catch_depth == 0 and not getattr(callable_.declaration, "is_realtime", False):
+                obj_type = self.session.node_types.get(id(expr.obj))
+                if (
+                    obj_type is not None
+                    and obj_type.base == "Span"
+                    and obj_type.pointer_depth == 0
+                    and not obj_type.is_array
+                ):
+                    self._add_effect(callable_, "throw", "Span indexing", expr)
             return
         for child in self._expr_children(expr):
             self._scan_nothrow_expr(callable_, child, catch_depth)

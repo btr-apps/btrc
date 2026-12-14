@@ -38,14 +38,20 @@ from src.compiler.python.ir.nodes import (
     IRFunctionPointerTypedef,
     IRIndex,
     IRLiteral,
+    IRModule,
     IRSizeof,
     IRStmtExpr,
+    IRStructDef,
+    IRStructField,
+    IRStructForward,
     IRTernary,
     IRUnaryOp,
     IRVar,
     IRVarDecl,
 )
 from src.compiler.python.syntax.ast.generated import IntLiteral, TypeExpr
+
+from .span_helpers import SpanHelperRegistry
 
 if TYPE_CHECKING:
     from src.compiler.python.analyzer.program import AnalyzedProgram
@@ -249,16 +255,16 @@ class GpuValueLowering:
             return None
         if self._types.render(replace(element, is_const=False)) != self._types.render(source.generic_args[0]):
             return None
-        return self._retarget_span(value, CType(text=self._types.render(target)))
+        return self._retarget_span(value, self._types.render(source), CType(text=self._types.render(target)))
 
-    def _retarget_span(self, value: IRExpr, c_type: CType) -> IRExpr:
+    def _retarget_span(self, value: IRExpr, source_c_type: str, c_type: CType) -> IRExpr:
         if isinstance(value, IRCompoundLiteral):
             return IRCompoundLiteral(c_type=c_type, fields=list(value.fields))
         if isinstance(value, IRTernary):
             return IRTernary(
                 condition=value.condition,
-                true_expr=self._retarget_span(value.true_expr, c_type),
-                false_expr=self._retarget_span(value.false_expr, c_type),
+                true_expr=self._retarget_span(value.true_expr, source_c_type, c_type),
+                false_expr=self._retarget_span(value.false_expr, source_c_type, c_type),
             )
         if isinstance(value, IRVar):
             return IRCompoundLiteral(
@@ -268,7 +274,19 @@ class GpuValueLowering:
                     ("length", IRFieldAccess(obj=IRVar(name=value.name), field="length", arrow=False)),
                 ],
             )
-        raise CodegenError("a Span<T> converts to Span<const T> only from a named or constructed span")
+        temp_name = self._types._session.fresh_temp("__btrc_span_ro")
+        decl = IRVarDecl(c_type=CType(text=source_c_type), name=temp_name)
+        var = IRVar(name=temp_name)
+        rebuilt = IRCompoundLiteral(
+            c_type=c_type,
+            fields=[
+                ("data", IRFieldAccess(obj=IRVar(name=temp_name), field="data", arrow=False)),
+                ("length", IRFieldAccess(obj=IRVar(name=temp_name), field="length", arrow=False)),
+            ],
+        )
+        return IRStmtExpr(
+            stmts=[decl], result=IRCommaExpr(expressions=[IRBinOp(left=var, op="=", right=value), rebuilt])
+        )
 
     def apply(self, operation: GpuCpuOperation, values: list[IRExpr], source_types) -> IRExpr:
         """Call an operation's helper on lowered operands in source order."""
@@ -389,6 +407,8 @@ class CTypeLowerer:
         )
         self._function_pointers = FunctionPointerTypedefRegistry(self._identity)
         self._atomic_types: dict[str, TypeExpr] = {}
+        self._span_types: dict[str, TypeExpr] = {}
+        self.span_helpers = SpanHelperRegistry(session, self)
         self.gpu_values = GpuValueLowering(self)
         self._reference_classes: Container[str] = ChainMap(analyzed.class_table, analyzed.interface_table)
 
@@ -407,6 +427,32 @@ class CTypeLowerer:
     def effective_outer_volatile(self, type_expr: TypeExpr | None) -> bool:
         """Whether the declared object is volatile, explicitly or through a typedef."""
         return StorageModel.effective_outer_volatile(type_expr, self._typedefs, self._reference_classes)
+
+    def register_span_type(self, symbol: str, element: TypeExpr) -> None:
+        self._span_types.setdefault(symbol, element)
+
+    def emit_span_types(self, module: IRModule, forward_pos: int, layout_pos: int) -> None:
+        """Emit all collected Span<T> struct declarations in deterministic sorted order."""
+        existing_defs = {struct.name for struct in module.struct_defs}
+        existing_forwards = {forward.name for forward in module.struct_forwards}
+        for offset, symbol in enumerate(sorted(self._span_types)):
+            element = self._span_types[symbol]
+            if symbol not in existing_forwards:
+                module.struct_forwards.insert(forward_pos + offset, IRStructForward(name=symbol))
+                existing_forwards.add(symbol)
+            if symbol not in existing_defs:
+                definition = IRStructDef(
+                    name=symbol,
+                    fields=[
+                        IRStructField(
+                            c_type=CType(text=self.render(TypeSystem.add_outer_pointer(element))),
+                            name="data",
+                        ),
+                        IRStructField(c_type=CType(text="size_t"), name="length"),
+                    ],
+                )
+                module.struct_defs.insert(layout_pos + offset, definition)
+                existing_defs.add(symbol)
 
     def require_runtime_helper(self, name: str) -> None:
         self._session.require_helper(name)
@@ -441,6 +487,7 @@ class CTypeLowerer:
             c_type = "memory_order"
         elif base == "Span" and len(type_expr.generic_args) == 1:
             c_type = self._identity.generic_symbol("Span", type_expr.generic_args)
+            self._span_types.setdefault(c_type, type_expr.generic_args[0])
         elif base in _RUNTIME_GENERIC_TYPES and type_expr.generic_args:
             c_type, provider = _RUNTIME_GENERIC_TYPES[base]
             self._session.require_helper(provider)

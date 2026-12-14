@@ -3077,6 +3077,18 @@ class ExpressionLowerer:
         """Lower one index projection after its receiver is stabilized."""
         obj, index = self._lower_index_operands(node, provenance)
         obj_type = self._session.type_of(node.obj)
+        canonical_obj = self._types.resolve_active_type(self._types.canonical_type(obj_type)) if obj_type else None
+        if (
+            canonical_obj is not None
+            and canonical_obj.base == "Span"
+            and canonical_obj.pointer_depth == 0
+            and not canonical_obj.is_array
+            and len(canonical_obj.generic_args) == 1
+        ):
+            helper = self._types.span_helpers.require_get(canonical_obj, realtime=self._session.realtime_body)
+            call = IRCall(callee=helper, args=[obj, index])
+            self._cleanup_scope.record_value_type(call, self._types.span_helpers.return_c_type(helper))
+            return call
         protocol = self._index_protocols.class_info(obj_type, method="get")
         if protocol is not None:
             prefix = (

@@ -260,6 +260,9 @@ class CallAnalyzer:
     def _validate_builtin_method_call(self, expression, receiver_type) -> bool:
         callee = expression.callee
         if isinstance(callee.obj, GenericTypeRef):
+            if callee.obj.type.base == "Span":
+                self._validate_span_static_method(expression, callee.obj.type)
+                return True
             return False
         if isinstance(callee.obj, Identifier) and self.session.scope.lookup(callee.obj.name) is None:
             if callee.obj.name in self.index.rich_enum_table:
@@ -296,19 +299,35 @@ class CallAnalyzer:
         if receiver_type and receiver_type.base == "Span" and receiver_type.generic_args:
             element = receiver_type.generic_args[0]
             output_element = replace(element, is_const=False, is_volatile=False)
+            const_span = TypeExpr(base="Span", generic_args=[replace(element, is_const=True)])
             signatures = {
                 "length": [],
                 "isEmpty": [],
                 "isValid": [],
                 "tryGet": [TypeExpr(base="size_t"), self.types.add_outer_pointer(output_element)],
                 "trySet": [TypeExpr(base="size_t"), element],
+                "slice": [TypeExpr(base="size_t"), TypeExpr(base="size_t")],
+                "sliceFrom": [TypeExpr(base="size_t")],
+                "trySlice": [
+                    TypeExpr(base="size_t"),
+                    TypeExpr(base="size_t"),
+                    TypeExpr(base="bool", pointer_depth=1),
+                ],
+                "trySliceFrom": [TypeExpr(base="size_t"), TypeExpr(base="bool", pointer_depth=1)],
+                "copyFrom": [const_span],
+                "fill": [output_element],
+                "compare": [const_span],
+                "equals": [const_span],
+                "asBytes": [],
             }
             if callee.field not in signatures:
                 self.session.error(f"Span<T> has no method '{callee.field}'", expression.line, expression.col)
             else:
                 self._validate_builtin_signature(f"Span.{callee.field}", signatures[callee.field], expression)
-                if callee.field == "trySet" and element.is_const:
-                    self.session.error("Span<const T>.trySet is not available", expression.line, expression.col)
+                if callee.field in {"trySet", "copyFrom", "fill"} and element.is_const:
+                    self.session.error(
+                        f"Span<const T>.{callee.field} is not available", expression.line, expression.col
+                    )
             return True
         if receiver_type and receiver_type.base in self.index.rich_enum_table:
             if callee.field != "toString":
@@ -329,6 +348,47 @@ class CallAnalyzer:
                 self._validate_builtin_signature(f"{self.types.format_type(receiver_type)}.toString", [], expression)
             return True
         return False
+
+    def _validate_span_static_method(self, expression, target_type: TypeExpr) -> None:
+        method = expression.callee.field
+        if method not in {"reinterpret", "tryReinterpret"}:
+            self.session.error(f"Span<T> has no class method '{method}'", expression.line, expression.col)
+            return
+        expected_arity = 1 if method == "reinterpret" else 2
+        if len(expression.args) != expected_arity:
+            self.session.error(
+                f"Span.{method} expects {expected_arity} argument(s) but got {len(expression.args)}",
+                expression.line,
+                expression.col,
+            )
+            return
+        source_type = self.types.canonical_type(self.type_of(expression.args[0]))
+        if (
+            source_type is None
+            or source_type.base != "Span"
+            or source_type.pointer_depth != 0
+            or source_type.is_array
+            or len(source_type.generic_args) != 1
+        ):
+            self.session.error(f"Span.{method} source must be a Span<T>", expression.line, expression.col)
+            return
+        if len(target_type.generic_args) == 1:
+            if source_type.generic_args[0].is_const and not target_type.generic_args[0].is_const:
+                self.session.error(
+                    f"Cannot reinterpret read-only '{self.types.format_type(source_type)}' "
+                    f"as mutable '{self.types.format_type(target_type)}'",
+                    expression.line,
+                    expression.col,
+                )
+        if method == "tryReinterpret":
+            ok_type = self.types.canonical_type(self.type_of(expression.args[1]))
+            expected_ok = TypeExpr(base="bool", pointer_depth=1)
+            if ok_type is not None and not self.types.types_compatible(expected_ok, ok_type):
+                self.session.error(
+                    f"Argument 2 to 'Span.tryReinterpret()' expects 'bool*' but got '{self.types.format_type(ok_type)}'",
+                    expression.args[1].line,
+                    expression.args[1].col,
+                )
 
     def _validate_atomic_method(self, expression, receiver_type) -> None:
         method = expression.callee.field
@@ -704,6 +764,8 @@ class CallAnalyzer:
 
     def _known_field_callable(self, callee) -> bool:
         if isinstance(callee.obj, GenericTypeRef):
+            if callee.obj.type.base == "Span":
+                return callee.field in {"reinterpret", "tryReinterpret"}
             cls = self.index.class_table.get(callee.obj.type.base)
             if cls and cls.generic_params and len(callee.obj.type.generic_args) == len(cls.generic_params):
                 method = cls.methods.get(callee.field)
@@ -732,7 +794,22 @@ class CallAnalyzer:
         if canonical_receiver and self.types.is_scalar_string_value(canonical_receiver):
             return self.types.string_method_return_type(callee.field) is not None
         if canonical_receiver and canonical_receiver.base == "Span" and len(canonical_receiver.generic_args) == 1:
-            return callee.field in {"length", "isEmpty", "isValid", "tryGet", "trySet"}
+            return callee.field in {
+                "length",
+                "isEmpty",
+                "isValid",
+                "tryGet",
+                "trySet",
+                "slice",
+                "sliceFrom",
+                "trySlice",
+                "trySliceFrom",
+                "copyFrom",
+                "fill",
+                "compare",
+                "equals",
+                "asBytes",
+            }
         if receiver and receiver.base in self.index.interface_table:
             return callee.field in self.index.interface_table[receiver.base].methods
         if (
@@ -859,6 +936,10 @@ class CallAnalyzer:
             enum_decl = self.index.rich_enum_table[callee.obj.name]
             if any(variant.name == callee.field for variant in enum_decl.variants):
                 return TypeExpr(base=enum_decl.name)
+        if isinstance(callee.obj, GenericTypeRef) and callee.obj.type.base == "Span":
+            if callee.field in {"reinterpret", "tryReinterpret"}:
+                return callee.obj.type
+            return None
         static_cls, static_owner_type = self._static_method_target(callee)
         if static_cls is not None and callee.field in static_cls.methods:
             method = static_cls.methods[callee.field]
@@ -922,8 +1003,17 @@ class CallAnalyzer:
         if object_type and object_type.base == "Span" and object_type.generic_args:
             if callee.field == "length":
                 return TypeExpr(base="size_t")
-            if callee.field in {"isEmpty", "isValid", "tryGet", "trySet"}:
+            if callee.field in {"isEmpty", "isValid", "tryGet", "trySet", "copyFrom", "equals"}:
                 return TypeExpr(base="bool")
+            if callee.field == "fill":
+                return TypeExpr(base="void")
+            if callee.field == "compare":
+                return TypeExpr(base="int")
+            if callee.field in {"slice", "sliceFrom", "trySlice", "trySliceFrom"}:
+                return object_type
+            if callee.field == "asBytes":
+                byte_elem = TypeExpr(base="unsigned char", is_const=object_type.generic_args[0].is_const)
+                return TypeExpr(base="Span", generic_args=[byte_elem])
         if (
             object_type
             and object_type.base in {"Array", "List", "Map", "Set", "Vector"}

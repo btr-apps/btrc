@@ -19230,12 +19230,23 @@ INTRINSIC_EFFECT_ROWS: tuple[GeneratedIntrinsicEffectRow, ...] = (
     GeneratedIntrinsicEffectRow('Atomic', 'init', 'unknown', 'atomic_init', 'Atomic.init'),
     GeneratedIntrinsicEffectRow('Atomic', 'load', 'safe', 'atomic_load_explicit', 'Atomic.load'),
     GeneratedIntrinsicEffectRow('Atomic', 'store', 'safe', 'atomic_store_explicit', 'Atomic.store'),
+    GeneratedIntrinsicEffectRow('Span', 'asBytes', 'safe', None, 'Span.asBytes'),
+    GeneratedIntrinsicEffectRow('Span', 'compare', 'safe', 'memcmp', 'Span.compare'),
     GeneratedIntrinsicEffectRow('Span', 'constructor', 'safe', None, 'Span.constructor'),
+    GeneratedIntrinsicEffectRow('Span', 'copyFrom', 'safe', 'memmove', 'Span.copyFrom'),
+    GeneratedIntrinsicEffectRow('Span', 'equals', 'safe', None, 'Span.equals'),
+    GeneratedIntrinsicEffectRow('Span', 'fill', 'safe', 'memset', 'Span.fill'),
     GeneratedIntrinsicEffectRow('Span', 'isEmpty', 'safe', None, 'Span.isEmpty'),
     GeneratedIntrinsicEffectRow('Span', 'isValid', 'safe', None, 'Span.isValid'),
     GeneratedIntrinsicEffectRow('Span', 'length', 'safe', None, 'Span.length'),
+    GeneratedIntrinsicEffectRow('Span', 'reinterpret', 'safe', None, 'Span.reinterpret'),
+    GeneratedIntrinsicEffectRow('Span', 'slice', 'safe', None, 'Span.slice'),
+    GeneratedIntrinsicEffectRow('Span', 'sliceFrom', 'safe', None, 'Span.sliceFrom'),
     GeneratedIntrinsicEffectRow('Span', 'tryGet', 'safe', None, 'Span.tryGet'),
+    GeneratedIntrinsicEffectRow('Span', 'tryReinterpret', 'safe', None, 'Span.tryReinterpret'),
     GeneratedIntrinsicEffectRow('Span', 'trySet', 'safe', None, 'Span.trySet'),
+    GeneratedIntrinsicEffectRow('Span', 'trySlice', 'safe', None, 'Span.trySlice'),
+    GeneratedIntrinsicEffectRow('Span', 'trySliceFrom', 'safe', None, 'Span.trySliceFrom'),
 )
 
 C_RUNTIME_CALLS: tuple[str, ...] = (
