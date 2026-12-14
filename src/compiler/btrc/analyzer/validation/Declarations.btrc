@@ -956,7 +956,7 @@ class DeclarationValidator {
 				if (member.access == "class" && canonicalField != null && canonicalField.base == "Mutex") {
 					TypeValidator.fail("Static field '" + declaration.name + "." + member.name + "' cannot own a Mutex handle until managed global " + "teardown is supported", member);
 				}
-				if (member.initializer != null && canonicalField != null && canonicalField.isConst && canonicalField.pointerDepth == 0) {
+				if (member.access != "class" && member.initializer != null && canonicalField != null && canonicalField.isConst && canonicalField.pointerDepth == 0) {
 					TypeValidator.fail("Field '" + declaration.name + "." + member.name + "' cannot initialize scalar const storage after allocation", member);
 				}
 				if (member.initializer != null && self.state.analyzed.declarationReached(declaration)) {

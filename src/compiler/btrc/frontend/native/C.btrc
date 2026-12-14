@@ -977,6 +977,7 @@ class CNativeImporter {
 
 	public void importDeclaration(NativeNode declaration) {
 		if (self.state.callbackOperations.has(declaration.name)) { return; }
+		if (self.state.enumSymbols.has(declaration.name)) { return; }
 		if (self.state.language == "objective-c" && declaration.kind == NNK_NATIVE_FUNCTION) {
 			for key in self.state.callbacks.keys() {
 				if (key.startsWith(declaration.name + ".") && self.state.callbacks.get(key).lifetime == "instantiated") {
@@ -1300,9 +1301,7 @@ class CNativeImporter {
 			imported.name = declaration.name;
 			imported.type = self.state.language == "objective-c" ? self.types.abiScalar(declaration.valueType) : self.types.type(declaration.valueType);
 			imported.type.isConst = true;
-			NativeNode native = declaration.valueType;
-			while (native.kind == NNK_NATIVE_ALIAS || native.kind == NNK_NATIVE_QUALIFIED_TYPE || native.kind == NNK_NATIVE_ENUM_TYPE) { native = native.underlying; }
-			imported.initializer = self.types.integer(declaration.decimalValue, native.kind == NNK_NATIVE_BUILTIN && native.signedness == "unsigned" ? "U" : "");
+			imported.initializer = self.constantLiteral(declaration);
 		} else if (declaration.kind == NNK_NATIVE_POINTER_CONSTANT) {
 			if (self.state.language != "c") { self.state.fail("native pointer constants require C header visibility"); }
 			// The SDK owns the value expression; the decimal address is identity,
@@ -1342,10 +1341,243 @@ class CNativeImporter {
 			return;
 		} else if (declaration.kind == NNK_NATIVE_OBJECTIVE_C_METHOD) { self.objc.importObjectiveCMethod(declaration); return; }
 		else { self.state.fail("selected native records require native-type lowering"); }
-		self.types.add(declaration.name, imported, self.types.declarationIdentity(declaration), "", declaration.kind == NNK_NATIVE_STRING_CONSTANT || declaration.kind == NNK_NATIVE_POINTER_CONSTANT || (declaration.kind == NNK_NATIVE_GLOBAL && (declaration.readOnly || contract != null)), contract, null, declaration.kind == NNK_NATIVE_POINTER_CONSTANT);
+		string projectedName = self.projectedName(declaration);
+		string nativeName = "";
+		if (projectedName != declaration.name) {
+			imported.name = projectedName;
+			if (declaration.kind == NNK_NATIVE_FUNCTION && contract != null) { contract.nativeCallee = declaration.name; }
+			else { nativeName = declaration.name; }
+		}
+		self.types.add(projectedName, imported, self.types.declarationIdentity(declaration), "", declaration.kind == NNK_NATIVE_STRING_CONSTANT || declaration.kind == NNK_NATIVE_POINTER_CONSTANT || (declaration.kind == NNK_NATIVE_GLOBAL && (declaration.readOnly || contract != null)), contract, null, declaration.kind == NNK_NATIVE_POINTER_CONSTANT, nativeName);
 		if (declaration.kind == NNK_NATIVE_FUNCTION) {
 			if (contract == null) { self.state.fail("internal compiler error: native function import has no call contract"); }
 			self.importResourceOutput(declaration, imported, contract);
+		}
+	}
+
+	private bool isIdentifier(string text) {
+		if (text.isEmpty() || (!Strings.isAlpha(text[0]) && text[0] != '_')) { return false; }
+		for (int index = 1; index < text.length; index++) {
+			if (!Strings.isAlnum(text[index]) && text[index] != '_') { return false; }
+		}
+		return true;
+	}
+
+	private string projectedName(NativeNode declaration) {
+		if (self.state.language != "c" || (declaration.kind != NNK_NATIVE_FUNCTION && declaration.kind != NNK_NATIVE_GLOBAL && declaration.kind != NNK_NATIVE_CONSTANT && declaration.kind != NNK_NATIVE_STRING_CONSTANT && declaration.kind != NNK_NATIVE_POINTER_CONSTANT)) {
+			return declaration.name;
+		}
+		string target = declaration.name;
+		if (self.state.rename.has(declaration.name)) {
+			target = self.state.rename.get(declaration.name);
+			self.state.rename.remove(declaration.name);
+		} else if (!self.state.stripPrefix.isEmpty() && declaration.name.startsWith(self.state.stripPrefix)) {
+			target = declaration.name.substring(self.state.stripPrefix.length, declaration.name.length - self.state.stripPrefix.length);
+			if (!self.isIdentifier(target)) { self.state.fail(f"strip-prefix produces an invalid identifier for '{declaration.name}'"); }
+		}
+		if (self.state.projectedNames.has(target) && self.state.projectedNames.get(target) != declaration.name) {
+			self.state.fail(f"conflicting projected native name '{target}'");
+		}
+		self.state.projectedNames.put(target, declaration.name);
+		return target;
+	}
+
+	private Node constantLiteral(NativeNode declaration) {
+		NativeNode native = declaration.valueType;
+		while (native.kind == NNK_NATIVE_ALIAS || native.kind == NNK_NATIVE_QUALIFIED_TYPE || native.kind == NNK_NATIVE_ENUM_TYPE) { native = native.underlying; }
+		string suffix = "";
+		if (native.kind == NNK_NATIVE_BUILTIN) {
+			if (native.name == "unsigned long long") { suffix = "ULL"; }
+			else if (native.name == "unsigned long") { suffix = "UL"; }
+			else if (native.signedness == "unsigned") { suffix = "U"; }
+			else if (native.name == "long long") { suffix = "LL"; }
+			else if (native.name == "long") { suffix = "L"; }
+		}
+		if (declaration.decimalValue == "-9223372036854775808") {
+			Node bin = self.types.node(NK_BINARY_EXPR);
+			bin.op = "-";
+			bin.left = self.types.integer("-9223372036854775807", "LL");
+			bin.right = self.types.integer("1", "LL");
+			return bin;
+		}
+		return self.types.integer(declaration.decimalValue, suffix);
+	}
+
+	private string camelCase(string text) {
+		var parts = Strings.split(text, "_");
+		string result = "";
+		bool first = true;
+		for part in parts {
+			if (part.isEmpty()) { continue; }
+			if (first) {
+				result = result + part.toLower();
+				first = false;
+			} else {
+				string head = part.substring(0, 1).toUpper();
+				string tail = part.length > 1 ? part.substring(1, part.length - 1).toLower() : "";
+				result = result + head + tail;
+			}
+		}
+		return result;
+	}
+
+	private string quoteCString(string value) {
+		string escaped = value.replace("\\", "\\\\");
+		escaped = escaped.replace("\"", "\\\"");
+		escaped = escaped.replace("\r", "\\r");
+		escaped = escaped.replace("\n", "\\n");
+		escaped = escaped.replace("\t", "\\t");
+		return "\"" + escaped + "\"";
+	}
+
+	public void projectEnums(FeNativeBinding binding) {
+		if (binding.enums.length == 0) { return; }
+		for enumBinding in binding.enums {
+			string nsName = enumBinding.name;
+			for existing in self.state.declarations {
+				string existingName = existing.declaration.kind == NK_TYPEDEF_DECL ? existing.declaration.alias : existing.declaration.name;
+				if (existingName == nsName) { self.state.fail(f"conflicting native enum namespace '{nsName}'"); }
+			}
+			for existing in self.state.inputClasses {
+				if (existing.declaration.name == nsName) { self.state.fail(f"conflicting native enum namespace '{nsName}'"); }
+			}
+			Map<string, bool> seenMembers = {};
+			Node owner = self.types.node(NK_CLASS_DECL);
+			owner.name = nsName;
+			owner.isAbstract = true;
+			owner.sourceFile = binding.module;
+			for symbol in enumBinding.symbols {
+				if (!self.state.callbackExports.has(symbol)) { self.state.fail(f"enums.{nsName} names an unselected symbol '{symbol}'"); }
+				NativeNode declaration = self.state.callbackExports.get(symbol);
+				string memberName = "";
+				if (enumBinding.rename.has(symbol)) {
+					memberName = enumBinding.rename.get(symbol);
+				} else {
+					string stripped = symbol;
+					if (!enumBinding.stripPrefix.isEmpty() && stripped.startsWith(enumBinding.stripPrefix)) {
+						stripped = stripped.substring(enumBinding.stripPrefix.length, stripped.length - enumBinding.stripPrefix.length);
+					}
+					memberName = enumBinding.style == "camelCase" ? self.camelCase(stripped) : stripped;
+				}
+				if (!self.isIdentifier(memberName)) { self.state.fail(f"enums.{nsName}: symbol '{symbol}' produces invalid member identifier '{memberName}'"); }
+				if (seenMembers.has(memberName)) { self.state.fail(f"enums.{nsName}: duplicate projected member '{memberName}'"); }
+				seenMembers.put(memberName, true);
+				Node field = self.types.node(NK_FIELD_DECL);
+				field.access = "class";
+				field.name = memberName;
+				if (declaration.kind == NNK_NATIVE_CONSTANT) {
+					field.type = self.types.type(declaration.valueType);
+					field.type.isConst = true;
+					field.initializer = self.constantLiteral(declaration);
+				} else if (declaration.kind == NNK_NATIVE_STRING_CONSTANT) {
+					NativeNode? pointee = declaration.valueType.kind == NNK_NATIVE_POINTER ? declaration.valueType.pointee : null;
+					if (pointee == null || pointee.kind != NNK_NATIVE_BUILTIN || pointee.name != "char" || !pointee.qualifiers.isConst || declaration.valueType.qualifiers.isConst) { self.state.fail("native string constant requires its literal's const char pointer"); }
+					field.type = self.types.type(declaration.valueType);
+					Node strLit = self.types.node(NK_STRING_LITERAL);
+					strLit.valueString = self.quoteCString(declaration.stringValue);
+					field.initializer = strLit;
+				} else if (declaration.kind == NNK_NATIVE_POINTER_CONSTANT) {
+					Node fieldType = self.types.type(declaration.valueType);
+					field.type = fieldType;
+					Node uintType = self.types.node(NK_TYPE_EXPR);
+					uintType.base = "uintptr_t";
+					Node innerCast = self.types.node(NK_CAST_EXPR);
+					innerCast.targetType = uintType;
+					innerCast.expr = self.types.integer(declaration.decimalValue, "ULL");
+					Node outerCast = self.types.node(NK_CAST_EXPR);
+					outerCast.targetType = fieldType;
+					outerCast.expr = innerCast;
+					field.initializer = outerCast;
+				} else {
+					self.state.fail(f"enums.{nsName} requires selected C constants (got '{symbol}')");
+				}
+				owner.membersMut().push(field);
+			}
+			var generated = FeNativeImportedDeclaration(owner, binding.module, binding.header);
+			generated.generatedInput = true;
+			self.state.inputClasses.push(generated);
+		}
+	}
+
+	private bool isMacroScalar(string base) { return ["void", "bool", "char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long", "unsigned long long", "float", "double", "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t", "size_t", "ssize_t", "intptr_t", "uintptr_t", "ptrdiff_t"].contains(base); }
+
+	private Node parseMacroType(string spelling, bool allowVoid = false) {
+		string text = spelling.trim();
+		int pointerDepth = 0;
+		while (text.endsWith("*")) {
+			pointerDepth++;
+			text = text.substring(0, text.length - 1).trim();
+		}
+		if (pointerDepth > 2) { self.state.fail(f"macro-wrappers: unsupported C type '{spelling}'"); }
+		bool isConst = false;
+		if (text.startsWith("const ")) {
+			isConst = true;
+			text = text.substring(6, text.length - 6).trim();
+		}
+		if (text.startsWith("struct ")) { text = text.substring(7, text.length - 7).trim(); }
+		else if (text.startsWith("union ")) { text = text.substring(6, text.length - 6).trim(); }
+		var tokens = Strings.split(text, " ");
+		Vector<string> nonEmpty = [];
+		for token in tokens {
+			string t = token.trim();
+			if (!t.isEmpty()) { nonEmpty.push(t); }
+		}
+		string base = Strings.join(nonEmpty, " ");
+		if (base.isEmpty()) { self.state.fail(f"macro-wrappers: unsupported C type '{spelling}'"); }
+		if (base == "void" && pointerDepth == 0) {
+			if (!allowVoid || isConst) { self.state.fail(f"macro-wrappers: unsupported C type '{spelling}'"); }
+			Node voidType = self.types.node(NK_TYPE_EXPR);
+			voidType.base = "void";
+			return voidType;
+		}
+		if (!self.isMacroScalar(base)) {
+			if (!self.state.callbackExports.has(base)) { self.state.fail(f"macro-wrappers: unsupported C type '{spelling}'"); }
+			NativeNode selected = self.state.callbackExports.get(base);
+			if (selected.kind != NNK_NATIVE_TYPEDEF && selected.kind != NNK_NATIVE_RECORD_DECLARATION) { self.state.fail(f"macro-wrappers: unsupported C type '{spelling}'"); }
+		}
+		Node result = self.types.node(NK_TYPE_EXPR);
+		result.base = base;
+		result.isConst = isConst;
+		result.pointerDepth = pointerDepth;
+		return result;
+	}
+
+	public void projectMacroWrappers(FeNativeBinding binding) {
+		if (binding.macroWrappers.length == 0) { return; }
+		for wrapper in binding.macroWrappers {
+			for existing in self.state.declarations {
+				string existingName = existing.declaration.kind == NK_TYPEDEF_DECL ? existing.declaration.alias : existing.declaration.name;
+				if (existingName == wrapper.name) { self.state.fail(f"conflicting macro-wrappers declaration '{wrapper.name}'"); }
+			}
+			for existing in self.state.inputClasses {
+				if (existing.declaration.name == wrapper.name) { self.state.fail(f"conflicting macro-wrappers declaration '{wrapper.name}'"); }
+			}
+			Node returnType = self.parseMacroType(wrapper.returns, true);
+			Node decl = self.types.node(NK_FUNCTION_DECL);
+			decl.name = wrapper.name;
+			decl.returnType = returnType;
+			var contract = FeNativeCallContract();
+			contract.realtimeSafe = wrapper.realtimeSafe;
+			contract.nativeCallee = wrapper.macro;
+			Map<string, bool> seenParams = {};
+			for rawParam in wrapper.params {
+				int split = rawParam.lastIndexOf(" ");
+				if (split <= 0) { self.state.fail(f"macro-wrappers.{wrapper.name}: parameter '{rawParam}' must be '<type> <name>'"); }
+				string typeSpelling = rawParam.substring(0, split).trim();
+				string paramName = rawParam.substring(split + 1, rawParam.length - split - 1).trim();
+				if (!self.isIdentifier(paramName) || seenParams.has(paramName)) { self.state.fail(f"macro-wrappers.{wrapper.name}: invalid or duplicate parameter name '{paramName}'"); }
+				seenParams.put(paramName, true);
+				Node param = self.types.node(NK_PARAM);
+				param.name = paramName;
+				param.type = self.parseMacroType(typeSpelling, false);
+				decl.paramsMut().push(param);
+				contract.nonnullParameters.push(false);
+				contract.readOnlyBorrows.push(false);
+				contract.resourceParameters.push("");
+				contract.transparentParameters.push(false);
+			}
+			string identity = "macro-wrapper:" + wrapper.macro + ":" + wrapper.returns + ":" + Strings.join(wrapper.params, ",") + f":{wrapper.realtimeSafe}";
+			self.types.add(wrapper.name, decl, identity, "", false, contract);
 		}
 	}
 

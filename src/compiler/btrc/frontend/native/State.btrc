@@ -39,6 +39,10 @@ class NativeBindingState {
 
 	/* The binding's Objective-C NSError** outputs not yet consumed (F1). */
 	public Map<string, bool> errorOutputs = {};
+	public string stripPrefix = "";
+	public Map<string, string> rename = {};
+	public Map<string, bool> enumSymbols = {};
+	public Map<string, string> projectedNames = {};
 
 	/* Generated COM adapters count their claims and check their apartment
 	 * through Library.COM's COM.h (native-interop-ownership.md section 2.4). */

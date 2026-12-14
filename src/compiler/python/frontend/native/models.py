@@ -562,6 +562,7 @@ class NativeCallContract:
     # error-outputs; the BTRC method omits them (F1).
     error_outputs: tuple[int, ...] = ()
     span_parameters: tuple[NativeSpanProjection, ...] = ()
+    native_callee: str = ""
 
     @property
     def returns_owned(self):
@@ -599,6 +600,7 @@ class NativeCallContract:
             # adapter gives a function value the projected member signature.
             or any(self.transparent_parameters)
             or self.span_parameters
+            or bool(self.native_callee)
             else name
         )
 
@@ -647,6 +649,7 @@ class NativeHeaderSource(str):
         objective_c_protocol=False,
         resource_discriminator_type="",
         stdlib_owned: bool = False,
+        native_name: str = "",
     ):
         value = super().__new__(cls, module)
         value.header = header
@@ -669,6 +672,7 @@ class NativeHeaderSource(str):
         value.objective_c_protocol = objective_c_protocol
         value.resource_discriminator_type = resource_discriminator_type
         value.stdlib_owned = stdlib_owned
+        value.native_name = native_name
         return value
 
     def __getnewargs__(self):
@@ -693,4 +697,5 @@ class NativeHeaderSource(str):
             self.objective_c_protocol,
             self.resource_discriminator_type,
             self.stdlib_owned,
+            self.native_name,
         )

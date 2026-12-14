@@ -1261,8 +1261,17 @@ class ExpressionLowerer {
 			if (constant != null) {
 				Node valueType = TypeShape.copy(constant.type);
 				valueType.isConst = false;
-				Node literal = constant.initializer.kind == NK_UNARY_EXPR ? constant.initializer.operand : constant.initializer;
-				return IRNode.cast(self.cTypes.lower(valueType), IRNode.literal((constant.initializer.kind == NK_UNARY_EXPR ? "-" : "") + literal.raw));
+				string rawText = "";
+				if (constant.initializer.kind == NK_UNARY_EXPR) {
+					rawText = constant.initializer.op + constant.initializer.operand.raw;
+				} else if (constant.initializer.kind == NK_BINARY_EXPR) {
+					Node leftNode = constant.initializer.left;
+					string leftRaw = leftNode.kind == NK_UNARY_EXPR ? leftNode.op + leftNode.operand.raw : leftNode.raw;
+					rawText = "(" + leftRaw + " " + constant.initializer.op + " " + constant.initializer.right.raw + ")";
+				} else {
+					rawText = constant.initializer.raw;
+				}
+				return IRNode.cast(self.cTypes.lower(valueType), IRNode.literal(rawText));
 			}
 			if (!self.context.sourceLexicalBindings.has(node.name) && self.analyzed.nativeGlobalReturnsOwned(node.name)) {
 				Vector<IRNode> noArguments = [];
@@ -1279,6 +1288,10 @@ class ExpressionLowerer {
 			}
 			if (varTypes.has(node.name)) {
 				string cName = self.context.sourceCName(node.name);
+				if (!self.context.sourceLexicalBindings.has(node.name)) {
+					string nativeAlias = self.analyzed.nativeSymbolAlias(node.name);
+					if (!nativeAlias.isEmpty()) { cName = nativeAlias; }
+				}
 				if (self.context.sourceLexicalBindings.has(node.name) ? self.context.weakLocalBindings.has(node.name) : self.analyzed.weakGlobals.has(node.name)) {
 					return self.lowerWeakSlotLoad(IRNode.variable(cName), self.resolvedExpressionType(node, varTypes));
 				}
@@ -1288,6 +1301,8 @@ class ExpressionLowerer {
 			if (self.analyzed.weakGlobals.has(node.name)) {
 				return self.lowerWeakSlotLoad(IRNode.variable(node.name), self.resolvedExpressionType(node, varTypes));
 			}
+			string nativeAlias = self.analyzed.nativeSymbolAlias(node.name);
+			if (!nativeAlias.isEmpty()) { return IRNode.variable(nativeAlias); }
 			return IRNode.variable(node.name);
 		}
 		if (node.kind == NK_SELF_EXPR) { return IRNode.variable("self"); }

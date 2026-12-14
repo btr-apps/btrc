@@ -56,3 +56,7 @@ class NativeBindingState:
         self.com_binding = False
         self.com_tables = {}
         self.error_outputs = set()
+        self.strip_prefix = ""
+        self.rename = {}
+        self.enum_symbols = set()
+        self.projected_names = {}

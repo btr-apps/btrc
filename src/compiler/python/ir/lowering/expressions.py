@@ -288,14 +288,14 @@ class ExpressionLowerer:
         # name. A reference therefore folds to the constant's value, cast to its
         # projected type; the C unit declares nothing under the SDK name.
         self._folded_native_constants = {}
+        self._native_symbol_aliases: dict[str, str] = {}
         for declaration in analyzed.program.declarations:
-            if (
-                isinstance(declaration, VarDeclStmt)
-                and isinstance(getattr(declaration, "source_file", None), NativeHeaderSource)
-                and declaration.source_file.language in ("objective-c", "c++")
-                and declaration.initializer is not None
-            ):
-                self._folded_native_constants.setdefault(declaration.name, declaration)
+            source = getattr(declaration, "source_file", None)
+            if isinstance(declaration, VarDeclStmt) and isinstance(source, NativeHeaderSource):
+                if source.language in ("objective-c", "c++") and declaration.initializer is not None:
+                    self._folded_native_constants.setdefault(declaration.name, declaration)
+                if source.native_name:
+                    self._native_symbol_aliases.setdefault(declaration.name, source.native_name)
         self._prelowered_calls: dict[int, IRExpr] = {}
         self._types = types
         self._default_arguments = default_context
@@ -2308,10 +2308,23 @@ class ExpressionLowerer:
             return IRFunctionRef(name=self._cleanup_scope.foreign_entry(provenance.source_function_c_name(name)))
         constant = self._folded_native_constants.get(name)
         if constant is not None:
+            init = constant.initializer
+            if isinstance(init, UnaryExpr):
+                raw_text = f"{init.op}{init.operand.raw}"
+            elif isinstance(init, BinaryExpr):
+                left_raw = (
+                    f"{init.left.op}{init.left.operand.raw}" if isinstance(init.left, UnaryExpr) else init.left.raw
+                )
+                raw_text = f"({left_raw} {init.op} {init.right.raw})"
+            else:
+                raw_text = init.raw
             return IRCast(
                 target_type=CType(text=self._types.render(replace(constant.type, is_const=False))),
-                expr=IRLiteral(text=constant.initializer.raw),
+                expr=IRLiteral(text=raw_text),
             )
+        alias = self._native_symbol_aliases.get(name)
+        if alias is not None:
+            return self._source_identifier_var(node, alias)
         return self._source_identifier_var(node, name)
 
     def _source_identifier_var(self, node, c_name):

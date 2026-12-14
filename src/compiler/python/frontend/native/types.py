@@ -271,6 +271,7 @@ class NativeTypeImporter:
                 or previous_origin.type_spelling != origin.type_spelling
                 or previous_origin.read_only != origin.read_only
                 or previous_origin.value_only != origin.value_only
+                or previous_origin.native_name != origin.native_name
                 or previous_origin.call_contract != origin.call_contract
                 or previous_origin.resource != origin.resource
                 or (previous_origin.language != origin.language and not shared_c_record)
@@ -336,6 +337,7 @@ class NativeTypeImporter:
         resource=None,
         value_only=False,
         objective_c_protocol=False,
+        native_name="",
     ):
         key = (str(self._state.origin), name)
         if key in self._state.declarations:
@@ -346,6 +348,7 @@ class NativeTypeImporter:
                 or previous.source_file.type_spelling != type_spelling
                 or previous.source_file.read_only != read_only
                 or previous.source_file.value_only != value_only
+                or previous.source_file.native_name != native_name
                 or previous.source_file.call_contract != call_contract
                 or previous.source_file.resource != resource
                 or previous.source_file.objective_c_protocol != objective_c_protocol
@@ -362,6 +365,7 @@ class NativeTypeImporter:
             resource=resource,
             value_only=value_only,
             objective_c_protocol=objective_c_protocol,
+            native_name=native_name,
         )
         self._state.declarations[key] = declaration
         self._state.native_types[key] = native_type
