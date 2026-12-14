@@ -1173,7 +1173,12 @@ bool btrc_gpu_batch_texture_share(BtrcGpuBatch* batch, BtrcGpuTexture* texture, 
 
 bool btrc_gpu_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_batch_render_end(BtrcGpuBatch* batch);
+/* Sets the pixel viewport (finite coordinates, `width >= 0`, `minDepth` and
+ * `maxDepth` in `[0, 1]`; may extend beyond the render target and may use
+ * negative `height` for Y-flip on backends that support it). */
 void btrc_gpu_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth);
+/* Clips subsequent draws to the given rectangle, clamped to the current
+ * render pass dimensions. */
 void btrc_gpu_batch_set_scissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 void btrc_gpu_batch_set_stencil_reference(BtrcGpuBatch* batch, uint32_t reference);
 void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, float b, float a);

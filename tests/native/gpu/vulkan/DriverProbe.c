@@ -2029,6 +2029,81 @@ static void case_storage_mips(void) {
     vk->pipeline_destroy(pipeline);
 }
 
+/* Oversized viewports (beyond pass bounds, negative origin, equal/reversed
+ * depth range, zero width, negative height) and oversized/out-of-bounds
+ * scissors clamped to render target bounds. */
+static void case_viewport_and_scissor(void) {
+    enum { SIDE = 16 };
+    BtrcGpuTexture* color = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1, 1, 1, TARGET);
+    BtrcGpuRenderPipelineDescriptor desc = render_descriptor(&tintQuad__gpu);
+    desc.colorFormats[0] = BTRC_GPU_FORMAT_RGBA8_UNORM;
+    BtrcGpuPipeline* pipe = render_pipeline(&desc);
+
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    Corner whole[6];
+    square(whole, -1.0f, -1.0f, 1.0f, 1.0f, red);
+    const Placement one[1] = {{{0.0f, 0.0f}, 0, 0}};
+    BtrcGpuBuffer* wholeBuf = vertex_buffer(whole, sizeof whole, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* placeBuf = vertex_buffer(one, sizeof one, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* biasBuf = vertex_buffer(zero, sizeof zero, BTRC_GPU_BUFFER_STORAGE);
+
+    BtrcGpuRenderPassDescriptor pass;
+    memset(&pass, 0, sizeof pass);
+    pass.colorCount = 1;
+    pass.colors[0] = (BtrcGpuColorAttachment){
+        .texture = color,
+        .load = BTRC_GPU_LOAD_CLEAR,
+        .store = BTRC_GPU_STORE_KEEP,
+        .clear = {0.0f, 0.0f, 0.0f, 0.0f},
+    };
+    BtrcGpuError error = {0};
+    BtrcGpuBatch* batch = begin();
+    succeeded(vk->batch_render_begin(batch, &pass, &error), &error, "batch_render_begin");
+    Draw draw;
+    draw_init(&draw, &tintQuad__gpu, biasBuf, 1.0f);
+    vk->batch_set_vertex_buffer(batch, 0, wholeBuf, 0);
+    vk->batch_set_vertex_buffer(batch, 1, placeBuf, 0);
+    /* Oversized viewport (2x target, minDepth == maxDepth == 0) + scissor extending past target. */
+    vk->batch_set_viewport(batch, 0.0f, 0.0f, (float)(SIDE * 2u), (float)(SIDE * 2u), 0.0f, 0.0f);
+    vk->batch_set_scissor(batch, SIDE / 2u, 0u, 100u, 100u);
+    succeeded(vk->batch_draw(batch, pipe, &draw.arguments, 6, 1, 0, 0, &error), &error, "oversized viewport draw");
+    /* Negative origin + reversed depth + completely out-of-bounds scissor (clamped to empty). */
+    vk->batch_set_viewport(batch, -8.0f, -4.0f, (float)(SIDE * 2u), (float)(SIDE * 2u), 1.0f, 0.0f);
+    vk->batch_set_scissor(batch, SIDE + 8u, 0u, 16u, 16u);
+    succeeded(vk->batch_draw(batch, pipe, &draw.arguments, 6, 1, 0, 0, &error), &error, "out-of-bounds scissor draw");
+    /* Zero width and negative height must also pass Vulkan validation cleanly. */
+    vk->batch_set_viewport(batch, 0.0f, 0.0f, 0.0f, (float)SIDE, 0.0f, 1.0f);
+    vk->batch_set_scissor(batch, 0u, 0u, SIDE, SIDE);
+    succeeded(vk->batch_draw(batch, pipe, &draw.arguments, 6, 1, 0, 0, &error), &error, "zero-width viewport draw");
+    vk->batch_set_viewport(batch, 0.0f, (float)SIDE, (float)SIDE, -(float)SIDE, 0.0f, 1.0f);
+    vk->batch_set_scissor(batch, SIDE + 1u, SIDE + 1u, UINT32_MAX, UINT32_MAX);
+    succeeded(vk->batch_draw(batch, pipe, &draw.arguments, 6, 1, 0, 0, &error), &error, "negative-height viewport draw");
+    vk->batch_render_end(batch);
+    BtrcGpuBuffer* readback = record_texel_readback(batch, color, SIDE, SIDE, 4u);
+    submit_and_wait(batch);
+
+    const uint8_t* pixels = vk->buffer_contents(readback);
+    for (int y = 0; y < SIDE; y++) {
+        for (int x = 0; x < SIDE; x++) {
+            const uint8_t* p = pixels + (y * SIDE + x) * 4;
+            bool inside = x >= SIDE / 2;
+            uint8_t expectR = inside ? 255u : 0u;
+            uint8_t expectA = inside ? 255u : 0u;
+            if (p[0] != expectR || p[1] != 0u || p[2] != 0u || p[3] != expectA) {
+                fail("pixel (%d,%d) expected (%u,0,0,%u), got (%u,%u,%u,%u)", x, y, expectR, expectA, p[0], p[1], p[2], p[3]);
+            }
+        }
+    }
+
+    vk->buffer_destroy(readback);
+    vk->buffer_destroy(biasBuf);
+    vk->buffer_destroy(placeBuf);
+    vk->buffer_destroy(wholeBuf);
+    vk->pipeline_destroy(pipe);
+    vk->texture_destroy(color);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -2083,6 +2158,8 @@ int main(int argc, char** argv) {
         case_shared_dmabuf();
     } else if (strcmp(current, "storage_mips") == 0) {
         case_storage_mips();
+    } else if (strcmp(current, "viewport_and_scissor") == 0) {
+        case_viewport_and_scissor();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {

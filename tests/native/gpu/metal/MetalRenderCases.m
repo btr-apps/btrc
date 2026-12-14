@@ -563,6 +563,27 @@ static void caseViewport(void) {
 	expectPixel(pixels, WIDTH, 8u, 8u, 0, 0, 0, 0);
 	expectPixel(pixels, WIDTH, 40u, 24u, 0, 0, 0, 0);
 	free(pixels);
+
+	/* Oversized viewport (2x target, equal depth bounds), negative origin with
+	 * reversed depths, and oversized/out-of-bounds scissors clamped cleanly. */
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass, &harnessError), "%s", harnessError.message);
+	bindQuad(batch, &scene);
+	/* Viewport twice the target size with equal depths; scissor overflows right and bottom edges. */
+	harnessDriver->batch_set_viewport(batch, 0.0f, 0.0f, (float)(WIDTH * 2u), (float)(HEIGHT * 2u), 0.0f, 0.0f);
+	harnessDriver->batch_set_scissor(batch, 48u, 0u, 100u, 100u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	/* Completely outside the target: clamped to an empty scissor so nothing is overwritten. */
+	harnessDriver->batch_set_viewport(batch, -16.0f, -8.0f, (float)(WIDTH * 2u), (float)(HEIGHT * 2u), 1.0f, 0.0f);
+	harnessDriver->batch_set_scissor(batch, WIDTH + 16u, 0u, 16u, 16u);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, pipeline, &arguments, 6u, 2u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+	pixels = download(target, 0u, 0u, WIDTH, HEIGHT, 1u, 4u);
+	/* Instance 0 spans x in [0, 64), y in [0, 64) in the 128x64 viewport; scissor keeps x in [48, 64). */
+	expectPixel(pixels, WIDTH, 52u, 4u, 0, 255, 0, 255);
+	expectPixel(pixels, WIDTH, 16u, 4u, 0, 0, 0, 0);
+	free(pixels);
 	harnessDriver->pipeline_destroy(pipeline);
 	harnessDriver->texture_destroy(target);
 	sceneDestroy(&scene);

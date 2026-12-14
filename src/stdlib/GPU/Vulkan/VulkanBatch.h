@@ -1725,15 +1725,36 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
             return bvk_encode_render_begin(encoder, position, error);
         case BVK_RENDER_END:
             device->vk.CmdEndRenderPass(encoder->commands);
+            encoder->width = 0u;
+            encoder->height = 0u;
             return true;
         case BVK_SET_VIEWPORT: {
-            /* A positive height: the emitter already turned clip-space y. */
-            VkViewport viewport = {command->u.viewport.x, command->u.viewport.y, command->u.viewport.width, command->u.viewport.height, command->u.viewport.minDepth, command->u.viewport.maxDepth};
+            /* Vulkan 1.1+ allows positive, zero, or negative height, while
+             * width must be strictly positive (VUID-VkViewport-width-01770). */
+            float width = command->u.viewport.width == 0.0f ? FLT_MIN : command->u.viewport.width;
+            VkViewport viewport = {command->u.viewport.x, command->u.viewport.y, width, command->u.viewport.height, command->u.viewport.minDepth, command->u.viewport.maxDepth};
             device->vk.CmdSetViewport(encoder->commands, 0, 1, &viewport);
             return true;
         }
         case BVK_SET_SCISSOR: {
-            VkRect2D scissor = {{(int32_t)command->u.scissor.x, (int32_t)command->u.scissor.y}, {command->u.scissor.width, command->u.scissor.height}};
+            uint32_t sx = command->u.scissor.x;
+            uint32_t sy = command->u.scissor.y;
+            uint32_t sw = command->u.scissor.width;
+            uint32_t sh = command->u.scissor.height;
+            if (encoder->width > 0u && encoder->height > 0u) {
+                if (sx >= encoder->width || sy >= encoder->height) {
+                    sx = 0u;
+                    sy = 0u;
+                    sw = 0u;
+                    sh = 0u;
+                } else {
+                    uint32_t maxW = encoder->width - sx;
+                    uint32_t maxH = encoder->height - sy;
+                    if (sw > maxW) { sw = maxW; }
+                    if (sh > maxH) { sh = maxH; }
+                }
+            }
+            VkRect2D scissor = {{(int32_t)sx, (int32_t)sy}, {sw, sh}};
             device->vk.CmdSetScissor(encoder->commands, 0, 1, &scissor);
             return true;
         }

@@ -159,6 +159,8 @@ struct BtrcGpuBatch {
 	BtrcGpuSurface* presentedSurface; /* retained while batch is uncommitted or executing */
 	void* presentedDrawable;          /* retained id<CAMetalDrawable> until commit/discard */
 	void* passDescriptor;             /* held MTLRenderPassDescriptor, reused by every pass */
+	uint32_t passWidth;
+	uint32_t passHeight;
 	struct BtrcGpuBatch* nextFree;
 };
 
@@ -1408,6 +1410,8 @@ static void btrcMetalEndEncoders(BtrcGpuBatch* batch) {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) endEncoding];
 		btrcMetalUnhold(batch->render);
 		batch->render = NULL;
+		batch->passWidth = 0u;
+		batch->passHeight = 0u;
 	}
 }
 
@@ -1968,6 +1972,20 @@ static bool btrcMetalBatchRenderBegin(BtrcGpuBatch* batch, const BtrcGpuRenderPa
 		batch->indexBuffer = NULL;
 		batch->indexOffset = 0u;
 		batch->indexType = MTLIndexTypeUInt32;
+		uint32_t passWidth = 0u;
+		uint32_t passHeight = 0u;
+		if (descriptor->colorCount > 0u) {
+			id<MTLTexture> target = BTRC_METAL(id<MTLTexture>, descriptor->colors[0].texture->texture);
+			uint32_t level = descriptor->colors[0].mipLevel;
+			passWidth = level >= 32u ? 1u : ((uint32_t)target.width >> level);
+			passHeight = level >= 32u ? 1u : ((uint32_t)target.height >> level);
+		} else if (depth->texture != NULL) {
+			id<MTLTexture> target = BTRC_METAL(id<MTLTexture>, depth->texture->texture);
+			passWidth = (uint32_t)target.width;
+			passHeight = (uint32_t)target.height;
+		}
+		batch->passWidth = passWidth > 0u ? passWidth : 1u;
+		batch->passHeight = passHeight > 0u ? passHeight : 1u;
 		return true;
 	}
 }
@@ -1976,6 +1994,8 @@ static void btrcMetalBatchRenderEnd(BtrcGpuBatch* batch) {
 	@autoreleasepool {
 		btrcMetalEndEncoders(batch);
 		batch->indexBuffer = NULL;
+		batch->passWidth = 0u;
+		batch->passHeight = 0u;
 	}
 }
 
@@ -1984,6 +2004,19 @@ static void btrcMetalBatchSetViewport(BtrcGpuBatch* batch, float x, float y, flo
 }
 
 static void btrcMetalBatchSetScissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+	if (batch->passWidth > 0u && batch->passHeight > 0u) {
+		if (x >= batch->passWidth || y >= batch->passHeight) {
+			x = 0u;
+			y = 0u;
+			width = 0u;
+			height = 0u;
+		} else {
+			uint32_t maxWidth = batch->passWidth - x;
+			uint32_t maxHeight = batch->passHeight - y;
+			if (width > maxWidth) { width = maxWidth; }
+			if (height > maxHeight) { height = maxHeight; }
+		}
+	}
 	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setScissorRect:(MTLScissorRect){x, y, width, height}];
 }
 

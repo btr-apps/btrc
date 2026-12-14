@@ -59,6 +59,7 @@
 #include "../core/btrc_gpu_backend_defaults.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -2600,6 +2601,20 @@ void btrc_gpu_batch_render_end(BtrcGpuBatch* handle) {
     batch->inPass = false;
 }
 
+static void front_clamp_scissor(uint32_t* x, uint32_t* y, uint32_t* width, uint32_t* height, uint32_t passWidth, uint32_t passHeight) {
+    if (*x >= passWidth || *y >= passHeight) {
+        *x = 0u;
+        *y = 0u;
+        *width = 0u;
+        *height = 0u;
+        return;
+    }
+    uint32_t maxWidth = passWidth - *x;
+    uint32_t maxHeight = passHeight - *y;
+    if (*width > maxWidth) { *width = maxWidth; }
+    if (*height > maxHeight) { *height = maxHeight; }
+}
+
 void btrc_gpu_batch_set_viewport(BtrcGpuBatch* handle, float x, float y, float width, float height, float minDepth, float maxDepth) {
     FrontBatch* batch = front_batch(handle);
     if (batch == NULL) { return; }
@@ -2607,9 +2622,11 @@ void btrc_gpu_batch_set_viewport(BtrcGpuBatch* handle, float x, float y, float w
         front_defer(batch, "a viewport was set outside a render pass");
         return;
     }
-    /* Each comparison is false for a NaN, so one test covers all six. */
-    if (!(width > 0.0f && height > 0.0f && x >= 0.0f && y >= 0.0f && x + width <= (float)batch->passWidth && y + height <= (float)batch->passHeight && minDepth >= 0.0f && maxDepth <= 1.0f && minDepth <= maxDepth)) {
-        front_defer(batch, "a viewport of %g x %g at (%g, %g) with depth %g to %g does not fit a %u x %u render target", (double)width, (double)height, (double)x, (double)y, (double)minDepth, (double)maxDepth, (unsigned)batch->passWidth, (unsigned)batch->passHeight);
+    /* Viewports may extend beyond the render target or use negative height
+     * for Y-flip; only non-finite values, negative width, or depths outside
+     * [0, 1] are invalid. Each depth comparison is false for NaN. */
+    if (!(isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height) && width >= 0.0f && minDepth >= 0.0f && minDepth <= 1.0f && maxDepth >= 0.0f && maxDepth <= 1.0f)) {
+        front_defer(batch, "a viewport of %g x %g at (%g, %g) with depth %g to %g is invalid", (double)width, (double)height, (double)x, (double)y, (double)minDepth, (double)maxDepth);
         return;
     }
     batch->device->driver->batch_set_viewport(batch->backend, x, y, width, height, minDepth, maxDepth);
@@ -2622,10 +2639,7 @@ void btrc_gpu_batch_set_scissor(BtrcGpuBatch* handle, uint32_t x, uint32_t y, ui
         front_defer(batch, "a scissor rectangle was set outside a render pass");
         return;
     }
-    if (!front_range_fits(x, width, batch->passWidth) || !front_range_fits(y, height, batch->passHeight)) {
-        front_defer(batch, "a scissor rectangle of %u x %u at (%u, %u) does not fit a %u x %u render target", (unsigned)width, (unsigned)height, (unsigned)x, (unsigned)y, (unsigned)batch->passWidth, (unsigned)batch->passHeight);
-        return;
-    }
+    front_clamp_scissor(&x, &y, &width, &height, batch->passWidth, batch->passHeight);
     batch->device->driver->batch_set_scissor(batch->backend, x, y, width, height);
 }
 

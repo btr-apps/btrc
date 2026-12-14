@@ -63,6 +63,7 @@
 
 #include "VulkanApi.h"
 
+#include <float.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #if !defined(_WIN32)

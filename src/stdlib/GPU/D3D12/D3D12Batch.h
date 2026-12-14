@@ -1343,12 +1343,35 @@ static bool bdx_encode(BdxEncoder* encoder, BtrcGpuError* error) {
             case BDX_OP_RENDER_BEGIN: bdx_encode_render_begin(encoder, command->u.pass); break;
             case BDX_OP_RENDER_END: bdx_encode_render_end(encoder); break;
             case BDX_OP_VIEWPORT: {
-                D3D12_VIEWPORT viewport = {command->u.viewport.x, command->u.viewport.y, command->u.viewport.width, command->u.viewport.height, command->u.viewport.minDepth, command->u.viewport.maxDepth};
+                float y = command->u.viewport.y;
+                float height = command->u.viewport.height;
+                if (height < 0.0f) {
+                    y += height;
+                    height = -height;
+                }
+                D3D12_VIEWPORT viewport = {command->u.viewport.x, y, command->u.viewport.width, height, command->u.viewport.minDepth, command->u.viewport.maxDepth};
                 ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
                 break;
             }
             case BDX_OP_SCISSOR: {
-                D3D12_RECT rect = {(LONG)command->u.scissor.x, (LONG)command->u.scissor.y, (LONG)(command->u.scissor.x + command->u.scissor.width), (LONG)(command->u.scissor.y + command->u.scissor.height)};
+                uint32_t sx = command->u.scissor.x;
+                uint32_t sy = command->u.scissor.y;
+                uint32_t sw = command->u.scissor.width;
+                uint32_t sh = command->u.scissor.height;
+                if (encoder->pass != NULL) {
+                    if (sx >= encoder->pass->width || sy >= encoder->pass->height) {
+                        sx = 0u;
+                        sy = 0u;
+                        sw = 0u;
+                        sh = 0u;
+                    } else {
+                        uint32_t maxW = encoder->pass->width - sx;
+                        uint32_t maxH = encoder->pass->height - sy;
+                        if (sw > maxW) { sw = maxW; }
+                        if (sh > maxH) { sh = maxH; }
+                    }
+                }
+                D3D12_RECT rect = {(LONG)sx, (LONG)sy, (LONG)(sx + sw), (LONG)(sy + sh)};
                 ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
                 break;
             }

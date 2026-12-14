@@ -63,6 +63,7 @@ CASES = (
     "general_blend_and_depth_only",
     "shared_dmabuf",
     "storage_mips",
+    "viewport_and_scissor",
 )
 RENDER_FORMS = ("direct", "indexed", "indirect", "indirect-indexed")
 # The attachments a configured GPU view renders with: 4x color and depth, or

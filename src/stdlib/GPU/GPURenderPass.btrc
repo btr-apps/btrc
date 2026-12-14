@@ -162,7 +162,9 @@ class GPURenderPass {
 
 	/// Sets the pixel viewport and the minimum and maximum depth used for subsequent draws.
 	public void setViewport(double x, double y, double width, double height, double minDepth = 0.0, double maxDepth = 1.0) {
-		if (width <= 0.0 || height <= 0.0 || minDepth < 0.0 || maxDepth > 1.0 || minDepth > maxDepth) { throw "GPU viewport needs a positive size and depths with 0 <= min <= max <= 1"; }
+		if (!(x - x == 0.0 && y - y == 0.0 && width - width == 0.0 && height - height == 0.0 && width >= 0.0 && minDepth >= 0.0 && minDepth <= 1.0 && maxDepth >= 0.0 && maxDepth <= 1.0)) {
+			throw "GPU viewport needs finite coordinates, non-negative width, and depths in [0, 1]";
+		}
 		btrc_gpu_batch_set_viewport(self.open(), (float)x, (float)y, (float)width, (float)height, (float)minDepth, (float)maxDepth);
 	}
 

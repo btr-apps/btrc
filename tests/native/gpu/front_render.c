@@ -1,6 +1,7 @@
 /* Textures, samplers, render passes, draws and surfaces through the front:
  * what it rejects, what it forwards, and how a surface frame lives. */
 #include "front_test.h"
+#include <math.h>
 
 static void test_textures_and_samplers(BtrcGpuDevice* device) {
     BtrcGpuTextureDescriptor descriptor = front_texture_descriptor(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, 64u, 32u, 1u, BTRC_GPU_TEXTURE_SAMPLED);
@@ -279,15 +280,36 @@ static void test_draws(BtrcGpuDevice* device) {
     /* A new pass forgets the buffers of the last one. */
     ACCEPTED(btrc_gpu_batch_render_begin(batch, &pass, &error_));
     REJECTED(btrc_gpu_batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &error_), "vertex buffers");
-    /* A rejected setter is reported by the next draw and by submit. */
+    /* Oversized viewports (including negative origins, equal/reversed depths,
+     * zero width, and negative height for Y-flip) are accepted, and oversized
+     * scissors are clamped to the pass bounds rather than rejected. */
     btrc_gpu_batch_set_vertex_buffer(batch, 0u, corners, 0u);
+    btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 0.0f);
+    btrc_gpu_batch_set_viewport(batch, -16.0f, -8.0f, 128.0f, 64.0f, 1.0f, 0.0f);
+    btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, 0.0f, 32.0f, 0.0f, 1.0f);
+    btrc_gpu_batch_set_viewport(batch, 0.0f, 32.0f, 64.0f, -32.0f, 0.0f, 1.0f);
+    CHECK(btrc_gpu_fake_call_count("batch_set_viewport") == 5u);
     btrc_gpu_batch_set_scissor(batch, 60u, 0u, 16u, 16u);
-    CHECK(btrc_gpu_fake_call_count("batch_set_scissor") == 1u);
-    REJECTED(btrc_gpu_batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &error_), "scissor rectangle of 16 x 16 at (60, 0)");
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_set_scissor x=60 y=0 width=4 height=16") != NULL);
+    btrc_gpu_batch_set_scissor(batch, 100u, 0u, 16u, 16u);
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_set_scissor x=0 y=0 width=0 height=0") != NULL);
+    btrc_gpu_batch_set_scissor(batch, 10u, 8u, UINT32_MAX, UINT32_MAX);
+    CHECK(strstr(btrc_gpu_fake_log(), "batch_set_scissor x=10 y=8 width=54 height=24") != NULL);
+    CHECK(btrc_gpu_fake_call_count("batch_set_scissor") == 4u);
+    ACCEPTED(btrc_gpu_batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &error_));
+    /* A rejected setter is reported by the next draw and by submit. */
+    btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.5f);
+    CHECK(btrc_gpu_fake_call_count("batch_set_viewport") == 5u);
+    REJECTED(btrc_gpu_batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &error_), "viewport");
     btrc_gpu_batch_render_end(batch);
     memset(&error, 0, sizeof error);
     CHECK(btrc_gpu_batch_submit(batch, &error) == NULL);
-    CHECK(error.status == BTRC_GPU_INVALID_ARGUMENT && strstr(error.message, "scissor") != NULL);
+    CHECK(error.status == BTRC_GPU_INVALID_ARGUMENT && strstr(error.message, "viewport") != NULL);
+
+    batch = front_new_batch(device);
+    btrc_gpu_batch_set_scissor(batch, 0u, 0u, 1u, 1u);
+    memset(&error, 0, sizeof error);
+    CHECK(btrc_gpu_batch_submit(batch, &error) == NULL && strstr(error.message, "outside a render pass") != NULL);
 
     batch = front_new_batch(device);
     btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f);
@@ -295,12 +317,14 @@ static void test_draws(BtrcGpuDevice* device) {
     CHECK(btrc_gpu_batch_submit(batch, &error) == NULL && strstr(error.message, "outside a render pass") != NULL);
     batch = front_new_batch(device);
     ACCEPTED(btrc_gpu_batch_render_begin(batch, &pass, &error_));
-    btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, 128.0f, 32.0f, 0.0f, 1.0f);
+    btrc_gpu_batch_set_viewport(batch, 0.0f, 0.0f, -1.0f, 32.0f, 0.0f, 1.0f);
+    btrc_gpu_batch_set_viewport(batch, NAN, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f);
+    btrc_gpu_batch_set_viewport(batch, 0.0f, INFINITY, 64.0f, 32.0f, 0.0f, 1.0f);
     btrc_gpu_batch_set_vertex_buffer(batch, 8u, corners, 0u);
     btrc_gpu_batch_set_index_buffer(batch, corners, BTRC_GPU_INDEX_UINT32, 0u);
     REJECTED(btrc_gpu_batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &error_), "viewport");
     btrc_gpu_batch_discard(batch);
-    CHECK(btrc_gpu_fake_call_count("batch_set_viewport") == 1u && btrc_gpu_fake_call_count("batch_set_vertex_buffer") == 2u && btrc_gpu_fake_call_count("batch_set_index_buffer") == 1u);
+    CHECK(btrc_gpu_fake_call_count("batch_set_viewport") == 5u && btrc_gpu_fake_call_count("batch_set_vertex_buffer") == 2u && btrc_gpu_fake_call_count("batch_set_index_buffer") == 1u);
 
     btrc_gpu_pipeline_destroy(pipeline);
     btrc_gpu_pipeline_destroy(NULL);
