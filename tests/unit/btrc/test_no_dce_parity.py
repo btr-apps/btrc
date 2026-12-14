@@ -190,7 +190,7 @@ ANDROID_POSIX_STUBS = {
         "int poll(struct pollfd *fds, nfds_t nfds, int timeout);\n"
     ),
     "pthread.h": (
-        "#include <signal.h>\n"
+        "#include <signal.h>\n#include <time.h>\n"
         "typedef unsigned long pthread_t;\n"
         "typedef struct { int unused; } pthread_mutex_t;\n"
         "typedef struct { int unused; } pthread_mutexattr_t;\n"
@@ -207,10 +207,12 @@ ANDROID_POSIX_STUBS = {
         "int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a);\n"
         "int pthread_cond_destroy(pthread_cond_t *c);\n"
         "int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m);\n"
+        "int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abstime);\n"
         "int pthread_cond_signal(pthread_cond_t *c);\n"
         "int pthread_cond_broadcast(pthread_cond_t *c);\n"
         "int pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg);\n"
         "int pthread_join(pthread_t t, void **ret);\n"
+        "int pthread_detach(pthread_t t);\n"
         "int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);\n"
     ),
     "sched.h": "int sched_yield(void);\n",
@@ -224,7 +226,41 @@ ANDROID_POSIX_STUBS = {
         "int sigwait(const sigset_t *set, int *sig);\n"
         "int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);\n"
     ),
-    "stdint.h": "typedef unsigned int uint32_t;\n",
+    "stdint.h": (
+        "#ifndef _BTRC_STUB_STDINT_H\n"
+        "#define _BTRC_STUB_STDINT_H\n"
+        "#include <stddef.h>\n"
+        "typedef signed char int8_t;\n"
+        "typedef unsigned char uint8_t;\n"
+        "typedef short int16_t;\n"
+        "typedef unsigned short uint16_t;\n"
+        "typedef int int32_t;\n"
+        "typedef unsigned int uint32_t;\n"
+        "typedef long long int64_t;\n"
+        "typedef unsigned long long uint64_t;\n"
+        "typedef int8_t int_least8_t;\n"
+        "typedef uint8_t uint_least8_t;\n"
+        "typedef int16_t int_least16_t;\n"
+        "typedef uint16_t uint_least16_t;\n"
+        "typedef int32_t int_least32_t;\n"
+        "typedef uint32_t uint_least32_t;\n"
+        "typedef int64_t int_least64_t;\n"
+        "typedef uint64_t uint_least64_t;\n"
+        "typedef int8_t int_fast8_t;\n"
+        "typedef uint8_t uint_fast8_t;\n"
+        "typedef int16_t int_fast16_t;\n"
+        "typedef uint16_t uint_fast16_t;\n"
+        "typedef int32_t int_fast32_t;\n"
+        "typedef uint32_t uint_fast32_t;\n"
+        "typedef int64_t int_fast64_t;\n"
+        "typedef uint64_t uint_fast64_t;\n"
+        "typedef long intptr_t;\n"
+        "typedef unsigned long uintptr_t;\n"
+        "typedef long long intmax_t;\n"
+        "typedef unsigned long long uintmax_t;\n"
+        "#define SIZE_MAX (~(size_t)0)\n"
+        "#endif\n"
+    ),
     "stdio.h": (
         "typedef struct FILE FILE;\n"
         "extern FILE *stderr;\n"
@@ -318,12 +354,17 @@ ANDROID_POSIX_STUBS = {
     ),
     "termios.h": "struct termios { unsigned int c_iflag; unsigned int c_oflag; unsigned int c_cflag; unsigned int c_lflag; };\n",
     "time.h": (
+        "#ifndef _BTRC_STUB_TIME_H\n"
+        "#define _BTRC_STUB_TIME_H\n"
         "#include <stddef.h>\n"
         "typedef long time_t;\n"
         "struct timespec { long tv_sec; long tv_nsec; };\n"
         "#define CLOCK_MONOTONIC 1\n"
+        "#define TIME_UTC 1\n"
         "int clock_gettime(int clk_id, struct timespec *tp);\n"
+        "int timespec_get(struct timespec *ts, int base);\n"
         "int nanosleep(const struct timespec *req, struct timespec *rem);\n"
+        "#endif\n"
     ),
     "unistd.h": (
         "#include <stddef.h>\n#include <sys/types.h>\n"
