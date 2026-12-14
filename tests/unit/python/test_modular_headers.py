@@ -1,0 +1,557 @@
+"""Stage M4 modular header emission, signature-edit modularity, multi-shard lowering, and incremental error effects.
+
+Covers both `btrcpy` and `btrcc` plus cross-compiler cache interchange, asserting:
+- Body-only edits leave `unit-*.h` and `pkg-*.h` byte-identical.
+- Signature edits (add method, add field, change signature + update caller, default argument edit,
+  add non-cyclable class, signature revert) stay 100% modular (`modular-analysis=...`, 0 whole-program
+  fallback), emit 0 clean-vs-incremental diffs across every `.c` and `.h` file, and compile & run cleanly.
+- Multi-shard non-generic groups (`shards >= 2`) stay 100% modular on both body edits and upstream
+  dependency signature edits.
+- Incremental Horn-clause error-effect solving keeps local `try/catch` and non-throwing edits modular
+  while safely falling back when an existing exported callable flips throwing <-> non-throwing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from src.compiler.python.application.compiler import Compiler
+from src.compiler.python.application.results import CompilerOptions
+from src.compiler.python.artifacts.cache import CompilerCache
+from tests.unit.python.test_module_record_interchange import (
+    _driver,
+    module_record_driver,  # noqa: F401
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+MODULAR_RE = re.compile(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)")
+UNITS_RE = re.compile(r"module-units=lowered:(\d+),reused:(\d+)")
+
+
+def _compiler_cmd(frontend: str, request: pytest.FixtureRequest) -> list[str]:
+    if frontend == "python":
+        return [sys.executable, "-m", "src.compiler.python.main"]
+    return [str(request.getfixturevalue("immutable_btrcc"))]
+
+
+def _run_compile(
+    frontend: str,
+    request: pytest.FixtureRequest,
+    src_dir: Path,
+    entry: str,
+    out_dir: Path,
+    cache_dir: Path,
+    extra_flags: list[str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], dict[str, str], str]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = out_dir / "program"
+    cmd = [
+        *_compiler_cmd(frontend, request),
+        entry,
+        "-o",
+        str(out_dir / "program.c"),
+        "--emit-units",
+        str(prefix),
+        "--module-units",
+        "--jobs",
+        "1",
+        *(extra_flags or []),
+    ]
+    env = {
+        **os.environ,
+        "BTRC_HOME": str(ROOT / "src"),
+        "PYTHONPATH": str(ROOT),
+        "BTRC_CACHE_DIR": str(cache_dir),
+        "BTRC_TIMING": "1",
+    }
+    env.pop("BTRC_MODULAR_ANALYSIS_ALWAYS", None)
+    if frontend == "python":
+        cmd.append("--profile")
+    proc = subprocess.run(cmd, cwd=src_dir, env=env, capture_output=True, text=True, timeout=180)
+    units: dict[str, str] = {}
+    headers: dict[str, str] = {}
+    primary = ""
+    if proc.returncode == 0 and (out_dir / "program.c").exists():
+        primary = (out_dir / "program.c").read_text(encoding="utf-8")
+        for path in sorted(out_dir.glob("program.unit-*.c")):
+            units[path.name] = path.read_text(encoding="utf-8")
+        for path in sorted(out_dir.glob("*.h")):
+            headers[path.name] = path.read_text(encoding="utf-8")
+    return proc, units, headers, primary
+
+
+def _parse_modular(stderr: str) -> tuple[int, int, int] | None:
+    match = MODULAR_RE.search(stderr)
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def _compile_and_run(out_dir: Path) -> int:
+    c_files = [str(out_dir / "program.c"), *(str(p) for p in sorted(out_dir.glob("program.unit-*.c")))]
+    exe = out_dir / "app"
+    cc = subprocess.run(
+        [
+            "/usr/bin/clang",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(out_dir),
+            *c_files,
+            "-o",
+            str(exe),
+            "-lm",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert cc.returncode == 0, cc.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    return run.returncode
+
+
+def _write_project(src_dir: Path) -> None:
+    src_dir.mkdir(parents=True, exist_ok=True)
+    (src_dir / "Model.btrc").write_text(
+        "class Model {\n"
+        "\tpublic int value;\n"
+        "\tpublic Model(int v) { self.value = v; }\n"
+        "\tpublic int compute(int k = 2) { return self.value * k; }\n"
+        "}\n"
+        "int helperScale(int x, int factor = 3) { return x * factor; }\n",
+        encoding="utf-8",
+    )
+    (src_dir / "Service.btrc").write_text(
+        'import "./Model.btrc";\n'
+        "int runService(int base) {\n"
+        "\tModel m = new Model(base);\n"
+        "\treturn m.compute() + helperScale(base);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src_dir / "PeerA.btrc").write_text(
+        "int peerA(int x) {\n\tint helper = x + 1;\n\treturn helper;\n}\n",
+        encoding="utf-8",
+    )
+    (src_dir / "PeerB.btrc").write_text(
+        'import "./PeerA.btrc";\nint peerB(int x) { return peerA(x) * 2; }\n',
+        encoding="utf-8",
+    )
+    (src_dir / "Main.btrc").write_text(
+        'import "./Service.btrc";\nimport "./PeerB.btrc";\nint main() {\n\treturn runService(4) + peerB(3);\n}\n',
+        encoding="utf-8",
+    )
+
+
+def _write_heavy_multishard_file(path: Path, import_line: str, call_expr: str, body_offset: int = 0) -> None:
+    """Emit a non-generic class whose total method shard weight exceeds 1200 (>= 2 shards)."""
+    methods: list[str] = []
+    for idx in range(10):
+        lines = [f"\tpublic int work{idx}(int x) {{", f"\t\tint acc = x + {idx + body_offset};"]
+        for step in range(28):
+            lines.append(f"\t\tif (acc > {step}) {{ acc = acc + 1; }} else {{ acc = acc + 2; }}")
+        lines.append("\t\treturn acc;")
+        lines.append("\t}")
+        methods.append("\n".join(lines))
+    methods.append(f"\tpublic int runAll(int x) {{ return {call_expr} + self.work0(x) + self.work9(x); }}")
+    body = f"{import_line}\nclass HeavyController {{\n" + "\n".join(methods) + "\n}\n"
+    path.write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_signature_edits_and_revert_stay_modular_and_match_clean(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Body edit, add method/field, signature change, default arg edit, add class, and revert stay 100% modular."""
+    src = tmp_path / "src"
+    cache = tmp_path / "cache"
+    _write_project(src)
+    flags = ["--no-stdlib"]
+
+    # 0. Cold build
+    r0, u0, h0, p0 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "cold", cache, flags)
+    assert r0.returncode == 0, r0.stderr
+    assert any(name.startswith("unit-Model-") and name.endswith(".h") for name in h0), sorted(h0)
+    assert _compile_and_run(tmp_path / "cold") == (4 * 2 + 4 * 3) + ((3 + 1) * 2)
+
+    # 1. Body-only edit in Model.btrc: header bytes stay 100% identical, importers cut off early.
+    (src / "Model.btrc").write_text(
+        "class Model {\n"
+        "\tpublic int value;\n"
+        "\tpublic Model(int v) { self.value = v; }\n"
+        "\tpublic int compute(int k = 2) { return self.value * k + 1; }\n"
+        "}\n"
+        "int helperScale(int x, int factor = 3) { return x * factor; }\n",
+        encoding="utf-8",
+    )
+    r1, _u1, h1, _p1 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "body", cache, flags)
+    assert r1.returncode == 0, r1.stderr
+    assert _parse_modular(r1.stderr) == (1, 4, 2), r1.stderr
+    assert h1 == h0, "body-only edit must not change any emitted modular header"
+    assert _compile_and_run(tmp_path / "body") == (4 * 2 + 1 + 4 * 3) + ((3 + 1) * 2)
+
+    # 2. Signature edit: add method, field, default argument change, and new non-cyclable class; update Service.
+    (src / "Model.btrc").write_text(
+        "class ExtraModel {\n"
+        "\tpublic int bonus;\n"
+        "\tpublic ExtraModel(int b) { self.bonus = b; }\n"
+        "}\n"
+        "class Model {\n"
+        "\tpublic int value;\n"
+        "\tpublic int bias;\n"
+        "\tpublic Model(int v) { self.value = v; self.bias = 5; }\n"
+        "\tpublic int compute(int k = 4) { return self.value * k + self.bias; }\n"
+        "\tpublic int extra(int d) { return self.value + d; }\n"
+        "}\n"
+        "int helperScale(int x, int factor = 2) { return x * factor; }\n",
+        encoding="utf-8",
+    )
+    (src / "Service.btrc").write_text(
+        'import "./Model.btrc";\n'
+        "int runService(int base) {\n"
+        "\tModel m = new Model(base);\n"
+        "\tExtraModel e = new ExtraModel(3);\n"
+        "\treturn m.compute() + m.extra(2) + helperScale(base) + e.bonus;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r2, u2, h2, p2 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "sig", cache, flags)
+    assert r2.returncode == 0, r2.stderr
+    mod2 = _parse_modular(r2.stderr)
+    assert mod2 is not None, f"signature edit fell back to whole-program:\n{r2.stderr}"
+    # Model, Service, Main analyzed; PeerA and PeerB reused untouched!
+    assert mod2[0] == 3 and mod2[1] == 2, f"unexpected modular stats {mod2}:\n{r2.stderr}"
+    assert h2 != h0
+
+    rc2, uc2, hc2, pc2 = _run_compile(
+        frontend, request, src, "Main.btrc", tmp_path / "sig_clean", tmp_path / "cache_sig_clean", flags
+    )
+    assert rc2.returncode == 0, rc2.stderr
+    assert u2 == uc2 and h2 == hc2 and p2 == pc2
+    expected_v2 = (4 * 4 + 5) + (4 + 2) + (4 * 2) + 3 + ((3 + 1) * 2)
+    assert _compile_and_run(tmp_path / "sig") == expected_v2
+
+    # 3. Revert Model.btrc and Service.btrc back to v0: must stay 100% modular with zero stale cache reuse.
+    _write_project(src)
+    r3, u3, h3, p3 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "revert", cache, flags)
+    assert r3.returncode == 0, r3.stderr
+    mod3 = _parse_modular(r3.stderr)
+    assert mod3 is not None, f"signature revert fell back to whole-program:\n{r3.stderr}"
+    assert mod3[0] == 3 and mod3[1] == 2, f"unexpected revert stats {mod3}:\n{r3.stderr}"
+    assert u3 == u0 and h3 == h0 and p3 == p0
+    assert _compile_and_run(tmp_path / "revert") == (4 * 2 + 4 * 3) + ((3 + 1) * 2)
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_multishard_group_body_and_dependency_signature_edits_stay_modular(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Multi-shard non-generic groups stay modular on both direct body edits and upstream signature edits."""
+    src = tmp_path / "src"
+    cache = tmp_path / "cache"
+    src.mkdir()
+    flags = ["--no-stdlib"]
+    (src / "Model.btrc").write_text(
+        "class Model {\n\tpublic int base;\n\tpublic Model(int b) { self.base = b; }\n\tpublic int get() { return self.base; }\n}\n",
+        encoding="utf-8",
+    )
+    _write_heavy_multishard_file(src / "Heavy.btrc", 'import "./Model.btrc";', "(new Model(x)).get()", body_offset=0)
+    (src / "Peer.btrc").write_text("int peerVal() { return 7; }\n", encoding="utf-8")
+    (src / "Main.btrc").write_text(
+        'import "./Heavy.btrc";\n'
+        'import "./Peer.btrc";\n'
+        "int main() {\n"
+        "\tHeavyController c = new HeavyController();\n"
+        "\treturn (c.runAll(1) + peerVal()) % 120;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    r0, u0, _h0, _p0 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "cold", cache, flags)
+    assert r0.returncode == 0, r0.stderr
+    heavy_shards = [name for name in u0 if "Heavy" in name]
+    assert len(heavy_shards) >= 2, f"expected Heavy.btrc to shard (>=2 units), got {sorted(u0)}"
+    cold_exit = _compile_and_run(tmp_path / "cold")
+
+    # 1. Direct body edit on multi-shard Heavy.btrc stays 100% modular and matches clean build.
+    _write_heavy_multishard_file(src / "Heavy.btrc", 'import "./Model.btrc";', "(new Model(x)).get()", body_offset=1)
+    r1, u1, h1, p1 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "heavy_body", cache, flags)
+    assert r1.returncode == 0, r1.stderr
+    mod1 = _parse_modular(r1.stderr)
+    assert mod1 == (1, 3, 1), f"multi-shard body edit failed modularity: {mod1}\n{r1.stderr}"
+    rc1, uc1, hc1, pc1 = _run_compile(
+        frontend, request, src, "Main.btrc", tmp_path / "heavy_body_clean", tmp_path / "cache_hb_clean", flags
+    )
+    assert rc1.returncode == 0, rc1.stderr
+    assert u1 == uc1 and h1 == hc1 and p1 == pc1
+    assert _compile_and_run(tmp_path / "heavy_body") != cold_exit
+
+    # 2. Signature edit on Model.btrc imported by multi-shard Heavy.btrc stays 100% modular!
+    (src / "Model.btrc").write_text(
+        "class Model {\n"
+        "\tpublic int base;\n"
+        "\tpublic int extra;\n"
+        "\tpublic Model(int b) { self.base = b; self.extra = 4; }\n"
+        "\tpublic int get() { return self.base + self.extra; }\n"
+        "\tpublic int bonus() { return self.extra * 2; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    _write_heavy_multishard_file(src / "Heavy.btrc", 'import "./Model.btrc";', "(new Model(x)).bonus()", body_offset=1)
+    r2, u2, h2, p2 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "heavy_sig", cache, flags)
+    assert r2.returncode == 0, r2.stderr
+    mod2 = _parse_modular(r2.stderr)
+    assert mod2 is not None and mod2[0] == 3 and mod2[1] == 1, (
+        f"multi-shard sig edit failed modularity: {mod2}\n{r2.stderr}"
+    )
+    rc2, uc2, hc2, pc2 = _run_compile(
+        frontend, request, src, "Main.btrc", tmp_path / "heavy_sig_clean", tmp_path / "cache_hs_clean", flags
+    )
+    assert rc2.returncode == 0, rc2.stderr
+    assert u2 == uc2 and h2 == hc2 and p2 == pc2
+    assert _compile_and_run(tmp_path / "heavy_sig") == _compile_and_run(tmp_path / "heavy_sig_clean")
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_incremental_error_effects_local_catch_modular_and_throw_flip_fallback(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Adding a local try/catch stays modular via Horn solver; flipping an existing export's throws falls back safely."""
+    src = tmp_path / "src"
+    cache = tmp_path / "cache"
+    src.mkdir()
+    flags = ["--no-stdlib"]
+    (src / "ErrLib.btrc").write_text(
+        'int alwaysThrows(int x) {\n\tif (x < 0) { throw "neg"; }\n\treturn x;\n}\n'
+        "int maybeThrows(int x) {\n\treturn x + 1;\n}\n",
+        encoding="utf-8",
+    )
+    (src / "Caller.btrc").write_text(
+        'import "./ErrLib.btrc";\nint runCaller(int x) {\n\treturn maybeThrows(x);\n}\n',
+        encoding="utf-8",
+    )
+    (src / "Peer.btrc").write_text(
+        'import "./ErrLib.btrc";\n'
+        "int peerOk() {\n"
+        "\ttry {\n"
+        "\t\treturn alwaysThrows(-1);\n"
+        "\t} catch (string e) {\n"
+        "\t\treturn 10;\n"
+        "\t}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "Main.btrc").write_text(
+        'import "./Caller.btrc";\n'
+        'import "./Peer.btrc";\n'
+        "int main() {\n"
+        "\ttry {\n"
+        "\t\treturn runCaller(-2) + peerOk();\n"
+        "\t} catch (string err) {\n"
+        "\t\treturn 99;\n"
+        "\t}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    r0, _, _, _ = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "cold", cache, flags)
+    assert r0.returncode == 0, r0.stderr
+    assert _compile_and_run(tmp_path / "cold") == 9
+
+    # 1. Body edit in Caller.btrc adds a local try/catch calling already-throwing alwaysThrows():
+    # clauses_digest changes and local handler atom L:runCaller#1 becomes true, while T:runCaller stays false!
+    (src / "Caller.btrc").write_text(
+        'import "./ErrLib.btrc";\n'
+        "int runCaller(int x) {\n"
+        "\ttry {\n"
+        "\t\treturn alwaysThrows(x);\n"
+        "\t} catch (string e) {\n"
+        "\t\treturn 42;\n"
+        "\t}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r1, u1, h1, p1 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "local_catch", cache, flags)
+    assert r1.returncode == 0, r1.stderr
+    mod1 = _parse_modular(r1.stderr)
+    assert mod1 is not None and mod1[0] <= 2 and mod1[1] >= 2, (
+        f"local try/catch edit should stay modular, got {mod1}:\n{r1.stderr}"
+    )
+    rc1, uc1, hc1, pc1 = _run_compile(
+        frontend, request, src, "Main.btrc", tmp_path / "local_catch_clean", tmp_path / "cache_lc_clean", flags
+    )
+    assert rc1.returncode == 0, rc1.stderr
+    assert u1 == uc1 and h1 == hc1 and p1 == pc1
+    assert _compile_and_run(tmp_path / "local_catch") == 52
+
+    # 2. Restore Caller calling maybeThrows, then flip existing export maybeThrows from non-throwing -> throwing!
+    (src / "Caller.btrc").write_text(
+        'import "./ErrLib.btrc";\nint runCaller(int x) { return maybeThrows(x); }\n',
+        encoding="utf-8",
+    )
+    r2, _, _, _ = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "restore_caller", cache, flags)
+    assert r2.returncode == 0, r2.stderr
+
+    (src / "ErrLib.btrc").write_text(
+        'int alwaysThrows(int x) {\n\tif (x < 0) { throw "neg"; }\n\treturn x;\n}\n'
+        'int maybeThrows(int x) {\n\tif (x < 0) { throw "flipped"; }\n\treturn x + 1;\n}\n',
+        encoding="utf-8",
+    )
+    r3, u3, h3, p3 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "throw_flip", cache, flags)
+    assert r3.returncode == 0, r3.stderr
+    # Must safely fall back so Main's catch handler becomes reachable for maybeThrows!
+    assert _parse_modular(r3.stderr) is None, f"throwing flip on existing export must fall back:\n{r3.stderr}"
+    rc3, uc3, hc3, pc3 = _run_compile(
+        frontend, request, src, "Main.btrc", tmp_path / "throw_flip_clean", tmp_path / "cache_tf_clean", flags
+    )
+    assert rc3.returncode == 0, rc3.stderr
+    assert u3 == uc3 and h3 == hc3 and p3 == pc3
+    assert _compile_and_run(tmp_path / "throw_flip") == 99
+
+
+def test_cross_compiler_signature_edit_interchange_byte_identical(
+    tmp_path: Path,
+    module_record_driver: Path,  # noqa: F811
+) -> None:
+    """btrcpy cold -> btrcc signature edit -> btrcpy revert all reuse each other's store byte-identically."""
+
+    class _SharedStore(CompilerCache):
+        def __init__(self, initial: dict[str, list[str]]) -> None:
+            self.records: dict[str, list[str]] = {k: list(v) for k, v in initial.items()}
+
+        def load_artifacts(self, *args, **kwargs):
+            return None
+
+        def store_artifacts(self, *args, **kwargs):
+            return None
+
+        def load_module_unit(self, identity: str, input_path: str | None = None):
+            row = self.records.get(identity)
+            if row is None:
+                return None
+            return row[0], row[1]
+
+        def load_module_artifacts(self, identity: str, input_path: str | None = None):
+            row = self.records.get(identity)
+            if row is None:
+                return None
+            return (
+                row[0],
+                row[1],
+                row[2] if len(row) > 2 else "",
+                row[3] if len(row) > 3 else "",
+            )
+
+        def store_module_unit(
+            self,
+            identity: str,
+            record: str,
+            text: str,
+            input_path: str | None = None,
+            *,
+            interface_header: str = "",
+            link_plan_fragment: str = "",
+        ) -> None:
+            row = [record, text]
+            if interface_header or link_plan_fragment:
+                row.extend((interface_header, link_plan_fragment))
+            self.records[identity] = row
+
+    root = tmp_path.resolve()
+    src = root / "src"
+    _write_project(src)
+    main = src / "Main.btrc"
+
+    # 1. Cold build by btrcpy populates shared store; verify btrcc cold build emits identical M2/M4 records.
+    py_store = _SharedStore({})
+    py_opts = CompilerOptions(
+        include_stdlib=False,
+        module_units=True,
+        units_prefix=str(root / "cold_py"),
+        use_cache=True,
+    )
+    py_cold = Compiler(cache=py_store).compile(main.read_text(encoding="utf-8"), str(main), py_opts)
+    assert py_cold.successful, py_cold.failure
+
+    cc_cold_req = root / "cold_cc.json"
+    cc_cold_req.write_text(
+        json.dumps({"prefix": str(root / "cold_cc"), "use_cache": True, "records": {}}),
+        encoding="utf-8",
+    )
+    cc_cold_proc = _driver(module_record_driver, "pipeline", cc_cold_req, str(main))
+    assert cc_cold_proc.returncode == 0, cc_cold_proc.stderr
+    cc_cold = json.loads(cc_cold_proc.stdout)
+    m4_kinds = {
+        "group-analysis-v2",
+        "group-interface-v2",
+        "group-summary-v2",
+        "modular-generation-v2",
+        "modular-latest-v2",
+        "modular-header-v1",
+    }
+    py_m4 = {k: v[:2] for k, v in py_store.records.items() if v[0] in m4_kinds}
+    cc_m4 = {k: v[:2] for k, v in cc_cold["records"].items() if v[0] in m4_kinds}
+    assert py_m4 == cc_m4 and len(py_m4) >= 12
+
+    # 2. Direction 1: signature edit compiled by btrcc reusing btrcpy's modular store!
+    (src / "Model.btrc").write_text(
+        "class Model {\n"
+        "\tpublic int value;\n"
+        "\tpublic int bonus;\n"
+        "\tpublic Model(int v) { self.value = v; self.bonus = 6; }\n"
+        "\tpublic int compute(int k = 3) { return self.value * k + self.bonus; }\n"
+        "}\n"
+        "int helperScale(int x, int factor = 3) { return x * factor; }\n",
+        encoding="utf-8",
+    )
+    inc_cc_req = root / "sig_cc.json"
+    inc_cc_req.write_text(
+        json.dumps({"prefix": str(root / "sig_cc"), "use_cache": True, "records": py_store.records}),
+        encoding="utf-8",
+    )
+    inc_cc_proc = _driver(module_record_driver, "pipeline", inc_cc_req, str(main))
+    assert inc_cc_proc.returncode == 0, inc_cc_proc.stderr
+    inc_cc = json.loads(inc_cc_proc.stdout)
+    assert (inc_cc["lowered"], inc_cc["reused"]) == (3, 2)
+
+    py_sig_clean = Compiler(cache=_SharedStore({})).compile(
+        main.read_text(encoding="utf-8"),
+        str(main),
+        CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(root / "sig_clean"), use_cache=False),
+    )
+    assert py_sig_clean.successful, py_sig_clean.failure
+    assert inc_cc["output"] == py_sig_clean.c_source
+    assert tuple(inc_cc["units"]) == py_sig_clean.c_units
+    assert inc_cc["headers"] == dict(zip(py_sig_clean.c_header_names, py_sig_clean.c_headers, strict=True))
+
+    # 3. Direction 2: revert compiled by btrcpy reusing btrcc's updated store!
+    _write_project(src)
+    py_from_cc = _SharedStore(inc_cc["records"])
+    py_rev = Compiler(cache=py_from_cc).compile(
+        main.read_text(encoding="utf-8"),
+        str(main),
+        CompilerOptions(
+            include_stdlib=False,
+            module_units=True,
+            units_prefix=str(root / "rev_py"),
+            use_cache=True,
+            profile=True,
+        ),
+    )
+    assert py_rev.successful, py_rev.failure
+    assert (len(py_rev.module_units_lowered), len(py_rev.module_units_reused)) == (3, 2)
+    assert any(k == "modular-analysis=analyzed:3,reused:2,early-cutoff:0" for k in py_rev.profile), py_rev.profile
+    assert py_rev.c_source == py_cold.c_source
+    assert py_rev.c_units == py_cold.c_units
+    assert py_rev.c_header_names == py_cold.c_header_names
+    assert py_rev.c_headers == py_cold.c_headers
