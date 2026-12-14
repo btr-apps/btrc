@@ -1106,3 +1106,461 @@ int main() {
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "PASS_COLD_START_AND_ZERO_SHIFT_DISMISS" in res.stdout, (res.stdout, res.stderr)
+
+
+def test_image_gallery_backdrop_reveal_and_mid_drag_stage_shift(native_project, native_compile):
+    """Covers #371: frame-1 viewer backdrop reveal across all 4 dismiss gestures, zero-pop mid-drag stage shift, cancel settle hide, and 0 px grid shift."""
+    source, _sdk, _triple = native_project
+    root = source.parent.parent
+    (root / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "imageGalleryBackdropRevealE2E"\n')
+    program = """import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Time.Timer;
+import Library.Media.Image;
+import Library.Testing;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.ImageGallery;
+import Library.UI.Native.ImageGrid;
+import Library.UI.Native.ImageTileCache;
+import Library.UI.Native.MediaPagerInteraction;
+
+class RevealTestSource implements IImageGridSource {
+	public int count = 36;
+
+	public RevealTestSource() {}
+
+	public int itemCount() { return self.count; }
+	public bool itemHasKnownAspectRatio(int index) { (void)index; return true; }
+	public float itemAspectRatio(int index) { return (index % 2 == 0) ? 1.5f : 0.75f; }
+	public bool itemDimmed(int index) { (void)index; return false; }
+	public bool itemFlagged(int index) { (void)index; return false; }
+
+	@blocking(io, gpuWait, threadWait, compute, spawn)
+	public Image decodeItem(int index, int maxEdge) {
+		int edge = maxEdge > 64 ? 64 : (maxEdge > 8 ? maxEdge : 8);
+		var img = Image(edge, edge);
+		img.fill(RGBA((index * 37) % 255, (index * 71) % 255, (index * 113) % 255, 255));
+		return img;
+	}
+
+	public void onAspectRatioResolved(int index, float aspectRatio) {
+		(void)index;
+		(void)aspectRatio;
+	}
+}
+
+class SidebarBackdropHost implements IImageGallerySelectionHandler, IImageGalleryBackdropRevealHandler, IImageGalleryDismissHandler {
+	private IGPUView _view;
+	public bool sidebarVisible = true;
+	public double gpuOriginX = 256.0;
+	public double gpuOriginY = 0.0;
+	public int revealTrueCalls = 0;
+	public int revealFalseCalls = 0;
+	public int dismissStartCalls = 0;
+
+	public SidebarBackdropHost(IGPUView view) { self._view = view; }
+
+	public void onActiveItemChanged(ImageGallery gallery, int itemIndex) {
+		(void)gallery;
+		(void)itemIndex;
+	}
+
+	private void applyChrome(ImageGallery gallery, bool showSidebar, bool notifyShift) {
+		if (self.sidebarVisible == showSidebar) { return; }
+		double oldX = self.gpuOriginX;
+		double oldY = self.gpuOriginY;
+		self.sidebarVisible = showSidebar;
+		if (showSidebar) {
+			self.gpuOriginX = 256.0;
+			self.gpuOriginY = 0.0;
+			self._view.arrange(256.0, 0.0, 1024.0, 800.0);
+		} else {
+			self.gpuOriginX = 0.0;
+			self.gpuOriginY = 22.0;
+			self._view.arrange(0.0, 22.0, 1280.0, 778.0);
+		}
+		if (notifyShift) {
+			gallery.noteDismissStageShift(self.gpuOriginX - oldX, self.gpuOriginY - oldY);
+		}
+	}
+
+	public void onModeChanged(ImageGallery gallery, ImageGalleryMode mode) {
+		if (mode == GALLERY_MODE_VIEWER) {
+			self.applyChrome(gallery, false, false);
+		} else {
+			self.applyChrome(gallery, true, false);
+		}
+	}
+
+	public void onViewerBackdropRevealChanged(ImageGallery gallery, bool revealed) {
+		if (revealed) {
+			self.revealTrueCalls++;
+			self.applyChrome(gallery, true, true);
+		} else {
+			self.revealFalseCalls++;
+			self.applyChrome(gallery, false, true);
+		}
+	}
+
+	public void onViewerDismissStarting(ImageGallery gallery) {
+		self.dismissStartCalls++;
+		self.applyChrome(gallery, true, true);
+	}
+}
+
+void expectNear(double a, double b, double tol, string label) {
+	double d = Math.absDouble(a - b);
+	Expect.isTrue(d <= tol, f"{label}: expected {b}, got {a} (diff={d} > {tol})");
+}
+
+void verifyMidDragStageShiftMath() {
+	double oldW = 2560.0;
+	double oldH = 1556.0;
+	double newW = 2048.0;
+	double newH = 1600.0;
+	double shiftX = 512.0;   // +256 pt left sidebar at 2x
+	double shiftY = -44.0;   // -22 pt viewer matte at 2x
+
+	// 1. Mouse click-and-drag pull mid-drag stage shift + next move continuity.
+	var pager = MediaPagerInteraction();
+	pager.open(0, 10, 1.5);
+	pager.pointerDown(1200.0, 420.0, oldW, oldH, 100.0);
+	pager.pointerMove(1200.0, 500.0, oldW, oldH, 116.0);
+	Expect.isTrue(pager.pullDistance() > 70.0, "mouse pullDistance active after drag");
+	Expect.isTrue(pager.shade < 0.999, "mouse pull lowers shade on frame 1");
+	var beforeG = pager.geometry(oldW, oldH);
+	double beforeWinCX = 0.0 + oldW * 0.5 + pager.x;
+	double beforeWinCY = 44.0 + oldH * 0.5 + pager.y;
+	double beforeShade = pager.shade;
+
+	pager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	var afterG = pager.geometry(newW, newH);
+	double afterWinCX = shiftX + newW * 0.5 + pager.x;
+	double afterWinCY = (44.0 + shiftY) + newH * 0.5 + pager.y;
+	expectNear(afterG.width, beforeG.width, 0.01, "mouse pull remapped width");
+	expectNear(afterG.height, beforeG.height, 0.01, "mouse pull remapped height");
+	expectNear(afterWinCX, beforeWinCX, 0.01, "mouse pull remapped window center X");
+	expectNear(afterWinCY, beforeWinCY, 0.01, "mouse pull remapped window center Y");
+	expectNear(pager.shade, beforeShade, 0.001, "mouse pull remapped shade");
+
+	// Next pointerMove in NEW view coords for physical delta (+40, +120) must have 0.0 px jump.
+	double pullBeforeNext = pager.pullDistance();
+	pager.pointerMove(1200.0 - shiftX + 40.0, 500.0 - shiftY + 120.0, newW, newH, 132.0);
+	expectNear(pager.pullDistance() - pullBeforeNext, 120.0, 0.01, "next pointerMove pull delta has 0 px jump");
+	double nextWinCX = shiftX + newW * 0.5 + pager.x;
+	Expect.isTrue(Math.absDouble(nextWinCX - beforeWinCX) < 120.0, f"next pointerMove did not jump horizontally (before={beforeWinCX}, next={nextWinCX})");
+
+	// 2. Drag started near left edge (under where sidebar appears -> negative stageX after shift).
+	var leftPager = MediaPagerInteraction();
+	leftPager.open(0, 10, 1.5);
+	leftPager.pointerDown(200.0, 420.0, oldW, oldH, 100.0);
+	leftPager.pointerMove(200.0, 500.0, oldW, oldH, 116.0);
+	double leftBeforeCX = oldW * 0.5 + leftPager.x;
+	leftPager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	expectNear(shiftX + newW * 0.5 + leftPager.x, leftBeforeCX, 0.01, "left-edge pull remapped center X");
+	leftPager.pointerMove(200.0 - shiftX, 500.0 - shiftY + 40.0, newW, newH, 132.0);
+	double leftAfterMoveCX = shiftX + newW * 0.5 + leftPager.x;
+	Expect.isTrue(Math.absDouble(leftAfterMoveCX - leftBeforeCX) < 80.0, f"dragging over sidebar stayed continuous (before={leftBeforeCX}, after={leftAfterMoveCX})");
+
+	// 3. Cancel settle returns to full-window fitted rect, then reverse remap lands at exact (1.0, 0, 0).
+	var cancelPager = MediaPagerInteraction();
+	cancelPager.open(0, 10, 1.5);
+	cancelPager.pointerDown(1200.0, 420.0, oldW, oldH, 100.0);
+	cancelPager.pointerMove(1200.0, 460.0, oldW, oldH, 116.0);
+	cancelPager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	Expect.isFalse(cancelPager.pointerUp(newW, newH, 132.0, false), "small pull release is not tap");
+	Expect.isFalse(cancelPager.isDismissPending(), "small pull cancels instead of dismissing");
+	Expect.isTrue(cancelPager.animating, "cancel starts settle animation");
+	cancelPager.tick(220.0, newW, newH);
+	Expect.isTrue(cancelPager.animating && cancelPager.shade < 0.999, "mid-settle remains animating and translucent");
+	cancelPager.tick(400.0, newW, newH);
+	Expect.isFalse(cancelPager.animating, "cancel settle completes");
+	Expect.isTrue(cancelPager.shade >= 0.999, "cancel settle restores opaque shade");
+	cancelPager.remapForStageResize(newW, newH, oldW, oldH, -shiftX, -shiftY);
+	cancelPager.finishBackdropHide(oldW, oldH, true);
+	expectNear(cancelPager.zoom, 1.0, 0.001, "post-cancel hide zoom");
+	expectNear(cancelPager.x, 0.0, 0.01, "post-cancel hide x");
+	expectNear(cancelPager.y, 0.0, 0.01, "post-cancel hide y");
+
+	// 4. Trackpad two-finger scroll pull mid-drag stage shift.
+	var scrollPager = MediaPagerInteraction();
+	scrollPager.open(0, 10, 1.5);
+	scrollPager.scroll(AppScrollEvent(0.0, 0.0, 600.0, 300.0, true, APP_SCROLL_BEGAN, APP_SCROLL_NONE, null), 2.0, oldW, oldH, 100.0);
+	scrollPager.scroll(AppScrollEvent(0.0, 35.0, 600.0, 300.0, true, APP_SCROLL_CHANGED, APP_SCROLL_NONE, null), 2.0, oldW, oldH, 116.0);
+	Expect.isTrue(scrollPager.pullDistance() > 60.0 && scrollPager.shade < 0.999, "scroll pull active on frame 1");
+	var sbG = scrollPager.geometry(oldW, oldH);
+	double sbCX = oldW * 0.5 + scrollPager.x;
+	double sbCY = 44.0 + oldH * 0.5 + scrollPager.y;
+	scrollPager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	var saG = scrollPager.geometry(newW, newH);
+	expectNear(saG.width, sbG.width, 0.01, "scroll pull remapped width");
+	expectNear(shiftX + newW * 0.5 + scrollPager.x, sbCX, 0.01, "scroll pull remapped X");
+	expectNear((44.0 + shiftY) + newH * 0.5 + scrollPager.y, sbCY, 0.01, "scroll pull remapped Y");
+	double scrollPullBefore = scrollPager.pullDistance();
+	scrollPager.scroll(AppScrollEvent(0.0, 40.0, 600.0 - 256.0, 300.0 + 22.0, true, APP_SCROLL_CHANGED, APP_SCROLL_NONE, null), 2.0, newW, newH, 132.0);
+	expectNear(scrollPager.pullDistance() - scrollPullBefore, 80.0, 0.01, "next scroll pull delta exact");
+
+	// 5. Direct two-finger touch pull mid-drag stage shift.
+	var touchPager = MediaPagerInteraction();
+	touchPager.open(0, 10, 1.5);
+	Vector<AppTouch> dt0 = [
+		AppTouch(1LL, APP_TOUCH_BEGAN, 0.4, 0.3, 550.0, 260.0, APP_TOUCH_DIRECT),
+		AppTouch(2LL, APP_TOUCH_BEGAN, 0.6, 0.3, 650.0, 260.0, APP_TOUCH_DIRECT)
+	];
+	Vector<AppTouch> dt1 = [
+		AppTouch(1LL, APP_TOUCH_MOVED, 0.4, 0.35, 550.0, 300.0, APP_TOUCH_DIRECT),
+		AppTouch(2LL, APP_TOUCH_MOVED, 0.6, 0.35, 650.0, 300.0, APP_TOUCH_DIRECT)
+	];
+	touchPager.touches(AppTouchEvent(1.0, dt0, 1280.0, 778.0), 2.0, oldW, oldH, 1200.0, 520.0, 100.0);
+	touchPager.touches(AppTouchEvent(1.016, dt1, 1280.0, 778.0), 2.0, oldW, oldH, 1200.0, 600.0, 116.0);
+	Expect.isTrue(touchPager.pullDistance() > 70.0 && touchPager.shade < 0.999, "direct touch pull active on frame 1");
+	double tbCX = oldW * 0.5 + touchPager.x;
+	touchPager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	expectNear(shiftX + newW * 0.5 + touchPager.x, tbCX, 0.01, "direct touch pull remapped X");
+	double touchPullBefore = touchPager.pullDistance();
+	Vector<AppTouch> dt2 = [
+		AppTouch(1LL, APP_TOUCH_MOVED, 0.4, 0.4, 550.0 - 256.0, 300.0 + 22.0 + 30.0, APP_TOUCH_DIRECT),
+		AppTouch(2LL, APP_TOUCH_MOVED, 0.6, 0.4, 650.0 - 256.0, 300.0 + 22.0 + 30.0, APP_TOUCH_DIRECT)
+	];
+	touchPager.touches(AppTouchEvent(1.032, dt2, 1024.0, 800.0), 2.0, newW, newH, 688.0, 704.0, 132.0);
+	expectNear(touchPager.pullDistance() - touchPullBefore, 60.0, 0.01, "next direct touch pull delta has 0 px jump");
+
+	// 6. Pinch-out mid-gesture stage shift preserves shade & physical dismiss threshold.
+	var pinchPager = MediaPagerInteraction();
+	pinchPager.open(0, 10, 1.5);
+	var noMods = AppKeyModifiers(false, false, false, false);
+	pinchPager.magnify(AppMagnifyEvent(0.0, 640.0, 389.0, APP_GESTURE_BEGAN, noMods), 2.0, oldW, oldH, 100.0);
+	pinchPager.magnify(AppMagnifyEvent(Math.log(0.86), 640.0, 389.0, APP_GESTURE_CHANGED, noMods), 2.0, oldW, oldH, 116.0);
+	Expect.isTrue(pinchPager.shade < 0.999, "pinch-out lowers shade on frame 1");
+	var pbG = pinchPager.geometry(oldW, oldH);
+	double pbShade = pinchPager.shade;
+	pinchPager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	var paG = pinchPager.geometry(newW, newH);
+	expectNear(paG.width, pbG.width, 0.01, "pinch-out remapped width");
+	expectNear(pinchPager.shade, pbShade, 0.001, "pinch-out remapped shade does not snap back to opaque");
+	pinchPager.magnify(AppMagnifyEvent(Math.log(0.85), 640.0 - 256.0, 389.0 + 22.0, APP_GESTURE_ENDED, noMods), 2.0, newW, newH, 132.0);
+	Expect.isTrue(pinchPager.isDismissPending(), "pinch-out below 0.78 effective zoom triggers dismiss even on narrower stage");
+}
+
+void settleGalleryFrames(ImageGallery gallery, int maxSteps) {
+	for (int i = 0; i < maxSteps; i++) {
+		gallery.renderNow();
+		if (!gallery.isViewerBackdropRevealed()) { break; }
+		Timer.sleepMillis(18);
+	}
+}
+
+void renderUntilPresented(ImageGallery gallery) {
+	int before = gallery.presentedFrames;
+	for (int i = 0; i < 40 && gallery.presentedFrames == before; i++) {
+		gallery.renderNow();
+		if (gallery.presentedFrames > before) { break; }
+		Timer.sleepMillis(5);
+	}
+	Expect.isTrue(gallery.presentedFrames > before, "gallery presented a frame");
+}
+
+int main() {
+	verifyMidDragStageShiftMath();
+
+	GUI.initialize();
+	var window = GUI.createWindow("Backdrop Reveal & Zero Shift", 1280.0, 800.0);
+	var root = GUI.createContainer();
+	var view = GUI.createGPUView(false);
+	root.attach(view);
+	window.attachRoot(root);
+	view.arrange(256.0, 0.0, 1024.0, 800.0);
+	window.show();
+
+	var source = RevealTestSource();
+	var opts = ImageGridOptions();
+	opts.targetTileSize = 180.0f;
+	opts.workerCount = 2;
+	var gallery = ImageGallery(window, view, source, opts, false, false);
+	var host = SidebarBackdropHost(view);
+	gallery.setSelectionHandler(host);
+	gallery.setBackdropRevealHandler(host);
+	gallery.setDismissHandler(host);
+
+	Vector<int> order = [];
+	for (int i = 0; i < 36; i++) { order.push(i); }
+	gallery.setVisibleOrder(order);
+
+	for (int f = 0; f < 20 && gallery.grid() == null; f++) {
+		gallery.renderNow();
+		Timer.sleepMillis(5);
+	}
+	var grid = gallery.grid();
+	if (grid == null) { throw "grid initialized"; }
+	float gridVw = (float)view.pixelWidth();
+	float gridVh = (float)view.pixelHeight();
+	float maxScroll = grid.maxScrollYFor(source, order, gridVw, gridVh);
+	float savedScroll = maxScroll > 150.0f ? 150.0f : maxScroll * 0.5f;
+	grid.scrollY = savedScroll;
+	gallery.renderNow();
+	int targetItem = grid.lastVisibleRects.length > 0 ? grid.lastVisibleRects.get(grid.lastVisibleRects.length / 2).itemIndex : 8;
+	var noMods = AppKeyModifiers(false, false, false, false);
+
+	// 1. Mouse drag-down: backdrop reveals on frame 1 (BEFORE release), zero photo jump, 0 px tile shift.
+	gallery.openViewer(targetItem);
+	renderUntilPresented(gallery);
+	Expect.isFalse(host.sidebarVisible, "sidebar collapsed on openViewer");
+	Expect.isFalse(gallery.isViewerBackdropRevealed(), "backdrop hidden when opaque");
+	Expect.isTrue(grid.lastViewerPhotoW > 100.0f && grid.lastViewerPhotoH > 100.0f, f"initial viewer photo rendered (got {grid.lastViewerPhotoW}x{grid.lastViewerPhotoH})");
+	double scale = view.backingScale();
+	if (scale < 1.0) { scale = 1.0; }
+	double initWinCX = host.gpuOriginX * scale + (double)grid.lastViewerPhotoX + (double)grid.lastViewerPhotoW * 0.5;
+	double initPhotoW = (double)grid.lastViewerPhotoW;
+
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 640.0, 240.0, noMods)), "mouse press");
+	Expect.isFalse(gallery.isViewerBackdropRevealed(), "press alone does not reveal backdrop");
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 640.0, 280.0, noMods)), "mouse drag frame 1");
+
+	Expect.intEq(host.revealTrueCalls, 1, "onViewerBackdropRevealChanged(true) fired on frame 1 of mouse drag");
+	Expect.intEq(host.revealFalseCalls, 0, "reveal false not fired during drag");
+	Expect.intEq(host.dismissStartCalls, 0, "dismiss handler not fired before release");
+	Expect.isTrue(host.sidebarVisible, "sidebar visible during drag before release");
+	Expect.isTrue(gallery.isViewerBackdropRevealed(), "isViewerBackdropRevealed true during drag");
+	Expect.isTrue(gallery.viewerPullOffset() > 0.0, f"viewerPullOffset > 0 during drag (got {gallery.viewerPullOffset()})");
+
+	var midDragTile = grid.screenRectForItem(targetItem, source, order, (float)view.pixelWidth(), (float)view.pixelHeight());
+	if (midDragTile == null) { throw "mid-drag tile rect available"; }
+	renderUntilPresented(gallery);
+	Expect.isTrue((double)grid.lastViewerPhotoW > 100.0 && (double)grid.lastViewerPhotoW < initPhotoW, f"photo shrank smoothly on drag frame 1 (init={initPhotoW}, mid={grid.lastViewerPhotoW})");
+	double midWinCX = host.gpuOriginX * scale + (double)grid.lastViewerPhotoX + (double)grid.lastViewerPhotoW * 0.5;
+	expectNear(midWinCX, initWinCX, 1.5, "rendered photo center X continuous across frame-1 sidebar reveal");
+
+	// Continue drag in shifted stage coordinates (640 - 256 = 384, 280 + 22 + 220 = 522).
+	double pullBeforeMove2 = gallery.viewerPullOffset();
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 384.0, 522.0, noMods)), "mouse drag frame 2");
+	Expect.intEq(host.revealTrueCalls, 1, "reveal true not re-fired on continued drag");
+	Expect.isTrue(gallery.viewerPullOffset() > pullBeforeMove2 + 100.0, "continued drag advances pull smoothly");
+	renderUntilPresented(gallery);
+	double midWinCX2 = host.gpuOriginX * scale + (double)grid.lastViewerPhotoX + (double)grid.lastViewerPhotoW * 0.5;
+	expectNear(midWinCX2, initWinCX, 1.5, "continued straight-down drag has zero horizontal jump");
+
+	// Release past threshold -> dismiss lands on exact mid-drag tile rect with 0 px shift.
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 384.0, 522.0, noMods)), "mouse release dismiss");
+	Expect.intEq(host.revealTrueCalls, 1, "release does not double-fire reveal true");
+	Expect.intEq(host.dismissStartCalls, 1, "dismiss handler invoked once on release");
+	var dismissTarget = gallery.dismissTargetRect();
+	if (dismissTarget == null) { throw "dismissTargetRect set"; }
+	expectNear((double)dismissTarget.x, (double)midDragTile.x, 0.5, "dismissTarget.x == midDragTile.x");
+	expectNear((double)dismissTarget.y, (double)midDragTile.y, 0.5, "dismissTarget.y == midDragTile.y");
+	expectNear((double)dismissTarget.width, (double)midDragTile.width, 0.5, "dismissTarget.width == midDragTile.width");
+	expectNear((double)dismissTarget.height, (double)midDragTile.height, 0.5, "dismissTarget.height == midDragTile.height");
+
+	gallery.closeViewer();
+	gallery.renderNow();
+	var postDismissTile = grid.screenRectForItem(targetItem, source, order, (float)view.pixelWidth(), (float)view.pixelHeight());
+	if (postDismissTile == null) { throw "post-dismiss tile rect available"; }
+	expectNear((double)postDismissTile.x, (double)midDragTile.x, 0.5, "postDismissTile.x == midDragTile.x");
+	expectNear((double)postDismissTile.y, (double)midDragTile.y, 0.5, "postDismissTile.y == midDragTile.y");
+	expectNear((double)postDismissTile.width, (double)midDragTile.width, 0.5, "postDismissTile.width == midDragTile.width");
+	expectNear((double)postDismissTile.height, (double)midDragTile.height, 0.5, "postDismissTile.height == midDragTile.height");
+
+	// 2. Cancelled mouse pull-down: reveal(false) fires ONLY after settle returns to opaque.
+	gallery.openViewer(targetItem);
+	renderUntilPresented(gallery);
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 640.0, 240.0, noMods)), "cancel press");
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 640.0, 265.0, noMods)), "cancel small drag");
+	Expect.intEq(host.revealTrueCalls, 2, "cancel drag revealed backdrop on frame 1");
+	/* Pause briefly before releasing so velocity projection treats this as a slow cancel, not a flick. */
+	Timer.sleepMillis(130);
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 384.0, 287.0, noMods)), "cancel release");
+	Expect.intEq(host.dismissStartCalls, 1, "cancel release did not dismiss");
+	Expect.intEq(host.revealFalseCalls, 0, "reveal(false) does not fire before cancel settle completes");
+	Expect.isTrue(gallery.isViewerBackdropRevealed(), "backdrop stays revealed during cancel settle");
+	settleGalleryFrames(gallery, 40);
+	Expect.intEq(host.revealFalseCalls, 1, "reveal(false) fired once after cancel settled to opaque");
+	Expect.isFalse(gallery.isViewerBackdropRevealed(), "backdrop hidden after cancel settle");
+	Expect.isFalse(host.sidebarVisible, "sidebar re-collapsed after cancel settle");
+	expectNear(gallery.viewerZoom(), 1.0, 0.01, "viewerZoom reset to 1.0 after cancel settle");
+	expectNear(gallery.viewerPullOffset(), 0.0, 0.5, "viewerPullOffset reset to 0 after cancel settle");
+
+	// 3. Trackpad scroll-down reveals on frame 1 (before APP_SCROLL_ENDED), hides after cancel settle.
+	Expect.isTrue(gallery.onScroll(AppScrollEvent(0.0, 0.0, 640.0, 300.0, true, APP_SCROLL_BEGAN, APP_SCROLL_NONE, noMods)), "scroll began");
+	Expect.isTrue(gallery.onScroll(AppScrollEvent(0.0, 30.0, 640.0, 300.0, true, APP_SCROLL_CHANGED, APP_SCROLL_NONE, noMods)), "scroll down frame 1");
+	Expect.intEq(host.revealTrueCalls, 3, "trackpad scroll revealed backdrop on frame 1 before release");
+	Expect.isTrue(host.sidebarVisible && gallery.isViewerBackdropRevealed(), "sidebar visible during trackpad scroll pull");
+	Expect.isTrue(gallery.viewerPullOffset() > 0.0, "viewerPullOffset > 0 during scroll pull");
+	Timer.sleepMillis(130);
+	Expect.isTrue(gallery.onScroll(AppScrollEvent(0.0, 0.0, 384.0, 322.0, true, APP_SCROLL_ENDED, APP_SCROLL_NONE, noMods)), "scroll ended cancel");
+	settleGalleryFrames(gallery, 40);
+	Expect.intEq(host.revealFalseCalls, 2, "trackpad scroll cancel hid backdrop after settle");
+	Expect.isFalse(host.sidebarVisible, "sidebar re-collapsed after trackpad scroll cancel");
+
+	// 4. Two-finger touch drag-down reveals on frame 1 (before lift), hides after cancel settle.
+	Vector<AppTouch> t0 = [
+		AppTouch(11LL, APP_TOUCH_BEGAN, 0.4, 0.3, 40.0, 30.0),
+		AppTouch(12LL, APP_TOUCH_BEGAN, 0.6, 0.3, 60.0, 30.0)
+	];
+	Vector<AppTouch> t1 = [
+		AppTouch(11LL, APP_TOUCH_MOVED, 0.4, 0.36, 40.0, 36.0),
+		AppTouch(12LL, APP_TOUCH_MOVED, 0.6, 0.36, 60.0, 36.0)
+	];
+	Vector<AppTouch> tEnd = [];
+	Expect.isTrue(gallery.touches(AppTouchEvent(2.0, t0, 100.0, 100.0, noMods)), "touch pull began");
+	Expect.isTrue(gallery.touches(AppTouchEvent(2.016, t1, 100.0, 100.0, noMods)), "touch pull frame 1");
+	Expect.intEq(host.revealTrueCalls, 4, "touch drag revealed backdrop on frame 1 before lift");
+	Expect.isTrue(host.sidebarVisible && gallery.isViewerBackdropRevealed(), "sidebar visible during touch pull");
+	Expect.isTrue(gallery.viewerPullOffset() > 0.0, "viewerPullOffset > 0 during touch pull");
+	Timer.sleepMillis(130);
+	Expect.isTrue(gallery.touches(AppTouchEvent(2.15, tEnd, 100.0, 100.0, noMods)), "touch pull ended cancel");
+	settleGalleryFrames(gallery, 40);
+	Expect.intEq(host.revealFalseCalls, 3, "touch pull cancel hid backdrop after settle");
+	Expect.isFalse(host.sidebarVisible, "sidebar re-collapsed after touch pull cancel");
+
+	// 5. Pinch-out (onMagnify) reveals on frame 1 (before APP_GESTURE_ENDED), hides after cancel settle.
+	Expect.isTrue(gallery.onMagnify(AppMagnifyEvent(0.0, 640.0, 389.0, APP_GESTURE_BEGAN, noMods)), "pinch-out began");
+	Expect.isTrue(gallery.onMagnify(AppMagnifyEvent(Math.log(0.86), 640.0, 389.0, APP_GESTURE_CHANGED, noMods)), "pinch-out frame 1");
+	Expect.intEq(host.revealTrueCalls, 5, "pinch-out revealed backdrop on frame 1 before release");
+	Expect.isTrue(host.sidebarVisible && gallery.isViewerBackdropRevealed(), "sidebar visible during pinch-out");
+	Expect.isTrue(gallery.onMagnify(AppMagnifyEvent(0.0, 384.0, 411.0, APP_GESTURE_ENDED, noMods)), "pinch-out ended cancel");
+	settleGalleryFrames(gallery, 40);
+	Expect.intEq(host.revealFalseCalls, 4, "pinch-out cancel hid backdrop after settle");
+	Expect.isFalse(host.sidebarVisible, "sidebar re-collapsed after pinch-out cancel");
+	expectNear(gallery.viewerZoom(), 1.0, 0.01, "viewerZoom reset to 1.0 after pinch-out cancel");
+
+	gallery.close();
+	window.close();
+	GUI.close();
+	print(f"PASS_BACKDROP_REVEAL_AND_MID_DRAG_SHIFT (revealTrue={host.revealTrueCalls}, revealFalse={host.revealFalseCalls}, dismiss={host.dismissStartCalls})\\n");
+	return 0;
+}
+"""
+    source.write_text(program, encoding="utf-8")
+    plan = root / "Probe.link.json"
+    compiled = native_compile(source, plan_path=plan)
+    if not compiled.successful:
+        raise AssertionError(f"compile failed: {compiled.failure} {compiled.diagnostics}")
+    generated = root / "Probe.c"
+    generated.write_text(compiled.c_source, encoding="utf-8")
+
+    def runner(command, **kwargs):
+        flags = ["-O2"] if Path(command[0]).name in {"clang", "clang++"} else []
+        return subprocess.run([command[0], *flags, *command[1:]], env=apple_environment(), **kwargs)
+
+    binary = root / "probe"
+    NativePlanBuilder(runner=runner).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=binary,
+        cc="/usr/bin/clang",
+        cxx="/usr/bin/clang++",
+    )
+    res = subprocess.run(
+        [str(binary)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "PASS_BACKDROP_REVEAL_AND_MID_DRAG_SHIFT" in res.stdout, (res.stdout, res.stderr)
