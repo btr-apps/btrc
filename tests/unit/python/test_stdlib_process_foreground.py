@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import select
+import signal
 import subprocess
 import sys
 import textwrap
@@ -26,9 +27,9 @@ PROGRAM = r"""
     import Library.System.Process;
 
     int main() {
-        ExecResult background = ChildProcess.run("/bin/sh", ["-c", "read line; printf 'bg:%s' \"$line\""], stdinMode=CHILD_STDIN_INHERIT, timeoutMilliseconds=1000);
+        ExecResult background = ChildProcess.run("/bin/sh", ["-c", "read line && printf 'bg:%s' \"$line\""], stdinMode=CHILD_STDIN_INHERIT, timeoutMilliseconds=1000);
         print(f"BACKGROUND|{background.code}|{background.stdout()}");
-        ExecResult foreground = ChildProcess.run("/bin/sh", ["-c", "read line; printf 'fg:%s' \"$line\""], foreground=true, timeoutMilliseconds=20000);
+        ExecResult foreground = ChildProcess.run("/bin/sh", ["-c", "read line && printf 'fg:%s' \"$line\""], foreground=true, timeoutMilliseconds=20000);
         print(f"FOREGROUND|{foreground.code}|{foreground.stdout()}");
         char line[64];
         if (fgets(line, 64, stdin) == NULL) {
@@ -88,7 +89,12 @@ def _run_on_terminal(executable: Path) -> tuple[int, str]:
     pid, master = pty.fork()
     if pid == 0:
         # Never unwind into the parent's pytest worker if exec fails.
+        # Clear any inherited signal mask (e.g. blocked SIGTTIN from a container
+        # init or prior test) so POSIX controlling-terminal job control applies.
         try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, set())
+            signal.signal(signal.SIGTTIN, signal.SIG_DFL)
+            signal.signal(signal.SIGTTOU, signal.SIG_DFL)
             os.execv(str(executable), [str(executable)])
         finally:
             os._exit(127)
@@ -130,6 +136,25 @@ def test_foreground_child_owns_the_terminal_and_the_caller_reclaims_it(tmp_path:
     assert background.split("|")[1] != "0", output
     assert "bg:hello" not in output
 
+    assert "FOREGROUND|0|fg:hello" in lines, output
+    assert "AFTER|after" in lines, output
+    assert code == 0, output
+
+
+@pytest.mark.skipif(not sys.platform.startswith(("linux", "darwin")), reason="requires POSIX pseudo-terminals")
+@pytest.mark.skipif(C_COMPILER is None, reason="requires a hosted C11 compiler")
+def test_foreground_terminal_handoff_resists_blocked_sigttin_in_caller(tmp_path: Path) -> None:
+    executable = _build(tmp_path)
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTIN})
+    try:
+        code, output = _run_on_terminal(executable)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    lines = [line.strip() for line in output.splitlines()]
+
+    background = next(line for line in lines if line.startswith("BACKGROUND|"))
+    assert background.split("|")[1] != "0", output
+    assert "bg:hello" not in output
     assert "FOREGROUND|0|fg:hello" in lines, output
     assert "AFTER|after" in lines, output
     assert code == 0, output

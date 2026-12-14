@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import select
+import signal
 import subprocess
 import sys
 import textwrap
@@ -112,6 +113,9 @@ def _run_on_pty(executable: Path, payload: bytes) -> tuple[int, str]:
     pid, master = pty.fork()
     if pid == 0:
         try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, set())
+            signal.signal(signal.SIGTTIN, signal.SIG_DFL)
+            signal.signal(signal.SIGTTOU, signal.SIG_DFL)
             os.execv(str(executable), [str(executable)])
         finally:
             os._exit(127)
