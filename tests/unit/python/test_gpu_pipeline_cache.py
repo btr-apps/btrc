@@ -270,3 +270,87 @@ int main(void) {
     ran = subprocess.run([str(binary)], capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT, env=env)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "PASS sanitizer stress" in ran.stdout
+
+
+def test_pipeline_cache_default_dir_and_corpus_isolation(tmp_path: Path) -> None:
+    """Windows default cache path lives under Cache\\btrc\\gpu-pipelines (never stateRoot) and corpus runs isolate cache."""
+    from tests.harness.runner import TargetCorpusRunner
+
+    header = (GPU / "btrc_gpu_cache.h").read_text(encoding="utf-8")
+    assert r'"%s\\Cache\\btrc\\gpu-pipelines"' in header
+    assert r'"%s\\btrc\\gpu-pipelines"' not in header
+
+    request = TargetCorpusRunner.request_for("reference-gpu-GpuSmoke")
+    assert request.env.get("BTRC_GPU_PIPELINE_CACHE") == "0"
+
+    cc = "/usr/bin/clang" if sys.platform == "darwin" else (shutil.which("clang") or shutil.which("cc"))
+    if cc is None or not Path(cc).exists():
+        pytest.skip("C compiler not available")
+
+    probe = tmp_path / "cache_dir_probe.c"
+    probe.write_text(
+        """
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "btrc_gpu_cache.h"
+
+int main(void) {
+    char dir[1024];
+    bool ok = btrc_gpu_cache_resolve_dir(dir, sizeof dir);
+    printf("%d|%s\\n", ok ? 1 : 0, dir);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    binary = tmp_path / ("cache_dir_probe.exe" if sys.platform == "win32" else "cache_dir_probe")
+    built = subprocess.run(
+        [cc, "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", f"-I{GPU}", str(probe), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=C_COMPILE_TIMEOUT,
+        env=_plain_environment(),
+    )
+    assert built.returncode == 0, built.stderr
+
+    fake_root = tmp_path / "fake-home"
+    fake_root.mkdir()
+    base_env = {**_plain_environment()}
+    for var in ("BTRC_GPU_PIPELINE_CACHE", "BTRC_GPU_PIPELINE_CACHE_DIR", "XDG_CACHE_HOME"):
+        base_env.pop(var, None)
+
+    # 1. Default platform cache dir trims trailing separators and creates nested parents cleanly.
+    if sys.platform == "win32":
+        env_default = {**base_env, "LOCALAPPDATA": f"{fake_root}\\"}
+        expected_dir = fake_root / "Cache" / "btrc" / "gpu-pipelines"
+    elif sys.platform == "darwin":
+        env_default = {**base_env, "HOME": f"{fake_root}/"}
+        expected_dir = fake_root / "Library" / "Caches" / "btrc" / "gpu-pipelines"
+    else:
+        env_default = {**base_env, "HOME": f"{fake_root}/"}
+        expected_dir = fake_root / ".cache" / "btrc" / "gpu-pipelines"
+
+    ran = subprocess.run(
+        [str(binary)], capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT, env=env_default
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == f"1|{expected_dir}", ran.stdout
+    assert expected_dir.is_dir()
+    if sys.platform == "win32":
+        assert not (fake_root / "btrc").exists(), "Windows pipeline cache must never create %LOCALAPPDATA%\\btrc"
+
+    # 2. BTRC_GPU_PIPELINE_CACHE=0 and empty BTRC_GPU_PIPELINE_CACHE_DIR both disable persistence.
+    for disabled_env in (
+        {**env_default, "BTRC_GPU_PIPELINE_CACHE": "0"},
+        {**env_default, "BTRC_GPU_PIPELINE_CACHE_DIR": ""},
+    ):
+        ran = subprocess.run(
+            [str(binary)], capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT, env=disabled_env
+        )
+        assert ran.returncode == 0, ran.stderr
+        assert ran.stdout.strip() == "0|", ran.stdout

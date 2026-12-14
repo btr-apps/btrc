@@ -2161,7 +2161,7 @@ class TargetCorpusRunner:
     def request_for(program_id: str) -> ExecutionRequest:
         """Every corpus program runs with no arguments, empty stdin and the corpus deadline, in an isolated cwd."""
 
-        return ExecutionRequest(program_id, timeout_s=RUN_TIMEOUT)
+        return ExecutionRequest(program_id, env={"BTRC_GPU_PIPELINE_CACHE": "0"}, timeout_s=RUN_TIMEOUT)
 
     # Building --------------------------------------------------------------
 

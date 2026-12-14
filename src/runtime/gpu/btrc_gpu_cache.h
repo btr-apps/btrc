@@ -131,6 +131,16 @@ static inline bool btrc_gpu_cache_mkdir_p(const char* path) {
 #endif
 }
 
+static inline void btrc_gpu_cache_trim_trailing_sep(char* path) {
+    size_t length = strlen(path);
+    while (length > 1u && (path[length - 1u] == '/' || path[length - 1u] == '\\')) {
+#if defined(_WIN32)
+        if (length == 3u && path[1] == ':') { break; }
+#endif
+        path[--length] = '\0';
+    }
+}
+
 static inline bool btrc_gpu_cache_resolve_dir(char* out, size_t cap) {
     if (out == NULL || cap < 32u) { return false; }
     out[0] = '\0';
@@ -155,28 +165,36 @@ static inline bool btrc_gpu_cache_resolve_dir(char* out, size_t cap) {
     }
 #if defined(_WIN32)
     if (btrc_gpu_cache_env("LOCALAPPDATA", value, sizeof value, &found) && found && value[0] != '\0') {
-        int written = snprintf(out, cap, "%s\\btrc\\gpu-pipelines", value);
+        btrc_gpu_cache_trim_trailing_sep(value);
+        /* Match ApplicationDirectories.cacheRoot() (%LOCALAPPDATA%\Cache) so
+         * the cache never collides with private stateRoot (%LOCALAPPDATA%\btrc). */
+        int written = snprintf(out, cap, "%s\\Cache\\btrc\\gpu-pipelines", value);
         if (written > 0 && (size_t)written < cap && btrc_gpu_cache_mkdir_p(out)) { return true; }
     }
     if (btrc_gpu_cache_env("TEMP", value, sizeof value, &found) && found && value[0] != '\0') {
+        btrc_gpu_cache_trim_trailing_sep(value);
         int written = snprintf(out, cap, "%s\\btrc-gpu-pipelines", value);
         if (written > 0 && (size_t)written < cap && btrc_gpu_cache_mkdir_p(out)) { return true; }
     }
 #elif defined(__APPLE__)
     if (btrc_gpu_cache_env("HOME", value, sizeof value, &found) && found && value[0] != '\0') {
+        btrc_gpu_cache_trim_trailing_sep(value);
         int written = snprintf(out, cap, "%s/Library/Caches/btrc/gpu-pipelines", value);
         if (written > 0 && (size_t)written < cap && btrc_gpu_cache_mkdir_p(out)) { return true; }
     }
     if (btrc_gpu_cache_env("TMPDIR", value, sizeof value, &found) && found && value[0] != '\0') {
+        btrc_gpu_cache_trim_trailing_sep(value);
         int written = snprintf(out, cap, "%s/btrc-gpu-pipelines", value);
         if (written > 0 && (size_t)written < cap && btrc_gpu_cache_mkdir_p(out)) { return true; }
     }
 #else
     if (btrc_gpu_cache_env("XDG_CACHE_HOME", value, sizeof value, &found) && found && value[0] != '\0') {
+        btrc_gpu_cache_trim_trailing_sep(value);
         int written = snprintf(out, cap, "%s/btrc/gpu-pipelines", value);
         if (written > 0 && (size_t)written < cap && btrc_gpu_cache_mkdir_p(out)) { return true; }
     }
     if (btrc_gpu_cache_env("HOME", value, sizeof value, &found) && found && value[0] != '\0') {
+        btrc_gpu_cache_trim_trailing_sep(value);
         int written = snprintf(out, cap, "%s/.cache/btrc/gpu-pipelines", value);
         if (written > 0 && (size_t)written < cap && btrc_gpu_cache_mkdir_p(out)) { return true; }
     }
