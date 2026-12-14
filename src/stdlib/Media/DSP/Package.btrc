@@ -26,3 +26,10 @@
 //! add Klapuri multi-F0 iterative harmonic tracking, spectral-envelope
 //! shared-partial energy allocation across colliding octaves and fifths,
 //! and per-note McAulay-Quatieri residual-delta sinusoidal resynthesis.
+//!
+//! For low-latency live vocal pitch correction and identical offline bounce,
+//! `StreamingVocalTuner` and its `@realtime` `StreamingVocalTuners` kernels
+//! provide preallocated `<= 8 ms` causal SIMD FFT YIN tracking with 2-way
+//! octave rejection, continuous soft voicing and sibilance confidence,
+//! Schmitt-trigger scale-boundary hysteresis, natural vibrato preservation,
+//! True Envelope formant preservation, and residual-delta synthesis.
