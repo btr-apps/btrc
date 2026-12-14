@@ -20,7 +20,9 @@ def _compile_pair(
     source: str,
     *,
     stdlib: bool = False,
-) -> tuple[subprocess.CompletedProcess[str], Path, subprocess.CompletedProcess[str], Path]:
+) -> tuple[
+    subprocess.CompletedProcess[str], Path, subprocess.CompletedProcess[str], Path
+]:
     program = tmp_path / "program.btrc"
     reference_c = tmp_path / "reference.c"
     selfhost_c = tmp_path / "selfhost.c"
@@ -157,6 +159,56 @@ def _compile_pair(
             "Struct field 'Holder.value' cannot embed an Atomic<T> owner in shallow copyable storage; "
             "keep Atomic<T> as a direct class field or local owner",
         ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<const int> v = Span(a); v[0] = 3; return 0; }",
+            "Cannot write to read-only 'Span<const T>'",
+        ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<const int> v = Span(a); v[0] += 1; return 0; }",
+            "Cannot write to read-only 'Span<const T>'",
+        ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<const int> v = Span(a); v[0]++; return 0; }",
+            "Cannot write to read-only 'Span<const T>'",
+        ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<const int> v = Span(a); v.fill(1); return 0; }",
+            "Span<const T>.fill is not available",
+        ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<const int> v = Span(a); v.copyFrom(v); return 0; }",
+            "Span<const T>.copyFrom is not available",
+        ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<const int> v = Span(a); "
+            "var u = v.reinterpret<unsigned int>(); return (int)u.length; }",
+            "Cannot reinterpret read-only 'Span<const int>' as mutable 'Span<unsigned int>'",
+        ),
+        (
+            "int main() { int a[2] = {1, 2}; Span<int> v = Span(a); "
+            "var u = v.reinterpret<string>(); return (int)u.length; }",
+            "Span<T> element type must be realtime POD without managed ownership",
+        ),
+        (
+            "int main() { const int a[2] = {1, 2}; Span<int> v = Span(a); return (int)v.length; }",
+            "Cannot assign 'Span<const int>' to variable 'v' of type 'Span<int>'",
+        ),
+        (
+            "@nothrow int f(Span<int> s) { return s[0]; } int main() { return 0; }",
+            "@nothrow callable 'f' reaches forbidden throw operation 'Span indexing' via f",
+        ),
+        (
+            "@nothrow size_t f(Span<int> s) { return s.slice((size_t)0, (size_t)1).length; } int main() { return 0; }",
+            "@nothrow callable 'f' reaches forbidden throw operation 'Span.slice' via f",
+        ),
+        (
+            "@nothrow size_t f(Span<int> s) { return s.reinterpret<unsigned int>().length; } int main() { return 0; }",
+            "@nothrow callable 'f' reaches forbidden throw operation 'Span.reinterpret' via f",
+        ),
+        (
+            "@nothrow size_t f(Span<int> s) { return s.asBytes().length; } int main() { return 0; }",
+            "@nothrow callable 'f' reaches forbidden throw operation 'Span.asBytes' via f",
+        ),
     ),
     ids=(
         "span-escape",
@@ -180,6 +232,18 @@ def _compile_pair(
         "read-only-span-narrowing",
         "mixed-span-ternary",
         "aggregate-atomic-copy",
+        "const-span-index-write",
+        "const-span-compound-write",
+        "const-span-increment",
+        "const-span-fill",
+        "const-span-copy-from",
+        "const-span-reinterpret-mutable",
+        "nonpod-span-reinterpret",
+        "const-array-to-mutable-span",
+        "nothrow-span-index",
+        "nothrow-span-slice",
+        "nothrow-span-reinterpret",
+        "nothrow-span-as-bytes",
     ),
 )
 def test_invalid_contract_diagnostics_are_exactly_equal(
@@ -202,7 +266,9 @@ def test_invalid_contract_diagnostics_are_exactly_equal(
     assert selfhost_identity == reference_identity
 
 
-@pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda compiler: Path(compiler).name)
+@pytest.mark.parametrize(
+    "c_compiler", HOST_C_COMPILERS, ids=lambda compiler: Path(compiler).name
+)
 def test_valid_primitives_have_strict_c11_runtime_parity(
     semantic_btrcc: Path,
     tmp_path: Path,
@@ -301,10 +367,14 @@ int main() {
 """
 
 
-def test_read_only_span_is_the_spelling_of_a_span_of_const(semantic_btrcc: Path, tmp_path: Path) -> None:
+def test_read_only_span_is_the_spelling_of_a_span_of_const(
+    semantic_btrcc: Path, tmp_path: Path
+) -> None:
     spelled = tmp_path / "spelled"
     spelled.mkdir()
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, spelled, READ_ONLY_SPAN)
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(
+        semantic_btrcc, spelled, READ_ONLY_SPAN
+    )
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert selfhost_c.read_text() == reference_c.read_text()
@@ -378,8 +448,12 @@ int main() {
 """
 
 
-def test_a_span_over_an_array_borrows_its_slots(semantic_btrcc: Path, tmp_path: Path) -> None:
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, tmp_path, ARRAY_SPAN, stdlib=True)
+def test_a_span_over_an_array_borrows_its_slots(
+    semantic_btrcc: Path, tmp_path: Path
+) -> None:
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(
+        semantic_btrcc, tmp_path, ARRAY_SPAN, stdlib=True
+    )
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert selfhost_c.read_text() == reference_c.read_text()
@@ -452,6 +526,23 @@ def test_a_span_over_an_array_borrows_its_slots(semantic_btrcc: Path, tmp_path: 
             "int main() { Bytes data = Bytes(); var view = Span(data); return (int)view.length(); }",
             "Span() backing must be a fixed array, a raw pointer, or an Array<T>",
         ),
+        (
+            "import Library.Core.Bytes;\n"
+            "int main() { var view = Bytes.zeros(4).asSpan(); return (int)view.length; }",
+            "Borrowed Span<T> local cannot borrow from a temporary managed owner; bind the owner to a local first",
+        ),
+        (
+            "import Library.Core.Bytes;\n"
+            "int main() { Bytes data = Bytes.zeros(4); var view = data.asSpan(); "
+            "data = Bytes.zeros(2); return (int)view.length; }",
+            "Cannot reassign borrowed owner 'data' while 'view' still borrows it",
+        ),
+        (
+            "import Library.Media.Realtime.OwnedBuffer;\n"
+            "int main() { OwnedBuffer<int> buf = OwnedBuffer((size_t)4); var view = buf.asSpan(); "
+            "buf.close(); return (int)view.length; }",
+            "Cannot close borrowed owner 'buf' while 'view' still borrows it",
+        ),
     ),
     ids=(
         "free-while-borrowed",
@@ -462,12 +553,17 @@ def test_a_span_over_an_array_borrows_its_slots(semantic_btrcc: Path, tmp_path: 
         "nullable-backing",
         "managed-element",
         "bytes-backing",
+        "bytes-temporary-span",
+        "bytes-reassign-while-borrowed",
+        "owned-buffer-close-while-borrowed",
     ),
 )
 def test_array_span_refusals_are_exactly_equal(
     semantic_btrcc: Path, tmp_path: Path, source: str, diagnostic: str
 ) -> None:
-    reference, _reference_c, selfhost, _selfhost_c = _compile_pair(semantic_btrcc, tmp_path, source, stdlib=True)
+    reference, _reference_c, selfhost, _selfhost_c = _compile_pair(
+        semantic_btrcc, tmp_path, source, stdlib=True
+    )
     assert reference.returncode == 1
     assert selfhost.returncode == 1
     reference_identity = diagnostic_identity(reference.stderr)
@@ -476,15 +572,21 @@ def test_array_span_refusals_are_exactly_equal(
 
 
 @pytest.mark.parametrize("misses", [1, 3, 4])
-def test_bank_switch_rechecks_a_reopened_bank(semantic_btrcc: Path, tmp_path: Path, misses: int) -> None:
+def test_bank_switch_rechecks_a_reopened_bank(
+    semantic_btrcc: Path, tmp_path: Path, misses: int
+) -> None:
     """A delayed reader remembers bank 0 while the writer publishes 1 and starts reopening 0."""
     if not HOST_C_COMPILERS:
         pytest.skip("needs a C compiler")
-    source = (REPO / "src/stdlib/Media/Realtime/BankSwitch.btrc").read_text(encoding="utf-8")
+    source = (REPO / "src/stdlib/Media/Realtime/BankSwitch.btrc").read_text(
+        encoding="utf-8"
+    )
     # Supply only the remembered selector. The real pin, recheck, rollback and retry run unmodified.
     selection = "int bank = (int)(banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE) & 1u);"
     assert source.count(selection) == 1
-    source = source.replace(selection, selection + f"\n\t\t\tif (attempt < {misses}) {{ bank = 0; }}")
+    source = source.replace(
+        selection, selection + f"\n\t\t\tif (attempt < {misses}) {{ bank = 0; }}"
+    )
     source += """
 int main() {
     struct BankSwitchStorage* raw = null;
@@ -504,7 +606,57 @@ int main() {
     return 0;
 }
 """.replace("EXPECTED_BANK", "1" if misses < 4 else "-1")
-    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, tmp_path, source, stdlib=True)
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(
+        semantic_btrcc, tmp_path, source, stdlib=True
+    )
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference_c.read_bytes() == selfhost_c.read_bytes()
+    strict_c11_matrix(("reference", reference_c), tmp_path)
+    strict_c11_matrix(("selfhost", selfhost_c), tmp_path)
+
+
+def test_span_nothrow_and_realtime_operations_have_strict_c11_parity(
+    semantic_btrcc: Path, tmp_path: Path
+) -> None:
+    if not HOST_C_COMPILERS:
+        pytest.skip("needs a C compiler")
+    source = """
+@nothrow bool nothrowSpanOps(
+    Span<unsigned int> dst, Span<const unsigned int> src, Span<const unsigned char> raw
+) {
+    bool ok = false;
+    Span<unsigned int> sub = dst.trySlice((size_t)0, src.length, &ok);
+    if (!ok) { return false; }
+    sub.copyFrom(src);
+    Span<unsigned int> tail = dst.trySliceFrom(src.length, &ok);
+    if (!ok) { return false; }
+    tail.fill(42u);
+    Span<const unsigned int> words = raw.tryReinterpret<const unsigned int>(&ok);
+    if (!ok || words.length != dst.length) { return false; }
+    return sub.equals(src) && sub.compare(src) == 0;
+}
+
+@realtime size_t realtimeScale(Span<float> dst, Span<const float> src, float gain) {
+    for (size_t i = 0; i < dst.length; i++) { dst[i] = dst[i] * gain + src[i]; }
+    return dst.asBytes().length;
+}
+
+int main() {
+    unsigned int dst[4] = {0u, 0u, 0u, 0u};
+    const unsigned int src[2] = {10u, 20u};
+    if (!nothrowSpanOps(Span(dst), Span(src), Span(dst).asBytes())) { return 1; }
+    if (dst[0] != 10u || dst[1] != 20u || dst[2] != 42u || dst[3] != 42u) { return 2; }
+    float a[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    const float b[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    if (realtimeScale(Span(a), Span(b), 2.0f) != (size_t)16) { return 3; }
+    if (a[0] != 2.5f || a[3] != 8.5f) { return 4; }
+    return 0;
+}
+"""
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(
+        semantic_btrcc, tmp_path, source
+    )
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
     assert reference_c.read_bytes() == selfhost_c.read_bytes()

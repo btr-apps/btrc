@@ -118,6 +118,7 @@ basics/SizeofPointerType.btrc
 basics/SizeofScalarGlobals.btrc
 basics/Span.btrc
 basics/SpanOfDeclaredLaterArrays.btrc
+basics/SpanOperations.btrc
 basics/StaticGlobalQualifier.btrc
 basics/String.btrc
 basics/StringConversions.btrc

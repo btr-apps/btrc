@@ -166,6 +166,24 @@ void sanitize(Array<float> xs, int n) {
 	for (int i = 0; i < n; i++) { xs[i] = flushTiny(xs[i]); }
 }
 
+@realtime void spanGainMix(Span<float> dst, Span<const float> src, float gain) {
+	for (size_t i = 0; i < dst.length; i++) { dst[i] = dst[i] * gain + src[i]; }
+}
+
+void spanShiftRead(Span<const int> src, Span<int> dst, size_t offset, size_t n) {
+	for (size_t i = 0; i < n; i++) { dst[i] = src[i + offset] * 2; }
+}
+
+void spanCompound(Span<int> buf, int n) {
+	for (int i = 0; i < n; i++) { buf[i] += 3; }
+}
+
+int spanStride(Span<const int> src, size_t n) {
+	int total = 0;
+	for (size_t i = 0; i < n; i++) { total = total + src[i * (size_t)2]; }
+	return total;
+}
+
 int main() {
 	Array<int> xs = Array(4);
 	try {
@@ -225,6 +243,26 @@ int main() {
 	var track = Track(5);
 	track.fill(1.0f);
 	print(f"track {track.ring.data[4]}");
+	float sdst[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+	const float ssrc[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+	spanGainMix(Span(sdst), Span(ssrc), 2.0f);
+	print(f"spanGain {sdst[0]} {sdst[3]}");
+	const int ssrcInt[4] = {1, 2, 3, 4};
+	int sdstInt[4] = {0, 0, 0, 0};
+	spanShiftRead(Span(ssrcInt), Span(sdstInt), (size_t)0, (size_t)4);
+	print(f"spanShift0 {sdstInt[0]} {sdstInt[3]}");
+	try {
+		spanShiftRead(Span(ssrcInt), Span(sdstInt), (size_t)1, (size_t)4);
+	} catch (string e) {
+		print(f"spanShift1: {e} last={sdstInt[2]}");
+	}
+	spanCompound(Span(sdstInt), 4);
+	print(f"spanCompound {sdstInt[0]} {sdstInt[3]}");
+	try {
+		print(f"{spanStride(Span(ssrcInt), (size_t)3)}");
+	} catch (string e) {
+		print(f"spanStride: {e}");
+	}
 	return 0;
 }
 """
@@ -244,6 +282,11 @@ shrinking 3 global 6 caught -1990
 nested 15 calls 28.000000
 sanitize 0.000000 2.000000 -3.000000
 track 5.000000
+spanGain 2.500000 8.500000
+spanShift0 2 8
+spanShift1: Span index out of bounds last=8
+spanCompound 7 11
+spanStride: Span index out of bounds
 """
 
 # Function -> (versioned, restrict).
@@ -272,11 +315,20 @@ VERSIONED = {
     "globalBound": (False, False),
     # A handler in the body.
     "caught": (False, False),
+    # Span<T> loops hoist data != NULL and bounds checks, without assuming
+    # restrict on borrowed views.
+    "spanGainMix": (True, False),
+    "spanShiftRead": (True, False),
+    "spanCompound": (True, False),
+    # Non-linear Span index refuses versioning.
+    "spanStride": (False, False),
 }
 
 
 def _run(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=REPO, capture_output=True, text=True, timeout=600, **kwargs)
+    return subprocess.run(
+        command, cwd=REPO, capture_output=True, text=True, timeout=600, **kwargs
+    )
 
 
 def _function(c_source: str, name: str) -> str:
@@ -312,7 +364,9 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     return directory, reference_c.read_text()
 
 
-def test_the_self_hosted_compiler_emits_the_same_c(semantic_btrcc: Path, generated: tuple[Path, str]) -> None:
+def test_the_self_hosted_compiler_emits_the_same_c(
+    semantic_btrcc: Path, generated: tuple[Path, str]
+) -> None:
     directory, text = generated
     selfhost = _run([str(semantic_btrcc), str(directory / "Loops.btrc")])
     assert selfhost.returncode == 0, selfhost.stderr
@@ -375,7 +429,9 @@ def test_versioned_program_is_clean_under_address_and_undefined_sanitizers(
             "LIBRARY_PATH",
             "MACOSX_DEPLOYMENT_TARGET",
         }
-        environment = {key: value for key, value in os.environ.items() if key not in hidden}
+        environment = {
+            key: value for key, value in os.environ.items() if key not in hidden
+        }
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
     flags = [
         "-std=c11",
@@ -384,7 +440,9 @@ def test_versioned_program_is_clean_under_address_and_undefined_sanitizers(
         "-fsanitize=address,undefined",
         "-fno-sanitize-recover=undefined",
     ]
-    built = _run([clang, *flags, str(source), "-lm", "-o", str(binary)], env=environment)
+    built = _run(
+        [clang, *flags, str(source), "-lm", "-o", str(binary)], env=environment
+    )
     assert built.returncode == 0, built.stderr
     ran = _run([str(binary)], env=environment)
     assert ran.returncode == 0, ran.stderr

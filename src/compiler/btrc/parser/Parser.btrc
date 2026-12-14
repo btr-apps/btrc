@@ -4152,9 +4152,7 @@ class Parser {
 			self.refuseNumericMember(expr, member.value, member);
 			fieldName = member.value;
 		}
-		if ((fieldName == "reinterpret" || fieldName == "tryReinterpret")
-			&& self.check("LT")
-			&& self.isGenericCallStartAt(self.pos)) {
+		if ((fieldName == "reinterpret" || fieldName == "tryReinterpret") && self.check("LT") && self.isGenericCallStartAt(self.pos)) {
 			Token ltTok = self.advance();
 			Node targetType = self.parseGenericArg();
 			self.expectGt();
@@ -4168,8 +4166,8 @@ class Parser {
 			Node spanRef = Node();
 			spanRef.kind = NK_GENERIC_TYPE_REF;
 			spanRef.type = spanType;
-			spanRef.line = expr.line;
-			spanRef.col = expr.col;
+			spanRef.line = ltTok.line;
+			spanRef.col = ltTok.col;
 			Node callee = Node();
 			callee.kind = NK_FIELD_ACCESS_EXPR;
 			callee.obj = spanRef;

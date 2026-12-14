@@ -4017,8 +4017,8 @@ class Parser:
                             line=lt_tok.line,
                             col=lt_tok.col,
                         ),
-                        line=expr.line,
-                        col=expr.col,
+                        line=lt_tok.line,
+                        col=lt_tok.col,
                     )
                     callee = FieldAccessExpr(
                         obj=span_ref,

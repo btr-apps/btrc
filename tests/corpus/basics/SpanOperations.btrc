@@ -1,0 +1,178 @@
+import Library.Core.Bytes;
+import Library.Media.Realtime.AudioBlockPool;
+import Library.Media.Realtime.OwnedBuffer;
+
+@realtime float realtimeGainMix(Span<float> dst, Span<const float> src, float gain) {
+	for (size_t i = 0; i < dst.length; i++) { dst[i] = dst[i] * gain + src[i]; }
+	bool ok = false;
+	Span<float> tail = dst.trySlice((size_t)1, (size_t)2, &ok);
+	if (!ok) { return -1.0f; }
+	Span<float> tailFrom = dst.trySliceFrom((size_t)2, &ok);
+	if (!ok) { return -2.0f; }
+	Span<const unsigned char> raw = dst.asBytes();
+	Span<const unsigned int> bits = raw.tryReinterpret<const unsigned int>(&ok);
+	if (!ok) { return -3.0f; }
+	if (bits.length != dst.length) { return -4.0f; }
+	float sum = 0.0f;
+	for sample in tail { sum += sample; }
+	for sample in tailFrom { sum += sample; }
+	return sum;
+}
+
+@realtime bool realtimeBulkOps(Span<unsigned char> buf, Span<const unsigned char> pat) {
+	buf.fill((unsigned char)0xAA);
+	bool ok = false;
+	Span<unsigned char> head = buf.trySlice((size_t)0, pat.length, &ok);
+	if (!ok) { return false; }
+	head.copyFrom(pat);
+	return head.equals(pat) && head.compare(pat) == 0;
+}
+
+int main() {
+	// 1. Direct indexing, compound assignment, increment, and OOB exception
+	int nums[5] = {10, 20, 30, 40, 50};
+	Span<int> s = Span(nums);
+	if (s[0] != 10 || s[4] != 50) { return 1; }
+	s[1] = 25;
+	s[2] += 5;
+	s[3]++;
+	if (nums[1] != 25 || nums[2] != 35 || nums[3] != 41) { return 2; }
+	bool caughtIndex = false;
+	try {
+		int bad = s[5];
+		if (bad == 0) { return 3; }
+	} catch (string err) {
+		caughtIndex = true;
+	}
+	if (!caughtIndex) { return 4; }
+
+	// 2. Zero-copy slicing & trySlice
+	Span<int> mid = s.slice((size_t)1, (size_t)3);
+	if (mid.length != (size_t)3 || mid[0] != 25 || mid[2] != 41) { return 5; }
+	mid[1] = 300;
+	if (nums[2] != 300) { return 6; }
+	Span<int> tail = s.sliceFrom((size_t)3);
+	if (tail.length != (size_t)2 || tail[0] != 41 || tail[1] != 50) { return 7; }
+	bool ok = true;
+	Span<int> probe = s.trySlice((size_t)4, (size_t)2, &ok);
+	if (ok || probe.length != (size_t)0) { return 8; }
+	ok = true;
+	Span<int> probeFrom = s.trySliceFrom((size_t)6, &ok);
+	if (ok || probeFrom.length != (size_t)0) { return 9; }
+	bool caughtSlice = false;
+	try {
+		Span<int> oob = s.slice((size_t)3, (size_t)4);
+		if (oob.length > (size_t)0) { return 10; }
+	} catch (string err) {
+		caughtSlice = true;
+	}
+	if (!caughtSlice) { return 11; }
+
+	// 3. Bulk ops: overlap-safe copyFrom, fill, compare, equals (including float -0.0 / NaN)
+	int overlap[6] = {1, 2, 3, 4, 5, 6};
+	Span<int> ov = Span(overlap);
+	ov.slice((size_t)1, (size_t)4).copyFrom(ov.slice((size_t)0, (size_t)4));
+	if (overlap[0] != 1 || overlap[1] != 1 || overlap[2] != 2 || overlap[3] != 3 || overlap[4] != 4 || overlap[5] != 6) {
+		return 12;
+	}
+	ov.slice((size_t)0, (size_t)4).copyFrom(ov.slice((size_t)2, (size_t)4));
+	if (overlap[0] != 2 || overlap[1] != 3 || overlap[2] != 4 || overlap[3] != 6) { return 13; }
+
+	unsigned char bytesBuf[8];
+	Span<unsigned char> bspan = Span(bytesBuf);
+	bspan.fill((unsigned char)0x5A);
+	for b in bspan { if (b != (unsigned char)0x5A) { return 14; } }
+
+	int fillInts[4] = {0, 0, 0, 0};
+	Span<int> fspan = Span(fillInts);
+	fspan.fill(77);
+	if (fillInts[0] != 77 || fillInts[3] != 77) { return 15; }
+
+	const int cmpA[3] = {1, 2, 3};
+	const int cmpB[3] = {1, 2, 4};
+	if (Span(cmpA).compare(Span(cmpB)) >= 0 || Span(cmpB).compare(Span(cmpA)) <= 0) { return 16; }
+	if (!Span(cmpA).equals(Span(cmpA)) || Span(cmpA).equals(Span(cmpB))) { return 17; }
+
+	const float posZero[2] = {0.0f, 1.0f};
+	const float negZero[2] = {-0.0f, 1.0f};
+	if (!Span(posZero).equals(Span(negZero)) || Span(posZero).compare(Span(negZero)) != 0) { return 18; }
+	float zero = 0.0f;
+	float nanVal = zero / zero;
+	float nanArr[1] = {nanVal};
+	if (Span(nanArr).equals(Span(nanArr))) { return 19; }
+
+	// 4. Checked views: asBytes, reinterpret<U>, tryReinterpret<U>
+	unsigned int words[2] = {0x01020304u, 0x05060708u};
+	Span<unsigned int> wspan = Span(words);
+	Span<unsigned char> rawBytes = wspan.asBytes();
+	if (rawBytes.length != (size_t)8) { return 20; }
+	Span<unsigned int> back = rawBytes.reinterpret<unsigned int>();
+	if (back.length != (size_t)2 || back[0] != 0x01020304u || back[1] != 0x05060708u) { return 21; }
+	ok = true;
+	Span<unsigned int> unaligned = rawBytes.slice((size_t)1, (size_t)4).tryReinterpret<unsigned int>(&ok);
+	if (ok || unaligned.length != (size_t)0) { return 22; }
+	ok = true;
+	Span<unsigned int> nonDiv = rawBytes.slice((size_t)0, (size_t)5).tryReinterpret<unsigned int>(&ok);
+	if (ok || nonDiv.length != (size_t)0) { return 23; }
+	bool caughtReinterpret = false;
+	try {
+		Span<unsigned int> badView = rawBytes.slice((size_t)0, (size_t)3).reinterpret<unsigned int>();
+		if (badView.length > (size_t)0) { return 24; }
+	} catch (string err) {
+		caughtReinterpret = true;
+	}
+	if (!caughtReinterpret) { return 25; }
+
+	// 5. @realtime Span loops, slicing, bulk ops, and views
+	float dst[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+	const float src[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+	float rtSum = realtimeGainMix(Span(dst), Span(src), 2.0f);
+	if (rtSum != 26.0f) { return 26; }
+	unsigned char rtBuf[6];
+	const unsigned char rtPat[3] = {1, 2, 3};
+	if (!realtimeBulkOps(Span(rtBuf), Span(rtPat))) { return 27; }
+	if (rtBuf[0] != 1 || rtBuf[2] != 3 || rtBuf[5] != (unsigned char)0xAA) { return 28; }
+
+	// 6. Zero-copy stdlib bridges: Bytes, OwnedBuffer<T>, AudioBlockPool
+	Bytes data = Bytes.zeros(4);
+	{
+		Span<unsigned char> view = data.asSpan();
+		view.fill((unsigned char)9);
+		view[1] = (unsigned char)42;
+	}
+	{
+		Span<const unsigned char> ro = data.asConstSpan();
+		if (ro.length != (size_t)4 || ro[0] != 9 || ro[1] != 42) { return 29; }
+	}
+
+	OwnedBuffer<int> owned = OwnedBuffer((size_t)4);
+	if (!owned.opened()) { return 30; }
+	{
+		Span<int> view = owned.asSpan();
+		view.fill(5);
+		view[2] = 99;
+	}
+	{
+		Span<const int> ro = owned.asConstSpan();
+		if (ro.length != (size_t)4 || ro[0] != 5 || ro[2] != 99) { return 31; }
+	}
+	owned.close();
+
+	AudioBlockPool pool = AudioBlockPool(2u, 2u, 4u);
+	struct AudioBlock block;
+	if (!pool.tryAcquire(&block)) { return 32; }
+	{
+		Span<float> ch0 = pool.asSpan(block, 0u);
+		ch0.fill(0.25f);
+		ch0[3] = 0.75f;
+	}
+	{
+		Span<const float> ch0ro = pool.asConstSpan(block, 0u);
+		if (ch0ro.length != (size_t)4 || ch0ro[0] != 0.25f || ch0ro[3] != 0.75f) { return 33; }
+	}
+	if (!pool.tryRelease(block)) { return 34; }
+	pool.close();
+
+	print("PASS span operations");
+	return 0;
+}

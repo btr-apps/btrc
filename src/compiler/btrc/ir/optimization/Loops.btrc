@@ -1559,11 +1559,7 @@ class BoundsCheckVersioning {
 					ranges.push(IRNode.binary(BoundsCheckVersioning.sum(LoopIR.copy(bound), access.signs, access.terms), "<=", BoundsCheckVersioning.widen(length)));
 				} else if (indType == "int") {
 					IRNode boundSum = BoundsCheckVersioning.sum(LoopIR.copy(bound), access.signs, access.terms);
-					ranges.push(IRNode.binary(
-						IRNode.binary(LoopIR.copy(boundSum), "<=", IRNode.literal("0")),
-						"||",
-						IRNode.binary(IRNode.cast("size_t", boundSum), "<=", length)
-					));
+					ranges.push(IRNode.binary(IRNode.binary(LoopIR.copy(boundSum), "<=", IRNode.literal("0")), "||", IRNode.binary(IRNode.cast("size_t", boundSum), "<=", length)));
 				} else {
 					IRNode boundSz = LoopIR.intLiteral(bound) ? IRNode.cast("size_t", LoopIR.copy(bound)) : LoopIR.copy(bound);
 					if (access.terms.length == 0) {
@@ -1574,11 +1570,7 @@ class BoundsCheckVersioning {
 					} else {
 						IRNode term = access.terms.get(0);
 						IRNode termSz = LoopIR.intLiteral(term) ? IRNode.cast("size_t", LoopIR.copy(term)) : LoopIR.copy(term);
-						ranges.push(IRNode.binary(
-							IRNode.binary(LoopIR.copy(termSz), "<=", LoopIR.copy(length)),
-							"&&",
-							IRNode.binary(boundSz, "<=", IRNode.binary(length, "-", termSz))
-						));
+						ranges.push(IRNode.binary(IRNode.binary(LoopIR.copy(termSz), "<=", LoopIR.copy(length)), "&&", IRNode.binary(boundSz, "<=", IRNode.binary(length, "-", termSz))));
 					}
 				}
 			}

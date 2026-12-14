@@ -990,6 +990,8 @@ class ExpressionLowerer:
                             )
                             prepared = self.prepare_value(source, target_type, provenance)
                             value = prepared.value
+                            if prepared.converted:
+                                type_expr = prepared.effective_type
                             prepared_for_target = self._types.upcast_class_pointer(
                                 target_type,
                                 prepared.effective_type,

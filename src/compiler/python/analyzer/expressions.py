@@ -245,15 +245,26 @@ class ExpressionAnalyzer:
     def value_requires_environment(self, value) -> bool:
         return self.ownership.callable_value_requires_environment(value)
 
-    def _validate_indexed_update(self, target, *, require_getter, value, line, col) -> None:
+    def _validate_indexed_update(self, target, *, require_getter, value, line, col) -> bool:
         if not isinstance(target, IndexExpr):
-            return
-        receiver_type = self.infer_type(target.obj)
+            return True
+        receiver_type = self.types.canonical_type(self.infer_type(target.obj))
+        if (
+            receiver_type is not None
+            and receiver_type.base == "Span"
+            and receiver_type.pointer_depth == 0
+            and not receiver_type.is_array
+            and len(receiver_type.generic_args) == 1
+        ):
+            if receiver_type.generic_args[0].is_const:
+                self.session.error("Cannot write to read-only 'Span<const T>'", line, col)
+                return False
+            return True
         protocol = self.types.resolve_index_protocol(
             receiver_type, active_type_params=self.storage.active_type_parameters()
         )
         if protocol is None:
-            return
+            return True
         setter = protocol.setter
         getter = protocol.getter
         if setter is None:
@@ -269,7 +280,7 @@ class ExpressionAnalyzer:
                 col,
             )
         if setter is None or (require_getter and getter is None):
-            return
+            return True
         self.generics.record_class_method_use(receiver_type, setter.name)
         if require_getter:
             self.generics.record_class_method_use(receiver_type, getter.name)
@@ -299,6 +310,7 @@ class ExpressionAnalyzer:
                 line,
                 col,
             )
+        return True
 
     def _validate_indexed_method_access(self, protocol, method, line, col) -> None:
         if method is None or method.access != "private":
@@ -1040,13 +1052,14 @@ class ExpressionAnalyzer:
             line=expression.line,
             col=expression.col,
         )
-        self._validate_indexed_update(
+        if not self._validate_indexed_update(
             expression.target,
             require_getter=expression.op != "=",
             value=expression.value,
             line=expression.line,
             col=expression.col,
-        )
+        ):
+            return
         target = self.infer_type(expression.target)
         canonical_target = self.types.canonical_type(target)
         if canonical_target is not None and canonical_target.base == "Atomic" and canonical_target.pointer_depth == 0:
@@ -1217,15 +1230,16 @@ class ExpressionAnalyzer:
                 self.types.is_numeric_value(value_type) or value_type.pointer_depth > 0
             )
             if valid:
+                if not self._validate_indexed_update(
+                    expression.operand, require_getter=True, value=None, line=expression.line, col=expression.col
+                ):
+                    return
                 if not self.validate_mutable_target(expression.operand, expression.line, expression.col):
                     return
                 if self.reject_borrowed_owner_mutation(expression.operand, "reassign", expression.line, expression.col):
                     return
                 self._validate_property_update(
                     expression.operand, require_getter=True, line=expression.line, col=expression.col
-                )
-                self._validate_indexed_update(
-                    expression.operand, require_getter=True, value=None, line=expression.line, col=expression.col
                 )
         elif expression.op in ("+", "-"):
             valid = self.types.is_numeric_value(value_type)
@@ -1309,6 +1323,18 @@ class ExpressionAnalyzer:
         if self._is_read_only_native_global(target):
             self.session.error("Cannot modify read-only native global", line, col)
             return False
+        if isinstance(target, IndexExpr):
+            receiver_type = self.types.canonical_type(self.infer_type(target.obj))
+            if (
+                receiver_type is not None
+                and receiver_type.base == "Span"
+                and receiver_type.pointer_depth == 0
+                and not receiver_type.is_array
+                and len(receiver_type.generic_args) == 1
+                and receiver_type.generic_args[0].is_const
+            ):
+                self.session.error("Cannot write to read-only 'Span<const T>'", line, col)
+                return False
         declared_target_type = self.infer_type(target)
         target_type = self.types.canonical_type(declared_target_type)
         if self.storage.effective_outer_const(declared_target_type, self.index.typedef_table):

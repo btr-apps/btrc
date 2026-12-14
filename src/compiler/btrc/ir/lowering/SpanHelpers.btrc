@@ -96,13 +96,7 @@ class SpanHelperRegistry {
 		return stmts;
 	}
 
-	private IRNode spanInvalidCond(IRNode span) {
-		return IRNode.binary(
-			IRNode.binary(IRNode.fieldAccess(span, "data", false), "==", IRNode.literal("NULL")),
-			"&&",
-			IRNode.binary(IRNode.fieldAccess(span, "length", false), "!=", IRNode.literal("0"))
-		);
-	}
+	private IRNode spanInvalidCond(IRNode span) { return IRNode.binary(IRNode.binary(IRNode.fieldAccess(span, "data", false), "==", IRNode.literal("NULL")), "&&", IRNode.binary(IRNode.fieldAccess(span, "length", false), "!=", IRNode.literal("0"))); }
 
 	private IRNode emptySpan(string cType) {
 		Vector<string> names = ["data", "length"];
@@ -210,11 +204,7 @@ class SpanHelperRegistry {
 		IRNode count = IRNode.variable("count");
 		IRNode data = IRNode.fieldAccess(span, "data", false);
 		IRNode length = IRNode.fieldAccess(span, "length", false);
-		IRNode oob = IRNode.binary(
-			IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length)),
-			"||",
-			IRNode.binary(count, ">", IRNode.binary(length, "-", offset))
-		);
+		IRNode oob = IRNode.binary(IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length)), "||", IRNode.binary(count, ">", IRNode.binary(length, "-", offset)));
 		IRNode slicedPtr = IRNode.ternary(IRNode.binary(data, "!=", IRNode.literal("NULL")), IRNode.binary(data, "+", offset), IRNode.literal("NULL"));
 		Vector<string> fNames = ["data", "length"];
 		Vector<IRNode> fValues = [slicedPtr, count];
@@ -266,11 +256,7 @@ class SpanHelperRegistry {
 		IRNode ok = IRNode.variable("ok");
 		IRNode data = IRNode.fieldAccess(span, "data", false);
 		IRNode length = IRNode.fieldAccess(span, "length", false);
-		IRNode oob = IRNode.binary(
-			IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length)),
-			"||",
-			IRNode.binary(count, ">", IRNode.binary(length, "-", offset))
-		);
+		IRNode oob = IRNode.binary(IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length)), "||", IRNode.binary(count, ">", IRNode.binary(length, "-", offset)));
 		IRNode slicedPtr = IRNode.ternary(IRNode.binary(data, "!=", IRNode.literal("NULL")), IRNode.binary(data, "+", offset), IRNode.literal("NULL"));
 		Vector<IRNode> failStmts = [
 			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("false"))]), null),
@@ -323,11 +309,7 @@ class SpanHelperRegistry {
 		IRNode src = IRNode.variable("src");
 		IRNode dstLen = IRNode.fieldAccess(dst, "length", false);
 		IRNode srcLen = IRNode.fieldAccess(src, "length", false);
-		IRNode bad = IRNode.binary(
-			IRNode.binary(self.spanInvalidCond(dst), "||", self.spanInvalidCond(src)),
-			"||",
-			IRNode.binary(srcLen, ">", dstLen)
-		);
+		IRNode bad = IRNode.binary(IRNode.binary(self.spanInvalidCond(dst), "||", self.spanInvalidCond(src)), "||", IRNode.binary(srcLen, ">", dstLen));
 		IRNode overflow = IRNode.binary(srcLen, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(elemC)));
 		Vector<IRNode> moveArgs = [
 			IRNode.fieldAccess(dst, "data", false),
@@ -362,11 +344,7 @@ class SpanHelperRegistry {
 			Vector<IRNode> setArgs = [data, IRNode.cast("unsigned char", value), length];
 			IRNode setCall = IRNode.call("memset", setArgs);
 			((IRCallPayload)setCall.payload).realtimeProvenance = "Span.fill";
-			stmts.push(IRNode.ifStatement(
-				IRNode.binary(IRNode.binary(data, "!=", IRNode.literal("NULL")), "&&", IRNode.binary(length, ">", IRNode.literal("0"))),
-				IRNode.block([IRNode.expressionStatement(setCall)]),
-				null
-			));
+			stmts.push(IRNode.ifStatement(IRNode.binary(IRNode.binary(data, "!=", IRNode.literal("NULL")), "&&", IRNode.binary(length, ">", IRNode.literal("0"))), IRNode.block([IRNode.expressionStatement(setCall)]), null));
 		} else {
 			IRNode ptr = IRNode.variable("__p");
 			IRNode count = IRNode.variable("__n");
@@ -374,12 +352,7 @@ class SpanHelperRegistry {
 			stmts.push(IRNode.ifStatement(IRNode.binary(data, "==", IRNode.literal("NULL")), IRNode.block([IRNode.returnStatement(null)]), null));
 			stmts.push(IRNode.variableDeclaration(elemC + "*", "__p", data));
 			stmts.push(IRNode.variableDeclaration("size_t", "__n", length));
-			IRNode loop = IRNode.forStatement(
-				IRNode.variableDeclaration("size_t", "__i", IRNode.literal("0")),
-				IRNode.binary(idx, "<", count),
-				IRNode.unary("++", idx, false),
-				IRNode.block([IRNode.assignment(IRNode.indexAccess(ptr, idx), value)])
-			);
+			IRNode loop = IRNode.forStatement(IRNode.variableDeclaration("size_t", "__i", IRNode.literal("0")), IRNode.binary(idx, "<", count), IRNode.unary("++", idx, false), IRNode.block([IRNode.assignment(IRNode.indexAccess(ptr, idx), value)]));
 			((IRControlPayload)loop.payload).realtimeBounded = true;
 			stmts.push(loop);
 		}
@@ -404,11 +377,7 @@ class SpanHelperRegistry {
 		Vector<IRNode> stmts = [
 			IRNode.variableDeclaration("size_t", "__n", IRNode.ternary(IRNode.binary(leftLen, "<", rightLen), leftLen, rightLen))
 		];
-		IRNode bothNonnull = IRNode.binary(
-			IRNode.binary(leftData, "!=", IRNode.literal("NULL")),
-			"&&",
-			IRNode.binary(rightData, "!=", IRNode.literal("NULL"))
-		);
+		IRNode bothNonnull = IRNode.binary(IRNode.binary(leftData, "!=", IRNode.literal("NULL")), "&&", IRNode.binary(rightData, "!=", IRNode.literal("NULL")));
 		if (self.usesMemcmpCompare(element)) {
 			IRNode cmpVar = IRNode.variable("__cmp");
 			Vector<IRNode> cmpArgs = [leftData, rightData, IRNode.binary(minLen, "*", IRNode.sizeofType(elemC))];
@@ -418,9 +387,9 @@ class SpanHelperRegistry {
 			stmts.push(IRNode.ifStatement(
 				IRNode.binary(IRNode.binary(minLen, ">", IRNode.literal("0")), "&&", bothNonnull),
 				IRNode.block([
-					IRNode.variableDeclaration("int", "__cmp", cmpCall),
-					IRNode.ifStatement(IRNode.binary(cmpVar, "!=", IRNode.literal("0")), IRNode.block([cmpRet]), null)
-				]),
+				IRNode.variableDeclaration("int", "__cmp", cmpCall),
+				IRNode.ifStatement(IRNode.binary(cmpVar, "!=", IRNode.literal("0")), IRNode.block([cmpRet]), null)
+			]),
 				null
 			));
 		} else {
@@ -430,9 +399,9 @@ class SpanHelperRegistry {
 				IRNode.binary(idx, "<", minLen),
 				IRNode.unary("++", idx, false),
 				IRNode.block([
-					IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), "<", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("-1"))]), null),
-					IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), ">", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("1"))]), null)
-				])
+				IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), "<", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("-1"))]), null),
+				IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), ">", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("1"))]), null)
+			])
 			);
 			((IRControlPayload)loop.payload).realtimeBounded = true;
 			stmts.push(IRNode.ifStatement(bothNonnull, IRNode.block([loop]), null));
@@ -461,10 +430,10 @@ class SpanHelperRegistry {
 			IRNode.ifStatement(IRNode.binary(leftLen, "!=", rightLen), IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null),
 			IRNode.ifStatement(IRNode.binary(leftLen, "==", IRNode.literal("0")), IRNode.block([IRNode.returnStatement(IRNode.literal("true"))]), null),
 			IRNode.ifStatement(
-				IRNode.binary(IRNode.binary(leftData, "==", IRNode.literal("NULL")), "||", IRNode.binary(rightData, "==", IRNode.literal("NULL"))),
-				IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]),
-				null
-			)
+			IRNode.binary(IRNode.binary(leftData, "==", IRNode.literal("NULL")), "||", IRNode.binary(rightData, "==", IRNode.literal("NULL"))),
+			IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]),
+			null
+		)
 		];
 		if (self.isFloating(element)) {
 			IRNode idx = IRNode.variable("__i");
@@ -475,8 +444,8 @@ class SpanHelperRegistry {
 				IRNode.binary(idx, "<", count),
 				IRNode.unary("++", idx, false),
 				IRNode.block([
-					IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), "!=", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null)
-				])
+				IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), "!=", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null)
+			])
 			);
 			((IRControlPayload)loop.payload).realtimeBounded = true;
 			stmts.push(loop);
@@ -506,11 +475,7 @@ class SpanHelperRegistry {
 		IRNode span = IRNode.variable("span");
 		IRNode data = IRNode.fieldAccess(span, "data", false);
 		IRNode length = IRNode.fieldAccess(span, "length", false);
-		IRNode overflow = IRNode.binary(
-			self.spanInvalidCond(span),
-			"||",
-			IRNode.binary(length, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(elemC)))
-		);
+		IRNode overflow = IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(length, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(elemC))));
 		string voidPtr = isConst ? "const void*" : "void*";
 		string bytePtr = isConst ? "const unsigned char*" : "unsigned char*";
 		IRNode castData = IRNode.cast(bytePtr, IRNode.cast(voidPtr, data));
