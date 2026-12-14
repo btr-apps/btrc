@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -21,6 +22,19 @@ if TYPE_CHECKING:
 
 
 _MISSING = object()
+
+
+def instance_shard(symbol: str, shard_count: int) -> int:
+    """Deterministic hash-based shard assignment for a generic instance symbol.
+
+    Uses the first 8 hex digits of SHA-256(utf8(symbol)) modulo ``shard_count``
+    so adding or removing one generic instance affects only its own shard.
+    Matches ``BtrccFastDigest.instanceShard`` in the self-hosted compiler.
+    """
+    if shard_count <= 1:
+        return 0
+    digest = hashlib.sha256(symbol.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return int(digest[:8], 16) % shard_count
 
 
 @dataclass(slots=True)
@@ -51,6 +65,8 @@ class ProgramLoweringFacts:
     # plan order; a session filters them to what its group owns.
     class_views: tuple[SpecializedDeclarationView[ClassDecl], ...] | None = None
     method_views: tuple[SpecializedDeclarationView[MethodDecl], ...] | None = None
+    class_view_by_symbol: dict[str, SpecializedDeclarationView[ClassDecl]] | None = None
+    method_view_by_symbol: dict[str, SpecializedDeclarationView[MethodDecl]] | None = None
 
 
 @dataclass(slots=True)
@@ -161,6 +177,11 @@ class LoweringSession:
     declarations_elsewhere: bool = False
     shard_index: int = 0
     shard_count: int = 1
+    # Fragment lowering mode inside a template group: "" (whole shard), "base"
+    # (non-generic declarations only), "class" (one generic class specialization),
+    # or "method" (one generic method specialization).
+    fragment_kind: str = ""
+    fragment_symbol: str = ""
     definition_owners: dict[str, str] = field(default_factory=dict)
     unit_facts: ModuleLoweringFacts | None = None
     # Name index over the append-only `module.function_decls` prefix it covers.

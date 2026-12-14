@@ -1,3 +1,4 @@
+import Library.Core.Bytes;
 import Library.Crypto.Hash.SHA256;
 import Library.Core.Text.Strings;
 
@@ -20,6 +21,231 @@ import ./RuntimeState.btrc;
 
 /* string.length counts the UTF-8 bytes written to the generated C file. */
 const int C_INLINE_EXPRESSION_LIMIT = 1000;
+
+/* Serialized emitted C sections of one cached template fragment
+ * (btrc-fragment-payload-v1). Byte-identical to Python's FragmentPayload. */
+class FragmentPayload {
+	class string cfilePlaceholder() { return "__BTRC_FRAG_CFILE__"; }
+
+	class string resetPrefix() { return "#line 0 /*__btrc_frag_reset__*/"; }
+	public Vector<string> exported = [];
+	public Vector<string> extraIncludes = [];
+	public Map<string, string> localForwards = {};
+	public Map<string, string> localEnums = {};
+	public Map<string, string> localFnptrs = {};
+	public Map<string, string> localDecls = {};
+	public Map<string, string> localGlobals = {};
+	public Map<string, string> localFnDefs = {};
+	public string ownTypes = "";
+	public string ownGpu = "";
+	public string ownGlobals = "";
+	public string ownObjcIface = "";
+	public string ownObjcImpl = "";
+	public string ownFunctions = "";
+
+	public FragmentPayload() {}
+
+	class string header() { return "btrc-fragment-payload-v1\n"; }
+
+	class void appendList(StringBuilder out, string label, Vector<string> items) {
+		Map<string, bool> dedup = {};
+		for item in items { dedup.put(item, true); }
+		Vector<string> ordered = dedup.keys();
+		ordered.sort();
+		out.append(label);
+		out.appendChar('\t');
+		out.append(Strings.fromInt(ordered.length));
+		out.appendChar('\n');
+		for item in ordered {
+			out.append(Strings.fromInt(item.length));
+			out.appendChar(':');
+			out.append(item);
+			out.appendChar('\n');
+		}
+	}
+
+	class void appendMap(StringBuilder out, string label, Map<string, string> entries) {
+		Vector<string> keys = entries.keys();
+		keys.sort();
+		out.append(label);
+		out.appendChar('\t');
+		out.append(Strings.fromInt(keys.length));
+		out.appendChar('\n');
+		for key in keys {
+			string value = entries.get(key);
+			out.append(Strings.fromInt(key.length));
+			out.appendChar(':');
+			out.append(key);
+			out.appendChar('\t');
+			out.append(Strings.fromInt(value.length));
+			out.appendChar(':');
+			out.append(value);
+			out.appendChar('\n');
+		}
+	}
+
+	class void appendBlob(StringBuilder out, string label, string text) {
+		out.append(label);
+		out.appendChar('\t');
+		out.append(Strings.fromInt(text.length));
+		out.appendChar('\n');
+		out.append(text);
+		out.appendChar('\n');
+	}
+
+	public string encode() {
+		StringBuilder out = StringBuilder();
+		out.append(FragmentPayload.header());
+		FragmentPayload.appendList(out, "exported", self.exported);
+		FragmentPayload.appendList(out, "extra-includes", self.extraIncludes);
+		FragmentPayload.appendMap(out, "local-forwards", self.localForwards);
+		FragmentPayload.appendMap(out, "local-enums", self.localEnums);
+		FragmentPayload.appendMap(out, "local-fnptrs", self.localFnptrs);
+		FragmentPayload.appendMap(out, "local-decls", self.localDecls);
+		FragmentPayload.appendMap(out, "local-globals", self.localGlobals);
+		FragmentPayload.appendMap(out, "local-fn-defs", self.localFnDefs);
+		FragmentPayload.appendBlob(out, "own-types", self.ownTypes);
+		FragmentPayload.appendBlob(out, "own-gpu", self.ownGpu);
+		FragmentPayload.appendBlob(out, "own-globals", self.ownGlobals);
+		FragmentPayload.appendBlob(out, "own-objc-iface", self.ownObjcIface);
+		FragmentPayload.appendBlob(out, "own-objc-impl", self.ownObjcImpl);
+		FragmentPayload.appendBlob(out, "own-functions", self.ownFunctions);
+		return out.toString();
+	}
+
+	class int parseNonNeg(string text, int start, int len) {
+		if (len <= 0 || (len > 1 && text[start] == '0')) { return -1; }
+		int value = 0;
+		for (int i = 0; i < len; i++) {
+			char digit = text[start + i];
+			if (digit < '0' || digit > '9' || value > 214748364 || (value == 214748364 && digit > '7')) { return -1; }
+			value = value * 10 + (int)digit - (int)'0';
+		}
+		return value;
+	}
+
+	class int findCharFrom(string text, char target, int start) {
+		for (int i = start; i < text.length; i++) {
+			if (text[i] == target) { return i; }
+		}
+		return -1;
+	}
+
+	class bool validUtf8Boundary(string text, int pos) {
+		if (pos >= text.length) { return true; }
+		return ((unsigned char)text[pos] & 0xC0) != 0x80;
+	}
+
+	class int readHeader(string text, Vector<int> cursor, string label) {
+		int start = cursor.get(0);
+		int nl = FragmentPayload.findCharFrom(text, '\n', start);
+		if (nl < 0) { return -1; }
+		string prefix = label + "\t";
+		if (nl - start < prefix.length) { return -1; }
+		if (text.substring(start, prefix.length) != prefix) { return -1; }
+		int numStart = start + prefix.length;
+		int count = FragmentPayload.parseNonNeg(text, numStart, nl - numStart);
+		if (count < 0) { return -1; }
+		cursor.set(0, nl + 1);
+		return count;
+	}
+
+	class string? readLenPrefixed(string text, Vector<int> cursor, char delim) {
+		int start = cursor.get(0);
+		int colon = FragmentPayload.findCharFrom(text, ':', start);
+		if (colon < 0) { return null; }
+		int size = FragmentPayload.parseNonNeg(text, start, colon - start);
+		if (size < 0) { return null; }
+		int bodyStart = colon + 1;
+		int end = bodyStart + size;
+		if (end >= text.length || text[end] != delim) { return null; }
+		if (!FragmentPayload.validUtf8Boundary(text, bodyStart) || !FragmentPayload.validUtf8Boundary(text, end)) { return null; }
+		cursor.set(0, end + 1);
+		return text.substring(bodyStart, size);
+	}
+
+	class bool readList(string text, Vector<int> cursor, string label, Vector<string> out) {
+		int count = FragmentPayload.readHeader(text, cursor, label);
+		if (count < 0) { return false; }
+		bool hasPrev = false;
+		string prev = "";
+		for (int i = 0; i < count; i++) {
+			string? item = FragmentPayload.readLenPrefixed(text, cursor, '\n');
+			if (item == null) { return false; }
+			string val = item;
+			if (hasPrev && !Strings.lessThan(prev, val)) { return false; }
+			hasPrev = true;
+			prev = val;
+			out.push(val);
+		}
+		return true;
+	}
+
+	class bool readMap(string text, Vector<int> cursor, string label, Map<string, string> out) {
+		int count = FragmentPayload.readHeader(text, cursor, label);
+		if (count < 0) { return false; }
+		bool hasPrev = false;
+		string prev = "";
+		for (int i = 0; i < count; i++) {
+			string? keyOpt = FragmentPayload.readLenPrefixed(text, cursor, '\t');
+			if (keyOpt == null) { return false; }
+			string key = keyOpt;
+			if (hasPrev && !Strings.lessThan(prev, key)) { return false; }
+			hasPrev = true;
+			prev = key;
+			string? valOpt = FragmentPayload.readLenPrefixed(text, cursor, '\n');
+			if (valOpt == null) { return false; }
+			out.put(key, valOpt);
+		}
+		return true;
+	}
+
+	class string? readBlob(string text, Vector<int> cursor, string label) {
+		int size = FragmentPayload.readHeader(text, cursor, label);
+		if (size < 0) { return null; }
+		int start = cursor.get(0);
+		int end = start + size;
+		if (end >= text.length || text[end] != '\n') { return null; }
+		if (!FragmentPayload.validUtf8Boundary(text, start) || !FragmentPayload.validUtf8Boundary(text, end)) { return null; }
+		cursor.set(0, end + 1);
+		return text.substring(start, size);
+	}
+
+	class FragmentPayload? decode(string text) {
+		string hdr = FragmentPayload.header();
+		if (!text.startsWith(hdr) || !Bytes.fromString(text).isNulFreeUtf8()) { return null; }
+		FragmentPayload payload = FragmentPayload();
+		Vector<int> cursor = [hdr.length];
+		if (!FragmentPayload.readList(text, cursor, "exported", payload.exported)) { return null; }
+		if (!FragmentPayload.readList(text, cursor, "extra-includes", payload.extraIncludes)) { return null; }
+		if (!FragmentPayload.readMap(text, cursor, "local-forwards", payload.localForwards)) { return null; }
+		if (!FragmentPayload.readMap(text, cursor, "local-enums", payload.localEnums)) { return null; }
+		if (!FragmentPayload.readMap(text, cursor, "local-fnptrs", payload.localFnptrs)) { return null; }
+		if (!FragmentPayload.readMap(text, cursor, "local-decls", payload.localDecls)) { return null; }
+		if (!FragmentPayload.readMap(text, cursor, "local-globals", payload.localGlobals)) { return null; }
+		if (!FragmentPayload.readMap(text, cursor, "local-fn-defs", payload.localFnDefs)) { return null; }
+		string? ownTypes = FragmentPayload.readBlob(text, cursor, "own-types");
+		if (ownTypes == null) { return null; }
+		payload.ownTypes = ownTypes;
+		string? ownGpu = FragmentPayload.readBlob(text, cursor, "own-gpu");
+		if (ownGpu == null) { return null; }
+		payload.ownGpu = ownGpu;
+		string? ownGlobals = FragmentPayload.readBlob(text, cursor, "own-globals");
+		if (ownGlobals == null) { return null; }
+		payload.ownGlobals = ownGlobals;
+		string? ownObjcIface = FragmentPayload.readBlob(text, cursor, "own-objc-iface");
+		if (ownObjcIface == null) { return null; }
+		payload.ownObjcIface = ownObjcIface;
+		string? ownObjcImpl = FragmentPayload.readBlob(text, cursor, "own-objc-impl");
+		if (ownObjcImpl == null) { return null; }
+		payload.ownObjcImpl = ownObjcImpl;
+		string? ownFunctions = FragmentPayload.readBlob(text, cursor, "own-functions");
+		if (ownFunctions == null) { return null; }
+		payload.ownFunctions = ownFunctions;
+		if (cursor.get(0) != text.length) { return null; }
+		return payload;
+	}
+}
 
 /* One binary group whose closing token has not yet been written. */
 class CBinaryLayoutGroup {
@@ -84,6 +310,8 @@ class CEmitter {
 	/* --gpu-metallib: compiles MSL payloads; only a host that can run
 	 * Xcode's tools composes one. */
 	private GpuMetallibCompiler? metallibCompiler = null;
+	/* Fragment emission mode: emits #line reset placeholders resolved during shard assembly. */
+	private bool fragmentMode = false;
 
 	public CEmitter() {
 		self.lines = [];
@@ -137,12 +365,246 @@ class CEmitter {
 	 * already chose each definition's linkage, so it is kept. The unit
 	 * declares the runtime helpers it uses; the program's runtime unit defines
 	 * them. */
-	public string emitModuleUnit(IRModule m) {
+	public string emitModuleUnit(IRModule m, Map<string, bool>? extraExported = null) {
 		self.lineFilenames = {};
 		self.moduleUnitState = 0;
-		string text = self.emitUnit(m, IRTypeDeclarationPlanner.plan(m, true), -1, 0, m.functions.length);
+		string text = self.emitUnit(m, IRTypeDeclarationPlanner.plan(m, true), -1, 0, m.functions.length, "", extraExported);
 		self.moduleUnitState = -1;
 		return text;
+	}
+
+	/* Emit one template fragment (base, class instance, or method instance)
+	 * into a FragmentPayload for the Instance Store. Mirrors Python's
+	 * CEmitter.emit_fragment byte-for-byte. */
+	public FragmentPayload emitFragment(IRModule m, Vector<Map<string, bool>> sharedProvided, Map<string, bool> sharedIncludes) {
+		if (m.language != "c" && m.language != "objective-c" && m.language != "c++") { throw "unsupported IR translation-unit language"; }
+		self.language = m.language;
+		self.lineFilenames = {};
+		self.sharedLinkage = false;
+		self.declarationsOnly = false;
+		self.includeOnce = true;
+		self.moduleUnitState = 0;
+		self.unitIndex = -1;
+		self.exported = {};
+		for fn in m.functions { if (fn.cExport) { self.exported.put(fn.name, true); } }
+		self.debug = m.debug;
+		self.debugCfile = FragmentPayload.cfilePlaceholder();
+		self.dbgEnabled = false;
+		self.fragmentMode = true;
+
+		FragmentPayload payload = FragmentPayload();
+		payload.exported = self.exported.keys();
+		payload.exported.sort();
+
+		Map<string, bool> extraIncMap = {};
+		for decl in m.preprocessorDecls {
+			if (decl.kind == IR_PREPROCESSOR_INCLUDE) {
+				string entry = (decl.isSystem ? "1:" : "0:") + decl.header;
+				if (!sharedIncludes.has(entry)) { extraIncMap.put(entry, true); }
+			}
+		}
+		payload.extraIncludes = extraIncMap.keys();
+		payload.extraIncludes.sort();
+
+		Map<string, bool> sharedForwards = sharedProvided.get(0);
+		for fwd in m.structForwards {
+			if (!sharedForwards.has(fwd.name) && !payload.localForwards.has(fwd.name)) {
+				self.resetLines();
+				self.indent = 0;
+				self.emitStructForward(fwd);
+				payload.localForwards.put(fwd.name, Strings.join(self.lines, "\n"));
+			}
+		}
+
+		Map<string, bool> sharedEnums = sharedProvided.get(1);
+		Map<string, bool> sharedFnptrs = sharedProvided.get(2);
+		Map<string, bool> sharedTypedefs = sharedProvided.get(3);
+		Map<string, bool> sharedTagged = sharedProvided.get(4);
+		Map<string, bool> sharedStructs = sharedProvided.get(5);
+		Vector<IRTypeDeclarationRef> plan = IRTypeDeclarationPlanner.plan(m, true);
+		Vector<string> ownTypeLines = [];
+		self.indexStaticAsserts(m);
+		for item in plan {
+			if (item.group == IR_TYPE_DECLARATION_ENUM) {
+				IREnumDef ed = m.enumDefs.get(item.index);
+				bool inShared = false;
+				if (!ed.name.isEmpty()) {
+					inShared = sharedEnums.has(ed.name);
+				} else if (ed.values.length > 0) {
+					inShared = true;
+					for val in ed.values { if (!sharedEnums.has(val.name)) { inShared = false; break; } }
+				}
+				if (inShared) { continue; }
+				self.resetLines();
+				self.indent = 0;
+				self.emitEnum(ed);
+				if (ed.name.isEmpty()) {
+					string key = ed.values.length > 0 ? ed.values.get(0).name : "";
+					if (!key.isEmpty() && !payload.localEnums.has(key)) {
+						payload.localEnums.put(key, self.joinLines());
+					}
+				} else {
+					ownTypeLines.extend(self.lines);
+				}
+			} else if (item.group == IR_TYPE_DECLARATION_FUNCTION_POINTER) {
+				IRFunctionPointerTypedef fp = m.functionPointerTypedefs.get(item.index);
+				if (sharedFnptrs.has(fp.name)) { continue; }
+				if (!payload.localFnptrs.has(fp.name)) {
+					self.resetLines();
+					self.indent = 0;
+					self.emitFunctionPointerTypedef(fp);
+					self.line("");
+					payload.localFnptrs.put(fp.name, self.joinLines());
+				}
+			} else if (item.group == IR_TYPE_DECLARATION_TYPEDEF) {
+				IRTypedefDef td = m.typedefDefs.get(item.index);
+				if (sharedTypedefs.has(td.name)) { continue; }
+				self.resetLines();
+				self.indent = 0;
+				self.emitTypedef(td);
+				ownTypeLines.extend(self.lines);
+			} else if (item.group == IR_TYPE_DECLARATION_TAGGED_UNION) {
+				IRTaggedUnionDef tu = m.taggedUnionDefs.get(item.index);
+				if (sharedTagged.has(tu.name)) { continue; }
+				self.resetLines();
+				self.indent = 0;
+				self.emitTaggedUnion(tu);
+				ownTypeLines.extend(self.lines);
+			} else {
+				IRStructDef sd = m.structDefs.get(item.index);
+				if (sharedStructs.has(sd.name)) { continue; }
+				self.resetLines();
+				self.indent = 0;
+				self.emitStruct(sd);
+				self.emitStaticAsserts(sd.name);
+				ownTypeLines.extend(self.lines);
+			}
+		}
+		self.resetLines();
+		self.indent = 0;
+		self.emitRemainingStaticAsserts();
+		ownTypeLines.extend(self.lines);
+		if (ownTypeLines.length > 0) { payload.ownTypes = Strings.join(ownTypeLines, "\n") + "\n"; }
+
+		Map<string, bool> sharedFuncDecls = sharedProvided.get(6);
+		for fdecl in m.functionDecls {
+			if ((fdecl.isStatic || !sharedFuncDecls.has(fdecl.name)) && !payload.localDecls.has(fdecl.name)) {
+				self.resetLines();
+				self.indent = 0;
+				self.emitFunctionDecl(fdecl);
+				payload.localDecls.put(fdecl.name, Strings.join(self.lines, "\n"));
+			}
+		}
+		for fn in m.functions {
+			if ((fn.isStatic || !sharedFuncDecls.has(fn.name)) && !payload.localDecls.has(fn.name)) {
+				string storage = "";
+				if (fn.isStatic && !self.sharedLinkage) { storage = "static "; }
+				if (fn.cLinkage) { self.requireCpp(); if (fn.isStatic) { throw "C language linkage requires a nonstatic C++ adapter function"; } storage = "extern \"C\" "; }
+				if (self.exported.has(fn.name)) { storage = "__BTRC_EXPORT "; }
+				payload.localDecls.put(fn.name, storage + fn.returnType + " " + fn.name + "(" + self.paramList(fn.params) + ");");
+			}
+		}
+
+		Vector<string> extGpuNames = m.externalGpuEntries.keys();
+		extGpuNames.sort();
+		for extName in extGpuNames {
+			string key = "__gpu_ext_" + extName;
+			if (!payload.localGlobals.has(key)) {
+				payload.localGlobals.put(key, f"extern const BtrcGpuShaderDescriptor {extName};");
+			}
+		}
+
+		self.resetLines();
+		self.indent = 0;
+		self.emitGpuDescriptors(m, true, false);
+		if (self.lines.length > 0) { payload.ownGpu = self.joinLines(); }
+
+		Map<string, bool> sharedGlobals = sharedProvided.get(7);
+		Vector<string> ownGlobalLines = [];
+		for gdecl in m.globalDecls {
+			if (gdecl.isExtern) {
+				if (!sharedGlobals.has(gdecl.name) && !payload.localGlobals.has(gdecl.name)) {
+					self.resetLines();
+					self.indent = 0;
+					self.emitGlobal(gdecl);
+					payload.localGlobals.put(gdecl.name, Strings.join(self.lines, "\n"));
+				}
+			} else {
+				self.resetLines();
+				self.indent = 0;
+				self.emitGlobal(gdecl);
+				ownGlobalLines.extend(self.lines);
+			}
+		}
+		if (ownGlobalLines.length > 0) {
+			ownGlobalLines.push("");
+			payload.ownGlobals = Strings.join(ownGlobalLines, "\n") + "\n";
+		}
+
+		if (m.objectiveCClasses.length > 0) {
+			Map<string, bool> nativeNames = {};
+			self.resetLines();
+			self.indent = 0;
+			for oc in m.objectiveCClasses {
+				self.requireObjectiveC();
+				self.validateSelectorIdentifier(oc.name);
+				if (nativeNames.has(oc.name)) { throw "Objective-C class declarations require distinct names"; }
+				nativeNames.put(oc.name, true);
+				self.line("@class " + oc.name + ";");
+			}
+			self.line("");
+			Map<string, bool> definedNativeNames = {};
+			for oc in m.objectiveCClasses {
+				if (nativeNames.has(oc.superclass) && !definedNativeNames.has(oc.superclass)) { throw "Objective-C superclass must be declared before its subclass"; }
+				self.emitObjectiveCInterface(oc);
+				definedNativeNames.put(oc.name, true);
+			}
+			payload.ownObjcIface = self.joinLines();
+			self.resetLines();
+			self.indent = 0;
+			for oc in m.objectiveCClasses { self.emitObjectiveCImplementation(oc); }
+			payload.ownObjcImpl = self.joinLines();
+		}
+
+		Vector<string> ownFnLines = [];
+		for fn in m.functions {
+			self.resetLines();
+			self.indent = 0;
+			self.emitFunction(fn);
+			if (fn.isStatic) {
+				if (!payload.localFnDefs.has(fn.name)) {
+					payload.localFnDefs.put(fn.name, self.joinLines());
+				}
+			} else {
+				ownFnLines.extend(self.lines);
+			}
+		}
+		if (ownFnLines.length > 0) { payload.ownFunctions = Strings.join(ownFnLines, "\n") + "\n"; }
+
+		self.fragmentMode = false;
+		self.moduleUnitState = -1;
+		return payload;
+	}
+
+	/* Resolve placeholder generated-#line directives across an assembled shard. */
+	class string fixFragmentLineResets(string text, string debugCfile) {
+		string resetPrefix = FragmentPayload.resetPrefix();
+		if (text.indexOf(resetPrefix) < 0) { return text; }
+		CEmitter helper = CEmitter();
+		string escaped = helper.cLineFilename(debugCfile.isEmpty() ? "<btrc-generated>" : debugCfile);
+		string placeholderFile = " \"" + FragmentPayload.cfilePlaceholder() + "\"";
+		string actualFile = " \"" + escaped + "\"";
+		Vector<string> lines = Strings.split(text, "\n");
+		int prefixLen = resetPrefix.length;
+		for (int index = 0; index < lines.length; index++) {
+			string line = lines.get(index);
+			if (line.startsWith(resetPrefix)) {
+				string rest = line.substring(prefixLen, line.length - prefixLen);
+				if (rest == placeholderFile) { rest = actualFile; }
+				lines.set(index, f"#line {index + 2}{rest}");
+			}
+		}
+		return Strings.join(lines, "\n");
 	}
 
 	/* Emit the runtime unit of a module-unit program: a module holding only
@@ -226,7 +688,7 @@ class CEmitter {
 	/* unitIndex -1 is the whole program as one unit; 0 the primary of a split
 	 * program; higher indices are secondaries. [first, end) selects functions.
 	 * `plan` is the module's IRTypeDeclarationPlanner order. */
-	private string emitUnit(IRModule m, Vector<IRTypeDeclarationRef> plan, int unitIndex, int first, int end, string unitsPrefix = "") {
+	private string emitUnit(IRModule m, Vector<IRTypeDeclarationRef> plan, int unitIndex, int first, int end, string unitsPrefix = "", Map<string, bool>? extraExported = null) {
 		if (m.language != "c" && m.language != "objective-c" && m.language != "c++") { throw "unsupported IR translation-unit language"; }
 		self.language = m.language;
 		self.resetLines();
@@ -236,6 +698,7 @@ class CEmitter {
 		self.includeOnce = self.moduleUnitState >= 0;
 		self.exported = {};
 		for fn in m.functions { if (fn.cExport) { self.exported.put(fn.name, true); } }
+		if (extraExported != null) { for name in extraExported.keys() { self.exported.put(name, true); } }
 		self.unitIndex = unitIndex;
 		self.debug = m.debug;
 		self.debugCfile = m.debugCfile;
@@ -1219,8 +1682,12 @@ class CEmitter {
 			suffix = " \"" + self.cLineFilename(file) + "\"";
 		}
 		if (mapped < 0) {
-			self.generatedResets.push(self.lines.length);
-			self.lines.push(suffix);
+			if (self.fragmentMode) {
+				self.lines.push(FragmentPayload.resetPrefix() + suffix);
+			} else {
+				self.generatedResets.push(self.lines.length);
+				self.lines.push(suffix);
+			}
 		} else {
 			self.lines.push(f"#line {mapped}{suffix}");
 		}

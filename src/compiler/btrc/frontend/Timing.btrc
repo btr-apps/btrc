@@ -18,6 +18,22 @@ class BtrccFastDigest {
 		ISHA256Digest? active = BtrccFastDigest.provider;
 		return active != null ? active.digestBytes(data) : SHA256.digestBytes(data);
 	}
+
+	/* Deterministic hash-based shard assignment for a generic instance symbol.
+	 * Uses the first 8 hex digits of SHA-256(utf8(symbol)) modulo shardCount
+	 * (Horner mod per hex digit to avoid signed 32-bit overflow). Matches
+	 * Python's session.instance_shard. */
+	class int instanceShard(string symbol, int shardCount) {
+		if (shardCount <= 1) { return 0; }
+		string hex = BtrccFastDigest.digest(symbol);
+		int acc = 0;
+		for (int i = 0; i < 8; i++) {
+			char c = hex[i];
+			int d = (c >= '0' && c <= '9') ? ((int)c - (int)'0') : ((int)c - (int)'a' + 10);
+			acc = (acc * 16 + d) % shardCount;
+		}
+		return acc;
+	}
 }
 
 /* Opt-in phase timing for the self-hosted compiler: with BTRC_TIMING set,

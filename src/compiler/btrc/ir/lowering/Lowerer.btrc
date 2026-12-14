@@ -162,7 +162,20 @@ class IRLowerer {
 	public Map<string, bool> consultedSources() { return self.context.consultedSources; }
 
 	/* Lower one compilation group's module unit (see LoweringContext). */
-	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1) { self.context.configureModuleUnit(ownedGroup, groupOfFile, declarationsElsewhere, shardIndex, shardCount); }
+	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") { self.context.configureModuleUnit(ownedGroup, groupOfFile, declarationsElsewhere, shardIndex, shardCount, fragmentKind, fragmentSymbol); }
+
+	private void ensureGenericPlans(LoweringProgramFacts? facts) {
+		if (facts != null && facts.genericPlansComputed) { return; }
+		Vector<GenericClassLoweringPlan> cPlans = self.genericPlans.classPlans();
+		Vector<GenericMethodLoweringPlan> mPlans = self.genericPlans.methodPlans();
+		if (facts != null) {
+			facts.classPlans = cPlans;
+			facts.methodPlans = mPlans;
+			for cp in cPlans { facts.classPlanBySymbol.put(cp.instance.mangled, cp); }
+			for mp in mPlans { facts.methodPlanBySymbol.put(mp.symbol, mp); }
+			facts.genericPlansComputed = true;
+		}
+	}
 
 	public IRModule lower(Node program) {
 		self.context.program = program;
@@ -170,41 +183,46 @@ class IRLowerer {
 		self.slotAdapters.reset();
 		StdlibClassification? stdlibKeys = self.stdlibKeys;
 		LoweringProgramFacts? facts = self.programFacts;
+		self.ensureGenericPlans(facts);
+		Vector<GenericClassLoweringPlan> classPlans = facts != null ? facts.classPlans : self.genericPlans.classPlans();
+		Vector<GenericMethodLoweringPlan> methodPlans = facts != null ? facts.methodPlans : self.genericPlans.methodPlans();
 		if (facts != null && facts.reachabilityComputed) {
 			self.context.reachability = facts.reachability;
-		} else if (stdlibKeys == null) {
-			self.context.reachability = null;
 		} else {
-			Vector<Node> instantiated = [];
-			Vector<Node> instantiatedTypes = [];
-			for classPlan in self.genericPlans.classPlans() {
-				instantiated.push(classPlan.declaration);
-				for argument in classPlan.instance.args { instantiatedTypes.push(argument); }
+			if (stdlibKeys == null) {
+				self.context.reachability = null;
+			} else {
+				Vector<Node> instantiated = [];
+				Vector<Node> instantiatedTypes = [];
+				for classPlan in classPlans {
+					instantiated.push(classPlan.declaration);
+					for argument in classPlan.instance.args { instantiatedTypes.push(argument); }
+				}
+				for methodPlan in methodPlans {
+					instantiated.push(methodPlan.owner);
+					instantiated.push(methodPlan.method);
+					for argument in methodPlan.instance.classArgs { instantiatedTypes.push(argument); }
+					for argument in methodPlan.instance.methodArgs { instantiatedTypes.push(argument); }
+				}
+				self.context.reachability = StdlibReachability(program.declarations(), stdlibKeys, instantiated, instantiatedTypes, self.analyzed.stdlibMentions);
 			}
-			for methodPlan in self.genericPlans.methodPlans() {
-				instantiated.push(methodPlan.owner);
-				instantiated.push(methodPlan.method);
-				for argument in methodPlan.instance.classArgs { instantiatedTypes.push(argument); }
-				for argument in methodPlan.instance.methodArgs { instantiatedTypes.push(argument); }
+			if (self.analyzed.unreachedStdlibBodies.length > 0) {
+				StdlibReachability? reachability = self.context.reachability;
+				if (reachability == null) { throw "Stdlib lowering requires semantic body coverage"; }
+				Map<Node, bool> excluded = reachability.unreachedBodies(program.declarations());
+				for body in self.analyzed.unreachedStdlibBodies.keys() {
+					if (!excluded.has(body)) { throw "Stdlib lowering selected a body that semantic analysis did not check"; }
+				}
+				if (!self.context.moduleUnits) {
+					for body in self.analyzed.unreachedStdlibBodies.keys() { body.statementsStorage = null; }
+					self.analyzed.unreachedStdlibBodies = {};
+					self.analyzed.stdlibMentions = {};
+				}
 			}
-			self.context.reachability = StdlibReachability(program.declarations(), stdlibKeys, instantiated, instantiatedTypes, self.analyzed.stdlibMentions);
-		}
-		if (self.analyzed.unreachedStdlibBodies.length > 0) {
-			StdlibReachability? reachability = self.context.reachability;
-			if (reachability == null) { throw "Stdlib lowering requires semantic body coverage"; }
-			Map<Node, bool> excluded = reachability.unreachedBodies(program.declarations());
-			for body in self.analyzed.unreachedStdlibBodies.keys() {
-				if (!excluded.has(body)) { throw "Stdlib lowering selected a body that semantic analysis did not check"; }
+			if (facts != null) {
+				facts.reachability = self.context.reachability;
+				facts.reachabilityComputed = true;
 			}
-			if (!self.context.moduleUnits) {
-				for body in self.analyzed.unreachedStdlibBodies.keys() { body.statementsStorage = null; }
-				self.analyzed.unreachedStdlibBodies = {};
-				self.analyzed.stdlibMentions = {};
-			}
-		}
-		if (facts != null && !facts.reachabilityComputed) {
-			facts.reachability = self.context.reachability;
-			facts.reachabilityComputed = true;
 		}
 		if (facts != null && self.context.moduleUnits && !facts.moduleIndexComputed) {
 			self.buildModuleIndex(program, facts);
@@ -241,19 +259,39 @@ class IRLowerer {
 		}
 		/* The entry points this unit defines (module-unit lowering gives each
 		 * to the unit of the file that declares it). */
-		module.gpuModule = self.gpu.lowerModule();
-		GpuModuleVerifier.validate(module.gpuModule);
+		string fragKind = self.context.fragmentKind;
+		string fragSymbol = self.context.fragmentSymbol;
+		bool instanceFragment = fragKind == "class" || fragKind == "method";
+		if (!instanceFragment) {
+			module.gpuModule = self.gpu.lowerModule();
+			GpuModuleVerifier.validate(module.gpuModule);
+		}
 		BtrccPhaseTimer.mark("l-types");
 
-		Vector<GenericClassLoweringPlan> classPlans = self.genericPlans.classPlans();
-		if (shared && facts != null && facts.moduleIndexComputed) {
+		if (shared && fragKind == "base") {
+			/* Base fragment omits all generic class specializations. */
+		} else if (shared && fragKind == "class") {
+			if (facts != null && facts.classPlanBySymbol.has(fragSymbol)) {
+				GenericClassLoweringPlan classPlan = facts.classPlanBySymbol.get(fragSymbol);
+				if (self.context.groupOfLine(classPlan.declaration.line) == self.context.ownedGroup) {
+					int before = module.functions.length;
+					DeclarationOwnershipScope classScope = self.context.beginOwnership(module, self.context.ownedGroup);
+					classScope.instance = true;
+					string previousInstance = self.analyzed.beginInstance(GenericSpecializer.classInstanceContext(classPlan.instance));
+					self.declarations.emitGenericInstance(classPlan.instance, module);
+					self.analyzed.endInstance(previousInstance);
+					self.context.endOwnership(module, classScope);
+					self.context.stampFunctionSources(module, before, classPlan.declaration.line);
+				}
+			}
+		} else if (shared && fragKind == "method") {
+			/* Method fragment omits all generic class specializations. */
+		} else if (shared && facts != null && facts.moduleIndexComputed) {
 			if (facts.classPlanIndicesByGroup.has(self.context.ownedGroup)) {
 				Vector<int> owned = facts.classPlanIndicesByGroup.get(self.context.ownedGroup);
-				int ownedClassPlan = 0;
 				for idx in owned {
 					GenericClassLoweringPlan classPlan = classPlans.get(idx);
-					bool emitPlan = self.context.shardCount <= 1 || (ownedClassPlan % self.context.shardCount) == self.context.shardIndex;
-					ownedClassPlan = ownedClassPlan + 1;
+					bool emitPlan = self.context.shardCount <= 1 || BtrccFastDigest.instanceShard(classPlan.instance.mangled, self.context.shardCount) == self.context.shardIndex;
 					if (emitPlan) {
 						int before = module.functions.length;
 						DeclarationOwnershipScope classScope = self.context.beginOwnership(module, self.context.ownedGroup);
@@ -268,13 +306,11 @@ class IRLowerer {
 			}
 		} else {
 			int classIndex = 0;
-			int ownedClassPlan = 0;
 			while (classIndex < classPlans.length) {
 				GenericClassLoweringPlan classPlan = classPlans.get(classIndex);
 				string classOwner = self.context.groupOfLine(classPlan.declaration.line);
 				if (!shared || classOwner == self.context.ownedGroup) {
-					bool emitPlan = !shared || self.context.shardCount <= 1 || (ownedClassPlan % self.context.shardCount) == self.context.shardIndex;
-					if (shared) { ownedClassPlan = ownedClassPlan + 1; }
+					bool emitPlan = !shared || self.context.shardCount <= 1 || BtrccFastDigest.instanceShard(classPlan.instance.mangled, self.context.shardCount) == self.context.shardIndex;
 					if (emitPlan) {
 						int before = module.functions.length;
 						DeclarationOwnershipScope classScope = self.context.beginOwnership(module, classOwner);
@@ -290,15 +326,28 @@ class IRLowerer {
 			}
 		}
 		BtrccPhaseTimer.mark("l-generic-classes");
-		Vector<GenericMethodLoweringPlan> methodPlans = self.genericPlans.methodPlans();
-		if (shared && facts != null && facts.moduleIndexComputed) {
+		if (shared && (fragKind == "base" || fragKind == "class")) {
+			/* Base and class fragments omit generic method specializations. */
+		} else if (shared && fragKind == "method") {
+			if (facts != null && facts.methodPlanBySymbol.has(fragSymbol)) {
+				GenericMethodLoweringPlan methodPlan = facts.methodPlanBySymbol.get(fragSymbol);
+				if (self.context.groupOfLine(methodPlan.method.line) == self.context.ownedGroup) {
+					int before = module.functions.length;
+					DeclarationOwnershipScope methodScope = self.context.beginOwnership(module, self.context.ownedGroup);
+					methodScope.instance = true;
+					string previousInstance = self.analyzed.beginInstance(GenericSpecializer.methodInstanceContext(methodPlan.instance));
+					self.functions.emitOneMethodGenericInstance(methodPlan.instance, module);
+					self.analyzed.endInstance(previousInstance);
+					self.context.endOwnership(module, methodScope);
+					self.context.stampFunctionSources(module, before, methodPlan.method.line);
+				}
+			}
+		} else if (shared && facts != null && facts.moduleIndexComputed) {
 			if (facts.methodPlanIndicesByGroup.has(self.context.ownedGroup)) {
 				Vector<int> owned = facts.methodPlanIndicesByGroup.get(self.context.ownedGroup);
-				int ownedMethodPlan = 0;
 				for idx in owned {
 					GenericMethodLoweringPlan methodPlan = methodPlans.get(idx);
-					bool emitPlan = self.context.shardCount <= 1 || (ownedMethodPlan % self.context.shardCount) == self.context.shardIndex;
-					ownedMethodPlan = ownedMethodPlan + 1;
+					bool emitPlan = self.context.shardCount <= 1 || BtrccFastDigest.instanceShard(methodPlan.symbol, self.context.shardCount) == self.context.shardIndex;
 					if (emitPlan) {
 						int before = module.functions.length;
 						DeclarationOwnershipScope methodScope = self.context.beginOwnership(module, self.context.ownedGroup);
@@ -313,13 +362,11 @@ class IRLowerer {
 			}
 		} else {
 			int methodIndex = 0;
-			int ownedMethodPlan = 0;
 			while (methodIndex < methodPlans.length) {
 				GenericMethodLoweringPlan methodPlan = methodPlans.get(methodIndex);
 				string methodOwner = self.context.groupOfLine(methodPlan.method.line);
 				if (!shared || methodOwner == self.context.ownedGroup) {
-					bool emitPlan = !shared || self.context.shardCount <= 1 || (ownedMethodPlan % self.context.shardCount) == self.context.shardIndex;
-					if (shared) { ownedMethodPlan = ownedMethodPlan + 1; }
+					bool emitPlan = !shared || self.context.shardCount <= 1 || BtrccFastDigest.instanceShard(methodPlan.symbol, self.context.shardCount) == self.context.shardIndex;
 					if (emitPlan) {
 						int before = module.functions.length;
 						DeclarationOwnershipScope methodScope = self.context.beginOwnership(module, methodOwner);
@@ -336,7 +383,7 @@ class IRLowerer {
 		}
 		BtrccPhaseTimer.mark("l-generic-methods");
 
-		self.declarations.emitEnums(program, module);
+		if (!instanceFragment) { self.declarations.emitEnums(program, module); }
 		self.declarations.emitDeclarations(program, module);
 		BtrccPhaseTimer.mark("l-declarations");
 		self.functions.materializeDeferredClosure();
@@ -413,13 +460,13 @@ class IRLowerer {
 			if (!facts.declsByGroup.has(owner)) { facts.declsByGroup.put(owner, []); }
 			facts.declsByGroup.get(owner).push(d);
 		}
-		Vector<GenericClassLoweringPlan> classPlans = self.genericPlans.classPlans();
+		Vector<GenericClassLoweringPlan> classPlans = facts.genericPlansComputed ? facts.classPlans : self.genericPlans.classPlans();
 		for (int idx = 0; idx < classPlans.length; idx++) {
 			string owner = self.context.groupOfLine(classPlans.get(idx).declaration.line);
 			if (!facts.classPlanIndicesByGroup.has(owner)) { facts.classPlanIndicesByGroup.put(owner, []); }
 			facts.classPlanIndicesByGroup.get(owner).push(idx);
 		}
-		Vector<GenericMethodLoweringPlan> methodPlans = self.genericPlans.methodPlans();
+		Vector<GenericMethodLoweringPlan> methodPlans = facts.genericPlansComputed ? facts.methodPlans : self.genericPlans.methodPlans();
 		for (int idx = 0; idx < methodPlans.length; idx++) {
 			string owner = self.context.groupOfLine(methodPlans.get(idx).method.line);
 			if (!facts.methodPlanIndicesByGroup.has(owner)) { facts.methodPlanIndicesByGroup.put(owner, []); }

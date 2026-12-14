@@ -24,16 +24,20 @@ from typing import NoReturn, Protocol
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.ownership import OwnershipAnalyzer
 from ..analyzer.reachability import StdlibReachability
-from ..backend.c_emitter import CEmitter
+from ..analyzer.types import TypeIdentity
+from ..backend.c_emitter import CEmitter, FragmentPayload
 from ..frontend.native.models import NativeHeaderSource
 from ..frontend.packages import NativeLinkPlan
 from ..frontend.sources import CompilationGroups, ResolvedSource, SourceDependencyGraph
 from ..ir.lowering.classes import ClassLowerer
-from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
+from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts, instance_shard
 from ..ir.lowering.types import CodegenError
 from ..ir.nodes import (
     CType,
     IRCall,
+    IRCast,
+    IRCompoundLiteral,
+    IRCxxNew,
     IRFunctionRef,
     IRHelperDecl,
     IRInclude,
@@ -41,14 +45,30 @@ from ..ir.nodes import (
     IRMacroUndef,
     IRModule,
     IRNode,
+    IRObjectiveCBlock,
+    IRSizeof,
+    IRStructField,
     IRVar,
+    IRVarDecl,
 )
 from ..ir.optimization.exceptions.effects import ErrorClause, ErrorEffectAnalysis, ErrorEffectSolution
 from ..ir.optimization.optimizer import IROptimizer
 from ..ir.verifier import IRVerifier
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.codec import AstCanonicalRenderer
-from ..syntax.ast.generated import ClassDecl, FunctionDecl, MethodDecl, VarDeclStmt
+from ..syntax.ast.generated import (
+    ClassDecl,
+    EnumDecl,
+    FunctionDecl,
+    InterfaceDecl,
+    MethodDecl,
+    PreprocessorDirective,
+    RichEnumDecl,
+    StructDecl,
+    TypedefDecl,
+    TypeExpr,
+    VarDeclStmt,
+)
 from ..syntax.ast.interface_file import InterfaceFile, InterfaceIndex
 from .results import CompilerOptions
 
@@ -546,10 +566,197 @@ class StdlibArchivePartition:
         return insert_at + 1
 
 
+_FRAGMENT_RECORD_PREFIX = "btrc-fragment-record\t1\n"
+# Session-numbered unit-local prefixes renamed per fragment before emission so
+# fragments assembled into the same shard can never collide.
+_LOCAL_FN_PREFIXES = (
+    "__btrc_arc_slot_access_",
+    "__btrc_mutex_value_access_",
+    "__btrc_store_",
+    "__btrc_lambda_",
+    "__btrc_spawn_wrapper_",
+    "__btrc_spawn_env_dispose_",
+    "__btrc_spawn_capture_release_",
+)
+_LOCAL_STRUCT_PREFIXES = ("__btrc_lambda_", "__btrc_spawn_env_")
+_LOCAL_GLOBAL_PREFIXES = ("__btrc_fb_",)
+
+
+def _qualify_name(name: str, prefixes: tuple[str, ...], tag: str) -> str | None:
+    for prefix in prefixes:
+        if name.startswith(prefix):
+            return f"{prefix}i_{tag}_{name[len(prefix) :]}"
+    return None
+
+
+def _replace_c_identifiers(text: str, mapping: Mapping[str, str]) -> str:
+    if not mapping or not text:
+        return text
+    length = len(text)
+    index = 0
+    out: list[str] = []
+    changed = False
+    while index < length:
+        ch = text[index]
+        if ch.isalpha() or ch == "_":
+            start = index
+            index += 1
+            while index < length and (text[index].isalnum() or text[index] == "_"):
+                index += 1
+            token = text[start:index]
+            replacement = mapping.get(token)
+            if replacement is not None:
+                out.append(replacement)
+                changed = True
+            else:
+                out.append(token)
+        else:
+            start = index
+            index += 1
+            while index < length and not (text[index].isalpha() or text[index] == "_"):
+                index += 1
+            out.append(text[start:index])
+    return "".join(out) if changed else text
+
+
+def qualify_fragment_locals(unit: IRModule, tag: str) -> None:
+    """Rename session-numbered unit-local helpers, structs, and hoisted globals
+    in ``unit`` with fragment ``tag`` so assembled fragments never collide."""
+    fn_map: dict[str, str] = {}
+    struct_map: dict[str, str] = {}
+    global_map: dict[str, str] = {}
+    for fn in unit.function_defs:
+        if fn.is_static:
+            renamed = _qualify_name(fn.name, _LOCAL_FN_PREFIXES, tag)
+            if renamed is not None:
+                fn_map[fn.name] = renamed
+    for decl in unit.function_decls:
+        if decl.is_static and decl.name not in fn_map:
+            renamed = _qualify_name(decl.name, _LOCAL_FN_PREFIXES, tag)
+            if renamed is not None:
+                fn_map[decl.name] = renamed
+    for fwd in unit.struct_forwards:
+        renamed = _qualify_name(fwd.name, _LOCAL_STRUCT_PREFIXES, tag)
+        if renamed is not None:
+            struct_map[fwd.name] = renamed
+    for sd in unit.struct_defs:
+        renamed = _qualify_name(sd.name, _LOCAL_STRUCT_PREFIXES, tag)
+        if renamed is not None:
+            struct_map[sd.name] = renamed
+    for gdecl in unit.global_decls:
+        if gdecl.is_static and not gdecl.is_extern:
+            renamed = _qualify_name(gdecl.name, _LOCAL_GLOBAL_PREFIXES, tag)
+            if renamed is not None:
+                global_map[gdecl.name] = renamed
+    if not fn_map and not struct_map and not global_map:
+        return
+    var_map = {**fn_map, **global_map}
+
+    def rewrite_ctype(ct: CType) -> CType:
+        if not struct_map:
+            return ct
+        updated = _replace_c_identifiers(ct.text, struct_map)
+        return CType(text=updated) if updated != ct.text else ct
+
+    def rewrite_tree(root: object) -> None:
+        if root is None:
+            return
+        for node in IRNode.walk_value(root):
+            if isinstance(node, IRCall):
+                if isinstance(node.callee, str) and node.callee in fn_map:
+                    node.callee = fn_map[node.callee]
+            elif isinstance(node, IRFunctionRef):
+                if node.name in fn_map:
+                    node.name = fn_map[node.name]
+            elif isinstance(node, IRVar):
+                if node.name in var_map:
+                    node.name = var_map[node.name]
+            elif struct_map:
+                if isinstance(node, IRCast):
+                    node.target_type = rewrite_ctype(node.target_type)
+                elif isinstance(node, IRCompoundLiteral):
+                    node.c_type = rewrite_ctype(node.c_type)
+                elif isinstance(node, IRSizeof) and isinstance(node.operand, CType):
+                    node.operand = rewrite_ctype(node.operand)
+                elif isinstance(node, IRVarDecl):
+                    node.c_type = rewrite_ctype(node.c_type)
+                elif isinstance(node, IRCxxNew):
+                    node.value_type = _replace_c_identifiers(node.value_type, struct_map)
+                elif isinstance(node, IRObjectiveCBlock):
+                    node.return_type = rewrite_ctype(node.return_type)
+                    for param in node.params:
+                        param.c_type = rewrite_ctype(param.c_type)
+
+    def rewrite_field(fld: IRStructField) -> None:
+        if struct_map:
+            fld.c_type = rewrite_ctype(fld.c_type)
+        rewrite_tree(fld.array_size)
+        for sub in fld.record_fields or ():
+            rewrite_field(sub)
+
+    for fwd in unit.struct_forwards:
+        if fwd.name in struct_map:
+            fwd.name = struct_map[fwd.name]
+    for sd in unit.struct_defs:
+        if sd.name in struct_map:
+            sd.name = struct_map[sd.name]
+        for fld in sd.fields:
+            rewrite_field(fld)
+    if struct_map:
+        for fp in unit.function_pointer_typedefs:
+            fp.return_type = rewrite_ctype(fp.return_type)
+            fp.param_types = [rewrite_ctype(pt) for pt in fp.param_types]
+        for td in unit.typedef_defs:
+            td.target_type = rewrite_ctype(td.target_type)
+            rewrite_tree(td.array_size)
+        for tu in unit.tagged_union_defs:
+            tu.tag_type = rewrite_ctype(tu.tag_type)
+            for variant in tu.variants:
+                for fld in variant.fields:
+                    rewrite_field(fld)
+    for ed in unit.enum_defs:
+        for val in ed.values:
+            rewrite_tree(val.value)
+    for decl in unit.function_decls:
+        if decl.name in fn_map:
+            decl.name = fn_map[decl.name]
+        if struct_map:
+            decl.return_type = rewrite_ctype(decl.return_type)
+            for param in decl.params:
+                param.c_type = rewrite_ctype(param.c_type)
+    for gdecl in unit.global_decls:
+        if gdecl.name in global_map:
+            gdecl.name = global_map[gdecl.name]
+        if struct_map:
+            gdecl.c_type = rewrite_ctype(gdecl.c_type)
+        rewrite_tree(gdecl.init)
+        rewrite_tree(gdecl.array_size)
+    for fn in unit.function_defs:
+        if fn.name in fn_map:
+            fn.name = fn_map[fn.name]
+        if struct_map:
+            fn.return_type = rewrite_ctype(fn.return_type)
+            for param in fn.params:
+                param.c_type = rewrite_ctype(param.c_type)
+        rewrite_tree(fn.body)
+    for oc in unit.objective_c_classes:
+        for fld in oc.fields:
+            rewrite_field(fld)
+        for method in oc.methods:
+            if struct_map:
+                method.return_type = rewrite_ctype(method.return_type)
+                for param in method.params:
+                    param.c_type = rewrite_ctype(param.c_type)
+            rewrite_tree(method.body)
+
+
 @dataclass
 class _GroupState:
-    """One group during a module-unit compile. A stale group's unit lives in
-    the worker that lowered it; the owner keeps what the worker reported."""
+    """One group, shard, or template fragment during a module-unit compile.
+
+    A stale unit lives in the worker that lowered it; the owner keeps what the
+    worker reported.
+    """
 
     name: str
     key: str
@@ -557,6 +764,15 @@ class _GroupState:
     shard_index: int = 0
     shard_count: int = 1
     lines: int = 0
+    error_group: str = ""
+    is_fragment: bool = False
+    fragment_kind: str = ""
+    fragment_symbol: str = ""
+    fragment_tag: str = ""
+    has_fragments: bool = False
+    expanded: bool = False
+    fragments: list[_GroupState] = field(default_factory=list)
+    payload: FragmentPayload | None = None
     record: ModuleUnitRecord | None = None
     effect_clauses: tuple[ErrorClause, ...] = ()
     has_raise: bool = False
@@ -1281,13 +1497,22 @@ class SharedDeclarations:
                     continue
                 self._entries.append((field_name, declaration))
         self._providers: dict[str, list[int]] = {}
+        self._provided_by_kind: tuple[set[str], ...] = tuple(set() for _ in self._FIELDS)
+        kind_index = {field_name: kind for kind, field_name in enumerate(self._FIELDS)}
         self._references: list[frozenset[str]] = []
         self._entry_digests: dict[int, str] = {}
         self._table_digest = ""
         for index, (field_name, declaration) in enumerate(self._entries):
+            kind = kind_index[field_name]
             for name in self._provided(field_name, declaration):
                 self._providers.setdefault(name, []).append(index)
+                self._provided_by_kind[kind].add(name)
             self._references.append(frozenset(self._referenced(declaration)))
+        self._shared_includes: frozenset[str] = frozenset(
+            ("1:" if declaration.is_system else "0:") + declaration.header
+            for declaration in self._preprocessor
+            if isinstance(declaration, IRInclude)
+        )
         # A unit takes its shared declarations, and its dependency digest reads
         # them, in canonical order: by kind, then name, then shared position.
         # What a unit emits then depends on the set it pulls in, not on the
@@ -1361,6 +1586,63 @@ class SharedDeclarations:
             and not declaration.is_system
             and declaration.header in self._native_header_names
         )
+
+    def provided_names(self) -> tuple[set[str], ...]:
+        """Per-kind sets of symbol names provided by this shared table."""
+        return self._provided_by_kind
+
+    def shared_includes(self) -> frozenset[str]:
+        """Set of '0:<header>' / '1:<header>' includes already in the shared preprocessor."""
+        return self._shared_includes
+
+    def merge_roots(self, preamble: IRModule, roots: Iterable[str]) -> None:
+        """Populate an empty shard preamble with every shared declaration reachable from ``roots``."""
+        pending = list(roots)
+        for declaration in self._preprocessor:
+            replacement = getattr(declaration, "replacement", None)
+            if isinstance(replacement, str):
+                pending.extend(IROptimizer.identifier_tokens(replacement))
+        included: set[int] = set()
+        seen = set(pending)
+        while pending:
+            name = pending.pop()
+            for index in self._providers.get(name, ()):
+                if index in included:
+                    continue
+                included.add(index)
+                for reference in self._references[index]:
+                    if reference not in seen:
+                        seen.add(reference)
+                        pending.append(reference)
+        for index in self._canonical(included):
+            field_name, declaration = self._entries[index]
+            getattr(preamble, field_name).append(copy.copy(declaration))
+
+    def emit_preamble_trimmed(
+        self,
+        preamble: IRModule,
+        body_text: str,
+        extra_exported: frozenset[str],
+    ) -> str:
+        """Emit a shard preamble while dropping native binding includes unused by preamble + body."""
+        everything = list(preamble.preprocessor_decls)
+        others = [declaration for declaration in everything if not self._native_include(declaration)]
+        if len(others) == len(everything):
+            return CEmitter().emit_module_unit(preamble, extra_exported=extra_exported)
+        preamble.preprocessor_decls = others
+        draft = CEmitter().emit_module_unit(preamble, extra_exported=extra_exported)
+        used = set(IROptimizer.identifier_tokens(draft)) | set(IROptimizer.identifier_tokens(body_text))
+        kept = [
+            declaration
+            for declaration in everything
+            if not self._native_include(declaration)
+            or not self._native_header_names[declaration.header]
+            or self._native_header_names[declaration.header] & used
+        ]
+        preamble.preprocessor_decls = kept
+        if len(kept) == len(others):
+            return draft
+        return CEmitter().emit_module_unit(preamble, extra_exported=extra_exported)
 
     def trim_native_includes(self, unit: IRModule) -> None:
         """Keep a binding include only when the unit's C names what it declares.
@@ -1724,43 +2006,261 @@ class ModuleUnitCompiler:
         collect(name)
         return list(merged.values())
 
+    @staticmethod
+    def _class_needs_weak_detach(analyzed, class_name: str) -> bool:
+        targets = analyzed.weak_target_bases
+        if not targets:
+            return False
+        seen: set[str] = set()
+        pending = [class_name]
+        while pending:
+            cur = pending.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if cur in targets:
+                return True
+            info = analyzed.class_table.get(cur)
+            if info is not None:
+                if info.parent:
+                    pending.append(info.parent)
+                pending.extend(info.interfaces)
+            else:
+                iface = analyzed.interface_table.get(cur)
+                if iface is not None and iface.parent:
+                    pending.append(iface.parent)
+        return False
+
+    @staticmethod
+    def _collect_type_names(type_exprs: Iterable[TypeExpr], out: list[str]) -> None:
+        pending = list(type_exprs)
+        while pending:
+            expr = pending.pop()
+            if expr is None:
+                continue
+            if expr.base:
+                out.append(expr.base)
+            if expr.generic_args:
+                pending.extend(expr.generic_args)
+
+    @staticmethod
+    def _header_type_digests(header: str) -> dict[str, list[str]]:
+        """Extract per-type canonical declaration digests from a pre-analysis group header."""
+        result: dict[str, list[str]] = {}
+        if not header.startswith(ProgramInterface.HEADER):
+            return result
+        content = header[len(ProgramInterface.HEADER) :].encode("utf-8")
+        offset = 0
+        total = len(content)
+        while offset < total:
+            colon = content.find(b":", offset)
+            if colon < 0:
+                break
+            raw = content[offset:colon]
+            if not raw or not raw.isdigit():
+                break
+            size = int(raw)
+            offset = colon + 1
+            if size > total - offset:
+                break
+            entry_bytes = content[offset : offset + size]
+            offset += size
+            entry = entry_bytes.decode("utf-8")
+            name = ""
+            for prefix in (
+                '(ClassDecl\n  name="',
+                '(StructDecl\n  name="',
+                '(EnumDecl\n  name="',
+                '(RichEnumDecl\n  name="',
+                '(InterfaceDecl\n  name="',
+            ):
+                if entry.startswith(prefix):
+                    end = entry.find('"', len(prefix))
+                    if end > len(prefix):
+                        name = entry[len(prefix) : end]
+                    break
+            if not name and entry.startswith("(TypedefDecl\n"):
+                marker = '\n  alias="'
+                pos = entry.rfind(marker)
+                if pos >= 0:
+                    start = pos + len(marker)
+                    end = entry.find('"', start)
+                    if end > start:
+                        name = entry[start:end]
+            if name:
+                result.setdefault(name, []).append(hashlib.sha256(entry_bytes).hexdigest())
+        return result
+
     @classmethod
-    def _group_program_digests(
+    def _type_arg_rows(
+        cls,
+        type_exprs: Iterable[TypeExpr],
+        extra_names: Iterable[str],
+        type_groups: Mapping[str, str],
+        type_decls: Mapping[str, list[object]],
+        cyclable_types: frozenset[str],
+        interfaces: ProgramInterface,
+        group_header_memo: dict[str, dict[str, list[str]]],
+        interface_renderer: AstCanonicalRenderer,
+        digest_memo: dict[str, str],
+    ) -> list[str]:
+        pending: list[str] = list(extra_names)
+        cls._collect_type_names(type_exprs, pending)
+        seen: set[str] = set()
+        while pending:
+            name = pending.pop()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            decls = type_decls.get(name)
+            if not decls:
+                continue
+            for decl in decls:
+                if isinstance(decl, ClassDecl):
+                    if decl.parent:
+                        pending.append(decl.parent)
+                    if decl.parent_generic_args:
+                        cls._collect_type_names(decl.parent_generic_args, pending)
+                    for iface in decl.interfaces:
+                        pending.append(iface)
+                elif isinstance(decl, InterfaceDecl):
+                    if decl.parent:
+                        pending.append(decl.parent)
+                elif isinstance(decl, TypedefDecl):
+                    if decl.original is not None:
+                        cls._collect_type_names((decl.original,), pending)
+        rows: list[str] = []
+        for name in sorted(seen):
+            decls = type_decls.get(name)
+            if not decls:
+                continue
+            digest = digest_memo.get(name)
+            if digest is None:
+                owner = type_groups.get(name, "")
+                header_digests: list[str] | None = None
+                if owner:
+                    parsed = group_header_memo.get(owner)
+                    if parsed is None:
+                        parsed = cls._header_type_digests(interfaces.group_header(owner))
+                        group_header_memo[owner] = parsed
+                    header_digests = parsed.get(name)
+                if header_digests:
+                    digest = hashlib.sha256(cls._fact_row(header_digests).encode("utf-8")).hexdigest()
+                else:
+                    rendered = [hashlib.sha256(interface_renderer.render(d).encode("utf-8")).hexdigest() for d in decls]
+                    digest = hashlib.sha256(cls._fact_row(rendered).encode("utf-8")).hexdigest()
+                digest_memo[name] = digest
+            cyc = "1" if name in cyclable_types else "0"
+            rows.append(f"{name}:{cyc}:{digest}")
+        return rows
+
+    @classmethod
+    def _instance_cache_key(
+        cls,
+        context: str,
+        fragment_kind: str,
+        symbol: str,
+        owner_group: str,
+        owner_source: str,
+        scoped_interface: str,
+        flags: tuple[str, str, str],
+        weak_detach: bool,
+        fact_row: str,
+        callables: Sequence[str],
+        reach_rows: Sequence[str],
+        cycle_rows: Sequence[str],
+        type_arg_rows: Sequence[str],
+    ) -> str:
+        digest = hashlib.sha256(b"btrc-generic-instance-v1\n")
+        for value in (
+            context,
+            fragment_kind,
+            symbol,
+            owner_group,
+            owner_source,
+            scoped_interface,
+            *flags,
+            "1" if weak_detach else "0",
+            fact_row,
+        ):
+            cls._append_key_field(digest, value)
+        for section in (callables, reach_rows, cycle_rows, type_arg_rows):
+            cls._append_key_field(digest, str(len(section)))
+            for value in section:
+                cls._append_key_field(digest, value)
+        return digest.hexdigest()
+
+    @classmethod
+    def _base_cache_key(
+        cls,
+        context: str,
+        owner_group: str,
+        shard_index: int,
+        shard_count: int,
+        owner_source: str,
+        scoped_interface: str,
+        flags: tuple[str, str, str],
+        reach_rows: Sequence[str],
+        cycle_rows: Sequence[str],
+        native_rows: Sequence[str],
+    ) -> str:
+        digest = hashlib.sha256(b"btrc-generic-base-v1\n")
+        for value in (
+            context,
+            owner_group,
+            str(shard_index),
+            str(shard_count),
+            owner_source,
+            scoped_interface,
+            *flags,
+        ):
+            cls._append_key_field(digest, value)
+        for section in (reach_rows, cycle_rows, native_rows):
+            cls._append_key_field(digest, str(len(section)))
+            for value in section:
+                cls._append_key_field(digest, value)
+        return digest.hexdigest()
+
+    @classmethod
+    def _prepare_shard_facts(
         cls,
         analyzed,
         facts: ProgramLoweringFacts,
         source: ResolvedSource,
         groups: CompilationGroups,
         dependencies: Mapping[str, frozenset[str]],
+        interfaces: ProgramInterface,
         declarations: IRModule,
         archive_digest: str,
-    ) -> dict[str, str]:
-        """Each group's digest of the program facts its lowering reads.
+        group_shards: Mapping[str, int],
+    ) -> dict[str, object]:
+        """Compute per-shard and per-instance semantic facts and digests.
 
-        A fact belongs to the group whose source declares it: a generic view
-        or instance to its template's group, a reached stdlib member to its
-        declaration's group, an emitted native to its binding module's group.
-        Cycle facts are read across imports, so a group takes those of every
-        group it reaches.
+        Generic specializations are assigned to shards by deterministic hash
+        of their mangled symbol (``instance_shard``), so adding one instance
+        changes only its own shard's digest while leaving sibling shards intact.
         """
         renderer = AstCanonicalRenderer.position_free_renderer()
+        interface_renderer = AstCanonicalRenderer.interface_renderer(ProgramInterface.callable_body)
+        identity = TypeIdentity()
 
         def arguments(values) -> list[str]:
             return [str(len(values)), *(renderer.render(value) for value in values)]
 
         classes, method_owners = cls._class_declarations(analyzed)
-        sections = {
-            section: {} for section in ("class-views", "method-views", "classes", "methods", "callables", "reach")
-        }
         cycles: dict[str, list[str]] = {}
         natives: dict[str, list[str]] = {}
+        reach_by_group: dict[str, list[str]] = {}
+        reach_by_template: dict[tuple[str, str], list[str]] = {}
+        has_base: dict[str, bool] = {}
+        type_groups: dict[str, str] = {}
+        type_decls: dict[str, list[object]] = {}
+        cyclable_types: set[str] = set()
+        group_header_memo: dict[str, dict[str, list[str]]] = {}
+        type_digest_memo: dict[str, str] = {}
 
         def group_of(declaration: object) -> str:
             return groups.group_of(getattr(declaration, "source_file", None)) if declaration is not None else ""
-
-        def add(section: str, group: str, value: str) -> None:
-            if group:
-                sections[section].setdefault(group, []).append(value)
 
         seen_adapters: set[str] = set()
         seen_constants: set[str] = set()
@@ -1781,42 +2281,16 @@ class ModuleUnitCompiler:
                 seen_adapters.add(name)
                 emits = True
             owner = ProgramInterface.native_owner(declaration, groups)
-            if emits and owner:
-                natives.setdefault(owner, []).append(f"{stamp.language}:{stamp.header}:{name}")
-        for view in facts.class_views or ():
-            add("class-views", group_of(view.declaration), view.symbol)
-        for view in facts.method_views or ():
-            add("method-views", group_of(method_owners.get(id(view.declaration))), view.symbol)
-        for name, instances in analyzed.generic_instances.items():
-            template = classes.get(name)
-            if template is None or not template.generic_params:
-                continue
-            for instance in instances:
-                add("classes", group_of(template), cls._fact_row([name, *arguments(instance)]))
-        for (owner, name), instances in analyzed.generic_method_instances.items():
-            info = analyzed.class_table.get(owner)
-            if info is None:
-                continue
-            definition = analyzed.class_table.get(getattr(info, "method_owners", {}).get(name, owner)) or info
-            method = definition.methods.get(name) or info.methods.get(name)
-            if method is None:
-                continue
-            for class_args, method_args in instances:
-                add(
-                    "methods",
-                    group_of(method_owners.get(id(method))),
-                    cls._fact_row([owner, name, *arguments(class_args), *arguments(method_args)]),
-                )
-        for key, instances in analyzed.generic_class_callable_instances.items():
-            template = classes.get(key.owner)
-            if template is None or not template.generic_params:
-                continue
-            for instance in instances:
-                add(
-                    "callables",
-                    group_of(template),
-                    cls._fact_row([key.owner, key.kind, key.name, *arguments(instance)]),
-                )
+            if owner:
+                if name:
+                    type_groups.setdefault(name, owner)
+                alias = getattr(declaration, "alias", None)
+                if isinstance(alias, str) and alias:
+                    type_groups.setdefault(alias, owner)
+                if emits:
+                    natives.setdefault(owner, []).append(f"{stamp.language}:{stamp.header}:{name}")
+                    has_base[owner] = True
+
         visitors = {
             function.name
             for function in [*declarations.function_decls, *declarations.function_defs]
@@ -1824,47 +2298,199 @@ class ModuleUnitCompiler:
         }
         plan = facts.stdlib_reachability
         for declaration in analyzed.program.declarations:
+            if isinstance(declaration, (ClassDecl, StructDecl, EnumDecl, RichEnumDecl, InterfaceDecl)):
+                if declaration.name:
+                    type_decls.setdefault(declaration.name, []).append(declaration)
+            elif isinstance(declaration, TypedefDecl) and declaration.alias:
+                type_decls.setdefault(declaration.alias, []).append(declaration)
+            if isinstance(getattr(declaration, "source_file", None), NativeHeaderSource):
+                continue
             owner = group_of(declaration)
             if not owner:
                 continue
+            if isinstance(declaration, (ClassDecl, StructDecl, EnumDecl, RichEnumDecl, InterfaceDecl)):
+                if declaration.name:
+                    type_groups.setdefault(declaration.name, owner)
+            elif isinstance(declaration, TypedefDecl) and declaration.alias:
+                type_groups.setdefault(declaration.alias, owner)
             if isinstance(declaration, ClassDecl) and not declaration.generic_params and not declaration.is_aspect:
                 visited = f"__btrc_arc_visit_{declaration.name}" in visitors
+                if visited:
+                    cyclable_types.add(declaration.name)
                 cycles.setdefault(owner, []).append(f"{declaration.name}:{'1' if visited else '0'}")
+            if isinstance(declaration, PreprocessorDirective):
+                if ".c" in declaration.text:
+                    has_base[owner] = True
+            elif isinstance(declaration, VarDeclStmt):
+                has_base[owner] = True
+            elif isinstance(declaration, (EnumDecl, RichEnumDecl, FunctionDecl, TypedefDecl)) or (
+                isinstance(declaration, ClassDecl) and not declaration.generic_params and not declaration.is_aspect
+            ):
+                if plan is None or plan.reaches(declaration):
+                    has_base[owner] = True
             if plan is None or not StdlibReachability.is_prunable_declaration(declaration):
                 continue
             reached = plan.reaches(declaration)
-            # A directive has no name; the self-hosted owner's node spells it "".
-            add("reach", owner, f"d:{getattr(declaration, 'name', '') or ''}:{'1' if reached else '0'}")
-            if reached and isinstance(declaration, ClassDecl):
-                for member in declaration.members:
-                    if isinstance(member, MethodDecl):
-                        flag = "1" if plan.reaches_method(declaration, member) else "0"
-                        add("reach", owner, f"m:{declaration.name}.{member.name}:{flag}")
-                if declaration.parent and declaration.parent in classes:
-                    for member in cls._merged_methods(declaration.parent, classes):
-                        flag = "1" if plan.reaches_method(declaration, member) else "0"
-                        add("reach", owner, f"i:{declaration.name}.{member.name}:{flag}")
-        flags = ("1" if analyzed.realtime_safe_callables else "0", "1" if plan is not None else "0", archive_digest)
-        digests = {}
-        for group in groups.names():
-            digest = hashlib.sha256(b"btrc-module-group-program-v3\n")
-            for value in flags:
-                cls._append_key_field(digest, value)
-            rows = [sections[name].get(group, []) for name in ("class-views", "method-views")]
-            rows += [sorted(sections[name].get(group, [])) for name in ("classes", "methods", "callables")]
-            rows.append(sections["reach"].get(group, []))
-            rows.append(
-                sorted(
-                    value for dependency in dependencies.get(group, (group,)) for value in cycles.get(dependency, ())
+            decl_name = getattr(declaration, "name", "") or ""
+            decl_row = f"d:{decl_name}:{'1' if reached else '0'}"
+            reach_by_group.setdefault(owner, []).append(decl_row)
+            if isinstance(declaration, ClassDecl):
+                tmpl_rows = reach_by_template.setdefault((owner, declaration.name), [])
+                tmpl_rows.append(decl_row)
+                if reached:
+                    for member in declaration.members:
+                        if isinstance(member, MethodDecl):
+                            flag = "1" if plan.reaches_method(declaration, member) else "0"
+                            row = f"m:{declaration.name}.{member.name}:{flag}"
+                            reach_by_group[owner].append(row)
+                            tmpl_rows.append(row)
+                    if declaration.parent and declaration.parent in classes:
+                        for member in cls._merged_methods(declaration.parent, classes):
+                            flag = "1" if plan.reaches_method(declaration, member) else "0"
+                            row = f"i:{declaration.name}.{member.name}:{flag}"
+                            reach_by_group[owner].append(row)
+                            tmpl_rows.append(row)
+
+        class_callables_by_symbol: dict[str, list[str]] = {}
+        for key, instances in analyzed.generic_class_callable_instances.items():
+            template = classes.get(key.owner)
+            if template is None or not template.generic_params:
+                continue
+            for instance in instances:
+                sym = identity.specialization_symbol(key.owner, instance)
+                class_callables_by_symbol.setdefault(sym, []).append(
+                    cls._fact_row([key.owner, key.kind, key.name, *arguments(instance)])
                 )
+        for rows in class_callables_by_symbol.values():
+            rows.sort()
+
+        shard_class_views: dict[tuple[str, int], list] = {}
+        shard_method_views: dict[tuple[str, int], list] = {}
+        class_fact_by_symbol: dict[str, str] = {}
+        method_fact_by_symbol: dict[str, str] = {}
+        weak_detach_by_base: dict[str, bool] = {}
+
+        for view in facts.class_views or ():
+            owner = group_of(view.declaration)
+            if not owner:
+                continue
+            shards = group_shards.get(owner, 1)
+            shard = instance_shard(view.symbol, shards)
+            shard_class_views.setdefault((owner, shard), []).append(view)
+            class_fact_by_symbol[view.symbol] = cls._fact_row([view.base_name, *arguments(view.type_arguments)])
+            if view.base_name not in weak_detach_by_base:
+                weak_detach_by_base[view.base_name] = cls._class_needs_weak_detach(analyzed, view.base_name)
+
+        for view in facts.method_views or ():
+            owner = group_of(method_owners.get(id(view.declaration)))
+            if not owner:
+                continue
+            shards = group_shards.get(owner, 1)
+            shard = instance_shard(view.symbol, shards)
+            shard_method_views.setdefault((owner, shard), []).append(view)
+            split = len(view.type_arguments) - len(view.declaration.generic_params)
+            class_args = view.type_arguments[:split]
+            method_args = view.type_arguments[split:]
+            method_fact_by_symbol[view.symbol] = cls._fact_row(
+                [view.owner_name, view.declaration.name, *arguments(class_args), *arguments(method_args)]
             )
-            rows.append(natives.get(group, []))
-            for values in rows:
-                cls._append_key_field(digest, str(len(values)))
-                for value in values:
+
+        cyclable_frozen = frozenset(cyclable_types)
+        flags = ("1" if analyzed.realtime_safe_callables else "0", "1" if plan is not None else "0", archive_digest)
+        shard_program_digests: dict[tuple[str, int], str] = {}
+        class_type_arg_rows: dict[str, list[str]] = {}
+        method_type_arg_rows: dict[str, list[str]] = {}
+        for group in groups.names():
+            shards = group_shards.get(group, 1)
+            base_deps = dependencies.get(group, frozenset({group}))
+            cy_rows = sorted(value for dep in base_deps for value in cycles.get(dep, ()))
+            for shard in range(shards):
+                c_views = shard_class_views.get((group, shard), ())
+                m_views = shard_method_views.get((group, shard), ())
+                cv_rows: list[str] = []
+                cl_rows: list[str] = []
+                ca_rows: list[str] = []
+                wd_bases: set[str] = set()
+                ta_set: set[str] = set()
+                for view in c_views:
+                    cv_rows.append(view.symbol)
+                    cl_rows.append(class_fact_by_symbol[view.symbol])
+                    ca_rows.extend(class_callables_by_symbol.get(view.symbol, ()))
+                    wd_bases.add(view.base_name)
+                    rows = cls._type_arg_rows(
+                        view.type_arguments,
+                        (),
+                        type_groups,
+                        type_decls,
+                        cyclable_frozen,
+                        interfaces,
+                        group_header_memo,
+                        interface_renderer,
+                        type_digest_memo,
+                    )
+                    class_type_arg_rows[view.symbol] = rows
+                    ta_set.update(rows)
+                mv_rows: list[str] = []
+                me_rows: list[str] = []
+                for view in m_views:
+                    mv_rows.append(view.symbol)
+                    me_rows.append(method_fact_by_symbol[view.symbol])
+                    rows = cls._type_arg_rows(
+                        view.type_arguments,
+                        (view.owner_name,),
+                        type_groups,
+                        type_decls,
+                        cyclable_frozen,
+                        interfaces,
+                        group_header_memo,
+                        interface_renderer,
+                        type_digest_memo,
+                    )
+                    method_type_arg_rows[view.symbol] = rows
+                    ta_set.update(rows)
+                cl_rows.sort()
+                me_rows.sort()
+                ca_rows.sort()
+                wd_rows = [f"{b}:{'1' if weak_detach_by_base.get(b, False) else '0'}" for b in sorted(wd_bases)]
+                ta_rows = sorted(ta_set)
+                digest = hashlib.sha256(b"btrc-module-shard-program-v1\n")
+                for value in flags:
                     cls._append_key_field(digest, value)
-            digests[group] = digest.hexdigest()
-        return digests
+                for values in (
+                    cv_rows,
+                    mv_rows,
+                    cl_rows,
+                    me_rows,
+                    ca_rows,
+                    wd_rows,
+                    reach_by_group.get(group, ()),
+                    cy_rows,
+                    natives.get(group, ()),
+                    ta_rows,
+                ):
+                    cls._append_key_field(digest, str(len(values)))
+                    for value in values:
+                        cls._append_key_field(digest, value)
+                shard_program_digests[(group, shard)] = digest.hexdigest()
+
+        return {
+            "type_groups": type_groups,
+            "cycles": cycles,
+            "natives": natives,
+            "reach_by_group": reach_by_group,
+            "reach_by_template": reach_by_template,
+            "has_base": has_base,
+            "shard_class_views": shard_class_views,
+            "shard_method_views": shard_method_views,
+            "class_callables_by_symbol": class_callables_by_symbol,
+            "class_fact_by_symbol": class_fact_by_symbol,
+            "method_fact_by_symbol": method_fact_by_symbol,
+            "weak_detach_by_base": weak_detach_by_base,
+            "class_type_arg_rows": class_type_arg_rows,
+            "method_type_arg_rows": method_type_arg_rows,
+            "shard_program_digests": shard_program_digests,
+            "flags": flags,
+        }
 
     @staticmethod
     def _plan_shards(
@@ -1993,27 +2619,32 @@ class ModuleUnitCompiler:
         program_releases = IROptimizer.releases_cyclable_values(program_unit)
         dependencies = interfaces.dependencies(source, groups)
         archive_digest = stdlib_archive.digest if stdlib_archive is not None else ""
-        group_programs = self._group_program_digests(
-            analyzed, facts, source, groups, dependencies, declarations, archive_digest
-        )
         group_sources, group_lines = self._group_sources(source, groups)
         context = self._cache_context(options, source.native_plan.target.label, self._native_defines, archive_digest)
         group_shards, group_class_plans = self._plan_shards(analyzed, groups, facts)
+        shard_facts = self._prepare_shard_facts(
+            analyzed, facts, source, groups, dependencies, interfaces, declarations, archive_digest, group_shards
+        )
+        shard_programs: dict[tuple[str, int], str] = shard_facts["shard_program_digests"]  # type: ignore[assignment]
+        shard_class_views: dict[tuple[str, int], list] = shard_facts["shard_class_views"]  # type: ignore[assignment]
+        shard_method_views: dict[tuple[str, int], list] = shard_facts["shard_method_views"]  # type: ignore[assignment]
         # Preserve both existing semantic authorities until their contents,
         # not just their framing, have converged with the self-hosted owner.
         states: list[_GroupState] = []
         for name in groups.names():
-            program_identity = self.scoped_program_identity(
-                interfaces.scoped_digest(dependencies[name]), group_programs[name]
-            )
             shards = group_shards.get(name, 1)
             base_lines = group_lines.get(name, 0)
             gen_weight = group_class_plans.get(name, 0) * 120
             shard_weight = (base_lines + gen_weight) // shards
+            base_scoped_interface = interfaces.scoped_digest(dependencies.get(name, frozenset({name})))
             for shard in range(shards):
                 state_name = name if shard == 0 else f"{name}#shard:{shard}"
                 key_group = f"{name}#shard:{shard}/{shards}" if shards > 1 else name
+                program_identity = self.scoped_program_identity(base_scoped_interface, shard_programs[(name, shard)])
                 identity = self._cache_key(context, key_group, group_sources.get(name, ""), program_identity)
+                has_frags = (not options.freestanding) and (
+                    bool(shard_class_views.get((name, shard))) or bool(shard_method_views.get((name, shard)))
+                )
                 state = _GroupState(
                     state_name,
                     identity,
@@ -2021,6 +2652,8 @@ class ModuleUnitCompiler:
                     shard_index=shard,
                     shard_count=shards,
                     lines=shard_weight,
+                    error_group=self.unit_name(state_name),
+                    has_fragments=has_frags,
                 )
                 payload = store.load_module_artifacts(identity, input_path)
                 state.record = (
@@ -2046,6 +2679,18 @@ class ModuleUnitCompiler:
                     group_sources.get(group) != digest for group, digest in state.record.consulted_sources.items()
                 ):
                     state.record = None
+                if state.record is None and state.has_fragments:
+                    self._expand_shard(
+                        state,
+                        context,
+                        shard_facts,
+                        dependencies,
+                        interfaces,
+                        group_sources,
+                        shared,
+                        store,
+                        input_path,
+                    )
                 states.append(state)
 
         lowering = (analyzed, filename, options, source_map, groups, facts)
@@ -2054,12 +2699,13 @@ class ModuleUnitCompiler:
         lowered: set[str] = set()
         try:
             while True:
-                to_lower = [state for state in states if state.record is None and not state.stale]
+                active = self._active_states(states)
+                to_lower = [state for state in active if state.record is None and not state.stale]
                 if to_lower:
                     self._lower_groups(self._pool(local, lowering, shared, options, len(to_lower)), to_lower)
                     lowered.update(state.name for state in to_lower)
-                stale = [state for state in states if state.stale]
-                reused = [state for state in states if not state.stale]
+                stale = [state for state in active if state.stale]
+                reused = [state for state in active if not state.stale]
                 releases = (
                     program_releases
                     or any(state.releases_cyclable for state in stale)
@@ -2070,7 +2716,7 @@ class ModuleUnitCompiler:
                     for state in reused
                     if (state.record.defines_entry and state.record.program_release != releases)
                 ]
-                inputs = [(self.unit_name(state.name), state if state.stale else state.record) for state in states]
+                inputs = [(state.error_group, state if state.stale else state.record) for state in active]
                 rules = [("unit-program", program_rules), *((name, row.effect_clauses) for name, row in inputs)]
                 error_solution, owned_entries = self._solve_errors(
                     rules,
@@ -2080,7 +2726,7 @@ class ModuleUnitCompiler:
                 )
                 for state in reused:
                     recorded = {name for name in state.record.exports if name.startswith("__btrc_entry_")}
-                    if recorded != owned_entries.get(self.unit_name(state.name), set()):
+                    if recorded != owned_entries.get(state.error_group, set()):
                         relower.append(state)
                 relower.extend(
                     state
@@ -2088,19 +2734,49 @@ class ModuleUnitCompiler:
                     if any(error_solution.holds(atom) != old for atom, old in state.record.effect_reads.items())
                 )
                 if relower:
-                    self._mark_stale(relower)
+                    self._invalidate_entries(
+                        relower,
+                        context,
+                        shard_facts,
+                        dependencies,
+                        interfaces,
+                        group_sources,
+                        shared,
+                        store,
+                        input_path,
+                    )
                     continue
                 needed = self._prove_realtime(
-                    self._pool(local, lowering, shared, options, len(stale)), program_unit, states
+                    self._pool(local, lowering, shared, options, len(stale)), program_unit, active
                 )
                 relower = [state for state in reused if state.name in needed]
                 if relower:
-                    self._mark_stale(relower)
+                    self._invalidate_entries(
+                        relower,
+                        context,
+                        shard_facts,
+                        dependencies,
+                        interfaces,
+                        group_sources,
+                        shared,
+                        store,
+                        input_path,
+                    )
                     continue
-                self._demand_instances(states, program_graph, dce=options.dce)
+                self._demand_instances(active, program_graph, dce=options.dce)
                 relower = [state for state in reused if state.kept_instances != state.record.kept_instances]
                 if relower:
-                    self._mark_stale(relower)
+                    self._invalidate_entries(
+                        relower,
+                        context,
+                        shard_facts,
+                        dependencies,
+                        interfaces,
+                        group_sources,
+                        shared,
+                        store,
+                        input_path,
+                    )
                     continue
                 break
             timed(profile, "lower", start)
@@ -2114,8 +2790,11 @@ class ModuleUnitCompiler:
                         {
                             "op": "finish",
                             "group": state.name,
+                            "error_group": state.error_group,
+                            "fragment": state.is_fragment,
+                            "fragment_tag": state.fragment_tag,
                             "releases": releases,
-                            "entries": frozenset(owned_entries.get(self.unit_name(state.name), ())),
+                            "entries": frozenset(owned_entries.get(state.error_group, ())),
                             "error_atoms": error_solution.project(state.mentions),
                             "realtime_safe": state.realtime_reached,
                             "unneeded_instances": state.graph.instances - state.kept_instances,
@@ -2156,7 +2835,18 @@ class ModuleUnitCompiler:
                 # A unit naming a hosted name its row lacks fails the compile
                 # and is never stored, so a reused unit never names one.
                 hosted.extend(reply["hosted"])
-                if not reply["hosted"]:
+                if state.is_fragment:
+                    state.payload = FragmentPayload.decode(record.text) if record.kept else None
+                    if not reply["hosted"]:
+                        meta = record.to_text()
+                        if meta:
+                            store.store_module_unit(
+                                state.key,
+                                _FRAGMENT_RECORD_PREFIX + meta,
+                                record.text,
+                                input_path,
+                            )
+                elif not reply["hosted"]:
                     store.store_module_unit(
                         state.key,
                         record.to_text(),
@@ -2184,6 +2874,29 @@ class ModuleUnitCompiler:
                 self._workers.terminate()
                 self._workers = None
         for state in states:
+            if state.expanded:
+                lowered.add(state.name)
+                assembled = self._assemble_shard(
+                    state,
+                    shared,
+                    options,
+                    releases,
+                    stdlib_archive,
+                )
+                state.record = assembled
+                if not hosted:
+                    meta = assembled.to_text()
+                    if meta:
+                        store.store_module_unit(
+                            state.key,
+                            meta,
+                            assembled.text,
+                            input_path,
+                            interface_header=interfaces.group_header(state.base_group),
+                            link_plan_fragment=NativeLinkPlan.module_fragment(
+                                self.unit_name(state.name), assembled.text, assembled.kept
+                            ),
+                        )
             helpers.update(state.record.helpers)
         if stdlib_archive is not None:
             helpers -= stdlib_archive.archive_helpers
@@ -2285,6 +2998,458 @@ class ModuleUnitCompiler:
             done += 1
         return replies
 
+    @staticmethod
+    def _active_states(states: Sequence[_GroupState]) -> list[_GroupState]:
+        active: list[_GroupState] = []
+        for state in states:
+            if state.expanded:
+                active.extend(state.fragments)
+            else:
+                active.append(state)
+        return active
+
+    def _load_fragment_record(
+        self,
+        frag: _GroupState,
+        shared: SharedDeclarations,
+        group_sources: Mapping[str, str],
+        store: ModuleUnitStore,
+        input_path: str | None,
+    ) -> None:
+        loaded = store.load_module_unit(frag.key, input_path)
+        if loaded is None or not loaded[0].startswith(_FRAGMENT_RECORD_PREFIX):
+            return
+        meta = loaded[0][len(_FRAGMENT_RECORD_PREFIX) :]
+        record = ModuleUnitRecord.from_text(meta, loaded[1], frag.name)
+        if record is None:
+            return
+        payload = None
+        if record.kept:
+            payload = FragmentPayload.decode(record.text)
+            if payload is None:
+                return
+        if record.declaration_table != shared.table_digest() and record.declaration_digest != shared.dependency_digest(
+            record.declaration_roots
+        ):
+            return
+        if any(group_sources.get(group) != digest for group, digest in record.consulted_sources.items()):
+            return
+        frag.record = record
+        frag.payload = payload
+
+    def _expand_shard(
+        self,
+        shard: _GroupState,
+        context: str,
+        shard_facts: Mapping[str, object],
+        dependencies: Mapping[str, frozenset[str]],
+        interfaces: ProgramInterface,
+        group_sources: Mapping[str, str],
+        shared: SharedDeclarations,
+        store: ModuleUnitStore,
+        input_path: str | None,
+    ) -> None:
+        if shard.expanded:
+            return
+        shard.expanded = True
+        shard.record = None
+        owner = shard.base_group
+        owner_source = group_sources.get(owner, "")
+        base_deps = dependencies.get(owner, frozenset({owner}))
+        type_groups: Mapping[str, str] = shard_facts["type_groups"]  # type: ignore[assignment]
+        cycles: Mapping[str, list[str]] = shard_facts["cycles"]  # type: ignore[assignment]
+        natives: Mapping[str, list[str]] = shard_facts["natives"]  # type: ignore[assignment]
+        reach_by_group: Mapping[str, list[str]] = shard_facts["reach_by_group"]  # type: ignore[assignment]
+        reach_by_template: Mapping[tuple[str, str], list[str]] = shard_facts["reach_by_template"]  # type: ignore[assignment]
+        has_base: Mapping[str, bool] = shard_facts["has_base"]  # type: ignore[assignment]
+        shard_class_views: Mapping[tuple[str, int], list] = shard_facts["shard_class_views"]  # type: ignore[assignment]
+        shard_method_views: Mapping[tuple[str, int], list] = shard_facts["shard_method_views"]  # type: ignore[assignment]
+        class_callables: Mapping[str, list[str]] = shard_facts["class_callables_by_symbol"]  # type: ignore[assignment]
+        class_facts: Mapping[str, str] = shard_facts["class_fact_by_symbol"]  # type: ignore[assignment]
+        method_facts: Mapping[str, str] = shard_facts["method_fact_by_symbol"]  # type: ignore[assignment]
+        weak_detach: Mapping[str, bool] = shard_facts["weak_detach_by_base"]  # type: ignore[assignment]
+        class_type_arg_rows: Mapping[str, list[str]] = shard_facts["class_type_arg_rows"]  # type: ignore[assignment]
+        method_type_arg_rows: Mapping[str, list[str]] = shard_facts["method_type_arg_rows"]  # type: ignore[assignment]
+        flags: tuple[str, str, str] = shard_facts["flags"]  # type: ignore[assignment]
+        owner_scoped_interface = interfaces.scoped_digest(base_deps)
+        base_cycles = sorted(value for dep in base_deps for value in cycles.get(dep, ()))
+
+        fragments: list[_GroupState] = []
+        if has_base.get(owner, False):
+            frag_name = f"{shard.name}#inst:base"
+            base_key = self._base_cache_key(
+                context,
+                owner,
+                shard.shard_index,
+                shard.shard_count,
+                owner_source,
+                owner_scoped_interface,
+                flags,
+                reach_by_group.get(owner, ()),
+                base_cycles,
+                natives.get(owner, ()),
+            )
+            base_err = (
+                "inst-base-" + hashlib.sha256(shard.name.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+            )
+            frag = _GroupState(
+                frag_name,
+                base_key,
+                base_group=owner,
+                shard_index=shard.shard_index,
+                shard_count=shard.shard_count,
+                lines=shard.lines,
+                error_group=base_err,
+                is_fragment=True,
+                fragment_kind="base",
+                fragment_symbol="",
+                fragment_tag="base",
+            )
+            self._load_fragment_record(frag, shared, group_sources, store, input_path)
+            fragments.append(frag)
+
+        for view in shard_class_views.get((owner, shard.shard_index), ()):
+            sym = view.symbol
+            sym_hash = hashlib.sha256(sym.encode("utf-8", errors="surrogatepass")).hexdigest()
+            inst_key = self._instance_cache_key(
+                context,
+                "class",
+                sym,
+                owner,
+                owner_source,
+                owner_scoped_interface,
+                flags,
+                weak_detach.get(view.base_name, False),
+                class_facts[sym],
+                class_callables.get(sym, ()),
+                reach_by_template.get((owner, view.base_name), ()),
+                base_cycles,
+                class_type_arg_rows.get(sym, ()),
+            )
+            frag = _GroupState(
+                f"{owner}#inst:class:{sym}",
+                inst_key,
+                base_group=owner,
+                shard_index=shard.shard_index,
+                shard_count=shard.shard_count,
+                lines=120,
+                error_group="inst-class-" + sym_hash[:16],
+                is_fragment=True,
+                fragment_kind="class",
+                fragment_symbol=sym,
+                fragment_tag=sym_hash[:12],
+            )
+            self._load_fragment_record(frag, shared, group_sources, store, input_path)
+            fragments.append(frag)
+
+        for view in shard_method_views.get((owner, shard.shard_index), ()):
+            owner_grp = type_groups.get(view.owner_name)
+            sym = view.symbol
+            sym_hash = hashlib.sha256(sym.encode("utf-8", errors="surrogatepass")).hexdigest()
+            reach_rows = reach_by_template.get((owner_grp or owner, view.owner_name), ())
+            inst_key = self._instance_cache_key(
+                context,
+                "method",
+                sym,
+                owner,
+                owner_source,
+                owner_scoped_interface,
+                flags,
+                False,
+                method_facts[sym],
+                (),
+                reach_rows,
+                base_cycles,
+                method_type_arg_rows.get(sym, ()),
+            )
+            frag = _GroupState(
+                f"{owner}#inst:method:{sym}",
+                inst_key,
+                base_group=owner,
+                shard_index=shard.shard_index,
+                shard_count=shard.shard_count,
+                lines=60,
+                error_group="inst-method-" + sym_hash[:16],
+                is_fragment=True,
+                fragment_kind="method",
+                fragment_symbol=sym,
+                fragment_tag=sym_hash[:12],
+            )
+            self._load_fragment_record(frag, shared, group_sources, store, input_path)
+            fragments.append(frag)
+
+        shard.fragments = fragments
+
+    def _invalidate_entries(
+        self,
+        entries: Iterable[_GroupState],
+        context: str,
+        shard_facts: Mapping[str, object],
+        dependencies: Mapping[str, frozenset[str]],
+        interfaces: ProgramInterface,
+        group_sources: Mapping[str, str],
+        shared: SharedDeclarations,
+        store: ModuleUnitStore,
+        input_path: str | None,
+    ) -> None:
+        for entry in entries:
+            if not entry.is_fragment and entry.has_fragments:
+                self._expand_shard(
+                    entry, context, shard_facts, dependencies, interfaces, group_sources, shared, store, input_path
+                )
+            else:
+                entry.record = None
+                entry.payload = None
+
+    @staticmethod
+    def _merge_fragment_graphs(fragments: Sequence[_GroupState]) -> ModuleUnitGraph:
+        merged_edges: dict[str, tuple[str, ...]] = {}
+        merged_roots: set[str] = set()
+        merged_instances: set[str] = set()
+        for frag in fragments:
+            rec = frag.record
+            assert rec is not None
+            graph = rec.graph
+            exported_set = set(rec.exports)
+            local_keys = {
+                key
+                for key in graph.edges
+                if key not in graph.instances and key not in exported_set and key not in {"main", "btrc_main"}
+            }
+            rename = {key: f"__f_{frag.fragment_tag}_{key}" for key in local_keys}
+            for src, targets in graph.edges.items():
+                dst_src = rename.get(src, src)
+                merged_edges[dst_src] = tuple(sorted({rename.get(t, t) for t in targets}))
+            for root in graph.roots:
+                merged_roots.add(rename.get(root, root))
+            merged_instances.update(graph.instances)
+        return ModuleUnitGraph(merged_edges, tuple(sorted(merged_roots)), frozenset(merged_instances))
+
+    @staticmethod
+    def _merge_fragment_realtime_proofs(fragments: Sequence[_GroupState]) -> dict[str, tuple[str, ...]]:
+        raw: dict[str, tuple[str, ...]] = {}
+        for frag in fragments:
+            rec = frag.record
+            assert rec is not None
+            for fn_name, callees in rec.realtime_proofs.items():
+                raw[fn_name] = callees
+        closed: dict[str, tuple[str, ...]] = {}
+        for fn_name in sorted(raw):
+            external: set[str] = set()
+            visited: set[str] = {fn_name}
+            pending = list(raw[fn_name])
+            while pending:
+                callee = pending.pop()
+                if callee in raw:
+                    if callee not in visited:
+                        visited.add(callee)
+                        pending.extend(raw[callee])
+                else:
+                    external.add(callee)
+            closed[fn_name] = tuple(sorted(external))
+        return closed
+
+    def _assemble_shard(
+        self,
+        shard: _GroupState,
+        shared: SharedDeclarations,
+        options: CompilerOptions,
+        releases: bool,
+        stdlib_archive: StdlibArchivePartition | None,
+    ) -> ModuleUnitRecord:
+        fragments = shard.fragments
+        kept_frags = [frag for frag in fragments if frag.record is not None and frag.record.kept]
+        all_exports: set[str] = set()
+        all_has_raise = False
+        all_clauses: dict[str, ErrorClause] = {}
+        all_reads: dict[str, bool] = {}
+        all_releases_cyclable = False
+        all_defines_entry = False
+        all_realtime_roots: set[str] = set()
+        all_consulted: dict[str, str] = {}
+        all_kept_instances: set[str] = set()
+        all_decl_roots: set[str] = set()
+        kept_decl_roots: set[str] = set()
+        all_helpers: set[str] = set()
+
+        for frag in fragments:
+            rec = frag.record
+            assert rec is not None
+            all_exports.update(rec.exports)
+            all_has_raise = all_has_raise or rec.has_raise
+            for clause in rec.effect_clauses:
+                all_clauses[clause.row()] = clause
+            all_reads.update(rec.effect_reads)
+            all_releases_cyclable = all_releases_cyclable or rec.releases_cyclable
+            all_defines_entry = all_defines_entry or rec.defines_entry
+            all_realtime_roots.update(rec.realtime_roots)
+            all_consulted.update(rec.consulted_sources)
+            all_kept_instances.update(rec.kept_instances)
+            all_decl_roots.update(rec.declaration_roots)
+            if rec.kept:
+                kept_decl_roots.update(rec.declaration_roots)
+                all_helpers.update(rec.helpers)
+
+        merged_graph = self._merge_fragment_graphs(fragments)
+        merged_proofs = self._merge_fragment_realtime_proofs(fragments)
+        sorted_all_decl_roots = tuple(sorted(all_decl_roots))
+
+        if not kept_frags:
+            return ModuleUnitRecord(
+                group=shard.name,
+                text="",
+                kept=False,
+                exports=tuple(sorted(all_exports)),
+                has_raise=all_has_raise,
+                effect_clauses=tuple(all_clauses[row] for row in sorted(all_clauses)),
+                effect_reads=all_reads,
+                releases_cyclable=all_releases_cyclable,
+                defines_entry=all_defines_entry,
+                program_release=releases,
+                helpers=(),
+                realtime_roots=tuple(sorted(all_realtime_roots)),
+                realtime_proofs=merged_proofs,
+                consulted_sources=all_consulted,
+                graph=merged_graph,
+                kept_instances=frozenset(all_kept_instances),
+                declaration_roots=sorted_all_decl_roots,
+                declaration_digest=shared.dependency_digest(sorted_all_decl_roots),
+                declaration_table=shared.table_digest(),
+            )
+
+        all_exported_symbols: set[str] = set()
+        extra_includes: set[str] = set()
+        local_forwards: dict[str, str] = {}
+        local_enums: dict[str, str] = {}
+        local_fnptrs: dict[str, str] = {}
+        local_decls: dict[str, str] = {}
+        local_globals: dict[str, str] = {}
+        local_fn_defs: dict[str, str] = {}
+        own_types_parts: list[str] = []
+        own_gpu_parts: list[str] = []
+        own_globals_parts: list[str] = []
+        own_objc_iface_parts: list[str] = []
+        own_objc_impl_parts: list[str] = []
+        own_functions_parts: list[str] = []
+
+        for frag in kept_frags:
+            payload = frag.payload
+            if payload is None:
+                assert frag.record is not None
+                payload = FragmentPayload.decode(frag.record.text)
+                assert payload is not None
+                frag.payload = payload
+            all_exported_symbols.update(payload.exported)
+            extra_includes.update(payload.extra_includes)
+            for k, v in payload.local_forwards.items():
+                local_forwards.setdefault(k, v)
+            for k, v in payload.local_enums.items():
+                local_enums.setdefault(k, v)
+            for k, v in payload.local_fnptrs.items():
+                local_fnptrs.setdefault(k, v)
+            for k, v in payload.local_decls.items():
+                local_decls.setdefault(k, v)
+            for k, v in payload.local_globals.items():
+                local_globals.setdefault(k, v)
+            for k, v in payload.local_fn_defs.items():
+                local_fn_defs.setdefault(k, v)
+            if payload.own_types:
+                own_types_parts.append(payload.own_types)
+            if payload.own_gpu:
+                own_gpu_parts.append(payload.own_gpu)
+            if payload.own_globals:
+                own_globals_parts.append(payload.own_globals)
+            if payload.own_objc_iface:
+                own_objc_iface_parts.append(payload.own_objc_iface)
+            if payload.own_objc_impl:
+                own_objc_impl_parts.append(payload.own_objc_impl)
+            if payload.own_functions:
+                own_functions_parts.append(payload.own_functions)
+
+        body_parts: list[str] = []
+        if local_forwards:
+            body_parts.append("\n".join(local_forwards[k] for k in sorted(local_forwards)) + "\n\n")
+        if local_enums:
+            body_parts.extend(local_enums[k] for k in sorted(local_enums))
+        if local_fnptrs:
+            body_parts.extend(local_fnptrs[k] for k in sorted(local_fnptrs))
+        body_parts.extend(own_types_parts)
+        if local_decls:
+            body_parts.append("\n".join(local_decls[k] for k in sorted(local_decls)) + "\n\n")
+        if local_globals:
+            body_parts.append("\n".join(local_globals[k] for k in sorted(local_globals)) + "\n\n")
+        body_parts.extend(own_gpu_parts)
+        body_parts.extend(own_globals_parts)
+        body_parts.extend(own_objc_iface_parts)
+        body_parts.extend(own_objc_impl_parts)
+        if local_fn_defs:
+            body_parts.extend(local_fn_defs[k] for k in sorted(local_fn_defs))
+        body_parts.extend(own_functions_parts)
+        body_text = "".join(body_parts)
+
+        preamble = IRModule(
+            freestanding=options.freestanding,
+            batch_runtime=options.batch_runtime,
+            debug=options.debug,
+            preprocessor_decls=list(shared._preprocessor),
+        )
+        preamble_roots = sorted(kept_decl_roots & IROptimizer.identifier_tokens(body_text))
+        shared.merge_roots(preamble, preamble_roots)
+        preamble_helpers = IROptimizer(
+            preamble,
+            dce=False,
+            runtime_catalog=self._runtime_catalog,
+            freestanding_runtime=self._freestanding_runtime,
+        ).referenced_helpers()
+        all_helpers.update(preamble_helpers)
+        if stdlib_archive is not None:
+            all_helpers -= stdlib_archive.archive_helpers
+        helper_defs = [
+            defn
+            for defn in self._runtime_catalog.definitions_for(all_helpers)
+            if stdlib_archive is None or defn.name not in stdlib_archive.archive_helpers
+        ]
+        preamble.helper_decls = [IRHelperDecl.from_runtime(defn, preamble.batch_runtime) for defn in helper_defs]
+        final_helpers = tuple(sorted(defn.name for defn in helper_defs))
+        for defn in helper_defs:
+            for hdr in defn.required_headers:
+                extra_includes.add("1:" + hdr)
+        for entry in sorted(extra_includes):
+            is_sys = entry.startswith("1:")
+            hdr = entry[2:]
+            inc = IRInclude(header=hdr, is_system=is_sys)
+            if inc not in preamble.preprocessor_decls:
+                preamble.preprocessor_decls.append(inc)
+        IROptimizer.refresh_type_declarations(preamble, canonical=True)
+
+        preamble_text = shared.emit_preamble_trimmed(preamble, body_text, frozenset(all_exported_symbols))
+        full_text = preamble_text + body_text
+        if options.debug:
+            debug_cfile = f"{NativeLinkPlan.output_prefix(options.units_prefix or '')}.{self.unit_name(shard.name)}.c"
+            full_text = CEmitter.fix_fragment_line_resets(full_text, debug_cfile)
+
+        return ModuleUnitRecord(
+            group=shard.name,
+            text=full_text,
+            kept=True,
+            exports=tuple(sorted(all_exports)),
+            has_raise=all_has_raise,
+            effect_clauses=tuple(all_clauses[row] for row in sorted(all_clauses)),
+            effect_reads=all_reads,
+            releases_cyclable=all_releases_cyclable,
+            defines_entry=all_defines_entry,
+            program_release=releases,
+            helpers=final_helpers,
+            realtime_roots=tuple(sorted(all_realtime_roots)),
+            realtime_proofs=merged_proofs,
+            consulted_sources=all_consulted,
+            graph=merged_graph,
+            kept_instances=frozenset(all_kept_instances),
+            declaration_roots=sorted_all_decl_roots,
+            declaration_digest=shared.dependency_digest(sorted_all_decl_roots),
+            declaration_table=shared.table_digest(),
+        )
+
     def _lower_groups(self, workers, states: Sequence[_GroupState]) -> None:
         """Lower each group on a worker, largest first so none ends the run alone."""
         order = sorted(states, key=lambda state: -state.lines)
@@ -2299,6 +3464,9 @@ class ModuleUnitCompiler:
                         "base": state.base_group or state.name,
                         "shard": state.shard_index,
                         "shards": state.shard_count,
+                        "fragment_kind": state.fragment_kind,
+                        "fragment_symbol": state.fragment_symbol,
+                        "error_group": state.error_group,
                     },
                 )
                 for state in order
@@ -2478,6 +3646,8 @@ class ModuleUnitCompiler:
         unit_facts: ModuleLoweringFacts | None = None,
         shard_index: int = 0,
         shard_count: int = 1,
+        fragment_kind: str = "",
+        fragment_symbol: str = "",
         unit_key: str | None = None,
     ) -> IRModule:
         """Lower only what one group owns; shared declarations are merged later."""
@@ -2493,9 +3663,11 @@ class ModuleUnitCompiler:
             declarations_elsewhere=True,
             shard_index=shard_index,
             shard_count=shard_count,
+            fragment_kind=fragment_kind,
+            fragment_symbol=fragment_symbol,
             native_defines=self._native_defines,
         )
-        if options.debug and name != CompilationGroups.PROGRAM:
+        if options.debug and name != CompilationGroups.PROGRAM and not fragment_kind:
             unit.debug_cfile = (
                 f"{NativeLinkPlan.output_prefix(options.units_prefix or '')}.{self.unit_name(unit_key or name)}.c"
             )
@@ -2643,6 +3815,9 @@ class ModuleUnitWorker:
                 base_group=request.get("base", group),
                 shard_index=request.get("shard", 0),
                 shard_count=request.get("shards", 1),
+                fragment_kind=request.get("fragment_kind", ""),
+                fragment_symbol=request.get("fragment_symbol", ""),
+                error_group=request.get("error_group", ""),
             )
         unit = self._units[group]
         if operation == "realtime":
@@ -2651,7 +3826,17 @@ class ModuleUnitWorker:
             return self._finish(group, unit, request)
         raise CodegenError(f"unknown module-unit request {operation!r}")
 
-    def _lower(self, group: str, *, base_group: str = "", shard_index: int = 0, shard_count: int = 1) -> dict:
+    def _lower(
+        self,
+        group: str,
+        *,
+        base_group: str = "",
+        shard_index: int = 0,
+        shard_count: int = 1,
+        fragment_kind: str = "",
+        fragment_symbol: str = "",
+        error_group: str = "",
+    ) -> dict:
         analyzed, filename, options, source_map, groups, facts = self._lowering
         unit_facts = ModuleLoweringFacts()
         unit = self._compiler.lower_group(
@@ -2665,6 +3850,8 @@ class ModuleUnitWorker:
             unit_facts=unit_facts,
             shard_index=shard_index,
             shard_count=shard_count,
+            fragment_kind=fragment_kind,
+            fragment_symbol=fragment_symbol,
             unit_key=group,
         )
         # Only the program unit's adapter units reach the link plan; declarations
@@ -2677,10 +3864,11 @@ class ModuleUnitWorker:
         unit.native_units.clear()
         self._declaration_roots[group] = self._shared.merge_into(unit)
         self._units[group] = unit
+        resolved_error_group = error_group or self._compiler.unit_name(group)
         return {
             "exports": tuple(function.name for function in unit.function_defs if not function.is_static),
             "graph": ModuleUnitGraph.from_unit(unit, unit_facts),
-            "error_inputs": self._compiler.error_inputs(unit, self._compiler.unit_name(group)),
+            "error_inputs": self._compiler.error_inputs(unit, resolved_error_group),
             "releases": IROptimizer.releases_cyclable_values(unit),
             "realtime_roots": tuple(function.name for function in unit.function_defs if function.is_realtime),
             "realtime_safe": frozenset(unit.realtime_safe_externals),
@@ -2691,7 +3879,8 @@ class ModuleUnitWorker:
         _analyzed, _filename, options, _source_map, groups, _facts = self._lowering
         unit.realtime_safe_externals.update(request["realtime_safe"])
         analysis = ErrorEffectAnalysis(unit, self._compiler._runtime_catalog, HOSTED_ABI)
-        error_solution = analysis.unit_solution(self._compiler.unit_name(group), request["error_atoms"])
+        resolved_error_group = request.get("error_group") or self._compiler.unit_name(group)
+        error_solution = analysis.unit_solution(resolved_error_group, request["error_atoms"])
         error_solution.owned_entries = request["entries"]
         self._compiler.optimize_unit(
             unit,
@@ -2720,6 +3909,9 @@ class ModuleUnitWorker:
             )
         else:
             helpers = tuple(sorted(helper.name for helper in unit.helper_decls))
+        is_fragment = bool(request.get("fragment", False))
+        if is_fragment:
+            qualify_fragment_locals(unit, request.get("fragment_tag", ""))
         self._compiler.finalize_unit(unit)
         # Imported C implementations define symbols outside the btrc AST.
         # Their owning unit must survive even without btrc definitions, and so
@@ -2734,15 +3926,23 @@ class ModuleUnitWorker:
                 for declaration in unit.preprocessor_decls
             )
         )
-        if kept:
-            self._shared.trim_native_includes(unit)
+        if is_fragment:
+            text = (
+                CEmitter().emit_fragment(unit, self._shared.provided_names(), self._shared.shared_includes()).encode()
+                if kept
+                else ""
+            )
+        else:
+            if kept:
+                self._shared.trim_native_includes(unit)
+            text = CEmitter().emit_module_unit(unit) if kept else ""
         # The groups whose bodies or positions the unit copied.
         sources = set(unit.consulted_sources)
         consulted = {groups.group_of(source) for source in sources if isinstance(source, str) and source}
         return {
             "kept": kept,
             "effect_reads": error_solution.reads,
-            "text": CEmitter().emit_module_unit(unit) if kept else "",
+            "text": text,
             "exports": tuple(sorted(function.name for function in unit.function_defs if not function.is_static)),
             "entry": any(function.name in {"main", "btrc_main"} for function in unit.function_defs),
             "helpers": helpers,

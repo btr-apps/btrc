@@ -1731,6 +1731,10 @@ class IROptimizer:
                     cls._delete_program_drains(body)
                     case.body = body.stmts
 
+    def referenced_helpers(self) -> set[str]:
+        """Return the closed set of catalog helper names referenced by ``self._module``."""
+        return {helper.name for helper in self._rematerialized_helpers()}
+
     def _rematerialized_helpers(self) -> list[IRHelperDecl]:
         """The module's helpers closed over every structured live reference to the catalog."""
 

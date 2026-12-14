@@ -25,12 +25,14 @@ class GenericMethodLoweringPlan {
 	public Node owner;
 	public Node method;
 	public Map<string, Node> substitutions;
+	public string symbol;
 
-	public GenericMethodLoweringPlan(MethodGenInstance instance, Node owner, Node method, Map<string, Node> substitutions) {
+	public GenericMethodLoweringPlan(MethodGenInstance instance, Node owner, Node method, Map<string, Node> substitutions, string symbol = "") {
 		self.instance = instance;
 		self.owner = owner;
 		self.method = method;
 		self.substitutions = substitutions;
+		self.symbol = symbol.isEmpty() ? TypeIdentity.mangleMethodInstanceSymbol(instance.classBase, instance.classArgs, instance.methodName, instance.methodArgs) : symbol;
 	}
 }
 
@@ -110,7 +112,8 @@ class GenericLowerer {
 						substitutions.put(method.genericParams().get(methodIndex), instance.methodArgs.get(methodIndex));
 						methodIndex = methodIndex + 1;
 					}
-					plans.push(GenericMethodLoweringPlan(instance, concreteOwner, method, substitutions));
+					string symbol = TypeIdentity.mangleMethodInstanceSymbol(instance.classBase, instance.classArgs, instance.methodName, instance.methodArgs);
+					plans.push(GenericMethodLoweringPlan(instance, concreteOwner, method, substitutions, symbol));
 				}
 			}
 		}

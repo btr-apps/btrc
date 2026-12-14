@@ -51,6 +51,7 @@ from src.compiler.python.syntax.ast.generated import (
 )
 
 from .calls import CallableProvenance, CallableSignatureLowerer
+from .session import instance_shard
 from .types import CodegenError, CTypeLowerer
 
 if TYPE_CHECKING:
@@ -155,6 +156,8 @@ class TranslationUnitLowerer:
         if self._facts.class_views is None or self._facts.method_views is None:
             self._facts.class_views = tuple(self._specializer.class_views())
             self._facts.method_views = tuple(self._specializer.method_views())
+            self._facts.class_view_by_symbol = {view.symbol: view for view in self._facts.class_views}
+            self._facts.method_view_by_symbol = {view.symbol: view for view in self._facts.method_views}
         class_views: tuple[SpecializedDeclarationView[ClassDecl], ...] = self._facts.class_views
         method_views: tuple[SpecializedDeclarationView[MethodDecl], ...] = self._facts.method_views
         if not self._facts.stdlib_reachability_computed:
@@ -181,14 +184,28 @@ class TranslationUnitLowerer:
         # declarations lowers only what its own group defines, plus every
         # group's directives.
         shared = self._session.declarations_elsewhere
+        frag_kind = self._session.fragment_kind
+        frag_symbol = self._session.fragment_symbol
         if shared:
-            class_views = tuple(view for view in class_views if not self._foreign(view.declaration))
-            method_views = tuple(view for view in method_views if not self._foreign(view.declaration))
-            if self._session.shard_count > 1:
-                shard_idx = self._session.shard_index
-                shard_cnt = self._session.shard_count
-                class_views = tuple(v for i, v in enumerate(class_views) if i % shard_cnt == shard_idx)
-                method_views = tuple(v for i, v in enumerate(method_views) if i % shard_cnt == shard_idx)
+            if frag_kind == "base":
+                class_views = ()
+                method_views = ()
+            elif frag_kind == "class":
+                view = (self._facts.class_view_by_symbol or {}).get(frag_symbol)
+                class_views = (view,) if view is not None and not self._foreign(view.declaration) else ()
+                method_views = ()
+            elif frag_kind == "method":
+                view = (self._facts.method_view_by_symbol or {}).get(frag_symbol)
+                class_views = ()
+                method_views = (view,) if view is not None and not self._foreign(view.declaration) else ()
+            else:
+                class_views = tuple(view for view in class_views if not self._foreign(view.declaration))
+                method_views = tuple(view for view in method_views if not self._foreign(view.declaration))
+                if self._session.shard_count > 1:
+                    shard_idx = self._session.shard_index
+                    shard_cnt = self._session.shard_count
+                    class_views = tuple(v for v in class_views if instance_shard(v.symbol, shard_cnt) == shard_idx)
+                    method_views = tuple(v for v in method_views if instance_shard(v.symbol, shard_cnt) == shard_idx)
         self._emit_includes()
         if not shared:
             self._emit_forward_decls()
@@ -197,7 +214,8 @@ class TranslationUnitLowerer:
         self._emit_fn_ptr_typedefs()
         if not shared:
             self._emit_structs()
-        self._session.module.gpu_module = self._gpu.lower_module(groups=self._groups)
+        if frag_kind not in ("class", "method"):
+            self._session.module.gpu_module = self._gpu.lower_module(groups=self._groups)
         for view in class_views:
             with self._session.specialization(view):
                 self._classes.declare_specialization(view)
@@ -210,7 +228,8 @@ class TranslationUnitLowerer:
         for view in method_views:
             with self._session.specialization(view), self._stamping_sources(view.declaration):
                 self._functions.lower_specialization(view)
-        self._emit_enums()
+        if frag_kind not in ("class", "method"):
+            self._emit_enums()
         self._emit_declarations()
         self._functions.materialize_deferred_closure(
             self._session.deferred_specializations,
@@ -529,6 +548,12 @@ class TranslationUnitLowerer:
         declarations = self._analyzed.program.declarations
         reachability = self._session.stdlib_reachability
         shared = self._session.declarations_elsewhere
+        if self._session.fragment_kind in ("class", "method"):
+            for decl in declarations:
+                if isinstance(decl, PreprocessorDirective):
+                    with self._stamping_sources(decl):
+                        self.lower_preprocessor(decl)
+            return
         owned_func_ordinal = 0
         # A module unit emits the dispatchers its own IR calls once its bodies
         # are lowered (_emit_referenced_interfaces); the tables come with the
@@ -988,7 +1013,11 @@ class TranslationUnitLowerer:
         if directive == "include":
             include = self._parse_include(payload, text)
             if (
-                self._session.foreign_body or (self._session.declarations_elsewhere and self._session.shard_index > 0)
+                self._session.foreign_body
+                or (
+                    self._session.declarations_elsewhere
+                    and (self._session.shard_index > 0 or self._session.fragment_kind in ("class", "method"))
+                )
             ) and include.header.endswith(".c"):
                 # An imported C source defines symbols: only its importing
                 # group's unit includes it, and others call its declarations.

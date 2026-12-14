@@ -1034,6 +1034,8 @@ class CompilationPipeline:
         declarations_elsewhere=False,
         shard_index=0,
         shard_count=1,
+        fragment_kind="",
+        fragment_symbol="",
         native_defines=(),
     ) -> IRLowerer:
         return IRLowerer(
@@ -1058,6 +1060,8 @@ class CompilationPipeline:
             declarations_elsewhere=declarations_elsewhere,
             shard_index=shard_index,
             shard_count=shard_count,
+            fragment_kind=fragment_kind,
+            fragment_symbol=fragment_symbol,
             native_defines=native_defines,
             gpu_unchecked=options.gpu_unchecked,
             gpu_payloads=self.gpu_payloads(options),

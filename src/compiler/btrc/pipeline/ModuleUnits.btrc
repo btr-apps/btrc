@@ -532,12 +532,20 @@ class ModuleUnitDeclarations {
 	 * position), and each entry's rank in it. */
 	private Vector<int> rankedEntries = [];
 	private Vector<int> canonicalRanks = [];
+	private Vector<Map<string, bool>> providedByKind = [];
+	private Map<string, bool> sharedIncludesMap = {};
 	/* --gpu-metallib: the MSL compiler emission hands GpuShaderEmitters. */
 	public GpuMetallibCompiler? gpuMetallibCompiler = null;
 
 	/// Indexes all shared declarations from `shared` for fast per-unit name closure.
 	public ModuleUnitDeclarations(IRModule shared) {
 		self.shared = shared;
+		for (int k = 0; k < 8; k++) { Map<string, bool> empty = {}; self.providedByKind.push(empty); }
+		for decl in shared.preprocessorDecls {
+			if (decl.kind == IR_PREPROCESSOR_INCLUDE) {
+				self.sharedIncludesMap.put((decl.isSystem ? "1:" : "0:") + decl.header, true);
+			}
+		}
 		int index = 0;
 		while (index < shared.structForwards.length) { self.add(0, index, shared.structForwards.get(index).name, null, null); index++; }
 		index = 0;
@@ -677,13 +685,82 @@ class ModuleUnitDeclarations {
 		self.references.push(refs);
 		self.referenceLists.push(refs.keys());
 		self.includedMark.push(0);
+		Map<string, bool> kindMap = self.providedByKind.get(kind);
 		for name in names.keys() {
+			kindMap.put(name, true);
 			if (!self.providers.has(name)) {
 				Vector<int> none = [];
 				self.providers.put(name, none);
 			}
 			self.providers.get(name).push(entry);
 		}
+	}
+
+	public Vector<Map<string, bool>> providedNames() { return self.providedByKind; }
+
+	public Map<string, bool> sharedIncludes() { return self.sharedIncludesMap; }
+
+	public Vector<IRPreprocessorDecl> sharedPreprocessor() { return self.shared.preprocessorDecls; }
+
+	/* Populate an empty shard preamble with every shared declaration reachable
+	 * from `roots` (plus macro replacement identifiers). */
+	public void mergeRoots(IRModule preamble, Vector<string> roots) {
+		Map<int, bool> included = {};
+		Vector<string> pending = [];
+		Map<string, bool> seen = {};
+		for name in roots {
+			if (!seen.has(name)) { seen.put(name, true); pending.push(name); }
+		}
+		Map<string, bool> macroTokens = {};
+		for decl in self.shared.preprocessorDecls { ModuleUnitDeclarations.collectText(decl.replacement, macroTokens); }
+		for token in macroTokens.keys() {
+			if (!seen.has(token)) { seen.put(token, true); pending.push(token); }
+		}
+		while (pending.length > 0) {
+			string name = pending.pop();
+			if (!self.providers.has(name)) { continue; }
+			for entry in self.providers.get(name) {
+				if (included.has(entry)) { continue; }
+				included.put(entry, true);
+				Vector<string> refs = self.referenceLists.get(entry);
+				for (int i = 0; i < refs.length; i++) {
+					string reference = refs.get(i);
+					if (!seen.has(reference)) {
+						seen.put(reference, true);
+						pending.push(reference);
+					}
+				}
+			}
+		}
+		for entry in self.canonicalOrder(included.keys()) { self.appendEntry(preamble, entry); }
+	}
+
+	/* Emit a shard preamble while dropping native binding `#include` directives
+	 * whose declared symbols appear in neither the preamble nor `bodyText`. */
+	public string emitPreambleTrimmed(IRModule preamble, string bodyText, Map<string, bool> extraExported, CEmitter emitter) {
+		if (self.nativeHeaderNames.length == 0) { return emitter.emitModuleUnit(preamble, extraExported); }
+		Vector<IRPreprocessorDecl> all = preamble.preprocessorDecls;
+		Vector<IRPreprocessorDecl> others = [];
+		for declaration in all { if (!self.nativeInclude(declaration)) { others.push(declaration); } }
+		if (others.length == all.length) { return emitter.emitModuleUnit(preamble, extraExported); }
+		preamble.preprocessorDecls = others;
+		string draft = emitter.emitModuleUnit(preamble, extraExported);
+		Map<string, bool> used = {};
+		RuntimeReferenceCollector.collectIdentifiers(draft, used, self.allNativeNames);
+		RuntimeReferenceCollector.collectIdentifiers(bodyText, used, self.allNativeNames);
+		Vector<IRPreprocessorDecl> kept = [];
+		for declaration in all {
+			if (self.nativeInclude(declaration)) {
+				Map<string, bool> names = self.nativeHeaderNames.get(declaration.header);
+				bool needed = names.length == 0;
+				for name in names.keys() { if (used.has(name)) { needed = true; break; } }
+				if (!needed) { continue; }
+			}
+			kept.push(declaration);
+		}
+		preamble.preprocessorDecls = kept;
+		if (kept.length == others.length) { return draft; }
+		return emitter.emitModuleUnit(preamble, extraExported);
 	}
 
 	/// Reports whether `value` can appear in a C identifier.
@@ -1038,9 +1115,197 @@ class ModuleUnitDeclarations {
 	}
 }
 
-/* One group's state during a module-unit compile. A stale group's unit
- * lives in the worker that lowered it; the owner keeps what the worker
- * reported about it. */
+/* Renames session-numbered unit-local helpers, structs, and hoisted fallback
+ * ARC globals inside a single template fragment so assembled fragments never
+ * collide. Mirrors Python's `qualify_fragment_locals`. */
+class FragmentLocalQualifier {
+	class string qualifyPrefix(string name, Vector<string> prefixes, string tag) {
+		for prefix in prefixes {
+			if (name.startsWith(prefix)) {
+				return prefix + "i_" + tag + "_" + name.substring(prefix.length, name.length - prefix.length);
+			}
+		}
+		return "";
+	}
+
+	class bool identStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+
+	class bool identPart(char c) { return FragmentLocalQualifier.identStart(c) || (c >= '0' && c <= '9'); }
+
+	class string replaceIdentifiers(string text, Map<string, string> mapping) {
+		if (mapping.length == 0 || text.isEmpty()) { return text; }
+		int length = text.length;
+		int index = 0;
+		bool changed = false;
+		StringBuilder out = StringBuilder();
+		while (index < length) {
+			if (FragmentLocalQualifier.identStart(text[index])) {
+				int start = index;
+				index++;
+				while (index < length && FragmentLocalQualifier.identPart(text[index])) { index++; }
+				string token = text.substring(start, index - start);
+				if (mapping.has(token)) {
+					out.append(mapping.get(token));
+					changed = true;
+				} else {
+					out.append(token);
+				}
+			} else {
+				int start = index;
+				index++;
+				while (index < length && !FragmentLocalQualifier.identStart(text[index])) { index++; }
+				out.append(text.substring(start, index - start));
+			}
+		}
+		return changed ? out.toString() : text;
+	}
+
+	class void rewriteTree(IRNode? root, Map<string, string> fnMap, Map<string, string> varMap, Map<string, string> structMap) {
+		if (root == null) { return; }
+		bool hasStructs = structMap.length > 0;
+		Vector<IRNode> pending = [root];
+		while (pending.length > 0) {
+			IRNode node = IRNode.nextInPreorder(pending);
+			int domain = node.payloadDomain();
+			if (node.kind == IRK_CALL) {
+				IRCallPayload cp = (IRCallPayload)node.payload;
+				if (!cp.callee.isEmpty() && fnMap.has(cp.callee)) { cp.callee = fnMap.get(cp.callee); }
+			} else if (node.kind == IRK_FUNCTION_REF) {
+				if (fnMap.has(node.name)) { node.name = fnMap.get(node.name); }
+			} else if (node.kind == IRK_VAR) {
+				if (varMap.has(node.name)) { node.name = varMap.get(node.name); }
+			}
+			if (hasStructs) {
+				if (domain == IR_PAYLOAD_CONVERSION_AGGREGATE) {
+					IRConversionPayload conv = (IRConversionPayload)node.payload;
+					if (!conv.targetType.isEmpty()) { conv.targetType = FragmentLocalQualifier.replaceIdentifiers(conv.targetType, structMap); }
+				} else if (domain == IR_PAYLOAD_DECLARATION) {
+					IRDeclarationPayload dp = (IRDeclarationPayload)node.payload;
+					if (!dp.cType.isEmpty()) { dp.cType = FragmentLocalQualifier.replaceIdentifiers(dp.cType, structMap); }
+				} else if (domain == IR_PAYLOAD_NATIVE) {
+					IRNativePayload np = (IRNativePayload)node.payload;
+					if (!np.targetType.isEmpty()) { np.targetType = FragmentLocalQualifier.replaceIdentifiers(np.targetType, structMap); }
+					Vector<IRParam>? params = np.params;
+					if (params != null) {
+						for param in params { param.cType = FragmentLocalQualifier.replaceIdentifiers(param.cType, structMap); }
+					}
+				}
+			}
+		}
+	}
+
+	class void rewriteField(IRStructField fld, Map<string, string> fnMap, Map<string, string> varMap, Map<string, string> structMap) {
+		if (structMap.length > 0) { fld.cType = FragmentLocalQualifier.replaceIdentifiers(fld.cType, structMap); }
+		FragmentLocalQualifier.rewriteTree(fld.arraySize, fnMap, varMap, structMap);
+		Vector<IRStructField>? sub = fld.recordFields;
+		if (sub != null) {
+			for member in sub { FragmentLocalQualifier.rewriteField(member, fnMap, varMap, structMap); }
+		}
+	}
+
+	class void qualify(IRModule unit, string tag) {
+		Vector<string> fnPrefixes = ["__btrc_arc_slot_access_", "__btrc_mutex_value_access_", "__btrc_store_", "__btrc_lambda_", "__btrc_spawn_wrapper_", "__btrc_spawn_env_dispose_", "__btrc_spawn_capture_release_"];
+		Vector<string> structPrefixes = ["__btrc_lambda_", "__btrc_spawn_env_"];
+		Vector<string> globalPrefixes = ["__btrc_fb_"];
+		Map<string, string> fnMap = {};
+		Map<string, string> structMap = {};
+		Map<string, string> globalMap = {};
+		for fn in unit.functions {
+			if (fn.isStatic) {
+				string renamed = FragmentLocalQualifier.qualifyPrefix(fn.name, fnPrefixes, tag);
+				if (!renamed.isEmpty()) { fnMap.put(fn.name, renamed); }
+			}
+		}
+		for decl in unit.functionDecls {
+			if (decl.isStatic && !fnMap.has(decl.name)) {
+				string renamed = FragmentLocalQualifier.qualifyPrefix(decl.name, fnPrefixes, tag);
+				if (!renamed.isEmpty()) { fnMap.put(decl.name, renamed); }
+			}
+		}
+		for fwd in unit.structForwards {
+			string renamed = FragmentLocalQualifier.qualifyPrefix(fwd.name, structPrefixes, tag);
+			if (!renamed.isEmpty()) { structMap.put(fwd.name, renamed); }
+		}
+		for sd in unit.structDefs {
+			string renamed = FragmentLocalQualifier.qualifyPrefix(sd.name, structPrefixes, tag);
+			if (!renamed.isEmpty()) { structMap.put(sd.name, renamed); }
+		}
+		for gdecl in unit.globalDecls {
+			if (gdecl.isStatic && !gdecl.isExtern) {
+				string renamed = FragmentLocalQualifier.qualifyPrefix(gdecl.name, globalPrefixes, tag);
+				if (!renamed.isEmpty()) { globalMap.put(gdecl.name, renamed); }
+			}
+		}
+		if (fnMap.length == 0 && structMap.length == 0 && globalMap.length == 0) { return; }
+		Map<string, string> varMap = {};
+		for k in fnMap.keys() { varMap.put(k, fnMap.get(k)); }
+		for k in globalMap.keys() { varMap.put(k, globalMap.get(k)); }
+		bool hasStructs = structMap.length > 0;
+		for fwd in unit.structForwards {
+			if (structMap.has(fwd.name)) { fwd.name = structMap.get(fwd.name); }
+		}
+		for sd in unit.structDefs {
+			if (structMap.has(sd.name)) { sd.name = structMap.get(sd.name); }
+			for fld in sd.fields { FragmentLocalQualifier.rewriteField(fld, fnMap, varMap, structMap); }
+		}
+		if (hasStructs) {
+			for fp in unit.functionPointerTypedefs {
+				fp.returnType = FragmentLocalQualifier.replaceIdentifiers(fp.returnType, structMap);
+				for (int i = 0; i < fp.paramTypes.length; i++) {
+					fp.paramTypes.set(i, FragmentLocalQualifier.replaceIdentifiers(fp.paramTypes.get(i), structMap));
+				}
+			}
+			for td in unit.typedefDefs {
+				td.targetType = FragmentLocalQualifier.replaceIdentifiers(td.targetType, structMap);
+				FragmentLocalQualifier.rewriteTree(td.arraySize, fnMap, varMap, structMap);
+			}
+			for tu in unit.taggedUnionDefs {
+				tu.tagType = FragmentLocalQualifier.replaceIdentifiers(tu.tagType, structMap);
+				for variant in tu.variants {
+					for fld in variant.fields { FragmentLocalQualifier.rewriteField(fld, fnMap, varMap, structMap); }
+				}
+			}
+		}
+		for ed in unit.enumDefs {
+			for val in ed.values { FragmentLocalQualifier.rewriteTree(val.value, fnMap, varMap, structMap); }
+		}
+		for decl in unit.functionDecls {
+			if (fnMap.has(decl.name)) { decl.name = fnMap.get(decl.name); }
+			if (hasStructs) {
+				decl.returnType = FragmentLocalQualifier.replaceIdentifiers(decl.returnType, structMap);
+				for param in decl.params { param.cType = FragmentLocalQualifier.replaceIdentifiers(param.cType, structMap); }
+			}
+		}
+		for gdecl in unit.globalDecls {
+			if (globalMap.has(gdecl.name)) { gdecl.name = globalMap.get(gdecl.name); }
+			if (hasStructs) { gdecl.cType = FragmentLocalQualifier.replaceIdentifiers(gdecl.cType, structMap); }
+			FragmentLocalQualifier.rewriteTree(gdecl.init, fnMap, varMap, structMap);
+			FragmentLocalQualifier.rewriteTree(gdecl.arraySize, fnMap, varMap, structMap);
+		}
+		for fn in unit.functions {
+			if (fnMap.has(fn.name)) { fn.name = fnMap.get(fn.name); }
+			if (hasStructs) {
+				fn.returnType = FragmentLocalQualifier.replaceIdentifiers(fn.returnType, structMap);
+				for param in fn.params { param.cType = FragmentLocalQualifier.replaceIdentifiers(param.cType, structMap); }
+			}
+			FragmentLocalQualifier.rewriteTree(fn.body, fnMap, varMap, structMap);
+		}
+		for oc in unit.objectiveCClasses {
+			for fld in oc.fields { FragmentLocalQualifier.rewriteField(fld, fnMap, varMap, structMap); }
+			for method in oc.methods {
+				if (hasStructs) {
+					method.returnType = FragmentLocalQualifier.replaceIdentifiers(method.returnType, structMap);
+					for param in method.params { param.cType = FragmentLocalQualifier.replaceIdentifiers(param.cType, structMap); }
+				}
+				FragmentLocalQualifier.rewriteTree(method.body, fnMap, varMap, structMap);
+			}
+		}
+	}
+}
+
+/* One group's, shard's, or fragment's state during a module-unit compile. A
+ * stale unit lives in the worker that lowered it; the owner keeps what the
+ * worker reported about it. */
 /// Tracks one compilation group's cache key, record, unit text, and decision state.
 class ModuleUnitGroupState {
 	public ErrorUnitInputs errorInputs = ErrorUnitInputs();
@@ -1050,6 +1315,15 @@ class ModuleUnitGroupState {
 	public int shardCount = 1;
 	public string key;
 	public int lines = 0;
+	public string errorGroup = "";
+	public bool isFragment = false;
+	public string fragmentKind = "";
+	public string fragmentSymbol = "";
+	public string fragmentTag = "";
+	public bool hasFragments = false;
+	public bool expanded = false;
+	public Vector<ModuleUnitGroupState> fragments = [];
+	public FragmentPayload? payload = null;
 	public ModuleUnitRecord? record = null;
 	/* Whether the store holds the record's text under this state's key. */
 	public bool stored = false;
@@ -1073,6 +1347,7 @@ class ModuleUnitGroupState {
 		self.baseGroup = baseGroup.isEmpty() ? name : baseGroup;
 		self.shardIndex = shardIndex;
 		self.shardCount = shardCount > 0 ? shardCount : 1;
+		self.errorGroup = ModuleUnitCompiler.unitName(name);
 	}
 }
 
@@ -1336,6 +1611,31 @@ class ModuleUnitProgram {
 	}
 }
 
+/* Precomputed per-shard and per-instance facts shared by shard keys,
+ * fragment expansion, and shard assembly. Mirrors Python's `_prepare_shard_facts`. */
+class ShardFactTable {
+	public Map<string, string> typeGroups = {};
+	public Map<string, Vector<string>> cycles = {};
+	public Map<string, Vector<string>> natives = {};
+	public Map<string, Vector<string>> reachByGroup = {};
+	public Map<string, Vector<string>> reachByTemplate = {};
+	public Map<string, bool> hasBase = {};
+	public Map<string, Vector<GenericClassLoweringPlan>> shardClassPlans = {};
+	public Map<string, Vector<GenericMethodLoweringPlan>> shardMethodPlans = {};
+	public Map<string, Vector<string>> classCallablesBySymbol = {};
+	public Map<string, string> classFactBySymbol = {};
+	public Map<string, string> methodFactBySymbol = {};
+	public Map<string, bool> weakDetachByBase = {};
+	public Map<string, Vector<string>> classTypeArgRows = {};
+	public Map<string, Vector<string>> methodTypeArgRows = {};
+	public Map<string, string> shardProgramDigests = {};
+	public string realtimeFlag = "0";
+	public string stdlibFlag = "0";
+	public string archiveDigest = "";
+
+	public ShardFactTable() {}
+}
+
 /* Lower, optimize and emit one C unit per group, reusing unchanged units.
  * Every stale group is lowered on its own against the whole analyzed program,
  * so a unit's text depends only on its group's inputs. Program facts that
@@ -1507,7 +1807,7 @@ class ModuleUnitCompiler {
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
-	private IRLowerer lowerer(string ownedGroup, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1) {
+	private IRLowerer lowerer(string ownedGroup, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
 		ModuleUnitProgram input = self.input;
 		Vector<FeLine> lines = self.facts.sourceConfigured ? self.noLines : input.resolved.userLines;
 		IRLowerer lowerer = IRLowerer(input.analyzed, input.hostedAbi, input.declarations, input.operators, input.expressionTypes, input.gpuProgram, input.managedValues, input.cycles, input.runtimeHelpers, input.sourcePath, input.resolved.stdlibLineCount, lines);
@@ -1518,7 +1818,7 @@ class ModuleUnitCompiler {
 		lowerer.setGpuUnchecked(self.options.gpuUnchecked);
 		GpuTargetSelection? payloads = input.gpuPayloads;
 		if (payloads != null) { lowerer.setGpuPayloads(payloads.targets, payloads.runtimeTargets, input.gpuMetallib); }
-		lowerer.configureModuleUnit(ownedGroup, self.groupOfFile, declarationsElsewhere, shardIndex, shardCount);
+		lowerer.configureModuleUnit(ownedGroup, self.groupOfFile, declarationsElsewhere, shardIndex, shardCount, fragmentKind, fragmentSymbol);
 		return lowerer;
 	}
 
@@ -1572,10 +1872,10 @@ class ModuleUnitCompiler {
 		return probe.realtimeSafeExternals;
 	}
 
-	/// Lowers only the declarations owned by `name` (or its shard) and merges required shared declarations.
-	public IRModule lowerGroup(string name, ModuleUnitDeclarations shared, int shardIndex = 0, int shardCount = 1) {
+	/// Lowers only the declarations owned by `name` (or its shard/fragment) and merges required shared declarations.
+	public IRModule lowerGroup(string name, ModuleUnitDeclarations shared, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
 		BtrccPhaseTimer.mark("u-between");
-		IRLowerer lowerer = self.lowerer(name, true, shardIndex, shardCount);
+		IRLowerer lowerer = self.lowerer(name, true, shardIndex, shardCount, fragmentKind, fragmentSymbol);
 		BtrccPhaseTimer.mark("u-construct");
 		IRModule unit = lowerer.lower(self.input.program);
 		self.lastInstances = lowerer.instanceDefinitions();
@@ -1665,7 +1965,7 @@ class ModuleUnitCompiler {
 		for state in states {
 			ModuleUnitGraph graph = graphs.get(state.name);
 			Map<string, bool> marked = kept.get(state.name);
-			for name in graph.instances.keys() { if (marked.has(name)) { state.keptInstances.put(name, true); } }
+			for name in graph.instances.keys() { if (!self.options.runDce || marked.has(name)) { state.keptInstances.put(name, true); } }
 		}
 	}
 
@@ -1740,18 +2040,194 @@ class ModuleUnitCompiler {
 		return (!file.isEmpty() && self.groupOfFile.has(file)) ? self.groupOfFile.get(file) : "";
 	}
 
-	private Map<string, string> groupProgramDigests() {
+	private bool classNeedsWeakDetach(string className) {
+		Analyzed analyzed = self.input.analyzed;
+		if (analyzed.weakTargetBases.length == 0) { return false; }
+		Map<string, bool> seen = {};
+		Vector<string> pending = [className];
+		while (pending.length > 0) {
+			string cur = pending.pop();
+			if (seen.has(cur)) { continue; }
+			seen.put(cur, true);
+			if (analyzed.weakTargetBases.has(cur)) { return true; }
+			Node? decl = analyzed.classDecl(cur);
+			if (decl != null) {
+				string par = DeclarationRegistry.parentName(decl);
+				if (par != "") { pending.push(par); }
+				for iface in decl.interfaces() { pending.push(iface); }
+			} else if (analyzed.interfaceTable.has(cur)) {
+				Node ifaceDecl = analyzed.interfaceTable.get(cur);
+				if (ifaceDecl.parent != null && ifaceDecl.parent != "") { pending.push(ifaceDecl.parent); }
+			}
+		}
+		return false;
+	}
+
+	private void addGroupDeps(string owner, Map<string, bool> out) {
+		if (owner.isEmpty()) { return; }
+		if (self.input.reachedGroups.has(owner)) {
+			for dep in self.input.reachedGroups.get(owner).keys() { out.put(dep, true); }
+		} else {
+			out.put(owner, true);
+		}
+	}
+
+	class void collectTypeNames(Vector<Node> typeExprs, Vector<string> out) {
+		Vector<Node> pending = [];
+		for expr in typeExprs { pending.push(expr); }
+		while (pending.length > 0) {
+			Node expr = pending.pop();
+			if (!expr.base.isEmpty()) { out.push(expr.base); }
+			for arg in expr.genericArgs() { pending.push(arg); }
+		}
+	}
+
+	class Map<string, Vector<string>> headerTypeDigests(string header) {
+		Map<string, Vector<string>> result = {};
+		string prefix = ModuleUnitInterfaces.headerPrefix();
+		if (!header.startsWith(prefix)) { return result; }
+		int offset = prefix.length;
+		Vector<string> namePrefixes = [
+			"(ClassDecl\n  name=\"",
+			"(StructDecl\n  name=\"",
+			"(EnumDecl\n  name=\"",
+			"(RichEnumDecl\n  name=\"",
+			"(InterfaceDecl\n  name=\""
+		];
+		while (offset < header.length) {
+			int colon = offset;
+			while (colon < header.length && header[colon] != ':') { colon++; }
+			if (colon == header.length) { break; }
+			int size = ModuleUnitRecord.decimal(header.substring(offset, colon - offset));
+			offset = colon + 1;
+			if (size <= 0 || size > header.length - offset) { break; }
+			string entry = header.substring(offset, size);
+			offset += size;
+			string name = "";
+			for np in namePrefixes {
+				if (entry.startsWith(np)) {
+					int end = np.length;
+					while (end < entry.length && entry[end] != '"') { end++; }
+					if (end > np.length && end < entry.length) { name = entry.substring(np.length, end - np.length); }
+					break;
+				}
+			}
+			if (name.isEmpty() && entry.startsWith("(TypedefDecl\n")) {
+				string marker = "\n  alias=\"";
+				int pos = entry.lastIndexOf(marker);
+				if (pos >= 0) {
+					int start = pos + marker.length;
+					int end = start;
+					while (end < entry.length && entry[end] != '"') { end++; }
+					if (end > start && end < entry.length) { name = entry.substring(start, end - start); }
+				}
+			}
+			if (!name.isEmpty()) {
+				if (!result.has(name)) { result.put(name, []); }
+				result.get(name).push(BtrccFastDigest.digest(entry));
+			}
+		}
+		return result;
+	}
+
+	private Vector<string> typeArgRows(Vector<Node> typeExprs, Vector<string> extraNames, Map<string, string> typeGroups, Map<string, Vector<Node>> typeDecls, Map<string, bool> cyclableTypes, Map<string, Map<string, Vector<string>>> groupHeaderMemo, AstCanonicalRenderer interfaceRenderer, Map<string, string> digestMemo) {
+		Vector<string> pending = [];
+		for extra in extraNames { pending.push(extra); }
+		ModuleUnitCompiler.collectTypeNames(typeExprs, pending);
+		Map<string, bool> seen = {};
+		while (pending.length > 0) {
+			string name = pending.pop();
+			if (name.isEmpty() || seen.has(name)) { continue; }
+			seen.put(name, true);
+			if (!typeDecls.has(name)) { continue; }
+			for decl in typeDecls.get(name) {
+				if (decl.kind == NK_CLASS_DECL) {
+					string? par = decl.parent;
+					if (par != null && !par.isEmpty()) { pending.push(par); }
+					Vector<Node> pargs = decl.parentGenericArgs();
+					if (pargs.length > 0) { ModuleUnitCompiler.collectTypeNames(pargs, pending); }
+					for iface in decl.interfaces() { pending.push(iface); }
+				} else if (decl.kind == NK_INTERFACE_DECL) {
+					string? par = decl.parent;
+					if (par != null && !par.isEmpty()) { pending.push(par); }
+				} else if (decl.kind == NK_TYPEDEF_DECL) {
+					Vector<Node> orig = [decl.original];
+					ModuleUnitCompiler.collectTypeNames(orig, pending);
+				}
+			}
+		}
+		Vector<string> ordered = seen.keys();
+		ordered.sort();
+		Vector<string> rows = [];
+		for name in ordered {
+			if (!typeDecls.has(name)) { continue; }
+			string digest = "";
+			if (digestMemo.has(name)) {
+				digest = digestMemo.get(name);
+			} else {
+				string owner = typeGroups.has(name) ? typeGroups.get(name) : "";
+				bool fromHeader = false;
+				if (!owner.isEmpty()) {
+					if (!groupHeaderMemo.has(owner)) {
+						groupHeaderMemo.put(owner, ModuleUnitCompiler.headerTypeDigests(self.interfaceHeader(owner)));
+					}
+					Map<string, Vector<string>> parsed = groupHeaderMemo.get(owner);
+					if (parsed.has(name) && parsed.get(name).length > 0) {
+						digest = BtrccFastDigest.digest(ModuleUnitCompiler.factRow(parsed.get(name)));
+						fromHeader = true;
+					}
+				}
+				if (!fromHeader) {
+					Vector<string> rendered = [];
+					for decl in typeDecls.get(name) { rendered.push(BtrccFastDigest.digest(interfaceRenderer.render(decl))); }
+					digest = BtrccFastDigest.digest(ModuleUnitCompiler.factRow(rendered));
+				}
+				digestMemo.put(name, digest);
+			}
+			string cyc = cyclableTypes.has(name) ? "1" : "0";
+			rows.push(name + ":" + cyc + ":" + digest);
+		}
+		return rows;
+	}
+
+	class string fragmentRecordPrefix() { return "btrc-fragment-record\t1\n"; }
+
+	class string instanceCacheKey(string context, string fragmentKind, string symbol, string ownerGroup, string ownerSource, string scopedInterface, string realtimeFlag, string stdlibFlag, string archiveDigest, bool weakDetach, string factRow, Vector<string> callables, Vector<string> reachRows, Vector<string> cycleRows, Vector<string> typeArgRows) {
+		StringBuilder digest = StringBuilder();
+		digest.append("btrc-generic-instance-v1\n");
+		for value in [context, fragmentKind, symbol, ownerGroup, ownerSource, scopedInterface, realtimeFlag, stdlibFlag, archiveDigest, weakDetach ? "1" : "0", factRow] {
+			ModuleUnitCompiler.appendKeyField(digest, value);
+		}
+		for section in [callables, reachRows, cycleRows, typeArgRows] {
+			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(section.length));
+			for value in section { ModuleUnitCompiler.appendKeyField(digest, value); }
+		}
+		return BtrccFastDigest.digest(digest.toString());
+	}
+
+	class string baseCacheKey(string context, string ownerGroup, int shardIndex, int shardCount, string ownerSource, string scopedInterface, string realtimeFlag, string stdlibFlag, string archiveDigest, Vector<string> reachRows, Vector<string> cycleRows, Vector<string> nativeRows) {
+		StringBuilder digest = StringBuilder();
+		digest.append("btrc-generic-base-v1\n");
+		for value in [context, ownerGroup, Strings.fromInt(shardIndex), Strings.fromInt(shardCount), ownerSource, scopedInterface, realtimeFlag, stdlibFlag, archiveDigest] {
+			ModuleUnitCompiler.appendKeyField(digest, value);
+		}
+		for section in [reachRows, cycleRows, nativeRows] {
+			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(section.length));
+			for value in section { ModuleUnitCompiler.appendKeyField(digest, value); }
+		}
+		return BtrccFastDigest.digest(digest.toString());
+	}
+
+	private ShardFactTable prepareShardFacts() {
 		ModuleUnitProgram input = self.input;
 		if (input.interfaceDigest.isEmpty()) { throw "module units require a pre-analysis interface snapshot"; }
+		ShardFactTable table = ShardFactTable();
 		var renderer = AstCanonicalRenderer.positionFreeRenderer();
-		Map<string, Vector<string>> classViewsByGroup = {};
-		Map<string, Vector<string>> methodViewsByGroup = {};
-		Map<string, Vector<string>> classesByGroup = {};
-		Map<string, Vector<string>> methodsByGroup = {};
-		Map<string, Vector<string>> callablesByGroup = {};
-		Map<string, Vector<string>> reachByGroup = {};
-		Map<string, Vector<string>> cyclesByGroup = {};
-		Map<string, Vector<string>> nativesByGroup = {};
+		var interfaceRenderer = AstCanonicalRenderer.interfaceRenderer(ModuleUnitInterfaceSummary());
+		Map<string, Vector<Node>> typeDecls = {};
+		Map<string, bool> cyclableTypes = {};
+		Map<string, Map<string, Vector<string>>> groupHeaderMemo = {};
+		Map<string, string> typeDigestMemo = {};
 		Map<string, bool> seenNativeAdapters = {};
 		Map<string, bool> seenNativeConstants = {};
 		for imported in input.analyzed.nativeDeclarations {
@@ -1765,125 +2241,206 @@ class ModuleUnitCompiler {
 				seenNativeAdapters.put(imported.declaration.name, true);
 				emits = true;
 			}
-			if (emits && !imported.module.isEmpty() && self.groupOfFile.has(imported.module)) {
+			if (!imported.module.isEmpty() && self.groupOfFile.has(imported.module)) {
 				string owner = self.groupOfFile.get(imported.module);
 				if (!owner.isEmpty()) {
-					if (!nativesByGroup.has(owner)) { nativesByGroup.put(owner, []); }
-					nativesByGroup.get(owner).push(imported.language + ":" + imported.header + ":" + imported.declaration.name);
+					if (!imported.declaration.name.isEmpty() && !table.typeGroups.has(imported.declaration.name)) {
+						table.typeGroups.put(imported.declaration.name, owner);
+					}
+					if (imported.declaration.alias != null && !imported.declaration.alias.isEmpty() && !table.typeGroups.has(imported.declaration.alias)) {
+						table.typeGroups.put(imported.declaration.alias, owner);
+					}
+					if (emits) {
+						if (!table.natives.has(owner)) { table.natives.put(owner, []); }
+						table.natives.get(owner).push(imported.language + ":" + imported.header + ":" + imported.declaration.name);
+						table.hasBase.put(owner, true);
+					}
 				}
 			}
 		}
-		var generics = GenericLowerer(input.analyzed);
-		for plan in generics.classPlans() {
-			string owner = self.groupOfLine(plan.declaration.line);
-			if (!owner.isEmpty()) {
-				if (!classViewsByGroup.has(owner)) { classViewsByGroup.put(owner, []); }
-				classViewsByGroup.get(owner).push(plan.instance.mangled);
-			}
-		}
-		for plan in generics.methodPlans() {
-			string owner = self.groupOfLine(plan.method.line);
-			if (!owner.isEmpty()) {
-				var instance = plan.instance;
-				if (!methodViewsByGroup.has(owner)) { methodViewsByGroup.put(owner, []); }
-				methodViewsByGroup.get(owner).push(TypeIdentity.mangleMethodInstanceSymbol(instance.classBase, instance.classArgs, instance.methodName, instance.methodArgs));
-			}
-		}
-		for instance in input.analyzed.genericInstances {
-			if (!input.analyzed.genericClassTable.has(instance.base)) { continue; }
-			string owner = self.groupOfLine(input.analyzed.genericClassTable.get(instance.base).line);
-			if (!owner.isEmpty()) {
-				if (!classesByGroup.has(owner)) { classesByGroup.put(owner, []); }
-				Vector<string> values = [instance.base];
-				values.extend(ModuleUnitCompiler.factArguments(instance.args, renderer));
-				classesByGroup.get(owner).push(ModuleUnitCompiler.factRow(values));
-			}
-		}
-		for instance in input.analyzed.methodGenInstances {
-			Node? methodDecl = input.analyzed.isGenericClass(instance.classBase) ? input.analyzed.genericClassMethod(instance.classBase, instance.methodName) : (input.analyzed.isClass(instance.classBase) ? input.analyzed.classMethod(instance.classBase, instance.methodName) : null);
-			if (methodDecl == null) { continue; }
-			string owner = self.groupOfLine(methodDecl.line);
-			if (!owner.isEmpty()) {
-				if (!methodsByGroup.has(owner)) { methodsByGroup.put(owner, []); }
-				Vector<string> values = [instance.classBase, instance.methodName];
-				values.extend(ModuleUnitCompiler.factArguments(instance.classArgs, renderer));
-				values.extend(ModuleUnitCompiler.factArguments(instance.methodArgs, renderer));
-				methodsByGroup.get(owner).push(ModuleUnitCompiler.factRow(values));
-			}
-		}
-		for instance in input.analyzed.classCallableInstances {
-			if (!input.analyzed.genericClassTable.has(instance.receiver.base)) { continue; }
-			string owner = self.groupOfLine(input.analyzed.genericClassTable.get(instance.receiver.base).line);
-			if (!owner.isEmpty()) {
-				if (!callablesByGroup.has(owner)) { callablesByGroup.put(owner, []); }
-				Vector<string> values = [instance.receiver.base, instance.kind, instance.name];
-				values.extend(ModuleUnitCompiler.factArguments(instance.receiver.genericArgs(), renderer));
-				callablesByGroup.get(owner).push(ModuleUnitCompiler.factRow(values));
-			}
-		}
+
 		StdlibReachability? reachability = self.facts.reachability;
 		for declaration in input.program.declarations() {
+			if (declaration.kind == NK_CLASS_DECL || declaration.kind == NK_STRUCT_DECL || declaration.kind == NK_ENUM_DECL || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_INTERFACE_DECL) {
+				if (!declaration.name.isEmpty()) {
+					if (!typeDecls.has(declaration.name)) { typeDecls.put(declaration.name, []); }
+					typeDecls.get(declaration.name).push(declaration);
+				}
+			} else if (declaration.kind == NK_TYPEDEF_DECL && declaration.alias != null && !declaration.alias.isEmpty()) {
+				if (!typeDecls.has(declaration.alias)) { typeDecls.put(declaration.alias, []); }
+				typeDecls.get(declaration.alias).push(declaration);
+			}
+			if (input.analyzed.isNativeDeclaration(declaration)) { continue; }
 			string owner = self.groupOfLine(declaration.line);
 			if (owner.isEmpty()) { continue; }
+			if (declaration.kind == NK_CLASS_DECL || declaration.kind == NK_STRUCT_DECL || declaration.kind == NK_ENUM_DECL || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_INTERFACE_DECL) {
+				if (!declaration.name.isEmpty() && !table.typeGroups.has(declaration.name)) { table.typeGroups.put(declaration.name, owner); }
+			} else if (declaration.kind == NK_TYPEDEF_DECL && declaration.alias != null && !declaration.alias.isEmpty() && !table.typeGroups.has(declaration.alias)) {
+				table.typeGroups.put(declaration.alias, owner);
+			}
 			if (declaration.kind == NK_CLASS_DECL && declaration.genericParams().length == 0 && !declaration.isAspect) {
-				if (!cyclesByGroup.has(owner)) { cyclesByGroup.put(owner, []); }
-				cyclesByGroup.get(owner).push(declaration.name + ":" + (input.cycles.classNeedsVisitor(declaration.name) ? "1" : "0"));
+				bool visited = input.cycles.classNeedsVisitor(declaration.name);
+				if (visited) { cyclableTypes.put(declaration.name, true); }
+				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
+				table.cycles.get(owner).push(declaration.name + ":" + (visited ? "1" : "0"));
+			}
+			if (declaration.kind == NK_PREPROCESSOR_DIRECTIVE) {
+				if (declaration.text.indexOf(".c") >= 0) { table.hasBase.put(owner, true); }
+			} else if (declaration.kind == NK_VAR_DECL_STMT) {
+				table.hasBase.put(owner, true);
+			} else if (declaration.kind == NK_ENUM_DECL || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_TYPEDEF_DECL) {
+				if (reachability == null || reachability.reaches(declaration)) { table.hasBase.put(owner, true); }
+			} else if (declaration.kind == NK_CLASS_DECL && declaration.genericParams().length == 0 && !declaration.isAspect) {
+				if (reachability == null || reachability.reaches(declaration)) { table.hasBase.put(owner, true); }
 			}
 			if (reachability != null && reachability.isPrunableDeclaration(declaration)) {
-				if (!reachByGroup.has(owner)) { reachByGroup.put(owner, []); }
+				if (!table.reachByGroup.has(owner)) { table.reachByGroup.put(owner, []); }
 				bool reached = reachability.reaches(declaration);
-				reachByGroup.get(owner).push("d:" + declaration.name + ":" + (reached ? "1" : "0"));
-				if (reached && declaration.kind == NK_CLASS_DECL) {
-					for member in declaration.members() {
-						if (member.kind == NK_METHOD_DECL) {
-							reachByGroup.get(owner).push("m:" + declaration.name + "." + member.name + ":" + (reachability.reachesMethod(declaration, member) ? "1" : "0"));
+				string declRow = "d:" + declaration.name + ":" + (reached ? "1" : "0");
+				table.reachByGroup.get(owner).push(declRow);
+				if (declaration.kind == NK_CLASS_DECL) {
+					string tmplKey = owner + "\t" + declaration.name;
+					if (!table.reachByTemplate.has(tmplKey)) { table.reachByTemplate.put(tmplKey, []); }
+					Vector<string> tmplRows = table.reachByTemplate.get(tmplKey);
+					tmplRows.push(declRow);
+					if (reached) {
+						for member in declaration.members() {
+							if (member.kind == NK_METHOD_DECL) {
+								string row = "m:" + declaration.name + "." + member.name + ":" + (reachability.reachesMethod(declaration, member) ? "1" : "0");
+								table.reachByGroup.get(owner).push(row);
+								tmplRows.push(row);
+							}
 						}
-					}
-					string par = DeclarationRegistry.parentName(declaration);
-					if (par != "" && input.analyzed.isAnyClass(par)) {
-						for entry in input.analyzed.mergedMethods(par) {
-							reachByGroup.get(owner).push("i:" + declaration.name + "." + entry.name + ":" + (reachability.reachesMethod(declaration, entry.sig) ? "1" : "0"));
+						string par = DeclarationRegistry.parentName(declaration);
+						if (par != "" && input.analyzed.isAnyClass(par)) {
+							for entry in input.analyzed.mergedMethods(par) {
+								string row = "i:" + declaration.name + "." + entry.name + ":" + (reachability.reachesMethod(declaration, entry.sig) ? "1" : "0");
+								table.reachByGroup.get(owner).push(row);
+								tmplRows.push(row);
+							}
 						}
 					}
 				}
 			}
 		}
-		string realtimeFlag = input.analyzed.hasRealtimeSafeCallable ? "1" : "0";
-		string stdlibFlag = reachability != null ? "1" : "0";
+
+		for instance in input.analyzed.classCallableInstances {
+			if (!input.analyzed.genericClassTable.has(instance.receiver.base)) { continue; }
+			string sym = TypeIdentity.mangleGenericType(instance.receiver.base, instance.receiver.genericArgs());
+			if (!table.classCallablesBySymbol.has(sym)) { table.classCallablesBySymbol.put(sym, []); }
+			Vector<string> values = [instance.receiver.base, instance.kind, instance.name];
+			values.extend(ModuleUnitCompiler.factArguments(instance.receiver.genericArgs(), renderer));
+			table.classCallablesBySymbol.get(sym).push(ModuleUnitCompiler.factRow(values));
+		}
+		for sym in table.classCallablesBySymbol.keys() { table.classCallablesBySymbol.get(sym).sort(); }
+
+		Vector<GenericClassLoweringPlan> allClassPlans = self.facts.genericPlansComputed ? self.facts.classPlans : GenericLowerer(input.analyzed).classPlans();
+		for plan in allClassPlans {
+			string owner = self.groupOfLine(plan.declaration.line);
+			if (owner.isEmpty()) { continue; }
+			int shards = self.groupShards.has(owner) ? self.groupShards.get(owner) : 1;
+			int shard = BtrccFastDigest.instanceShard(plan.instance.mangled, shards);
+			string shardKey = owner + "\t" + Strings.fromInt(shard);
+			if (!table.shardClassPlans.has(shardKey)) { table.shardClassPlans.put(shardKey, []); }
+			table.shardClassPlans.get(shardKey).push(plan);
+			Vector<string> cVals = [plan.instance.base];
+			cVals.extend(ModuleUnitCompiler.factArguments(plan.instance.args, renderer));
+			table.classFactBySymbol.put(plan.instance.mangled, ModuleUnitCompiler.factRow(cVals));
+			if (!table.weakDetachByBase.has(plan.instance.base)) {
+				table.weakDetachByBase.put(plan.instance.base, self.classNeedsWeakDetach(plan.instance.base));
+			}
+		}
+
+		Vector<GenericMethodLoweringPlan> allMethodPlans = self.facts.genericPlansComputed ? self.facts.methodPlans : GenericLowerer(input.analyzed).methodPlans();
+		for plan in allMethodPlans {
+			string owner = self.groupOfLine(plan.method.line);
+			if (owner.isEmpty()) { continue; }
+			int shards = self.groupShards.has(owner) ? self.groupShards.get(owner) : 1;
+			int shard = BtrccFastDigest.instanceShard(plan.symbol, shards);
+			string shardKey = owner + "\t" + Strings.fromInt(shard);
+			if (!table.shardMethodPlans.has(shardKey)) { table.shardMethodPlans.put(shardKey, []); }
+			table.shardMethodPlans.get(shardKey).push(plan);
+			var inst = plan.instance;
+			Vector<string> mVals = [inst.classBase, inst.methodName];
+			mVals.extend(ModuleUnitCompiler.factArguments(inst.classArgs, renderer));
+			mVals.extend(ModuleUnitCompiler.factArguments(inst.methodArgs, renderer));
+			table.methodFactBySymbol.put(plan.symbol, ModuleUnitCompiler.factRow(mVals));
+		}
+
+		table.realtimeFlag = input.analyzed.hasRealtimeSafeCallable ? "1" : "0";
+		table.stdlibFlag = reachability != null ? "1" : "0";
 		StdlibArchivePartition? archive = input.stdlibArchive;
-		string archiveDigest = archive != null ? archive.digest : "";
-		Map<string, string> digests = {};
+		table.archiveDigest = archive != null ? archive.digest : "";
+
 		Vector<string> empty = [];
 		for group in self.groups.names() {
-			StringBuilder buf = StringBuilder();
-			buf.append("btrc-module-group-program-v3\n");
-			ModuleUnitCompiler.appendKeyField(buf, realtimeFlag);
-			ModuleUnitCompiler.appendKeyField(buf, stdlibFlag);
-			ModuleUnitCompiler.appendKeyField(buf, archiveDigest);
-			Vector<string> cv = classViewsByGroup.has(group) ? classViewsByGroup.get(group) : empty;
-			Vector<string> mv = methodViewsByGroup.has(group) ? methodViewsByGroup.get(group) : empty;
-			Vector<string> cl = classesByGroup.has(group) ? classesByGroup.get(group) : empty;
-			Vector<string> me = methodsByGroup.has(group) ? methodsByGroup.get(group) : empty;
-			Vector<string> ca = callablesByGroup.has(group) ? callablesByGroup.get(group) : empty;
-			Vector<string> re = reachByGroup.has(group) ? reachByGroup.get(group) : empty;
-			Vector<string> na = nativesByGroup.has(group) ? nativesByGroup.get(group) : empty;
-			cl.sort(); me.sort(); ca.sort();
+			int shards = self.groupShards.has(group) ? self.groupShards.get(group) : 1;
+			Map<string, bool> baseDeps = {};
+			self.addGroupDeps(group, baseDeps);
 			Vector<string> cy = [];
-			if (input.reachedGroups.has(group)) {
-				for dep in input.reachedGroups.get(group).keys() {
-					if (cyclesByGroup.has(dep)) { cy.extend(cyclesByGroup.get(dep)); }
-				}
-			} else if (cyclesByGroup.has(group)) {
-				cy.extend(cyclesByGroup.get(group));
+			for dep in baseDeps.keys() {
+				if (table.cycles.has(dep)) { cy.extend(table.cycles.get(dep)); }
 			}
 			cy.sort();
-			for section in [cv, mv, cl, me, ca, re, cy, na] {
-				ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(section.length));
-				for item in section { ModuleUnitCompiler.appendKeyField(buf, item); }
+			for (int shard = 0; shard < shards; shard++) {
+				string shardKey = group + "\t" + Strings.fromInt(shard);
+				Vector<string> cv = [];
+				Vector<string> cl = [];
+				Vector<string> ca = [];
+				Map<string, bool> wdBases = {};
+				Map<string, bool> taSet = {};
+				if (table.shardClassPlans.has(shardKey)) {
+					for plan in table.shardClassPlans.get(shardKey) {
+						string sym = plan.instance.mangled;
+						cv.push(sym);
+						cl.push(table.classFactBySymbol.get(sym));
+						if (table.classCallablesBySymbol.has(sym)) { ca.extend(table.classCallablesBySymbol.get(sym)); }
+						wdBases.put(plan.instance.base, true);
+						Vector<string> rows = self.typeArgRows(plan.instance.args, empty, table.typeGroups, typeDecls, cyclableTypes, groupHeaderMemo, interfaceRenderer, typeDigestMemo);
+						table.classTypeArgRows.put(sym, rows);
+						for r in rows { taSet.put(r, true); }
+					}
+				}
+				Vector<string> mv = [];
+				Vector<string> me = [];
+				if (table.shardMethodPlans.has(shardKey)) {
+					for plan in table.shardMethodPlans.get(shardKey) {
+						string sym = plan.symbol;
+						mv.push(sym);
+						me.push(table.methodFactBySymbol.get(sym));
+						Vector<Node> allArgs = [];
+						for a in plan.instance.classArgs { allArgs.push(a); }
+						for a in plan.instance.methodArgs { allArgs.push(a); }
+						Vector<string> extraNames = [plan.instance.classBase];
+						Vector<string> rows = self.typeArgRows(allArgs, extraNames, table.typeGroups, typeDecls, cyclableTypes, groupHeaderMemo, interfaceRenderer, typeDigestMemo);
+						table.methodTypeArgRows.put(sym, rows);
+						for r in rows { taSet.put(r, true); }
+					}
+				}
+				cl.sort();
+				me.sort();
+				ca.sort();
+				Vector<string> wd = [];
+				for b in wdBases.keys().sorted() {
+					wd.push(b + ":" + ((table.weakDetachByBase.has(b) && table.weakDetachByBase.get(b)) ? "1" : "0"));
+				}
+				Vector<string> ta = taSet.keys();
+				ta.sort();
+				Vector<string> re = table.reachByGroup.has(group) ? table.reachByGroup.get(group) : empty;
+				Vector<string> na = table.natives.has(group) ? table.natives.get(group) : empty;
+				StringBuilder buf = StringBuilder();
+				buf.append("btrc-module-shard-program-v1\n");
+				ModuleUnitCompiler.appendKeyField(buf, table.realtimeFlag);
+				ModuleUnitCompiler.appendKeyField(buf, table.stdlibFlag);
+				ModuleUnitCompiler.appendKeyField(buf, table.archiveDigest);
+				for section in [cv, mv, cl, me, ca, wd, re, cy, na, ta] {
+					ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(section.length));
+					for item in section { ModuleUnitCompiler.appendKeyField(buf, item); }
+				}
+				table.shardProgramDigests.put(shardKey, BtrccFastDigest.digest(buf.toString()));
 			}
-			digests.put(group, BtrccFastDigest.digest(buf.toString()));
 		}
-		return digests;
+		return table;
 	}
 
 	/* The source file a combined line belongs to, or "". */
@@ -2181,6 +2738,9 @@ class ModuleUnitCompiler {
 			message.set("base", JSONValue.makeString(state.baseGroup));
 			message.set("shard", JSONValue.makeInt(state.shardIndex));
 			message.set("shards", JSONValue.makeInt(state.shardCount));
+			message.set("fragment-kind", JSONValue.makeString(state.fragmentKind));
+			message.set("fragment-symbol", JSONValue.makeString(state.fragmentSymbol));
+			message.set("error-group", JSONValue.makeString(state.errorGroup));
 			requests.push(message.stringify());
 			affinity.push(-1);
 		}
@@ -2440,6 +3000,418 @@ class ModuleUnitCompiler {
 		}
 	}
 
+	private Vector<ModuleUnitGroupState> activeStates(Vector<ModuleUnitGroupState> states) {
+		Vector<ModuleUnitGroupState> active = [];
+		for state in states {
+			if (state.expanded) {
+				for frag in state.fragments { active.push(frag); }
+			} else {
+				active.push(state);
+			}
+		}
+		return active;
+	}
+
+	private void loadFragmentRecord(ModuleUnitGroupState frag, ModuleUnitDeclarations shared, Map<string, string> sources) {
+		IBtrccArtifactCache? store = self.store;
+		if (store == null) { return; }
+		BtrccModuleUnitPayload? loaded = store.loadModuleUnit(frag.key);
+		string prefix = ModuleUnitCompiler.fragmentRecordPrefix();
+		if (loaded == null || !loaded.record.startsWith(prefix)) { return; }
+		string meta = loaded.record.substring(prefix.length, loaded.record.length - prefix.length);
+		BtrccModuleUnitPayload unwrapped = BtrccModuleUnitPayload(meta, loaded.text);
+		ModuleUnitRecord? rec = ModuleUnitRecord.fromPayload(unwrapped, frag.name);
+		if (rec == null) { return; }
+		FragmentPayload? decoded = null;
+		if (rec.kept) {
+			decoded = FragmentPayload.decode(rec.text);
+			if (decoded == null) { return; }
+		}
+		if (rec.declarationTable != shared.tableDigest() && rec.declarationDigest != shared.dependencyDigest(rec.declarationRoots)) { return; }
+		for group in rec.consultedSources.keys() {
+			if (!sources.has(group) || sources.get(group) != rec.consultedSources.get(group)) { return; }
+		}
+		frag.record = rec;
+		frag.payload = decoded;
+		frag.stored = true;
+	}
+
+	private void expandShard(ModuleUnitGroupState shard, string context, ShardFactTable table, Map<string, string> sources, ModuleUnitDeclarations shared) {
+		if (shard.expanded) { return; }
+		shard.expanded = true;
+		shard.record = null;
+		shard.stored = false;
+		string owner = shard.baseGroup;
+		string ownerSource = sources.has(owner) ? sources.get(owner) : "";
+		string shardKey = owner + "\t" + Strings.fromInt(shard.shardIndex);
+		string ownerScopedInterface = self.input.scopedInterfaces.has(owner) ? self.input.scopedInterfaces.get(owner) : "";
+		Map<string, bool> baseDeps = {};
+		self.addGroupDeps(owner, baseDeps);
+		Vector<string> baseCycles = [];
+		for dep in baseDeps.keys() { if (table.cycles.has(dep)) { baseCycles.extend(table.cycles.get(dep)); } }
+		baseCycles.sort();
+		Vector<string> empty = [];
+		Vector<ModuleUnitGroupState> fragments = [];
+
+		if (table.hasBase.has(owner) && table.hasBase.get(owner)) {
+			string fragName = shard.name + "#inst:base";
+			Vector<string> baseReach = table.reachByGroup.has(owner) ? table.reachByGroup.get(owner) : empty;
+			Vector<string> baseNatives = table.natives.has(owner) ? table.natives.get(owner) : empty;
+			string baseKey = ModuleUnitCompiler.baseCacheKey(context, owner, shard.shardIndex, shard.shardCount, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, baseReach, baseCycles, baseNatives);
+			ModuleUnitGroupState frag = ModuleUnitGroupState(fragName, baseKey, owner, shard.shardIndex, shard.shardCount);
+			frag.lines = shard.lines;
+			frag.errorGroup = "inst-base-" + BtrccFastDigest.digest(shard.name).substring(0, 16);
+			frag.isFragment = true;
+			frag.fragmentKind = "base";
+			frag.fragmentSymbol = "";
+			frag.fragmentTag = "base";
+			self.loadFragmentRecord(frag, shared, sources);
+			fragments.push(frag);
+		}
+
+		if (table.shardClassPlans.has(shardKey)) {
+			for plan in table.shardClassPlans.get(shardKey) {
+				string sym = plan.instance.mangled;
+				string symHash = BtrccFastDigest.digest(sym);
+				bool wd = table.weakDetachByBase.has(plan.instance.base) && table.weakDetachByBase.get(plan.instance.base);
+				Vector<string> calls = table.classCallablesBySymbol.has(sym) ? table.classCallablesBySymbol.get(sym) : empty;
+				string tmplKey = owner + "\t" + plan.instance.base;
+				Vector<string> reachRows = table.reachByTemplate.has(tmplKey) ? table.reachByTemplate.get(tmplKey) : empty;
+				Vector<string> taRows = table.classTypeArgRows.has(sym) ? table.classTypeArgRows.get(sym) : empty;
+				string instKey = ModuleUnitCompiler.instanceCacheKey(context, "class", sym, owner, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, wd, table.classFactBySymbol.get(sym), calls, reachRows, baseCycles, taRows);
+				ModuleUnitGroupState frag = ModuleUnitGroupState(owner + "#inst:class:" + sym, instKey, owner, shard.shardIndex, shard.shardCount);
+				frag.lines = 120;
+				frag.errorGroup = "inst-class-" + symHash.substring(0, 16);
+				frag.isFragment = true;
+				frag.fragmentKind = "class";
+				frag.fragmentSymbol = sym;
+				frag.fragmentTag = symHash.substring(0, 12);
+				self.loadFragmentRecord(frag, shared, sources);
+				fragments.push(frag);
+			}
+		}
+
+		if (table.shardMethodPlans.has(shardKey)) {
+			for plan in table.shardMethodPlans.get(shardKey) {
+				string ownerGrp = table.typeGroups.has(plan.instance.classBase) ? table.typeGroups.get(plan.instance.classBase) : "";
+				string sym = plan.symbol;
+				string symHash = BtrccFastDigest.digest(sym);
+				string tmplOwner = ownerGrp.isEmpty() ? owner : ownerGrp;
+				string tmplKey = tmplOwner + "\t" + plan.instance.classBase;
+				Vector<string> reachRows = table.reachByTemplate.has(tmplKey) ? table.reachByTemplate.get(tmplKey) : empty;
+				Vector<string> taRows = table.methodTypeArgRows.has(sym) ? table.methodTypeArgRows.get(sym) : empty;
+				string instKey = ModuleUnitCompiler.instanceCacheKey(context, "method", sym, owner, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, false, table.methodFactBySymbol.get(sym), empty, reachRows, baseCycles, taRows);
+				ModuleUnitGroupState frag = ModuleUnitGroupState(owner + "#inst:method:" + sym, instKey, owner, shard.shardIndex, shard.shardCount);
+				frag.lines = 60;
+				frag.errorGroup = "inst-method-" + symHash.substring(0, 16);
+				frag.isFragment = true;
+				frag.fragmentKind = "method";
+				frag.fragmentSymbol = sym;
+				frag.fragmentTag = symHash.substring(0, 12);
+				self.loadFragmentRecord(frag, shared, sources);
+				fragments.push(frag);
+			}
+		}
+
+		shard.fragments = fragments;
+	}
+
+	private void invalidateEntry(ModuleUnitGroupState entry, string context, ShardFactTable table, Map<string, string> sources, ModuleUnitDeclarations shared) {
+		if (!entry.isFragment && entry.hasFragments) {
+			self.expandShard(entry, context, table, sources, shared);
+		} else {
+			entry.record = null;
+			entry.payload = null;
+			entry.stored = false;
+		}
+	}
+
+	private ModuleUnitGraph mergeFragmentGraphs(Vector<ModuleUnitGroupState> fragments) {
+		ModuleUnitGraph merged = ModuleUnitGraph();
+		Map<string, bool> rootsMap = {};
+		for frag in fragments {
+			ModuleUnitRecord? recOpt = frag.record;
+			if (recOpt == null) { continue; }
+			ModuleUnitRecord rec = recOpt;
+			ModuleUnitGraph graph = rec.graph;
+			Map<string, bool> exportedSet = {};
+			for name in rec.exports { exportedSet.put(name, true); }
+			Map<string, string> rename = {};
+			for key in graph.edges.keys() {
+				if (!graph.instances.has(key) && !exportedSet.has(key) && key != "main" && key != "btrc_main") {
+					rename.put(key, "__f_" + frag.fragmentTag + "_" + key);
+				}
+			}
+			for src in graph.edges.keys() {
+				string dstSrc = rename.has(src) ? rename.get(src) : src;
+				Map<string, bool> targetSet = {};
+				for t in graph.edges.get(src) {
+					targetSet.put(rename.has(t) ? rename.get(t) : t, true);
+				}
+				Vector<string> sortedTargets = targetSet.keys();
+				sortedTargets.sort();
+				merged.edges.put(dstSrc, sortedTargets);
+			}
+			for root in graph.roots { rootsMap.put(rename.has(root) ? rename.get(root) : root, true); }
+			for inst in graph.instances.keys() { merged.instances.put(inst, true); }
+		}
+		merged.roots = rootsMap.keys();
+		merged.roots.sort();
+		return merged;
+	}
+
+	private Map<string, Vector<string>> mergeFragmentRealtimeProofs(Vector<ModuleUnitGroupState> fragments) {
+		Map<string, Vector<string>> raw = {};
+		for frag in fragments {
+			ModuleUnitRecord? recOpt = frag.record;
+			if (recOpt == null) { continue; }
+			ModuleUnitRecord rec = recOpt;
+			for fnName in rec.realtimeProofs.keys() { raw.put(fnName, rec.realtimeProofs.get(fnName)); }
+		}
+		Map<string, Vector<string>> closed = {};
+		Vector<string> names = raw.keys();
+		names.sort();
+		for fnName in names {
+			Map<string, bool> external = {};
+			Map<string, bool> visited = {};
+			visited.put(fnName, true);
+			Vector<string> pending = [];
+			for c in raw.get(fnName) { pending.push(c); }
+			while (pending.length > 0) {
+				string callee = pending.pop();
+				if (raw.has(callee)) {
+					if (!visited.has(callee)) {
+						visited.put(callee, true);
+						for next in raw.get(callee) { pending.push(next); }
+					}
+				} else {
+					external.put(callee, true);
+				}
+			}
+			Vector<string> extList = external.keys();
+			extList.sort();
+			closed.put(fnName, extList);
+		}
+		return closed;
+	}
+
+	private ModuleUnitRecord assembleShard(ModuleUnitGroupState shard, ModuleUnitDeclarations shared, bool releases, StdlibArchivePartition? archive) {
+		Vector<ModuleUnitGroupState> fragments = shard.fragments;
+		Vector<ModuleUnitGroupState> keptFrags = [];
+		Map<string, bool> allExportsMap = {};
+		bool allHasRaise = false;
+		Map<string, ErrorClause> allClausesMap = {};
+		Map<string, bool> allReads = {};
+		bool allReleasesCyclable = false;
+		bool allDefinesEntry = false;
+		Map<string, bool> allRealtimeRootsMap = {};
+		Map<string, string> allConsulted = {};
+		Map<string, bool> allKeptInstancesMap = {};
+		Map<string, bool> allDeclRootsMap = {};
+		Map<string, bool> keptDeclRootsMap = {};
+		Map<string, bool> allHelpersMap = {};
+
+		for frag in fragments {
+			ModuleUnitRecord? recOpt = frag.record;
+			if (recOpt == null) { continue; }
+			ModuleUnitRecord rec = recOpt;
+			for name in rec.exports { allExportsMap.put(name, true); }
+			if (rec.hasRaise) { allHasRaise = true; }
+			for clause in rec.effectClauses { allClausesMap.put(clause.row(), clause); }
+			for atom in rec.effectReads.keys() { allReads.put(atom, rec.effectReads.get(atom)); }
+			if (rec.releasesCyclable) { allReleasesCyclable = true; }
+			if (rec.definesEntry) { allDefinesEntry = true; }
+			for root in rec.realtimeRoots { allRealtimeRootsMap.put(root, true); }
+			for g in rec.consultedSources.keys() { allConsulted.put(g, rec.consultedSources.get(g)); }
+			for k in rec.keptInstances { allKeptInstancesMap.put(k, true); }
+			for r in rec.declarationRoots { allDeclRootsMap.put(r, true); }
+			if (rec.kept) {
+				keptFrags.push(frag);
+				for r in rec.declarationRoots { keptDeclRootsMap.put(r, true); }
+				for h in rec.helpers { allHelpersMap.put(h, true); }
+			}
+		}
+
+		ModuleUnitRecord assembled = ModuleUnitRecord();
+		assembled.group = shard.name;
+		assembled.exports = allExportsMap.keys();
+		assembled.exports.sort();
+		assembled.hasRaise = allHasRaise;
+		Vector<string> clauseRows = allClausesMap.keys();
+		clauseRows.sort();
+		for row in clauseRows { assembled.effectClauses.push(allClausesMap.get(row)); }
+		assembled.effectReads = allReads;
+		assembled.releasesCyclable = allReleasesCyclable;
+		assembled.definesEntry = allDefinesEntry;
+		assembled.programRelease = releases;
+		assembled.realtimeRoots = allRealtimeRootsMap.keys();
+		assembled.realtimeRoots.sort();
+		assembled.realtimeProofs = self.mergeFragmentRealtimeProofs(fragments);
+		assembled.consultedSources = allConsulted;
+		assembled.graph = self.mergeFragmentGraphs(fragments);
+		assembled.keptInstances = allKeptInstancesMap.keys();
+		assembled.keptInstances.sort();
+		assembled.declarationRoots = allDeclRootsMap.keys();
+		assembled.declarationRoots.sort();
+		assembled.declarationDigest = shared.dependencyDigest(assembled.declarationRoots);
+		assembled.declarationTable = shared.tableDigest();
+
+		if (keptFrags.length == 0) {
+			assembled.kept = false;
+			assembled.text = "";
+			assembled.textDigest = BtrccFastDigest.digest("");
+			return assembled;
+		}
+
+		Map<string, bool> allExportedSymbols = {};
+		Map<string, bool> extraIncludesMap = {};
+		Map<string, string> localForwards = {};
+		Map<string, string> localEnums = {};
+		Map<string, string> localFnptrs = {};
+		Map<string, string> localDecls = {};
+		Map<string, string> localGlobals = {};
+		Map<string, string> localFnDefs = {};
+		Vector<string> ownTypesParts = [];
+		Vector<string> ownGpuParts = [];
+		Vector<string> ownGlobalsParts = [];
+		Vector<string> ownObjcIfaceParts = [];
+		Vector<string> ownObjcImplParts = [];
+		Vector<string> ownFunctionsParts = [];
+
+		for frag in keptFrags {
+			FragmentPayload? payloadOpt = frag.payload;
+			if (payloadOpt == null) {
+				ModuleUnitRecord? recOpt = frag.record;
+				if (recOpt != null) { payloadOpt = FragmentPayload.decode(recOpt.text); }
+			}
+			if (payloadOpt == null) { throw "missing decoded fragment payload during shard assembly"; }
+			FragmentPayload payload = payloadOpt;
+			frag.payload = payload;
+			for name in payload.exported { allExportedSymbols.put(name, true); }
+			for inc in payload.extraIncludes { extraIncludesMap.put(inc, true); }
+			for k in payload.localForwards.keys() { if (!localForwards.has(k)) { localForwards.put(k, payload.localForwards.get(k)); } }
+			for k in payload.localEnums.keys() { if (!localEnums.has(k)) { localEnums.put(k, payload.localEnums.get(k)); } }
+			for k in payload.localFnptrs.keys() { if (!localFnptrs.has(k)) { localFnptrs.put(k, payload.localFnptrs.get(k)); } }
+			for k in payload.localDecls.keys() { if (!localDecls.has(k)) { localDecls.put(k, payload.localDecls.get(k)); } }
+			for k in payload.localGlobals.keys() { if (!localGlobals.has(k)) { localGlobals.put(k, payload.localGlobals.get(k)); } }
+			for k in payload.localFnDefs.keys() { if (!localFnDefs.has(k)) { localFnDefs.put(k, payload.localFnDefs.get(k)); } }
+			if (!payload.ownTypes.isEmpty()) { ownTypesParts.push(payload.ownTypes); }
+			if (!payload.ownGpu.isEmpty()) { ownGpuParts.push(payload.ownGpu); }
+			if (!payload.ownGlobals.isEmpty()) { ownGlobalsParts.push(payload.ownGlobals); }
+			if (!payload.ownObjcIface.isEmpty()) { ownObjcIfaceParts.push(payload.ownObjcIface); }
+			if (!payload.ownObjcImpl.isEmpty()) { ownObjcImplParts.push(payload.ownObjcImpl); }
+			if (!payload.ownFunctions.isEmpty()) { ownFunctionsParts.push(payload.ownFunctions); }
+		}
+
+		StringBuilder body = StringBuilder();
+		if (localForwards.length > 0) {
+			Vector<string> keys = localForwards.keys();
+			keys.sort();
+			for (int i = 0; i < keys.length; i++) {
+				if (i > 0) { body.appendChar('\n'); }
+				body.append(localForwards.get(keys.get(i)));
+			}
+			body.append("\n\n");
+		}
+		if (localEnums.length > 0) {
+			Vector<string> keys = localEnums.keys();
+			keys.sort();
+			for k in keys { body.append(localEnums.get(k)); }
+		}
+		if (localFnptrs.length > 0) {
+			Vector<string> keys = localFnptrs.keys();
+			keys.sort();
+			for k in keys { body.append(localFnptrs.get(k)); }
+		}
+		for part in ownTypesParts { body.append(part); }
+		if (localDecls.length > 0) {
+			Vector<string> keys = localDecls.keys();
+			keys.sort();
+			for (int i = 0; i < keys.length; i++) {
+				if (i > 0) { body.appendChar('\n'); }
+				body.append(localDecls.get(keys.get(i)));
+			}
+			body.append("\n\n");
+		}
+		if (localGlobals.length > 0) {
+			Vector<string> keys = localGlobals.keys();
+			keys.sort();
+			for (int i = 0; i < keys.length; i++) {
+				if (i > 0) { body.appendChar('\n'); }
+				body.append(localGlobals.get(keys.get(i)));
+			}
+			body.append("\n\n");
+		}
+		for part in ownGpuParts { body.append(part); }
+		for part in ownGlobalsParts { body.append(part); }
+		for part in ownObjcIfaceParts { body.append(part); }
+		for part in ownObjcImplParts { body.append(part); }
+		if (localFnDefs.length > 0) {
+			Vector<string> keys = localFnDefs.keys();
+			keys.sort();
+			for k in keys { body.append(localFnDefs.get(k)); }
+		}
+		for part in ownFunctionsParts { body.append(part); }
+		string bodyText = body.toString();
+
+		IRModule preamble = IRModule();
+		preamble.debug = self.options.debug;
+		preamble.batchRuntime = self.options.batchRuntime;
+		for decl in shared.sharedPreprocessor() { preamble.preprocessorDecls.push(decl); }
+		Map<string, bool> usedRoots = {};
+		RuntimeReferenceCollector.collectIdentifiers(bodyText, usedRoots, keptDeclRootsMap);
+		Vector<string> preambleRoots = usedRoots.keys();
+		preambleRoots.sort();
+		shared.mergeRoots(preamble, preambleRoots);
+
+		Map<string, bool> preambleHelpers = RuntimeReferenceCollector(self.input.runtimeHelpers).requiredBy(preamble);
+		for h in preambleHelpers.keys() { allHelpersMap.put(h, true); }
+		if (archive != null) {
+			for name in archive.archiveHelpers.keys() { allHelpersMap.remove(name); }
+		}
+		/* Transitive closure over helper catalog dependencies (matching Python definitions_for). */
+		Vector<string> pendingHelpers = allHelpersMap.keys();
+		while (pendingHelpers.length > 0) {
+			string hName = pendingHelpers.pop();
+			for dep in self.input.runtimeHelpers.dependencies(hName) {
+				if (!allHelpersMap.has(dep)) {
+					allHelpersMap.put(dep, true);
+					pendingHelpers.push(dep);
+				}
+			}
+		}
+		Vector<string> orderedHelpers = self.input.runtimeHelpers.selectedInCanonicalOrder(allHelpersMap);
+		Vector<string> finalHelpers = [];
+		for hName in orderedHelpers {
+			if (archive != null && archive.archiveHelpers.has(hName)) { continue; }
+			preamble.helpers.push(self.input.runtimeHelpers.source(hName, preamble.batchRuntime));
+			preamble.runtimeHelperNames.push(hName);
+			finalHelpers.push(hName);
+			for hdr in self.input.runtimeHelpers.headers(hName) { extraIncludesMap.put("1:" + hdr, true); }
+		}
+		finalHelpers.sort();
+		assembled.helpers = finalHelpers;
+
+		Vector<string> extraIncs = extraIncludesMap.keys();
+		extraIncs.sort();
+		for entry in extraIncs {
+			bool isSys = entry.startsWith("1:");
+			string hdr = entry.substring(2, entry.length - 2);
+			if (!preamble.hasInclude(hdr, isSys)) { preamble.preprocessorDecls.push(IRPreprocessorDecl.include(hdr, isSys)); }
+		}
+
+		string preambleText = shared.emitPreambleTrimmed(preamble, bodyText, allExportedSymbols, self.emitter());
+		string fullText = preambleText + bodyText;
+		if (self.options.debug) {
+			string debugCfile = FeNativeLinkPlan.outputPrefix(self.options.unitsPrefix) + "." + ModuleUnitCompiler.unitName(shard.name) + ".c";
+			fullText = CEmitter.fixFragmentLineResets(fullText, debugCfile);
+		}
+		assembled.kept = true;
+		assembled.text = fullText;
+		assembled.textDigest = BtrccFastDigest.digest(fullText);
+		return assembled;
+	}
+
 	/// Compiles all groups with incremental reuse, cross-unit effect solving, and C emission.
 	public ModuleUnitBuild compile() {
 		ModuleUnitProgram input = self.input;
@@ -2473,18 +3445,17 @@ class ModuleUnitCompiler {
 		CycleReturnBoundaryLowerer programBoundaries = CycleReturnBoundaryLowerer();
 		bool programReleases = programBoundaries.releasesCyclableValues(programUnit);
 		BtrccPhaseTimer.mark("u-program-unit");
-		Map<string, string> groupProgramIdentity = self.groupProgramDigests();
-		BtrccPhaseTimer.mark("u-digest");
 		Map<string, string> sources = self.groupSourceDigests();
 		self.groupSources = sources;
 		BtrccPhaseTimer.mark("u-sources");
 		string context = ModuleUnitCompiler.cacheContext(self.options, input.target, input.nativeDefines, archive != null ? archive.digest : "");
 		self.planShards();
+		ShardFactTable shardFacts = self.prepareShardFacts();
+		BtrccPhaseTimer.mark("u-digest");
 		Vector<ModuleUnitGroupState> states = [];
 		for name in self.groups.names() {
 			string source = sources.has(name) ? sources.get(name) : "";
 			if (!input.scopedInterfaces.has(name)) { throw "module group lacks an interface snapshot"; }
-			string scopedIdentity = ModuleUnitCompiler.scopedProgramIdentity(input.scopedInterfaces.get(name), groupProgramIdentity.get(name));
 			int shards = self.groupShards.has(name) ? self.groupShards.get(name) : 1;
 			int baseLines = self.groupLines.has(name) ? self.groupLines.get(name) : 0;
 			int genWeight = self.groupClassPlans.has(name) ? self.groupClassPlans.get(name) * 120 : 0;
@@ -2492,9 +3463,12 @@ class ModuleUnitCompiler {
 			for (int shard = 0; shard < shards; shard++) {
 				string stateName = shard == 0 ? name : name + "#shard:" + Strings.fromInt(shard);
 				string keyGroup = shards > 1 ? name + "#shard:" + Strings.fromInt(shard) + "/" + Strings.fromInt(shards) : name;
+				string shardKey = name + "\t" + Strings.fromInt(shard);
+				string scopedIdentity = ModuleUnitCompiler.scopedProgramIdentity(input.scopedInterfaces.get(name), shardFacts.shardProgramDigests.get(shardKey));
 				string identity = ModuleUnitCompiler.cacheKey(context, keyGroup, source, scopedIdentity);
 				ModuleUnitGroupState state = ModuleUnitGroupState(stateName, identity, name, shard, shards);
 				state.lines = shardWeight;
+				state.hasFragments = (shardFacts.shardClassPlans.has(shardKey) && shardFacts.shardClassPlans.get(shardKey).length > 0) || (shardFacts.shardMethodPlans.has(shardKey) && shardFacts.shardMethodPlans.get(shardKey).length > 0);
 				IBtrccArtifactCache? store = self.store;
 				if (store != null) {
 					BtrccPhaseTimer.mark("u-keys");
@@ -2533,6 +3507,9 @@ class ModuleUnitCompiler {
 					}
 					BtrccPhaseTimer.mark("u-record-parse");
 				}
+				if (state.record == null && state.hasFragments) {
+					self.expandShard(state, context, shardFacts, sources, shared);
+				}
 				states.push(state);
 			}
 		}
@@ -2543,13 +3520,14 @@ class ModuleUnitCompiler {
 		Vector<ModuleUnitGroupState> stale = [];
 		bool releases = false;
 		while (true) {
+			Vector<ModuleUnitGroupState> active = self.activeStates(states);
 			Vector<ModuleUnitGroupState> toLower = [];
-			for state in states { if (state.record == null && !state.stale) { toLower.push(state); } }
+			for state in active { if (state.record == null && !state.stale) { toLower.push(state); } }
 			if (toLower.length > 0) { self.lowerGroups(self.pool(local, shared, toLower.length), toLower, lowered); }
 			BtrccPhaseTimer.mark("u-lowered");
 			stale = [];
 			releases = programReleases;
-			for state in states {
+			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (state.stale) {
 					stale.push(state);
@@ -2567,13 +3545,13 @@ class ModuleUnitCompiler {
 			if (archive != null) {
 				for rule in archive.effectClauses { clauses.push(rule); }
 			}
-			for state in states {
+			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (state.stale) {
-					self.appendErrorRules(ModuleUnitCompiler.unitName(state.name), state.errorInputs.clauses, clauses, owners);
+					self.appendErrorRules(state.errorGroup, state.errorInputs.clauses, clauses, owners);
 					raises = raises || state.errorInputs.hasRaise;
 				} else if (record != null) {
-					self.appendErrorRules(ModuleUnitCompiler.unitName(state.name), record.effectClauses, clauses, owners);
+					self.appendErrorRules(state.errorGroup, record.effectClauses, clauses, owners);
 					raises = raises || record.hasRaise;
 				}
 			}
@@ -2588,10 +3566,10 @@ class ModuleUnitCompiler {
 				if (!ownedEntries.has(owner)) { Vector<string> fresh = []; ownedEntries.put(owner, fresh); }
 				ownedEntries.get(owner).push(entry);
 			}
-			for state in states {
+			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (state.stale || record == null) { continue; }
-				string owner = ModuleUnitCompiler.unitName(state.name);
+				string owner = state.errorGroup;
 				bool changed = false;
 				Vector<string> expected = [];
 				if (ownedEntries.has(owner)) { expected = ownedEntries.get(owner); }
@@ -2599,44 +3577,40 @@ class ModuleUnitCompiler {
 				for name in record.exports { if (name.startsWith("__btrc_entry_") && !expected.contains(name)) { changed = true; } }
 				for atom in record.effectReads.keys() { if (globalEffects.holds(atom) != record.effectReads.get(atom)) { changed = true; } }
 				if (changed) {
-					state.record = null;
-					state.stored = false;
+					self.invalidateEntry(state, context, shardFacts, sources, shared);
 					again = true;
 					self.relowered("error-effects");
 				}
 			}
-			for state in states {
+			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (!state.stale && record != null && (record.definesEntry && record.programRelease != releases)) {
-					state.record = null;
-					state.stored = false;
+					self.invalidateEntry(state, context, shardFacts, sources, shared);
 					again = true;
 					self.relowered("entry-release");
 				}
 			}
 			if (again) { continue; }
 			BtrccPhaseTimer.mark("u-error-effects");
-			Map<string, bool> needed = self.proveRealtime(self.pool(local, shared, stale.length), programUnit, states);
+			Map<string, bool> needed = self.proveRealtime(self.pool(local, shared, stale.length), programUnit, active);
 			BtrccPhaseTimer.mark("u-realtime");
-			for state in states {
+			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (state.stale || record == null) { continue; }
 				if (needed.has(state.name)) {
-					state.record = null;
-					state.stored = false;
+					self.invalidateEntry(state, context, shardFacts, sources, shared);
 					again = true;
 					self.relowered("realtime");
 				}
 			}
 			if (again) { continue; }
 			/* A reused unit is exact only for the instance members it kept. */
-			self.demandInstances(states, programGraph);
+			self.demandInstances(active, programGraph);
 			BtrccPhaseTimer.mark("u-demand");
-			for state in states {
+			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (!state.stale && record != null && !self.sameInstances(state.keptInstances, record.keptInstances)) {
-					state.record = null;
-					state.stored = false;
+					self.invalidateEntry(state, context, shardFacts, sources, shared);
 					again = true;
 					self.relowered("kept-instances");
 				}
@@ -2655,7 +3629,10 @@ class ModuleUnitCompiler {
 			message.set("releases", JSONValue.makeBool(releases));
 			message.set("key", JSONValue.makeString(state.key));
 			message.set("base", JSONValue.makeString(state.baseGroup));
-			string owner = ModuleUnitCompiler.unitName(state.name);
+			message.set("error-group", JSONValue.makeString(state.errorGroup));
+			message.set("fragment", JSONValue.makeBool(state.isFragment));
+			message.set("fragment-tag", JSONValue.makeString(state.fragmentTag));
+			string owner = state.errorGroup;
 			Vector<string> entries = [];
 			if (ownedEntries.has(owner)) { entries = ownedEntries.get(owner); }
 			message.set("entries", ModuleUnitRecord.stringsJson(entries));
@@ -2710,7 +3687,7 @@ class ModuleUnitCompiler {
 				}
 			}
 			state.helpers = record.helpers;
-			for helper in record.helpers { helperNames.put(helper, true); }
+			if (!state.isFragment) { for helper in record.helpers { helperNames.put(helper, true); } }
 			hostedReferences.extend(hosted);
 			bool storedInWorker = header.get("stored").isBool() && header.get("stored").asBool();
 			if (storedInWorker) {
@@ -2733,7 +3710,7 @@ class ModuleUnitCompiler {
 				record.declarationDigest = header.get("declarationDigest").isString() ? header.get("declarationDigest").asString() : shared.dependencyDigest(record.declarationRoots);
 				record.declarationTable = shared.tableDigest();
 				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept, record.textDigest);
-				record.releasesCyclable = header.get("releases").asBool();
+				record.releasesCyclable = state.isFragment ? state.releasesCyclable : header.get("releases").asBool();
 				record.definesEntry = header.get("entry").asBool();
 				record.programRelease = releases;
 				record.realtimeRoots = state.realtimeRoots;
@@ -2747,12 +3724,20 @@ class ModuleUnitCompiler {
 				}
 				IBtrccArtifactCache? store = self.store;
 				string recordText = hosted.length == 0 ? record.toText() : "";
-				if (store != null && !recordText.isEmpty()) {
-					BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recordText, record.text, self.interfaceHeader(state.baseGroup), linkPlanFragment);
-					storedPayload.textDigest = record.textDigest;
-					store.storeModuleUnit(state.key, storedPayload);
+				if (state.isFragment) {
+					if (record.kept) { state.payload = FragmentPayload.decode(record.text); }
+					if (store != null && !recordText.isEmpty()) {
+						store.storeModuleUnit(state.key, BtrccModuleUnitPayload(ModuleUnitCompiler.fragmentRecordPrefix() + recordText, record.text));
+					}
+					state.stored = store != null && !recordText.isEmpty();
+				} else {
+					if (store != null && !recordText.isEmpty()) {
+						BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recordText, record.text, self.interfaceHeader(state.baseGroup), linkPlanFragment);
+						storedPayload.textDigest = record.textDigest;
+						store.storeModuleUnit(state.key, storedPayload);
+					}
+					state.stored = store != null && !recordText.isEmpty();
 				}
-				state.stored = store != null && !recordText.isEmpty();
 			}
 			state.record = record;
 		}
@@ -2767,12 +3752,31 @@ class ModuleUnitCompiler {
 			for (int index = 0; index < workerTimings.length; index++) { BtrccPhaseTimer.worker(index, ModuleUnitCompiler.withUsage(workerTimings.get(index), started.usage(index))); }
 		}
 		BtrccPhaseTimer.mark("u-records");
-		/* The program unit gathers every helper any unit uses; the runtime
-		 * unit defines them. */
+		int instLowered = 0;
+		int instReused = 0;
 		for state in states {
+			if (state.expanded) {
+				lowered.put(state.name, true);
+				for frag in state.fragments {
+					if (frag.stale) { instLowered = instLowered + 1; }
+					else { instReused = instReused + 1; }
+				}
+				ModuleUnitRecord assembled = self.assembleShard(state, shared, releases, archive);
+				state.record = assembled;
+				IBtrccArtifactCache? store = self.store;
+				string recordText = hostedReferences.length == 0 ? assembled.toText() : "";
+				if (store != null && !recordText.isEmpty()) {
+					string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), assembled.text, assembled.kept, assembled.textDigest);
+					BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recordText, assembled.text, self.interfaceHeader(state.baseGroup), linkPlanFragment);
+					storedPayload.textDigest = assembled.textDigest;
+					store.storeModuleUnit(state.key, storedPayload);
+				}
+				state.stored = store != null && !recordText.isEmpty();
+			}
 			ModuleUnitRecord? record = state.record;
-			if (!state.stale && record != null) { for helper in record.helpers { helperNames.put(helper, true); } }
+			if (record != null) { for helper in record.helpers { helperNames.put(helper, true); } }
 		}
+		BtrccPhaseTimer.mark("u-assemble");
 		IROptimizer optimizer = IROptimizer(input.runtimeHelpers, analysis);
 		ErrorEffectSolution scope = analysis.unitSolution(programUnit, "unit-program", globalEffects.project(programInputs.mentions));
 		if (ownedEntries.has("unit-program")) { for entry in ownedEntries.get("unit-program") { scope.ownedEntries.put(entry, true); } }
@@ -2835,6 +3839,7 @@ class ModuleUnitCompiler {
 		 * graph would run a reverse-reachability proof over all of it. */
 		keep local;
 		BtrccPhaseTimer.note(f"module-units=lowered:{build.lowered.length},reused:{build.reused.length}");
+		if (instLowered > 0 || instReused > 0) { BtrccPhaseTimer.note(f"instance-store=lowered:{instLowered},reused:{instReused}"); }
 		for reason in self.relowerReasons.keys() { BtrccPhaseTimer.note(f"relowered-{reason}={self.relowerReasons.get(reason)}"); }
 		BtrccPhaseTimer.mark("u-emit");
 		return build;
@@ -2936,7 +3941,10 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		string baseGroup = message.get("base").isString() ? message.get("base").asString() : group;
 		int shardIndex = message.get("shard").isInt() ? message.get("shard").asInt() : 0;
 		int shardCount = message.get("shards").isInt() ? message.get("shards").asInt() : 1;
-		IRModule unit = self.compiler.lowerGroup(baseGroup, self.shared, shardIndex, shardCount);
+		string fragmentKind = message.get("fragment-kind").isString() ? message.get("fragment-kind").asString() : "";
+		string fragmentSymbol = message.get("fragment-symbol").isString() ? message.get("fragment-symbol").asString() : "";
+		string errorGroup = message.get("error-group").isString() && !message.get("error-group").asString().isEmpty() ? message.get("error-group").asString() : ModuleUnitCompiler.unitName(group);
+		IRModule unit = self.compiler.lowerGroup(baseGroup, self.shared, shardIndex, shardCount, fragmentKind, fragmentSymbol);
 		ModuleUnitGraph graph = ModuleUnitGraph.fromUnit(unit, self.compiler.lastInstanceNames());
 		self.compiler.addHostedRealtimeExternals(unit);
 		self.units.put(group, unit);
@@ -2960,7 +3968,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		reply.set("realtime-roots", ModuleUnitRecord.stringsJson(roots));
 		reply.set("realtime-safe", ModuleUnitRecord.stringsJson(safe));
 		ErrorEffectAnalysis analysis = ErrorEffectAnalysis(self.compiler.hostedAbi(), self.compiler.runtimeHelpers());
-		ErrorUnitInputs inputs = analysis.unitInputs(unit, ModuleUnitCompiler.unitName(group));
+		ErrorUnitInputs inputs = analysis.unitInputs(unit, errorGroup);
 		self.errorInputsByGroup.put(group, inputs);
 		Vector<string> rows = [];
 		for rule in inputs.clauses { rows.push(rule.row()); }
@@ -3009,7 +4017,10 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		Vector<string> values = [];
 		Vector<string> entries = [];
 		if (!ModuleUnitRecord.stringsFrom(message.get("error-atoms"), values) || !ModuleUnitRecord.stringsFrom(message.get("entries"), entries)) { throw "module unit lacks solved error facts"; }
-		ErrorEffectSolution scope = analysis.unitSolution(unit, ModuleUnitCompiler.unitName(group), values);
+		string errorGroup = message.get("error-group").isString() && !message.get("error-group").asString().isEmpty() ? message.get("error-group").asString() : ModuleUnitCompiler.unitName(group);
+		bool isFragment = message.get("fragment").isBool() && message.get("fragment").asBool();
+		string fragmentTag = message.get("fragment-tag").isString() ? message.get("fragment-tag").asString() : "";
+		ErrorEffectSolution scope = analysis.unitSolution(unit, errorGroup, values);
 		for entry in entries { scope.ownedEntries.put(entry, true); }
 		effectReads = scope.reads;
 		optimizer.unitErrorSolution = scope;
@@ -3028,6 +4039,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			for h in unit.runtimeHelperNames { helpers.push(h); }
 		}
 		helpers.sort();
+		if (isFragment) { FragmentLocalQualifier.qualify(unit, fragmentTag); }
 		bool kept = false;
 		Vector<string> exports = [];
 		bool definesEntry = false;
@@ -3049,15 +4061,19 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		exports.sort();
 		string text = "";
 		if (kept) {
-			self.compiler.prepareDebugPaths(unit, group);
-			text = self.shared.emitModuleUnitTrimmed(unit, self.compiler.emitter());
+			if (isFragment) {
+				text = self.compiler.emitter().emitFragment(unit, self.shared.providedNames(), self.shared.sharedIncludes()).encode();
+			} else {
+				self.compiler.prepareDebugPaths(unit, group);
+				text = self.shared.emitModuleUnitTrimmed(unit, self.compiler.emitter());
+			}
 		}
 		CycleReturnBoundaryLowerer boundaries = CycleReturnBoundaryLowerer();
 		bool releasesCyclable = boundaries.releasesCyclableValues(unit);
 		Vector<string> declRoots = self.declarationRoots.get(group);
 		string declDigest = self.shared.dependencyDigest(declRoots);
 		string textDigest = BtrccFastDigest.digest(text);
-		string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept, textDigest);
+		string linkPlanFragment = isFragment ? "" : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept, textDigest);
 		Map<string, bool> files = {};
 		if (self.consulted.has(group)) { for file in self.consulted.get(group).keys() { files.put(file, true); } }
 		Vector<string> sources = files.keys();
@@ -3074,7 +4090,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			for name in keptInstancesList { keptSet.put(name, true); }
 			for name in dropped.keys() { if (keptSet.has(name)) { droppedKept = true; break; } }
 		}
-		if (store != null && !cacheKey.isEmpty() && hosted.length == 0 && !droppedKept && hasKeptInstances && self.graphs.has(group) && self.errorInputsByGroup.has(group)) {
+		if (!isFragment && store != null && !cacheKey.isEmpty() && hosted.length == 0 && !droppedKept && hasKeptInstances && self.graphs.has(group) && self.errorInputsByGroup.has(group)) {
 			ModuleUnitRecord rec = ModuleUnitRecord();
 			rec.group = group;
 			rec.text = text;

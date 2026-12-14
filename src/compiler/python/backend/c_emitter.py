@@ -8,7 +8,9 @@ during IR generation. The emitter just formats.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import ClassVar
 
 from ..ir.lowering.types import CodegenError
@@ -99,6 +101,180 @@ EXPORT_MACRO = (
 )
 
 
+_FRAGMENT_CFILE = "__BTRC_FRAG_CFILE__"
+_FRAGMENT_RESET_PREFIX = "#line 0 /*__btrc_frag_reset__*/"
+
+
+@dataclass(slots=True)
+class FragmentPayload:
+    """Serialized emitted C sections of one cached template fragment (btrc-fragment-payload-v1)."""
+
+    exported: tuple[str, ...] = ()
+    extra_includes: tuple[str, ...] = ()
+    local_forwards: dict[str, str] = dataclass_field(default_factory=dict)
+    local_enums: dict[str, str] = dataclass_field(default_factory=dict)
+    local_fnptrs: dict[str, str] = dataclass_field(default_factory=dict)
+    local_decls: dict[str, str] = dataclass_field(default_factory=dict)
+    local_globals: dict[str, str] = dataclass_field(default_factory=dict)
+    local_fn_defs: dict[str, str] = dataclass_field(default_factory=dict)
+    own_types: str = ""
+    own_gpu: str = ""
+    own_globals: str = ""
+    own_objc_iface: str = ""
+    own_objc_impl: str = ""
+    own_functions: str = ""
+
+    HEADER = "btrc-fragment-payload-v1\n"
+
+    @staticmethod
+    def _utf8_len(text: str) -> int:
+        return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+    @classmethod
+    def _append_list(cls, parts: list[str], label: str, items: Sequence[str]) -> None:
+        ordered = sorted(set(items))
+        parts.append(f"{label}\t{len(ordered)}\n")
+        for item in ordered:
+            parts.append(f"{cls._utf8_len(item)}:{item}\n")
+
+    @classmethod
+    def _append_map(cls, parts: list[str], label: str, entries: Mapping[str, str]) -> None:
+        keys = sorted(entries)
+        parts.append(f"{label}\t{len(keys)}\n")
+        for key in keys:
+            value = entries[key]
+            parts.append(f"{cls._utf8_len(key)}:{key}\t{cls._utf8_len(value)}:{value}\n")
+
+    @classmethod
+    def _append_blob(cls, parts: list[str], label: str, text: str) -> None:
+        parts.append(f"{label}\t{cls._utf8_len(text)}\n{text}\n")
+
+    def encode(self) -> str:
+        """Encode every section with exact UTF-8 byte lengths."""
+        parts = [self.HEADER]
+        self._append_list(parts, "exported", self.exported)
+        self._append_list(parts, "extra-includes", self.extra_includes)
+        self._append_map(parts, "local-forwards", self.local_forwards)
+        self._append_map(parts, "local-enums", self.local_enums)
+        self._append_map(parts, "local-fnptrs", self.local_fnptrs)
+        self._append_map(parts, "local-decls", self.local_decls)
+        self._append_map(parts, "local-globals", self.local_globals)
+        self._append_map(parts, "local-fn-defs", self.local_fn_defs)
+        self._append_blob(parts, "own-types", self.own_types)
+        self._append_blob(parts, "own-gpu", self.own_gpu)
+        self._append_blob(parts, "own-globals", self.own_globals)
+        self._append_blob(parts, "own-objc-iface", self.own_objc_iface)
+        self._append_blob(parts, "own-objc-impl", self.own_objc_impl)
+        self._append_blob(parts, "own-functions", self.own_functions)
+        return "".join(parts)
+
+    @staticmethod
+    def _parse_int(raw: bytes) -> int:
+        if not raw or (len(raw) > 1 and raw[0] == ord("0")) or not raw.isdigit():
+            raise ValueError("malformed fragment payload integer")
+        value = int(raw)
+        if value > 2147483647:
+            raise ValueError("fragment payload integer overflow")
+        return value
+
+    @classmethod
+    def _read_header(cls, data: bytes, offset: int, label: bytes) -> tuple[int, int]:
+        nl = data.index(b"\n", offset)
+        line = data[offset:nl]
+        prefix = label + b"\t"
+        if not line.startswith(prefix):
+            raise ValueError("unexpected fragment section")
+        return cls._parse_int(line[len(prefix) :]), nl + 1
+
+    @classmethod
+    def _read_len_prefixed(cls, data: bytes, offset: int, delim: bytes) -> tuple[str, int]:
+        colon = data.index(b":", offset)
+        size = cls._parse_int(data[offset:colon])
+        start = colon + 1
+        end = start + size
+        if end + len(delim) > len(data) or data[end : end + len(delim)] != delim:
+            raise ValueError("truncated fragment field")
+        return data[start:end].decode("utf-8"), end + len(delim)
+
+    @classmethod
+    def _read_list(cls, data: bytes, offset: int, label: bytes) -> tuple[tuple[str, ...], int]:
+        count, offset = cls._read_header(data, offset, label)
+        items: list[str] = []
+        previous: str | None = None
+        for _ in range(count):
+            item, offset = cls._read_len_prefixed(data, offset, b"\n")
+            if previous is not None and item <= previous:
+                raise ValueError("unsorted or duplicate fragment list item")
+            previous = item
+            items.append(item)
+        return tuple(items), offset
+
+    @classmethod
+    def _read_map(cls, data: bytes, offset: int, label: bytes) -> tuple[dict[str, str], int]:
+        count, offset = cls._read_header(data, offset, label)
+        entries: dict[str, str] = {}
+        previous: str | None = None
+        for _ in range(count):
+            key, offset = cls._read_len_prefixed(data, offset, b"\t")
+            if previous is not None and key <= previous:
+                raise ValueError("unsorted or duplicate fragment map key")
+            previous = key
+            value, offset = cls._read_len_prefixed(data, offset, b"\n")
+            entries[key] = value
+        return entries, offset
+
+    @classmethod
+    def _read_blob(cls, data: bytes, offset: int, label: bytes) -> tuple[str, int]:
+        size, offset = cls._read_header(data, offset, label)
+        end = offset + size
+        if end + 1 > len(data) or data[end : end + 1] != b"\n":
+            raise ValueError("truncated fragment blob")
+        return data[offset:end].decode("utf-8"), end + 1
+
+    @classmethod
+    def decode(cls, text: str) -> FragmentPayload | None:
+        """Decode and validate a fragment payload, returning None if malformed."""
+        if not text.startswith(cls.HEADER) or "\0" in text:
+            return None
+        try:
+            data = text.encode("utf-8")
+            offset = len(cls.HEADER)
+            exported, offset = cls._read_list(data, offset, b"exported")
+            extra_includes, offset = cls._read_list(data, offset, b"extra-includes")
+            local_forwards, offset = cls._read_map(data, offset, b"local-forwards")
+            local_enums, offset = cls._read_map(data, offset, b"local-enums")
+            local_fnptrs, offset = cls._read_map(data, offset, b"local-fnptrs")
+            local_decls, offset = cls._read_map(data, offset, b"local-decls")
+            local_globals, offset = cls._read_map(data, offset, b"local-globals")
+            local_fn_defs, offset = cls._read_map(data, offset, b"local-fn-defs")
+            own_types, offset = cls._read_blob(data, offset, b"own-types")
+            own_gpu, offset = cls._read_blob(data, offset, b"own-gpu")
+            own_globals, offset = cls._read_blob(data, offset, b"own-globals")
+            own_objc_iface, offset = cls._read_blob(data, offset, b"own-objc-iface")
+            own_objc_impl, offset = cls._read_blob(data, offset, b"own-objc-impl")
+            own_functions, offset = cls._read_blob(data, offset, b"own-functions")
+            if offset != len(data):
+                return None
+            return cls(
+                exported=exported,
+                extra_includes=extra_includes,
+                local_forwards=local_forwards,
+                local_enums=local_enums,
+                local_fnptrs=local_fnptrs,
+                local_decls=local_decls,
+                local_globals=local_globals,
+                local_fn_defs=local_fn_defs,
+                own_types=own_types,
+                own_gpu=own_gpu,
+                own_globals=own_globals,
+                own_objc_iface=own_objc_iface,
+                own_objc_impl=own_objc_impl,
+                own_functions=own_functions,
+            )
+        except ValueError, UnicodeError, IndexError:
+            return None
+
+
 @dataclass(slots=True)
 class _BinaryGroup:
     node: IRBinOp
@@ -135,6 +311,8 @@ class CEmitter:
         self._static_asserts: dict[str, list[IRStaticAssert]] = {}
         # The C symbols this unit's module exports (@export).
         self._exported: frozenset[str] = frozenset()
+        # Fragment emission mode: emits #line reset placeholders resolved during shard assembly.
+        self._fragment_mode = False
 
     @staticmethod
     def _prepare_module(module: IRModule) -> None:
@@ -153,7 +331,13 @@ class CEmitter:
         self._line_filenames = {}
         return self._emit_unit(module, -1, 0, len(module.function_defs))
 
-    def emit_module_unit(self, module: IRModule, unit_path: str = "") -> str:
+    def emit_module_unit(
+        self,
+        module: IRModule,
+        unit_path: str = "",
+        *,
+        extra_exported: frozenset[str] = frozenset(),
+    ) -> str:
         """Emit one compilation group's unit of a module-unit program.
 
         Lowering already chose each definition's linkage, so it is kept. The
@@ -162,7 +346,222 @@ class CEmitter:
         """
         self._prepare_module(module)
         self._line_filenames = {}
-        return self._emit_unit(module, -1, 0, len(module.function_defs), runtime_definitions=False, unit_path=unit_path)
+        return self._emit_unit(
+            module,
+            -1,
+            0,
+            len(module.function_defs),
+            runtime_definitions=False,
+            unit_path=unit_path,
+            extra_exported=extra_exported,
+        )
+
+    def emit_fragment(
+        self,
+        module: IRModule,
+        shared_provided: Sequence[set[str] | frozenset[str]],
+        shared_includes: set[str] | frozenset[str],
+    ) -> FragmentPayload:
+        """Emit one template fragment (base, class instance, or method instance).
+
+        Shared declarations already owned by ``SharedDeclarations`` are skipped;
+        unit-local declarations/definitions are keyed for deterministic shard-level
+        deduplication, and fragment-owned definitions are emitted verbatim.
+        """
+        self._prepare_module(module)
+        self._line_filenames = {}
+        self._module = module
+        self._exported = frozenset(function.name for function in module.function_defs if function.c_export)
+        self._shared_linkage = False
+        self._declarations_only = False
+        self._include_once = True
+        self._debug_cfile = _FRAGMENT_CFILE
+        self._fragment_mode = True
+        try:
+            extra_includes = sorted(
+                {
+                    ("1:" if declaration.is_system else "0:") + declaration.header
+                    for declaration in module.preprocessor_decls
+                    if isinstance(declaration, IRInclude)
+                    and (("1:" if declaration.is_system else "0:") + declaration.header) not in shared_includes
+                }
+            )
+            local_forwards: dict[str, str] = {}
+            for declaration in module.struct_forwards:
+                if declaration.name not in shared_provided[0] and declaration.name not in local_forwards:
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_struct_forward(declaration)
+                    local_forwards[declaration.name] = "\n".join(self._lines)
+
+            local_enums: dict[str, str] = {}
+            local_fnptrs: dict[str, str] = {}
+            own_type_lines: list[str] = []
+            self._index_static_asserts(module)
+            for declaration in module.ordered_type_declarations:
+                if isinstance(declaration, IREnumDef):
+                    if declaration.name:
+                        if declaration.name in shared_provided[1]:
+                            continue
+                    elif declaration.values and all(value.name in shared_provided[1] for value in declaration.values):
+                        continue
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_enum_def(declaration)
+                    if not declaration.name:
+                        key = declaration.values[0].name if declaration.values else ""
+                        if key and key not in local_enums:
+                            local_enums[key] = "\n".join(self._lines) + "\n"
+                    else:
+                        own_type_lines.extend(self._lines)
+                elif isinstance(declaration, IRFunctionPointerTypedef):
+                    if declaration.name in shared_provided[2]:
+                        continue
+                    if declaration.name not in local_fnptrs:
+                        self._reset_lines()
+                        self._indent = 0
+                        self._emit_function_pointer_typedef(declaration)
+                        self._line("")
+                        local_fnptrs[declaration.name] = "\n".join(self._lines) + "\n"
+                elif isinstance(declaration, IRTypedefDef):
+                    if declaration.name in shared_provided[3]:
+                        continue
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_typedef(declaration)
+                    own_type_lines.extend(self._lines)
+                elif isinstance(declaration, IRTaggedUnionDef):
+                    if declaration.name in shared_provided[4]:
+                        continue
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_tagged_union(declaration)
+                    own_type_lines.extend(self._lines)
+                elif isinstance(declaration, IRStructDef):
+                    if declaration.name in shared_provided[5]:
+                        continue
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_struct(declaration)
+                    self._emit_static_asserts(declaration.name)
+                    own_type_lines.extend(self._lines)
+            self._reset_lines()
+            self._indent = 0
+            self._emit_remaining_static_asserts()
+            own_type_lines.extend(self._lines)
+            own_types = "\n".join(own_type_lines) + "\n" if own_type_lines else ""
+
+            local_decls: dict[str, str] = {}
+            for declaration in module.function_decls:
+                if (declaration.is_static or declaration.name not in shared_provided[6]) and (
+                    declaration.name not in local_decls
+                ):
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_function_decl(declaration)
+                    local_decls[declaration.name] = "\n".join(self._lines)
+            for func in module.function_defs:
+                if (func.is_static or func.name not in shared_provided[6]) and func.name not in local_decls:
+                    local_decls[func.name] = f"{self._function_signature(func)};"
+
+            local_globals: dict[str, str] = {}
+            for ext_name in sorted(module.external_gpu_entries):
+                key = "__gpu_ext_" + ext_name
+                if key not in local_globals:
+                    local_globals[key] = f"extern const BtrcGpuShaderDescriptor {ext_name};"
+
+            self._reset_lines()
+            self._indent = 0
+            self._emit_gpu_descriptors(module, define=True, declare_external=False)
+            own_gpu = "\n".join(self._lines) + "\n" if self._lines else ""
+
+            own_global_lines: list[str] = []
+            for declaration in module.global_decls:
+                if declaration.is_extern:
+                    if declaration.name not in shared_provided[7] and declaration.name not in local_globals:
+                        self._reset_lines()
+                        self._indent = 0
+                        self._emit_global_decl(declaration)
+                        local_globals[declaration.name] = "\n".join(self._lines)
+                else:
+                    self._reset_lines()
+                    self._indent = 0
+                    self._emit_global_decl(declaration)
+                    own_global_lines.extend(self._lines)
+            if own_global_lines:
+                own_global_lines.append("")
+            own_globals = "\n".join(own_global_lines) + "\n" if own_global_lines else ""
+
+            own_objc_iface_lines: list[str] = []
+            if module.objective_c_classes:
+                self._reset_lines()
+                self._indent = 0
+                for declaration in module.objective_c_classes:
+                    self._line(f"@class {declaration.name};")
+                self._line("")
+                for declaration in module.objective_c_classes:
+                    self._emit_objective_c_interface(declaration)
+                own_objc_iface_lines.extend(self._lines)
+            own_objc_iface = "\n".join(own_objc_iface_lines) + "\n" if own_objc_iface_lines else ""
+
+            own_objc_impl_lines: list[str] = []
+            if module.objective_c_classes:
+                self._reset_lines()
+                self._indent = 0
+                for declaration in module.objective_c_classes:
+                    self._emit_objective_c_implementation(declaration)
+                own_objc_impl_lines.extend(self._lines)
+            own_objc_impl = "\n".join(own_objc_impl_lines) + "\n" if own_objc_impl_lines else ""
+
+            local_fn_defs: dict[str, str] = {}
+            own_fn_lines: list[str] = []
+            for func in module.function_defs:
+                self._reset_lines()
+                self._indent = 0
+                self._emit_function(func)
+                if func.is_static:
+                    if func.name not in local_fn_defs:
+                        local_fn_defs[func.name] = "\n".join(self._lines) + "\n"
+                else:
+                    own_fn_lines.extend(self._lines)
+            own_functions = "\n".join(own_fn_lines) + "\n" if own_fn_lines else ""
+
+            return FragmentPayload(
+                exported=tuple(sorted(self._exported)),
+                extra_includes=tuple(extra_includes),
+                local_forwards=local_forwards,
+                local_enums=local_enums,
+                local_fnptrs=local_fnptrs,
+                local_decls=local_decls,
+                local_globals=local_globals,
+                local_fn_defs=local_fn_defs,
+                own_types=own_types,
+                own_gpu=own_gpu,
+                own_globals=own_globals,
+                own_objc_iface=own_objc_iface,
+                own_objc_impl=own_objc_impl,
+                own_functions=own_functions,
+            )
+        finally:
+            self._fragment_mode = False
+
+    @classmethod
+    def fix_fragment_line_resets(cls, text: str, debug_cfile: str) -> str:
+        """Resolve placeholder generated-#line directives across an assembled shard."""
+        if _FRAGMENT_RESET_PREFIX not in text:
+            return text
+        escaped = cls._c_line_filename(debug_cfile or "<btrc-generated>")
+        placeholder_file = f' "{_FRAGMENT_CFILE}"'
+        actual_file = f' "{escaped}"'
+        lines = text.split("\n")
+        prefix_len = len(_FRAGMENT_RESET_PREFIX)
+        for index, line in enumerate(lines):
+            if line.startswith(_FRAGMENT_RESET_PREFIX):
+                rest = line[prefix_len:]
+                if rest == placeholder_file:
+                    rest = actual_file
+                lines[index] = f"#line {index + 2}{rest}"
+        return "\n".join(lines)
 
     def emit_runtime_unit(self, module: IRModule) -> str:
         """Emit the runtime unit of a module-unit program: a module holding
@@ -238,6 +637,7 @@ class CEmitter:
         *,
         runtime_definitions: bool | None = None,
         unit_path: str = "",
+        extra_exported: frozenset[str] = frozenset(),
     ) -> str:
         """unit_index -1 is the whole program as one unit; 0 the primary of a
         split program; higher indices are secondaries. [first, end) selects
@@ -247,7 +647,9 @@ class CEmitter:
         self._reset_lines()
         self._indent = 0
         self._module = module
-        self._exported = frozenset(function.name for function in module.function_defs if function.c_export)
+        self._exported = (
+            frozenset(function.name for function in module.function_defs if function.c_export) | extra_exported
+        )
         self._shared_linkage = unit_index >= 0
         self._declarations_only = unit_index > 0
         self._include_once = runtime_definitions is not None
@@ -619,8 +1021,11 @@ class CEmitter:
                 self._line_filenames[filename] = self._c_line_filename(filename)
             suffix = f' "{self._line_filenames[filename]}"'
         if line is None:
-            self._generated_resets.append(len(self._lines))
-            self._lines.append(suffix)
+            if self._fragment_mode:
+                self._lines.append(f"{_FRAGMENT_RESET_PREFIX}{suffix}")
+            else:
+                self._generated_resets.append(len(self._lines))
+                self._lines.append(suffix)
         else:
             self._lines.append(f"#line {line}{suffix}")
 

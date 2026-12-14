@@ -1304,7 +1304,12 @@ def test_forked_workers_report_timing_through_the_owner(compiler: str, tmp_path,
     assert len(pids) == count and build.pid not in pids
     requests = [dict(entry.split(":") for entry in field["requests"].split(",")) for field in fields]
     assert all(set(entry) == {"lower", "realtime", "finish"} for entry in requests)
-    assert sum(int(entry["lower"]) for entry in requests) == lowered
+    # Expanded template shards dispatch their individual base and instance
+    # fragments to workers, so total lower requests are at least the group count
+    # and match finish requests one-for-one.
+    lower_requests = sum(int(entry["lower"]) for entry in requests)
+    assert lower_requests >= lowered
+    assert sum(int(entry["finish"]) for entry in requests) == lower_requests
     for line in build.workers:
         assert "w-wait=" in line
         for token in (

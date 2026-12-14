@@ -385,6 +385,24 @@ class DeclarationLowerer {
 				if (imported.language == "c" || imported.language == "java") { m.appendPreprocessorDecl(IRPreprocessorDecl.include(imported.header, false)); }
 			}
 		}
+		if (self.context.fragmentKind == "class" || self.context.fragmentKind == "method") {
+			if (facts != null && facts.moduleIndexComputed) {
+				for d in facts.preprocessorDecls {
+					DeclarationOwnershipScope preprocScope = self.context.beginOwnership(m, self.context.groupOfLine(d.line));
+					self.emitPreprocessor(d, m);
+					self.context.endOwnership(m, preprocScope);
+				}
+			} else {
+				for d in prog.declarations() {
+					if (d.kind == NK_PREPROCESSOR_DIRECTIVE) {
+						DeclarationOwnershipScope preprocScope = self.context.beginOwnership(m, self.context.groupOfLine(d.line));
+						self.emitPreprocessor(d, m);
+						self.context.endOwnership(m, preprocScope);
+					}
+				}
+			}
+			return;
+		}
 		/* Imported headers precede the headers required by their adapters. */
 		StdlibReachability? nativeReachability = self.context.reachability;
 		if (!self.context.declarationsElsewhere) {
@@ -3816,7 +3834,7 @@ class DeclarationLowerer {
 			IRPreprocessorDecl include = self.parseIncludeDirective(payload, source);
 			/* An imported C source defines symbols: only its importing group's
 			 * primary shard includes it, and others call its declarations. */
-			if ((self.context.foreignBody || (self.context.declarationsElsewhere && self.context.shardIndex > 0)) && include.header.endsWith(".c")) { return; }
+			if ((self.context.foreignBody || (self.context.declarationsElsewhere && (self.context.shardIndex > 0 || self.context.fragmentKind == "class" || self.context.fragmentKind == "method"))) && include.header.endsWith(".c")) { return; }
 			module.appendPreprocessorDecl(include);
 			return;
 		}

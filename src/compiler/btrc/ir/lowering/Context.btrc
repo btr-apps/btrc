@@ -3,6 +3,7 @@ import ../../frontend/Models.btrc;
 import ../../generated/ast/Node.btrc;
 import ../../syntax/Identity.btrc;
 import ../Model.btrc;
+import ./Generics.btrc;
 import ./ownership/Operands.btrc;
 import ../../analyzer/Reachability.btrc;
 
@@ -56,6 +57,11 @@ class LoweringProgramFacts {
 	public Map<string, Vector<FeNativeImportedDeclaration>> nativeDeclsByGroup = {};
 	public Map<string, Vector<int>> classPlanIndicesByGroup = {};
 	public Map<string, Vector<int>> methodPlanIndicesByGroup = {};
+	public bool genericPlansComputed = false;
+	public Vector<GenericClassLoweringPlan> classPlans = [];
+	public Vector<GenericMethodLoweringPlan> methodPlans = [];
+	public Map<string, GenericClassLoweringPlan> classPlanBySymbol = {};
+	public Map<string, GenericMethodLoweringPlan> methodPlanBySymbol = {};
 
 	public LoweringProgramFacts() {}
 }
@@ -152,6 +158,10 @@ class LoweringContext {
 	public string ownedGroup;
 	public int shardIndex;
 	public int shardCount;
+	/* Fragment lowering mode inside a template group: "" (whole shard), "base",
+	 * "class", or "method". */
+	public string fragmentKind;
+	public string fragmentSymbol;
 	public bool foreignBody;
 	public bool declarationsElsewhere;
 	public Map<string, string> groupOfFile;
@@ -272,6 +282,8 @@ class LoweringContext {
 		self.ownedGroup = "";
 		self.shardIndex = 0;
 		self.shardCount = 1;
+		self.fragmentKind = "";
+		self.fragmentSymbol = "";
 		self.foreignBody = false;
 		self.declarationsElsewhere = false;
 		self.groupOfFile = {};
@@ -282,11 +294,13 @@ class LoweringContext {
 
 	/* Lower only `ownedGroup`'s bodies; `groupOfFile` maps each source file to
 	 * its group, and files outside it belong to the program unit (""). */
-	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1) {
+	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
 		self.moduleUnits = true;
 		self.ownedGroup = ownedGroup;
 		self.shardIndex = shardIndex;
 		self.shardCount = shardCount > 0 ? shardCount : 1;
+		self.fragmentKind = fragmentKind;
+		self.fragmentSymbol = fragmentSymbol;
 		self.groupOfFile = groupOfFile;
 		self.declarationsElsewhere = declarationsElsewhere;
 	}
