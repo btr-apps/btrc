@@ -613,6 +613,7 @@ class CNativeImporter:
                 table.label,
                 table.reopen,
                 table.release,
+                table.executor,
             )
             parameters = [ast.Param(type=ast.TypeExpr(base=table.interface), name="receiver")]
             if table.label:

@@ -52,6 +52,34 @@ static inline void ReaderReadFromWorker(Reader* reader) {
     assert(pthread_create(&worker, NULL, readOnWorker, reader) == 0);
     assert(pthread_join(worker, NULL) == 0);
 }
+static void* exerciseOnWorker(void* raw) {
+    Reader* reader = raw;
+    for (int round = 0; round < 32; round++) {
+        unsigned char buffer[4] = {0, 0, 0, 0};
+        const char* name = reader->name(reader->user_data);
+        assert(name != NULL && strcmp(name, "memory.bin") == 0);
+        assert(reader->size(reader->user_data) == 8);
+        assert(reader->read(reader->user_data, buffer, 1, 4) == 4);
+        assert(buffer[0] == 1 && buffer[3] == 4);
+        Reader* clone = reader->open(reader->user_data, name);
+        assert(clone != NULL);
+        unsigned char tail[2] = {0, 0};
+        assert(clone->read(clone->user_data, tail, 6, 2) == 2);
+        assert(tail[0] == 6 && tail[1] == 7);
+        clone->close(clone);
+    }
+    return NULL;
+}
+static inline int ReaderExerciseAcrossWorkers(Reader* reader) {
+    pthread_t workers[4];
+    for (int i = 0; i < 4; i++) {
+        assert(pthread_create(&workers[i], NULL, exerciseOnWorker, reader) == 0);
+    }
+    for (int i = 0; i < 4; i++) {
+        assert(pthread_join(workers[i], NULL) == 0);
+    }
+    return 0;
+}
 """
 
 MANIFEST = """
@@ -107,11 +135,11 @@ def table_project(unique_project):
         manifest.read_text()
         .replace(
             "symbols = [",
-            'symbols = ["Reader", "ReaderClose", "ReaderConsume", "ReaderConsumeClone", "ReaderCloseClone", "ReaderTablesClosed", "ReaderReadFromWorker", ',
+            'symbols = ["Reader", "ReaderClose", "ReaderConsume", "ReaderConsumeClone", "ReaderCloseClone", "ReaderTablesClosed", "ReaderReadFromWorker", "ReaderExerciseAcrossWorkers", ',
         )
         .replace(
             "borrowed-parameters = [",
-            'borrowed-parameters = ["ReaderConsume.reader", "ReaderReadFromWorker.reader", ',
+            'borrowed-parameters = ["ReaderConsume.reader", "ReaderReadFromWorker.reader", "ReaderExerciseAcrossWorkers.reader", ',
         )
         + MANIFEST
     )
@@ -220,3 +248,57 @@ int main() {
     )
     result = native_compile(source)
     assert not result.successful
+
+
+@pytest.mark.parametrize("sanitize", [False, True])
+def test_callback_table_any_executor_runs_across_threads_atomically(table_project, native_compile, sanitize):
+    source, sdk, triple = table_project
+    manifest = source.parent.parent / "btrc.toml"
+    manifest.write_text(manifest.read_text().replace('executor = "caller"', 'executor = "any"', 1))
+    source.write_text(
+        PROGRAM
+        + """
+int main() {
+    var receiver = new MemorySource();
+    var reader = openReader(receiver, "memory.bin");
+    release receiver;
+    assert(destroyed == 0);
+    assert(ReaderExerciseAcrossWorkers(reader) == 0);
+    assert(destroyed == 0);
+    reader.close();
+    assert(destroyed == 1);
+    return 0;
+}
+"""
+    )
+    result = native_compile(source)
+    assert result.successful, str(result.failure) + str(result.diagnostics)
+    assert "_Atomic(long) claims;" in result.c_source
+    assert "atomic_fetch_add_explicit" in result.c_source
+    assert "atomic_fetch_sub_explicit" in result.c_source
+    assert "wrong thread" not in result.c_source
+    run_native_executable(result.c_source, source.parent.parent, sdk, triple, sanitize, frameworks=())
+
+
+def test_callback_table_any_executor_reference_and_selfhost_are_byte_identical(table_project, immutable_btrcc):
+    from tests.unit.python.native_import_fixtures import compile_source, selfhost_native_compiler
+
+    source, _, _ = table_project
+    manifest = source.parent.parent / "btrc.toml"
+    manifest.write_text(manifest.read_text().replace('executor = "caller"', 'executor = "any"', 1))
+    source.write_text(
+        PROGRAM
+        + """
+int main() {
+    var reader = openReader(new MemorySource(), "memory.bin");
+    assert(ReaderExerciseAcrossWorkers(reader) == 0);
+    reader.close();
+    return 0;
+}
+"""
+    )
+    ref = compile_source(source)
+    selfhost = selfhost_native_compiler(immutable_btrcc)(source)
+    assert ref.successful, str(ref.failure) + str(ref.diagnostics)
+    assert selfhost.successful, str(selfhost.failure) + str(selfhost.diagnostics)
+    assert ref.c_source == selfhost.c_source

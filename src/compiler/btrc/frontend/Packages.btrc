@@ -2096,9 +2096,11 @@ class FeManifestBlock {
 			for character in raw { if (character < '0' || character > '9') { FePackageFailure.fail("callback table context-index must be a nonnegative native parameter index"); } }
 			contextIndex = Strings.toInt(raw);
 		}
-		if (self.requiredText(prefix + "executor") != "caller") { FePackageFailure.fail("callback table executor currently requires caller"); }
+		string executor = self.requiredText(prefix + "executor");
+		if (executor != "caller" && executor != "any") { FePackageFailure.fail("callback table executor currently requires caller or any"); }
 		if (self.requiredText(prefix + "failure") != "abort") { FePackageFailure.fail("callback table failure currently requires abort"); }
 		var table = FeNativeCallbackTable(name, interfaceName, context, contextIndex);
+		table.executor = executor;
 		Vector<string> fields = [context];
 		Vector<string> methodNames = methods.keys();
 		methodNames.sortBy((string left, string right) => Strings.lessThan(left, right));

@@ -299,7 +299,7 @@ class CNativeImporter {
 			NativeNode exported = self.state.callbackExports.get(name);
 			string nativeType = exported.kind == NNK_NATIVE_TYPEDEF ? name : record.recordKind + " " + record.tagName;
 			var projection = FeNativeCallbackTableProjection(name, table.interfaceName, nativeType, table.context, table.contextIndex);
-			projection.label = table.label; projection.reopen = table.reopen; projection.releaseField = table.releaseField;
+			projection.label = table.label; projection.reopen = table.reopen; projection.releaseField = table.releaseField; projection.executor = table.executor;
 			Node projectedInterface = self.types.node(NK_INTERFACE_DECL); projectedInterface.name = table.interfaceName;
 			for index in range(table.methodNames.length) {
 				string method = table.methodNames.get(index); string field = table.methodFields.get(index);

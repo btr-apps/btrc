@@ -372,13 +372,16 @@ class CNativeLowerer {
 		self.context.referenceHelper("__btrc_safe_calloc");
 		var table = contract.callbackTable;
 		if (table == null) { throw "callback table adapter requires its table projection"; }
+		bool anyExecutor = table.executor == "any";
 		string prefix = "__btrc_native_table_" + table.resource; string holderName = prefix + "_holder"; string holderType = "struct " + holderName + "*";
 		Node receiverType = SemanticTypeSystem.namedClass(table.interfaceName); string receiverC = self.cTypes.lower(receiverType); string tableType = table.nativeType + "*";
 		module.structForwards.push(IRStructForward(holderName));
 		var holderDefinition = IRStructDef(); holderDefinition.name = holderName;
-		holderDefinition.fields = [IRStructField(receiverC, "receiver"), IRStructField("char*", "label"), IRStructField("long", "claims"), IRStructField("volatile int*", "thread")];
+		Vector<IRStructField> holderFields = [IRStructField(receiverC, "receiver"), IRStructField("char*", "label"), IRStructField(anyExecutor ? "_Atomic(long)" : "long", "claims")];
+		if (!anyExecutor) { holderFields.push(IRStructField("volatile int*", "thread")); }
+		holderDefinition.fields = holderFields;
 		module.structDefs.push(holderDefinition);
-		IRNode holder = IRNode.variable("holder"); IRNode claims = IRNode.fieldAccess(holder, "claims", true); IRNode receiver = IRNode.fieldAccess(holder, "receiver", true); IRNode label = IRNode.fieldAccess(holder, "label", true);
+		IRNode holder = IRNode.variable("holder"); IRNode claims = IRNode.fieldAccess(holder, "claims", true); IRNode claimsAddress = IRNode.addressOf(claims); IRNode receiver = IRNode.fieldAccess(holder, "receiver", true); IRNode label = IRNode.fieldAccess(holder, "label", true);
 		Vector<string> assignedFields = []; Vector<string> assignedFunctions = [];
 		for method in table.methods {
 			Vector<IRParam> parameters = []; Vector<IRNode> arguments = [receiver];
@@ -390,11 +393,17 @@ class CNativeLowerer {
 			Vector<IRNode> inner = [];
 			if (method.nativeReturn == "void") { inner.push(IRNode.expressionStatement(call)); } else { inner.push(IRNode.variableDeclaration(method.nativeReturn, "result", call)); }
 			if (method.nativeReturn == "void") { inner.push(IRNode.returnStatement(null)); } else { inner.push(IRNode.returnStatement(IRNode.variable("result"))); }
-			self.boundary.nativeUniqueFunction(module, prefix + "_" + method.name, method.nativeReturn, parameters, [self.tableHolder(holderType, IRNode.variable(parameters.get(table.contextIndex).name)), self.tableThreadGuard(holder), self.boundary.nativeCallbackBoundary(inner, module)]);
+			Vector<IRNode> methodBody = [self.tableHolder(holderType, IRNode.variable(parameters.get(table.contextIndex).name))];
+			if (!anyExecutor) { methodBody.push(self.tableThreadGuard(holder)); }
+			methodBody.push(self.boundary.nativeCallbackBoundary(inner, module));
+			self.boundary.nativeUniqueFunction(module, prefix + "_" + method.name, method.nativeReturn, parameters, methodBody);
 			assignedFields.push(method.field); assignedFunctions.push(prefix + "_" + method.name);
 		}
 		if (!table.label.isEmpty()) {
-			self.boundary.nativeUniqueFunction(module, prefix + "_label", "const char*", [IRParam("void*", "argument0")], [self.tableHolder(holderType, IRNode.variable("argument0")), self.tableThreadGuard(holder), IRNode.returnStatement(label)]);
+			Vector<IRNode> labelBody = [self.tableHolder(holderType, IRNode.variable("argument0"))];
+			if (!anyExecutor) { labelBody.push(self.tableThreadGuard(holder)); }
+			labelBody.push(IRNode.returnStatement(label));
+			self.boundary.nativeUniqueFunction(module, prefix + "_label", "const char*", [IRParam("void*", "argument0")], labelBody);
 			assignedFields.push(table.label); assignedFunctions.push(prefix + "_label");
 		}
 		if (!table.reopen.isEmpty()) { assignedFields.push(table.reopen); assignedFunctions.push(prefix + "_reopen"); }
@@ -405,17 +414,21 @@ class CNativeLowerer {
 			IRNode.assignment(IRNode.fieldAccess(nativeTable, table.context, true), IRNode.cast("void*", holder))
 		];
 		for index in range(assignedFields.length) { allocation.push(IRNode.assignment(IRNode.fieldAccess(nativeTable, assignedFields.get(index), true), IRNode.functionReference(assignedFunctions.get(index)))); }
-		allocation.push(IRNode.assignment(claims, IRNode.binary(claims, "+", IRNode.literal("1"))));
+		if (anyExecutor) {
+			allocation.push(IRNode.expressionStatement(IRNode.call("atomic_fetch_add_explicit", [claimsAddress, IRNode.literal("1L"), IRNode.variable("memory_order_relaxed")])));
+		} else {
+			allocation.push(IRNode.assignment(claims, IRNode.binary(claims, "+", IRNode.literal("1"))));
+		}
 		allocation.push(IRNode.returnStatement(nativeTable));
 		self.boundary.nativeUniqueFunction(module, prefix + "_table", tableType, [IRParam(holderType, "holder")], allocation);
 		if (!table.reopen.isEmpty()) {
 			IRNode name = IRNode.variable("argument1");
 			IRNode mismatch = IRNode.binary(IRNode.binary(name, "==", IRNode.literal("NULL")), "||", IRNode.binary(IRNode.call("strcmp", [name, label]), "!=", IRNode.literal("0")));
-			self.boundary.nativeUniqueFunction(module, prefix + "_reopen", tableType, [IRParam("void*", "argument0"), IRParam("const char*", "argument1")], [
-				self.tableHolder(holderType, IRNode.variable("argument0")), self.tableThreadGuard(holder),
-				IRNode.ifStatement(mismatch, IRNode.block([IRNode.returnStatement(IRNode.literal("NULL"))]), null),
-				IRNode.returnStatement(IRNode.call(prefix + "_table", [holder]))
-			]);
+			Vector<IRNode> reopenBody = [self.tableHolder(holderType, IRNode.variable("argument0"))];
+			if (!anyExecutor) { reopenBody.push(self.tableThreadGuard(holder)); }
+			reopenBody.push(IRNode.ifStatement(mismatch, IRNode.block([IRNode.returnStatement(IRNode.literal("NULL"))]), null));
+			reopenBody.push(IRNode.returnStatement(IRNode.call(prefix + "_table", [holder])));
+			self.boundary.nativeUniqueFunction(module, prefix + "_reopen", tableType, [IRParam("void*", "argument0"), IRParam("const char*", "argument1")], reopenBody);
 		}
 		if (!table.releaseField.isEmpty()) {
 			IRNode argument = IRNode.variable("argument0");
@@ -424,20 +437,26 @@ class CNativeLowerer {
 				IRNode.expressionStatement(IRNode.call("free", [label])),
 				IRNode.expressionStatement(IRNode.call("free", [holder]))
 			];
-			self.boundary.nativeUniqueFunction(module, prefix + "_release", "void", [IRParam(tableType, "argument0")], [
+			Vector<IRNode> releaseBody = [
 				IRNode.ifStatement(IRNode.binary(argument, "==", IRNode.literal("NULL")), IRNode.block([IRNode.returnStatement(null)]), null),
-				self.tableHolder(holderType, IRNode.fieldAccess(argument, table.context, true)), self.tableThreadGuard(holder),
-				IRNode.expressionStatement(IRNode.call("free", [argument])),
-				IRNode.assignment(claims, IRNode.binary(claims, "-", IRNode.literal("1"))),
-				IRNode.ifStatement(IRNode.binary(claims, "==", IRNode.literal("0")), self.boundary.nativeCallbackBoundary(finalRelease, module), null)
-			]);
+				self.tableHolder(holderType, IRNode.fieldAccess(argument, table.context, true))
+			];
+			if (!anyExecutor) { releaseBody.push(self.tableThreadGuard(holder)); }
+			releaseBody.push(IRNode.expressionStatement(IRNode.call("free", [argument])));
+			if (anyExecutor) {
+				releaseBody.push(IRNode.ifStatement(IRNode.binary(IRNode.call("atomic_fetch_sub_explicit", [claimsAddress, IRNode.literal("1L"), IRNode.variable("memory_order_acq_rel")]), "==", IRNode.literal("1L")), self.boundary.nativeCallbackBoundary(finalRelease, module), null));
+			} else {
+				releaseBody.push(IRNode.assignment(claims, IRNode.binary(claims, "-", IRNode.literal("1"))));
+				releaseBody.push(IRNode.ifStatement(IRNode.binary(claims, "==", IRNode.literal("0")), self.boundary.nativeCallbackBoundary(finalRelease, module), null));
+			}
+			self.boundary.nativeUniqueFunction(module, prefix + "_release", "void", [IRParam(tableType, "argument0")], releaseBody);
 		}
 		Vector<IRParam> createParameters = [IRParam(receiverC, "receiver")];
 		Vector<IRNode> create = [
 			IRNode.variableDeclaration(holderType, "holder", IRNode.cast(holderType, IRNode.call("__btrc_safe_calloc", [IRNode.literal("1"), IRNode.sizeofType("struct " + holderName)]))),
 			IRNode.assignment(receiver, IRNode.variable("receiver")),
 			IRNode.expressionStatement(self.managedLifetime.retainValue(IRNode.variable("receiver"), receiverType)),
-			IRNode.assignment(IRNode.fieldAccess(holder, "thread", true), self.boundary.threadToken())
+			anyExecutor ? IRNode.expressionStatement(IRNode.call("atomic_init", [claimsAddress, IRNode.literal("0L")])) : IRNode.assignment(IRNode.fieldAccess(holder, "thread", true), self.boundary.threadToken())
 		];
 		if (!table.label.isEmpty()) {
 			createParameters.push(IRParam("char*", "label"));

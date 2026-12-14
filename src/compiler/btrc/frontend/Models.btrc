@@ -401,11 +401,12 @@ class FeNativeCallbackTable {
 	public string label = "";
 	public string reopen = "";
 	public string releaseField = "";
+	public string executor = "caller";
 	public FeNativeCallbackTable(string name, string interfaceName, string context, int contextIndex) {
 		self.name = name; self.interfaceName = interfaceName; self.context = context; self.contextIndex = contextIndex;
 	}
 
-	public string identity() { return f"{self.name}:{self.interfaceName}:{self.context}:{self.contextIndex}:{self.label}:{self.reopen}:{self.releaseField}:" + Strings.join(self.methodNames, ",") + ":" + Strings.join(self.methodFields, ","); }
+	public string identity() { return f"{self.name}:{self.interfaceName}:{self.context}:{self.contextIndex}:{self.executor}:{self.label}:{self.reopen}:{self.releaseField}:" + Strings.join(self.methodNames, ",") + ":" + Strings.join(self.methodFields, ","); }
 }
 
 /* An SDK-owned function table that BTRC calls through its object's unique
@@ -805,12 +806,13 @@ class FeNativeCallbackTableProjection {
 	public string label = "";
 	public string reopen = "";
 	public string releaseField = "";
+	public string executor = "caller";
 	public FeNativeCallbackTableProjection(string resource, string interfaceName, string nativeType, string context, int contextIndex) {
 		self.resource = resource; self.interfaceName = interfaceName; self.nativeType = nativeType; self.context = context; self.contextIndex = contextIndex;
 	}
 
 	public string identity() {
-		string identity = f"{self.resource}:{self.interfaceName}:{self.nativeType}:{self.context}:{self.contextIndex}:{self.label}:{self.reopen}:{self.releaseField}";
+		string identity = f"{self.resource}:{self.interfaceName}:{self.nativeType}:{self.context}:{self.contextIndex}:{self.executor}:{self.label}:{self.reopen}:{self.releaseField}";
 		for method in self.methods { identity = identity + ":" + method.name + "=" + method.field + "(" + Strings.join(method.nativeParameters, ",") + ")" + method.nativeReturn; }
 		return identity;
 	}

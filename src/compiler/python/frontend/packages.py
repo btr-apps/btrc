@@ -394,6 +394,7 @@ class NativeCallbackTable:
     label: str = ""
     reopen: str = ""
     release: str = ""
+    executor: str = "caller"
 
 
 @dataclass(frozen=True)
@@ -2940,8 +2941,9 @@ class PackageManifestValidator:
         index = table.get("context-index", 0)
         if type(index) is not int or index < 0 or index > 999999999:
             raise ValueError(f"{location}.context-index must be a nonnegative native parameter index")
-        if table["executor"] != "caller":
-            raise ValueError(f"{location}.executor currently requires caller")
+        executor = table["executor"]
+        if executor not in {"caller", "any"}:
+            raise ValueError(f"{location}.executor currently requires caller or any")
         if table["failure"] != "abort":
             raise ValueError(f"{location}.failure currently requires abort")
         methods = table["methods"]
@@ -2964,7 +2966,7 @@ class PackageManifestValidator:
             raise ValueError(f"{location}: name and interface must be distinct from selected symbols")
         if any(method in {"close", "isOpen"} for method, _ in projected):
             raise ValueError(f"{location}.methods cannot shadow resource operations")
-        return NativeCallbackTable(name, interface, context, index, projected, **optional)
+        return NativeCallbackTable(name, interface, context, index, projected, **optional, executor=executor)
 
     def _initializer_bindings(self, values, binding, context):
         if not isinstance(values, dict):

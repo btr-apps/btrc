@@ -1224,6 +1224,9 @@ class CNativeLowerer:
     def _emit_callback_table_adapter(self, declaration, contract):
         """One holder claim per live SDK table: the original and every SDK reopen."""
         table = contract.callback_table
+        any_executor = table.executor == "any"
+        if any_executor:
+            self._session.require_runtime_header("stdatomic.h")
         prefix = f"__btrc_native_table_{table.resource}"
         holder_name = prefix + "_holder"
         holder_type = CType(f"struct {holder_name}*")
@@ -1231,20 +1234,18 @@ class CNativeLowerer:
         receiver_c = CType(self._types.render(receiver_type))
         table_type = CType(table.native_type + "*")
         self._session.module.struct_forwards.append(IRStructForward(holder_name))
-        self._session.module.struct_defs.append(
-            IRStructDef(
-                holder_name,
-                [
-                    IRStructField(receiver_c, "receiver"),
-                    IRStructField(CType("char*"), "label"),
-                    IRStructField(CType("long"), "claims"),
-                    IRStructField(CType("volatile int*"), "thread"),
-                ],
-            )
-        )
+        holder_fields = [
+            IRStructField(receiver_c, "receiver"),
+            IRStructField(CType("char*"), "label"),
+            IRStructField(CType("_Atomic(long)" if any_executor else "long"), "claims"),
+        ]
+        if not any_executor:
+            holder_fields.append(IRStructField(CType("volatile int*"), "thread"))
+        self._session.module.struct_defs.append(IRStructDef(holder_name, holder_fields))
         self._session.require_helper("__btrc_safe_calloc")
         holder = IRVar("holder")
         claims = IRFieldAccess(holder, "claims", arrow=True)
+        claims_address = IRAddressOf(claims)
         receiver = IRFieldAccess(holder, "receiver", arrow=True)
         label = IRFieldAccess(holder, "label", arrow=True)
 
@@ -1287,30 +1288,34 @@ class CNativeLowerer:
             call = IRCall(f"{table.interface}_{method.name}", [receiver, *arguments])
             inner = [IRExprStmt(call)] if result.text == "void" else [IRVarDecl(result, "result", init=call)]
             inner.append(IRReturn(None if result.text == "void" else IRVar("result")))
-            define(
-                f"{prefix}_{method.name}",
-                result,
-                params,
-                [
-                    load(IRVar(params[table.context_index].name)),
-                    thread_guard(),
-                    self._exceptions.native_callback_boundary(IRBlock(inner)),
-                ],
-            )
+            method_body = [load(IRVar(params[table.context_index].name))]
+            if not any_executor:
+                method_body.append(thread_guard())
+            method_body.append(self._exceptions.native_callback_boundary(IRBlock(inner)))
+            define(f"{prefix}_{method.name}", result, params, method_body)
             assignments.append((method.field, f"{prefix}_{method.name}"))
         if table.label:
-            define(
-                f"{prefix}_label",
-                CType("const char*"),
-                [IRParam(CType("void*"), "argument0")],
-                [load(IRVar("argument0")), thread_guard(), IRReturn(label)],
-            )
+            label_body = [load(IRVar("argument0"))]
+            if not any_executor:
+                label_body.append(thread_guard())
+            label_body.append(IRReturn(label))
+            define(f"{prefix}_label", CType("const char*"), [IRParam(CType("void*"), "argument0")], label_body)
             assignments.append((table.label, f"{prefix}_label"))
         if table.reopen:
             assignments.append((table.reopen, f"{prefix}_reopen"))
         if table.release:
             assignments.append((table.release, f"{prefix}_release"))
         native_table = IRVar("table")
+        claim_increment = (
+            IRExprStmt(
+                IRCall(
+                    "atomic_fetch_add_explicit",
+                    [claims_address, IRLiteral("1L"), IRVar("memory_order_relaxed")],
+                )
+            )
+            if any_executor
+            else IRAssign(claims, IRBinOp(claims, "+", IRLiteral("1")))
+        )
         body = [
             IRVarDecl(
                 table_type,
@@ -1324,7 +1329,7 @@ class CNativeLowerer:
                 IRAssign(IRFieldAccess(native_table, field, arrow=True), IRFunctionRef(function))
                 for field, function in assignments
             ),
-            IRAssign(claims, IRBinOp(claims, "+", IRLiteral("1"))),
+            claim_increment,
             IRReturn(native_table),
         ]
         define(f"{prefix}_table", table_type, [IRParam(holder_type, "holder")], body)
@@ -1335,16 +1340,20 @@ class CNativeLowerer:
                 "||",
                 IRBinOp(IRCall("strcmp", [name, label]), "!=", IRLiteral("0")),
             )
+            reopen_body = [load(IRVar("argument0"))]
+            if not any_executor:
+                reopen_body.append(thread_guard())
+            reopen_body.extend(
+                [
+                    IRIf(mismatch, IRBlock([IRReturn(IRLiteral("NULL"))])),
+                    IRReturn(IRCall(f"{prefix}_table", [holder])),
+                ]
+            )
             define(
                 f"{prefix}_reopen",
                 table_type,
                 [IRParam(CType("void*"), "argument0"), IRParam(CType("const char*"), "argument1")],
-                [
-                    load(IRVar("argument0")),
-                    thread_guard(),
-                    IRIf(mismatch, IRBlock([IRReturn(IRLiteral("NULL"))])),
-                    IRReturn(IRCall(f"{prefix}_table", [holder])),
-                ],
+                reopen_body,
             )
         if table.release:
             argument = IRVar("argument0")
@@ -1353,22 +1362,44 @@ class CNativeLowerer:
                 IRExprStmt(IRCall("free", [label])),
                 IRExprStmt(IRCall("free", [holder])),
             ]
-            define(
-                f"{prefix}_release",
-                CType("void"),
-                [IRParam(table_type, "argument0")],
-                [
-                    IRIf(IRBinOp(argument, "==", IRLiteral("NULL")), IRBlock([IRReturn(None)])),
-                    load(IRFieldAccess(argument, table.context, arrow=True)),
-                    thread_guard(),
-                    IRExprStmt(IRCall("free", [argument])),
-                    IRAssign(claims, IRBinOp(claims, "-", IRLiteral("1"))),
+            release_body = [
+                IRIf(IRBinOp(argument, "==", IRLiteral("NULL")), IRBlock([IRReturn(None)])),
+                load(IRFieldAccess(argument, table.context, arrow=True)),
+            ]
+            if not any_executor:
+                release_body.append(thread_guard())
+            release_body.append(IRExprStmt(IRCall("free", [argument])))
+            if any_executor:
+                release_body.append(
                     IRIf(
-                        IRBinOp(claims, "==", IRLiteral("0")), self._exceptions.native_callback_boundary(IRBlock(final))
-                    ),
-                ],
-            )
+                        IRBinOp(
+                            IRCall(
+                                "atomic_fetch_sub_explicit",
+                                [claims_address, IRLiteral("1L"), IRVar("memory_order_acq_rel")],
+                            ),
+                            "==",
+                            IRLiteral("1L"),
+                        ),
+                        self._exceptions.native_callback_boundary(IRBlock(final)),
+                    )
+                )
+            else:
+                release_body.extend(
+                    [
+                        IRAssign(claims, IRBinOp(claims, "-", IRLiteral("1"))),
+                        IRIf(
+                            IRBinOp(claims, "==", IRLiteral("0")),
+                            self._exceptions.native_callback_boundary(IRBlock(final)),
+                        ),
+                    ]
+                )
+            define(f"{prefix}_release", CType("void"), [IRParam(table_type, "argument0")], release_body)
         create_params = [IRParam(receiver_c, "receiver")]
+        init_sync = (
+            IRExprStmt(IRCall("atomic_init", [claims_address, IRLiteral("0L")]))
+            if any_executor
+            else IRAssign(IRFieldAccess(holder, "thread", arrow=True), self._boundary.thread_token())
+        )
         body = [
             IRVarDecl(
                 holder_type,
@@ -1380,7 +1411,7 @@ class CNativeLowerer:
             ),
             IRAssign(receiver, IRVar("receiver")),
             IRExprStmt(self._lifetime.retain_value(IRVar("receiver"), receiver_type)),
-            IRAssign(IRFieldAccess(holder, "thread", arrow=True), self._boundary.thread_token()),
+            init_sync,
         ]
         if table.label:
             create_params.append(IRParam(CType("char*"), "label"))

@@ -252,7 +252,7 @@ class Receiver implements IAdmission {
         if (nativeFailed) { failures++; }
         assert(AdmissionBase.live() == 1 && destroyed == 0);
         afterCount++; depth--;
-        puts("after press"); fflush(stdout);
+        puts("after press");
         if ((mode >= 5 && mode <= 10) || mode == 24) { assert(scope().cancel() == CALLBACK_CANCELLATION_PENDING); }
         if (mode == 3 || mode == 4 || mode == 6) { assert(scope().pollCompletion() == CALLBACK_CANCELLATION_PENDING); }
         if (mode == 8 || mode == 9 || mode == 10 || mode == 24 || mode == 25) {
@@ -288,7 +288,7 @@ class Receiver implements IAdmission {
             assert(!invokedSuper && !nativeFailed && beforeCount == 0 && depth == 0);
             assert(AdmissionArgument.live() == 0 && AdmissionBase.live() == 1 && destroyed == 0);
             afterCount++;
-            puts("after null argument"); fflush(stdout);
+            puts("after null argument");
             object = null; receiver = null;
             return;
         }
@@ -303,11 +303,12 @@ class Receiver implements IAdmission {
     public void __del__() {
         assert(depth == 0);
         destroyed++;
-        puts("receiver released"); fflush(stdout);
+        puts("receiver released");
         if (mode == 24 || mode == 25) { throw "receiver destruction failure"; }
     }
 }
 int main() {
+    setvbuf(stdout, (char*)null, (int)_IONBF, (size_t)0);
     heldScope = CallbackScope();
     receiver = Receiver();
     if (mode == 15) { assert(scope().cancel() == CALLBACK_CANCELLATION_COMPLETE); }

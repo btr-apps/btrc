@@ -96,6 +96,7 @@ class NativeCallbackTableProjection:
     label: str = ""
     reopen: str = ""
     release: str = ""
+    executor: str = "caller"
 
 
 @dataclass(frozen=True)
