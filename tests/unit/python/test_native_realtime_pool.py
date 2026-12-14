@@ -154,8 +154,10 @@ def test_jitter_benchmark_renders_what_one_thread_renders(tmp_path: Path) -> Non
     """A short paced run of the benchmark: every period's mix equals the inline one."""
     executable = tmp_path / "pool-jitter"
     _build_c(executable, "WorkerPoolJitter.c")
+    # Pass a 2 s per-period run timeout so unpromoted, busy CI hosts do not
+    # abort a render mid-graph at 2.667 ms and desync IIR filter state.
     ran = subprocess.run(
-        [str(executable), "200", "32", "4"],
+        [str(executable), "200", "32", "4", "2000000000"],
         capture_output=True,
         text=True,
         timeout=RUN_TIMEOUT,

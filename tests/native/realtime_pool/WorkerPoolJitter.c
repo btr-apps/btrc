@@ -8,10 +8,13 @@
  * render time's median, 99th percentile, 99.9th percentile and maximum, the
  * worst lateness of the wake-up and how many periods the render overran.
  *
- *     WorkerPoolJitter [periods] [tracks] [stages]
+ *     WorkerPoolJitter [periods] [tracks] [stages] [timeout_ns]
  *
  * Every render is checked against the first inline render, so the benchmark
- * also fails when a run computes something else. */
+ * also fails when a run computes something else. `timeout_ns` defaults to one
+ * device period (2.667 ms); pass a larger bound (or 0 for untimed) when
+ * verifying render equivalence on an unpromoted or busy CI host without
+ * aborting a render mid-graph on scheduler preemption. */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -122,24 +125,24 @@ static void sleepUntil(long long deadline) {
 /* Renders `periods` periods paced at the device period; returns 0 when every
  * render matched the reference master block. */
 static int measure(const char *label, Mixer *mixer, BtrcRealtimeGraph graph, int workers, int periods,
-                   float *reference, long long *renderTimes) {
+                   long long timeoutNs, float *reference, long long *renderTimes) {
     BtrcRealtimePool pool = workers > 0 ? btrcRealtimePoolOpen(workers, PERIOD_NS) : NULL;
     if (workers > 0 && pool == NULL) { return 1; }
     resetFilters(mixer);
     float *master = mixer->blocks + (size_t)(mixer->tracks + mixer->buses) * FRAMES;
-    int mismatches = 0, overruns = 0;
+    int timeouts = 0, mismatches = 0, overruns = 0;
     long long worstLate = 0, deadline = btrcRealtimeNowNanoseconds() + PERIOD_NS;
     for (int p = 0; p < periods; p++) {
         sleepUntil(deadline);
         long long start = btrcRealtimeNowNanoseconds();
         if (start - deadline > worstLate) { worstLate = start - deadline; }
         btrcRealtimePoolBeginPeriod(pool);
-        int status = btrcRealtimePoolRun(pool, graph, -1, render, mixer, PERIOD_NS);
+        int status = btrcRealtimePoolRun(pool, graph, -1, render, mixer, timeoutNs);
         btrcRealtimePoolEndPeriod(pool);
         long long took = btrcRealtimeNowNanoseconds() - start;
         renderTimes[p] = took;
         if (took > PERIOD_NS) { overruns++; }
-        if (status != BTRC_REALTIME_RUN_COMPLETE) { mismatches++; }
+        if (status != BTRC_REALTIME_RUN_COMPLETE) { timeouts++; }
         if (memcmp(reference + (size_t)p * FRAMES, master, sizeof(float) * FRAMES) != 0) {
             mismatches++;
         }
@@ -147,7 +150,7 @@ static int measure(const char *label, Mixer *mixer, BtrcRealtimeGraph graph, int
         if (btrcRealtimeNowNanoseconds() > deadline) { deadline = btrcRealtimeNowNanoseconds() + PERIOD_NS; }
     }
     int promoted = btrcRealtimePoolPromotedWorkers(pool);
-    if (pool != NULL && !btrcRealtimePoolWaitIdle(pool, 2000)) { mismatches++; }
+    if (pool != NULL && !btrcRealtimePoolWaitIdle(pool, 2000)) { timeouts++; }
     btrcRealtimePoolClose(pool);
     qsort(renderTimes, (size_t)periods, sizeof(long long), compareLong);
     long long p50 = renderTimes[periods / 2];
@@ -158,15 +161,18 @@ static int measure(const char *label, Mixer *mixer, BtrcRealtimeGraph graph, int
            "wake late max %6.1f us  overruns %d of %d\n",
            label, workers, promoted, (double)p50 / 1000.0, (double)p99 / 1000.0, (double)p999 / 1000.0,
            (double)worst / 1000.0, (double)worstLate / 1000.0, overruns, periods);
-    if (mismatches != 0) { fprintf(stderr, "%s: %d periods differed from the inline render\n", label, mismatches); }
-    return mismatches != 0;
+    if (timeouts != 0 || mismatches != 0) {
+        fprintf(stderr, "%s: %d periods timed out, %d differed from the inline render\n", label, timeouts, mismatches);
+    }
+    return timeouts != 0 || mismatches != 0;
 }
 
 int main(int argc, char **argv) {
     int periods = argc > 1 ? atoi(argv[1]) : 6000;
     int tracks = argc > 2 ? atoi(argv[2]) : 96;
     int stages = argc > 3 ? atoi(argv[3]) : 24;
-    if (periods < 10 || tracks < 1 || stages < 1) { return 2; }
+    long long timeoutNs = argc > 4 ? strtoll(argv[4], NULL, 10) : PERIOD_NS;
+    if (periods < 10 || tracks < 1 || stages < 1 || timeoutNs < 0) { return 2; }
     Mixer mixer;
     mixer.tracks = tracks;
     mixer.buses = (tracks + TRACKS_PER_BUS - 1) / TRACKS_PER_BUS;
@@ -204,11 +210,11 @@ int main(int argc, char **argv) {
     printf("%d tracks, %d buses, %d biquads per node, %d frames per %.3f ms period; %d performance cores; "
            "calling thread %s\n",
            tracks, mixer.buses, stages, FRAMES, (double)PERIOD_NS / 1e6, cores, promoted ? "promoted" : "not promoted");
-    int failed = measure("inline", &mixer, graph, 0, periods, reference, renderTimes);
+    int failed = measure("inline", &mixer, graph, 0, periods, timeoutNs, reference, renderTimes);
     int counts[3] = {1, 3, cores - 1 > 15 ? 15 : cores - 1};
     for (int c = 0; c < 3; c++) {
         if (counts[c] < 1 || (c == 2 && counts[c] <= 3)) { continue; }
-        failed |= measure("pool", &mixer, graph, counts[c], periods, reference, renderTimes);
+        failed |= measure("pool", &mixer, graph, counts[c], periods, timeoutNs, reference, renderTimes);
     }
     btrcRealtimeGraphClose(graph);
     free(mixer.filters);
