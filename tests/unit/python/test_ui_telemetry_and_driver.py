@@ -1101,3 +1101,186 @@ int main() {{
             sock_path.unlink()
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "PASS_WATCHDOG_PAUSE_SCREENSHOT" in proc.stdout
+
+
+@pytest.mark.macos_gui
+def test_driver_quit_with_active_background_dispatch_and_controls_exits_cleanly(
+    native_project, native_compile, tmp_path: Path
+) -> None:
+    """Prove UIAppDriver quit drains GUI.dispatchBackground workers before application teardown (#368)."""
+    import socket
+    import time
+
+    source_code = """import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.BackgroundDispatch;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IGrid;
+import Library.UI.Native.IPanel;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.ISegmentedControl;
+import Library.UI.Native.ISwitch;
+import Library.UI.Native.IWindow;
+
+class WorkerChurnNode {
+	public WorkerChurnNode? peer = null;
+	public WorkerChurnNode() {}
+}
+
+class ChurnBackgroundWork implements IBackgroundWork {
+	public ChurnBackgroundWork() {}
+
+	public void run() {
+		for (int round = 0; round < 40; round++) {
+			for (int i = 0; i < 8; i++) {
+				var a = WorkerChurnNode();
+				var b = WorkerChurnNode();
+				a.peer = b;
+				b.peer = a;
+			}
+			Timer.sleepMillis(2);
+		}
+	}
+}
+
+class ChurnBackgroundDone implements IBackgroundCompletion {
+	public ChurnBackgroundDone() {}
+	@ui
+	public void onComplete() {}
+	@ui
+	public void onError(string error) {}
+}
+
+class QuitTestHandlers implements IButtonAction, ISegmentedControlHandler, ISwitchHandler, IScrollControlEventHandler {
+	public QuitTestHandlers() {}
+	public void invoke() {}
+	public void segmentSelected(int index) {}
+	public void switchChanged(bool on) {}
+	public void scrollEvent(ScrollControlEvent ev) {}
+}
+
+class KickBackgroundWork implements IApplicationWork {
+	private CallbackScope _scope;
+	public KickBackgroundWork(CallbackScope scope) { self._scope = scope; }
+
+	public void run() {
+		for (int i = 0; i < 6; i++) {
+			GUI.dispatchBackground(ChurnBackgroundWork(), ChurnBackgroundDone(), self._scope);
+		}
+	}
+}
+
+int main() {
+	GUI.initialize();
+	var scope = CallbackScope();
+	var handlers = QuitTestHandlers();
+	var win = GUI.createWindow("Shutdown Lifecycle #368", 380.0, 260.0);
+	var root = GUI.createPanel(RGBA(24, 24, 28, 255), 0.0);
+	var grid = GUI.createGrid(2, 2, 4.0, 4.0);
+	var scroll = GUI.createScrollView();
+	var seg = GUI.createSegmentedControl(["Fit", "100%"], 0);
+	var sw = GUI.createSwitch(false);
+	var btn = GUI.createButton("Apply");
+
+	seg.onCommit(handlers, scope);
+	sw.onChange(handlers, scope);
+	btn.onAction(handlers, scope);
+	scroll.onOffsetChanged(handlers, scope);
+
+	/* Exercise repeated create/close of segmented controls and switches. */
+	for (int iter = 0; iter < 8; iter++) {
+		var tmpSeg = GUI.createSegmentedControl(["A", "B"], 0);
+		var tmpSw = GUI.createSwitch(true);
+		var tmpReg1 = tmpSeg.onCommit(handlers, scope);
+		var tmpReg2 = tmpSw.onChange(handlers, scope);
+		Expect.isTrue(tmpReg1.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(tmpReg2.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(tmpSeg.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(tmpSeg.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(tmpSw.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(tmpSw.close() == CALLBACK_CANCELLATION_COMPLETE);
+	}
+
+	root.attach(grid);
+	root.attach(scroll);
+	root.attach(seg);
+	root.attach(sw);
+	root.attach(btn);
+	win.attachRoot(root);
+	win.show();
+
+	GUI.post(KickBackgroundWork(scope));
+	GUI.run();
+	scope.cancel();
+	scope.pollCompletion();
+	GUI.close();
+	print("PASS_DRIVER_QUIT_LIFECYCLE\\n");
+	return 0;
+}
+"""
+    source, _sdk, _triple = native_project
+    root = source.parent.parent
+    source.write_text(source_code, encoding="utf-8")
+    plan = root / "DriverQuitLifecycle.link.json"
+    compiled = native_compile(source, plan_path=plan)
+    assert compiled.successful, (compiled.failure, [str(d) for d in compiled.diagnostics])
+    generated = root / "DriverQuitLifecycle.c"
+    generated.write_text(compiled.c_source, encoding="utf-8")
+
+    def runner(command, **kwargs):
+        flags = ["-O2"] if Path(command[0]).name in {"clang", "clang++"} else []
+        return subprocess.run([command[0], *flags, *command[1:]], env=apple_environment(), **kwargs)
+
+    executable = root / "driver_quit_lifecycle_app"
+    NativePlanBuilder(runner=runner).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=executable,
+        cc="/usr/bin/clang",
+        cxx="/usr/bin/clang++",
+    )
+
+    for iteration in range(5):
+        sock_path = Path(f"/tmp/btrc-q368-{os.getpid()}-{iteration}.sock")
+        if sock_path.exists():
+            sock_path.unlink()
+        env = apple_environment()
+        env["BTRC_GUI_BACKGROUND"] = "1"
+        env["BTRC_DRIVER_SOCK"] = str(sock_path)
+        proc = subprocess.Popen(
+            [str(executable)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not sock_path.exists() and time.monotonic() < deadline:
+                assert proc.poll() is None, f"iteration {iteration} exited early"
+                time.sleep(0.01)
+            assert sock_path.exists(), f"driver socket did not appear on iteration {iteration}"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(10.0)
+                conn.connect(str(sock_path))
+                conn.sendall(b'{"id":1,"method":"ping","params":{}}\n')
+                ping_reply = conn.recv(4096).decode("utf-8", errors="replace")
+                assert '"ok":true' in ping_reply, ping_reply
+                time.sleep(0.02)
+                conn.sendall(b'{"id":2,"method":"quit","params":{}}\n')
+                quit_reply = conn.recv(4096).decode("utf-8", errors="replace")
+                assert '"ok":true' in quit_reply, quit_reply
+            stdout, stderr = proc.communicate(timeout=20)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if sock_path.exists():
+                sock_path.unlink()
+        assert proc.returncode == 0, f"iter={iteration} rc={proc.returncode} stdout={stdout!r} stderr={stderr!r}"
+        assert "PASS_DRIVER_QUIT_LIFECYCLE" in stdout
+        assert "Callback scope" not in stderr
+

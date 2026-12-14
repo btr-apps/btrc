@@ -5,7 +5,7 @@ import Library.UI.Native.MacOS.MacOSViewState;
 
 /* Registration for one switch change handler owned by a CallbackScope. */
 class MacOSSwitchRegistration implements ICallbackRegistration {
-	private MacOSSwitch? _owner;
+	private weak MacOSSwitch? _owner;
 	private ISwitchHandler? _handler;
 	private bool _open = true;
 
@@ -38,7 +38,7 @@ class MacOSSwitchRegistration implements ICallbackRegistration {
 
 /* Native AppKit target-action receiver forwarding NSSwitch flips into MacOSSwitch. */
 class MacOSSwitchTarget implements IAppKitSwitchAction {
-	private MacOSSwitch? _owner;
+	private weak MacOSSwitch? _owner;
 
 	public MacOSSwitchTarget(MacOSSwitch owner) { self._owner = owner; }
 
@@ -60,6 +60,7 @@ class MacOSSwitch implements ISwitch, IMacOSView {
 	private bool _on = false;
 	private bool _enabled = true;
 	private bool _closing = false;
+	private bool _closed = false;
 	private bool _fittingValid = false;
 	private double _fittingWidth = 0.0;
 	private double _fittingHeight = 0.0;
@@ -197,7 +198,12 @@ class MacOSSwitch implements ISwitch, IMacOSView {
 	}
 
 	public CallbackCancellation close() {
-		if (!self._view.isOpen()) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._view.isOpen()) {
+			var pending = self._view.pollClose();
+			if (pending == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+			return pending;
+		}
 		if (!self._closing) {
 			self._closing = true;
 			var reg = self._registration;
@@ -209,16 +215,21 @@ class MacOSSwitch implements ISwitch, IMacOSView {
 			(void)self._nativeScope.cancel();
 			self._switch = null;
 		}
-		return self._view.close();
+		var state = self._view.close();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+		return state;
 	}
 
 	public CallbackCancellation pollClose() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
-		return self._view.pollClose();
+		var state = self._view.pollClose();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+		return state;
 	}
 
 	public void __del__() {
-		if (self._view == null) { return; }
+		if (self._closed || self._view == null || !NSThread.isMainThread()) { return; }
 		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native switch destroyed before native work drained"; }
 	}
 }

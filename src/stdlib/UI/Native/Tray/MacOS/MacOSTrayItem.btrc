@@ -303,9 +303,9 @@ class MacOSTrayItem implements ITrayItemPeer {
 	public void service() {}
 
 	public void close() {
-		MacOSTrayItem.requireMainThread();
 		var status = self._status;
 		if (status == null) { return; }
+		MacOSTrayItem.requireMainThread();
 		self._status = null;
 		self._events = null;
 		status.setMenu(null);
@@ -314,5 +314,8 @@ class MacOSTrayItem implements ITrayItemPeer {
 		self._targets = null;
 	}
 
-	public void __del__() { self.close(); }
+	public void __del__() {
+		if (self._status == null || !NSThread.isMainThread()) { return; }
+		self.close();
+	}
 }

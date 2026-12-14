@@ -2,10 +2,12 @@ import Library.UI.Native.Shim.Features;
 import Library.Interop.Callback;
 import Library.Core.Data.JSON;
 import Library.Core.Math;
+import Library.Core.Memory.CycleCollector;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 import Library.Media.Image;
 import Library.System.Platform;
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.DriverBridge;
 import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.IApplication;
@@ -1064,10 +1066,11 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 				if (self._quitRequested && self._scheduler.pendingCount() == 0) { break; }
 				self.pumpOnce(self.waitMilliseconds());
 			}
-		} catch (string error) { self._running = false; UITelemetry.finishApplicationSession(); self.close(); throw error; }
+		} catch (string error) { self._running = false; UITelemetry.finishApplicationSession(); GUIApplicationSlot.runBeforeClose(); self.close(); throw error; }
 		self._running = false;
 		UITelemetry.finishApplicationSession();
 		self.requestQuit();
+		GUIApplicationSlot.runBeforeClose();
 		/* A subtree that never drains (a GPU device that never reaches CLOSED)
 		 * fails the run after one deadline; its pending owners stay retained. */
 		var result = self.close();
@@ -1155,6 +1158,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 		} catch (string error) { self._closeFailure = error; throw error; }
 		self._closed = true;
 		(void)btrcShimDrainPosted(256);
+		CycleCollector.collect();
 		btrc_clear_ui_destructor_dispatcher();
 		if (ShimApplication.telemetryOwner == self) {
 			ShimApplication.telemetryOwner = null;

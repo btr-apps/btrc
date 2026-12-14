@@ -190,6 +190,7 @@ class MacOSGrid implements IGrid, IMacOSView {
 	private int _columns;
 	private int _rows;
 	private Vector<IView?> _cells = [];
+	private bool _closed = false;
 
 	public MacOSGrid(int columns, int rows, double columnSpacing = 0.0, double rowSpacing = 0.0) {
 		self._layout = MacOSGridLayout(columns, rows, columnSpacing, rowSpacing);
@@ -299,22 +300,29 @@ class MacOSGrid implements IGrid, IMacOSView {
 	public void layout() { self.stateNode().requireMutation(); self.nativeView(); self._layout.layout(); }
 
 	public CallbackCancellation close() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		var state = self._container == null ? CALLBACK_CANCELLATION_COMPLETE : self._container.close();
 		if (state == CALLBACK_CANCELLATION_COMPLETE) {
 			self._cells.clear();
 			if (self._layout != null) { self._layout.close(); }
+			self._closed = true;
 		}
 		return state;
 	}
 
 	public CallbackCancellation pollClose() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		var state = self._container == null ? CALLBACK_CANCELLATION_COMPLETE : self._container.pollClose();
 		if (state == CALLBACK_CANCELLATION_COMPLETE) {
 			self._cells.clear();
 			if (self._layout != null) { self._layout.close(); }
+			self._closed = true;
 		}
 		return state;
 	}
 
-	public void __del__() { if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native grid destroyed before subtree cleanup completed"; } }
+	public void __del__() {
+		if (self._closed || !NSThread.isMainThread()) { return; }
+		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native grid destroyed before subtree cleanup completed"; }
+	}
 }

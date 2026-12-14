@@ -257,7 +257,7 @@ class MacOSWebView implements IWebView, IMacOSView {
 
 	/* A web view dropped without being closed still withdraws its target. */
 	public void __del__() {
-		if (self._closing || self._native == null) { return; }
+		if (self._closing || self._native == null || !NSThread.isMainThread()) { return; }
 		self._closing = true; self.stopNative();
 		if (self._native.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native web view destroyed before callback drain"; }
 	}

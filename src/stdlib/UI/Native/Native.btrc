@@ -1,6 +1,7 @@
 //! Creates and owns the target's native application. Initialize the GUI, create views and drive the event loop on the UI thread.
 
 import Library.Core.AOP.CallSite;
+import Library.Core.Memory.CycleCollector;
 import Library.Interop.Callback;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.ApplicationSlot;
@@ -411,11 +412,12 @@ class GUI {
 			GUIBackgroundSlot.shutdown();
 			return CALLBACK_CANCELLATION_COMPLETE;
 		}
+		GUIBackgroundSlot.shutdown();
 		GUITrayItems.closeAll();
 		var result = application.close();
 		if (result == CALLBACK_CANCELLATION_COMPLETE) {
-			GUIBackgroundSlot.shutdown();
 			GUIApplicationSlot.active = null;
+			CycleCollector.collect();
 		}
 		return result;
 	}

@@ -9,7 +9,7 @@ import Library.UI.Native.ViewportMetrics;
 
 /* Registration for one segmented control commit handler owned by a CallbackScope. */
 class MacOSSegmentedRegistration implements ICallbackRegistration {
-	private MacOSSegmentedControl? _owner;
+	private weak MacOSSegmentedControl? _owner;
 	private ISegmentedControlHandler? _handler;
 	private bool _open = true;
 
@@ -42,7 +42,7 @@ class MacOSSegmentedRegistration implements ICallbackRegistration {
 
 /* Native AppKit target-action receiver forwarding NSSegmentedControl selection into MacOSSegmentedControl. */
 class MacOSSegmentedTarget implements IAppKitSegmentedAction {
-	private MacOSSegmentedControl? _owner;
+	private weak MacOSSegmentedControl? _owner;
 
 	public MacOSSegmentedTarget(MacOSSegmentedControl owner) { self._owner = owner; }
 
@@ -68,6 +68,7 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 	private bool _enabled = true;
 	private bool _suppressAction = false;
 	private bool _closing = false;
+	private bool _closed = false;
 	private bool _fittingValid = false;
 	private double _fittingWidth = 0.0;
 	private double _fittingHeight = 0.0;
@@ -295,7 +296,12 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 	}
 
 	public CallbackCancellation close() {
-		if (!self._view.isOpen()) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._view.isOpen()) {
+			var pending = self._view.pollClose();
+			if (pending == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+			return pending;
+		}
 		if (!self._closing) {
 			self._closing = true;
 			var reg = self._registration;
@@ -307,16 +313,21 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 			(void)self._nativeScope.cancel();
 			self._segmented = null;
 		}
-		return self._view.close();
+		var state = self._view.close();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+		return state;
 	}
 
 	public CallbackCancellation pollClose() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
-		return self._view.pollClose();
+		var state = self._view.pollClose();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+		return state;
 	}
 
 	public void __del__() {
-		if (self._view == null) { return; }
+		if (self._closed || self._view == null || !NSThread.isMainThread()) { return; }
 		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native segmented control destroyed before native work drained"; }
 	}
 }

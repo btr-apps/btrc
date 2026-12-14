@@ -185,5 +185,8 @@ class MacOSApplicationExecutor implements IControlEventWake {
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 
-	public void __del__() { if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Application executor destroyed before callback drain"; } }
+	public void __del__() {
+		if (self._closed || !NSThread.isMainThread()) { return; }
+		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Application executor destroyed before callback drain"; }
+	}
 }

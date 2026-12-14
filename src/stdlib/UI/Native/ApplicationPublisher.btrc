@@ -297,7 +297,7 @@ class ApplicationPublisher implements IApplicationPublisher, ICallbackRegistrati
 
 	public void __del__() {
 		if (self._handler != null && self.cancel() != CALLBACK_CANCELLATION_COMPLETE) { throw "Publisher destroyed before callback drain"; }
-		self._scope.cancel();
+		if (self._cancellation != CALLBACK_CANCELLATION_COMPLETE) { self._scope.cancel(); }
 		if (self._initialized && pthread_mutex_destroy(self._mutex) != 0) { throw "Publisher destroyed while producer active"; }
 		free(self._receipts); free(self._slots); free(self._mutex);
 	}

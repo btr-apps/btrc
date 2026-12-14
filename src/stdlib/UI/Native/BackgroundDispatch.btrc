@@ -12,6 +12,7 @@ import Library.System.Concurrency.BackgroundJobExecutor;
 import Library.System.Concurrency.ConcurrentQueue;
 import Library.System.Concurrency.Parallel;
 import Library.System.Platform;
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.IApplication;
 
 /// A unit of background computation executed off the UI thread.
@@ -444,7 +445,7 @@ class GUIBackgroundSlot {
 }
 
 /// Application-owned worker pool and UI-publisher bridge backing `GUI.dispatchBackground*`.
-class GUIBackgroundDispatcher implements IApplicationPublicationHandler, IGUIBackgroundShutdown {
+class GUIBackgroundDispatcher implements IApplicationPublicationHandler, IGUIBackgroundShutdown, IGUIBeforeCloseHook {
 	/// Active background dispatcher instance for the initialized application, or null when idle.
 	class GUIBackgroundDispatcher? instance = null;
 	private class int _configuredWorkers = 0;
@@ -517,6 +518,7 @@ class GUIBackgroundDispatcher implements IApplicationPublicationHandler, IGUIBac
 		GUIBackgroundDispatcher created = GUIBackgroundDispatcher(application);
 		GUIBackgroundDispatcher.instance = created;
 		GUIBackgroundSlot.active = created;
+		GUIApplicationSlot.beforeClose = created;
 		return created;
 	}
 
@@ -593,9 +595,14 @@ class GUIBackgroundDispatcher implements IApplicationPublicationHandler, IGUIBac
 		}
 	}
 
+	/// Drains and joins worker threads before the owning application closes.
+	public void beforeClose() { self.shutdown(); }
+
 	/// Cancels pending jobs, closes the worker pool, and drops remaining UI completions strictly on the UI thread.
 	public void shutdown() {
 		if (GUIBackgroundDispatcher.instance == self) { GUIBackgroundDispatcher.instance = null; }
+		if (GUIBackgroundSlot.active == self) { GUIBackgroundSlot.active = null; }
+		if (GUIApplicationSlot.beforeClose == self) { GUIApplicationSlot.beforeClose = null; }
 		/* Close readyQueue before closing executor so any worker blocked in push() unblocks immediately. */
 		self._readyQueue.close();
 		self._executor.close(BACKGROUND_JOBS_CANCEL_PENDING);

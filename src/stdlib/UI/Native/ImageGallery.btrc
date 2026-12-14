@@ -2192,5 +2192,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 	}
 
-	public void __del__() { self.close(); }
+	public void __del__() {
+		if (self._closed && !self._retryResources) { return; }
+		self.close();
+	}
 }

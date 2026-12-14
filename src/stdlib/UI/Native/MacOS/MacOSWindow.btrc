@@ -1323,7 +1323,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	}
 
 	public void __del__() {
-		if (self._window == null) { return; }
+		if (self._window == null || !NSThread.isMainThread()) { return; }
 		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native window destroyed before subtree cleanup completed"; }
 	}
 }

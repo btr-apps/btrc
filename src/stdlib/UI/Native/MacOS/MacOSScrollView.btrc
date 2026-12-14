@@ -134,6 +134,7 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 	private bool _deferred = false;
 	private ControlOrigin _deferredOrigin = CONTROL_ORIGIN_USER;
 	private bool _closed = false;
+	private bool _cancelledComplete = false;
 	private bool _failed = false;
 	private string _failure = "";
 
@@ -242,15 +243,27 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 		self.publishPending();
 	}
 
-	public CallbackCancellation cancel() { self._closed = true; self._pending = null; self._deferred = false; return self._native.cancel(); }
+	public CallbackCancellation cancel() {
+		if (self._cancelledComplete) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._closed = true; self._pending = null; self._deferred = false;
+		var state = self._native.cancel();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._cancelledComplete = true; }
+		return state;
+	}
 
-	public CallbackCancellation pollCompletion() { return self._native.pollCompletion(); }
+	public CallbackCancellation pollCompletion() {
+		if (self._cancelledComplete) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var state = self._native.pollCompletion();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._cancelledComplete = true; }
+		return state;
+	}
 }
 
 class MacOSScrollView implements IScrollView, IMacOSView {
 	private MacOSContainer _container;
 	private MacOSScrollLayout _layout;
 	private MacOSScrollObservation? _observation;
+	private bool _closed = false;
 
 	public MacOSScrollView() { self._layout = MacOSScrollLayout(); self._container = MacOSContainer(self._layout); self._observation = MacOSScrollObservation(self._layout, self._container.stateNode()); }
 
@@ -372,22 +385,33 @@ class MacOSScrollView implements IScrollView, IMacOSView {
 	}
 
 	public CallbackCancellation close() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		CallbackCancellation state = CALLBACK_CANCELLATION_COMPLETE;
 		try { if (self._container != null) { state = self._container.close(); } }
 		catch (string error) { var observation = self._observation; if (observation != null) { if (self._container != null && !self._container.isOpen()) { observation.cancel(); } } throw error; }
 		var native = self._observation == null ? CALLBACK_CANCELLATION_COMPLETE : self._observation.cancel();
 		if (state == CALLBACK_CANCELLATION_COMPLETE) { state = native; }
-		if (state == CALLBACK_CANCELLATION_COMPLETE && self._layout != null) { self._layout.close(); }
+		if (state == CALLBACK_CANCELLATION_COMPLETE) {
+			if (self._layout != null) { self._layout.close(); }
+			self._closed = true;
+		}
 		return state;
 	}
 
 	public CallbackCancellation pollClose() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		var native = self._observation == null ? CALLBACK_CANCELLATION_COMPLETE : self._observation.pollCompletion();
 		var state = self._container == null ? CALLBACK_CANCELLATION_COMPLETE : self._container.pollClose();
 		if (state == CALLBACK_CANCELLATION_COMPLETE) { state = native; }
-		if (state == CALLBACK_CANCELLATION_COMPLETE && self._layout != null) { self._layout.close(); }
+		if (state == CALLBACK_CANCELLATION_COMPLETE) {
+			if (self._layout != null) { self._layout.close(); }
+			self._closed = true;
+		}
 		return state;
 	}
 
-	public void __del__() { if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native scroll view destroyed before subtree cleanup completed"; } }
+	public void __del__() {
+		if (self._closed || !NSThread.isMainThread()) { return; }
+		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native scroll view destroyed before subtree cleanup completed"; }
+	}
 }

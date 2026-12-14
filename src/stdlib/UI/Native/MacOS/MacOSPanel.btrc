@@ -123,6 +123,7 @@ class MacOSPanel implements IPanel, IMacOSView {
 	private MacOSPanelLayout _layout;
 	private bool _darkAppearance = false;
 	private bool _hasCustomAppearance = false;
+	private bool _closed = false;
 
 	public MacOSPanel(RGBA fill, double radius = 0.0) { self._layout = MacOSPanelLayout(fill, radius); self._container = MacOSContainer(self._layout); }
 
@@ -229,16 +230,27 @@ class MacOSPanel implements IPanel, IMacOSView {
 	}
 
 	public CallbackCancellation close() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		var state = self._container == null ? CALLBACK_CANCELLATION_COMPLETE : self._container.close();
-		if (state == CALLBACK_CANCELLATION_COMPLETE && self._layout != null) { self._layout.close(); }
+		if (state == CALLBACK_CANCELLATION_COMPLETE) {
+			if (self._layout != null) { self._layout.close(); }
+			self._closed = true;
+		}
 		return state;
 	}
 
 	public CallbackCancellation pollClose() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		var state = self._container == null ? CALLBACK_CANCELLATION_COMPLETE : self._container.pollClose();
-		if (state == CALLBACK_CANCELLATION_COMPLETE && self._layout != null) { self._layout.close(); }
+		if (state == CALLBACK_CANCELLATION_COMPLETE) {
+			if (self._layout != null) { self._layout.close(); }
+			self._closed = true;
+		}
 		return state;
 	}
 
-	public void __del__() { if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native panel destroyed before subtree cleanup completed"; } }
+	public void __del__() {
+		if (self._closed || !NSThread.isMainThread()) { return; }
+		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native panel destroyed before subtree cleanup completed"; }
+	}
 }

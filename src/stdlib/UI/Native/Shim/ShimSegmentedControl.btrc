@@ -11,7 +11,7 @@ import Library.UI.Native.ViewportMetrics;
 
 /* Registration for one ShimSegmentedControl commit handler owned by a CallbackScope. */
 class ShimSegmentedRegistration implements ICallbackRegistration {
-	private ShimSegmentedControl? _owner;
+	private weak ShimSegmentedControl? _owner;
 	private ISegmentedControlHandler? _handler;
 	private bool _open = true;
 

@@ -325,7 +325,7 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView, IGPUViewOverlay {
 	}
 
 	public void __del__() {
-		if (self._closed) { return; }
+		if (self._closed || !NSThread.isMainThread()) { return; }
 		if (self._view == null) { if (self._target != null) { self._target.close(); } return; }
 		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "GPU view destroyed before native work drained"; }
 	}

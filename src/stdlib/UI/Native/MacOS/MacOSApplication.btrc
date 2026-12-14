@@ -1,9 +1,11 @@
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.System.Platform;
+import Library.Core.Memory.CycleCollector;
 import Library.Core.Time.Timer;
 import Library.Interop.Callback;
 import Library.Core.Collections.Vector;
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IClipboard;
 import Library.UI.Native.RetiringScopeQueue;
@@ -624,6 +626,7 @@ class MacOSApplication implements IMacOSApplication {
 		UITelemetry.configureFromEnvironment();
 		while (true) {
 			if (self._events.quitRequested && self._events.pendingWork() == 0) {
+				GUIApplicationSlot.runBeforeClose();
 				var result = self.close();
 				if (result == CALLBACK_CANCELLATION_COMPLETE) { break; }
 				if (result != CALLBACK_CANCELLATION_PENDING) { throw "Native subtree shutdown failed without completion"; }
@@ -888,6 +891,7 @@ class MacOSApplication implements IMacOSApplication {
 		release self._views;
 		self._actions.close(); self._viewContext.close();
 		self._closed = true;
+		CycleCollector.collect();
 		btrc_clear_ui_destructor_dispatcher();
 		var attachment = self._attachment; self._attachment = null;
 		if (attachment != null) { attachment.applicationClosed(self._events.workFailed()); }
@@ -895,7 +899,7 @@ class MacOSApplication implements IMacOSApplication {
 	}
 
 	public void __del__() {
-		if (self._closed) { return; }
+		if (self._closed || !NSThread.isMainThread()) { return; }
 		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native application destroyed before subtree cleanup completed"; }
 	}
 }

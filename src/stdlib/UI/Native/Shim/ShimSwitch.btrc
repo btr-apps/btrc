@@ -8,7 +8,7 @@ import Library.UI.Native.Shim.ShimView;
 
 /* Registration for one ShimSwitch change handler owned by a CallbackScope. */
 class ShimSwitchRegistration implements ICallbackRegistration {
-	private ShimSwitch? _owner;
+	private weak ShimSwitch? _owner;
 	private ISwitchHandler? _handler;
 	private bool _open = true;
 
