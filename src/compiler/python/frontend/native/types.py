@@ -462,7 +462,7 @@ class NativeTypeImporter:
         declaration = self._state.records[key]
         if not native.opaque and key not in self._state.expanded_records:
             layout = self._state.layouts[native.identity]
-            if layout.record_kind != "struct" or layout.record_kind != native.record_kind:
+            if layout.record_kind not in ("struct", "union") or layout.record_kind != native.record_kind:
                 raise NativeImportError("native union values require native-type lowering")
             # Register the owner before walking fields so recursive pointers
             # share its identity without recursively copying its layout.
@@ -487,7 +487,10 @@ class NativeTypeImporter:
                     projected, contract = callback
                     if any(contract.nonnull_parameters):
                         declaration.source_file.field_contracts[field.name] = contract
-                declaration.fields.append(ast.FieldDef(name=field.name, type=projected))
+                bit_width = (
+                    ast.IntLiteral(value=int(field.width_bits), raw=field.width_bits) if field.is_bitfield else None
+                )
+                declaration.fields.append(ast.FieldDef(name=field.name, type=projected, value=bit_width))
         return ast.TypeExpr(base=declaration.name)
 
     def _member_fields(self, layout):
@@ -499,7 +502,10 @@ class NativeTypeImporter:
         """
         for field in layout.fields:
             if field.is_bitfield:
-                raise NativeImportError("anonymous fields and bitfields require native-type lowering")
+                if not field.name:
+                    continue
+                yield field
+                continue
             if field.name and not field.is_anonymous:
                 yield field
                 continue
@@ -870,6 +876,9 @@ class NativeTypeImporter:
         return self._without_call_nullability(native, parameter=parameter)
 
     def call_type(self, native, *, parameter=False):
+        raw = self.unqualified_native(native)
+        if parameter and isinstance(raw, NativeRecordType) and raw.record_kind == "union":
+            raise NativeImportError("native union values require native-type lowering")
         nullability = self.call_nullability(native)
         projected = self.type(self._without_call_nullability(native, parameter=parameter))
         if nullability == "nullable":

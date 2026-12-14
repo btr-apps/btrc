@@ -46,6 +46,7 @@ from src.compiler.python.syntax.ast.generated import (
     ExprStmt,
     FieldAccessExpr,
     FieldDecl,
+    FieldDef,
     FloatLiteral,
     ForInitExpr,
     ForInitVar,
@@ -2607,14 +2608,74 @@ class AspectWeaver:
                 if f.name not in {"line", "col", "source_file", "name_line", "name_col"}:
                     self._forbid_proceed(getattr(node, f.name), call_param)
 
+    def _validate_layout_decorators(self, decl: StructDecl) -> None:
+        packed_seen = False
+        align_seen = False
+        for dec in decl.decorators:
+            if dec.name == "packed":
+                if decl.is_forward:
+                    self.session.error("@packed cannot be applied to a forward declaration", dec.line, dec.col)
+                    continue
+                if packed_seen:
+                    self.session.error("duplicate @packed annotation", dec.line, dec.col)
+                    continue
+                packed_seen = True
+                if len(dec.args) > 1 or (
+                    len(dec.args) == 1
+                    and (
+                        dec.arg_names[0]
+                        or not isinstance(dec.args[0], IntLiteral)
+                        or dec.args[0].value not in {1, 2, 4, 8, 16}
+                    )
+                ):
+                    self.session.error("@packed alignment must be 1, 2, 4, 8, or 16", dec.line, dec.col)
+            elif dec.name == "align":
+                if decl.is_forward:
+                    self.session.error("@align cannot be applied to a forward declaration", dec.line, dec.col)
+                    continue
+                if align_seen:
+                    self.session.error("duplicate @align annotation", dec.line, dec.col)
+                    continue
+                align_seen = True
+                if (
+                    len(dec.args) != 1
+                    or dec.arg_names[0]
+                    or not isinstance(dec.args[0], IntLiteral)
+                    or dec.args[0].value not in {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096}
+                ):
+                    self.session.error("@align requires a power-of-two alignment from 1 to 4096", dec.line, dec.col)
+                    continue
+                if not decl.fields or (isinstance(decl.fields[0], FieldDef) and decl.fields[0].value is not None):
+                    self.session.error(
+                        "@align requires a struct or union whose first member is not a bit-field", dec.line, dec.col
+                    )
+        if packed_seen and align_seen:
+            first_dec = next(dec for dec in decl.decorators if dec.name in {"packed", "align"})
+            self.session.error(
+                "@packed and @align cannot be combined on the same declaration; "
+                "nest a @packed struct inside an @align struct",
+                first_dec.line,
+                first_dec.col,
+            )
+
     def _validate_decorator_list(
-        self, decorators: list[Decorator], *, allow_aspect: bool, is_gpu: bool = False, allow_export: bool = False
+        self,
+        decorators: list[Decorator],
+        *,
+        allow_aspect: bool,
+        is_gpu: bool = False,
+        allow_export: bool = False,
+        allow_layout: bool = False,
     ) -> None:
         for dec in decorators:
             if dec.name == EXPORT_DECORATOR:
                 # ExportAnalyzer checks the symbol and signature once types resolve.
                 if not allow_export:
                     self.session.error("@export applies only to top-level functions", dec.line, dec.col)
+                continue
+            if dec.name in {"packed", "align"}:
+                if not allow_layout:
+                    self.session.error(f"@{dec.name} applies only to struct and union declarations", dec.line, dec.col)
                 continue
             if dec.name == "skip":
                 for arg in dec.args:
@@ -2674,7 +2735,10 @@ class AspectWeaver:
             self._validate_decorator_list(decl.decorators, allow_aspect=False)
             for sig in decl.methods:
                 self._validate_decorator_list(sig.decorators, allow_aspect=False)
-        elif isinstance(decl, (StructDecl, EnumDecl, RichEnumDecl)):
+        elif isinstance(decl, StructDecl):
+            self._validate_decorator_list(decl.decorators, allow_aspect=False, allow_layout=True)
+            self._validate_layout_decorators(decl)
+        elif isinstance(decl, (EnumDecl, RichEnumDecl)):
             self._validate_decorator_list(decl.decorators, allow_aspect=False)
 
     def _weave_callable(self, target: FunctionDecl | MethodDecl, owner: ClassDecl | None) -> None:

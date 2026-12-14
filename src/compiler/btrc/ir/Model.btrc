@@ -1072,12 +1072,14 @@ class IRStructDef {
 	/* Zero means natural alignment; otherwise one supported pragma-pack
      * alignment that must wrap this exact declaration during emission. */
 	public int packAlignment;
+	public int structAlignment;
 	public bool isUnion;
 	public bool isGpuUniformBlock;
 	public IRStructDef() {
 		self.name = "";
 		self.fields = [];
 		self.packAlignment = 0;
+		self.structAlignment = 0;
 		self.isUnion = false;
 		self.isGpuUniformBlock = false;
 	}

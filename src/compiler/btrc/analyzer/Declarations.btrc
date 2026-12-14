@@ -1341,11 +1341,60 @@ class AspectWeaver {
 		for d in node.declarations() { self.forbidProceed(d, callParam); }
 	}
 
-	private void validateDecoratorList(Vector<Node> decorators, bool allowAspect, bool isGpu = false, bool allowExport = false) {
+	private bool validLayoutPowerOfTwo(long long v, long long maxVal) {
+		if (v < 1 || v > maxVal) { return false; }
+		return (v & (v - 1)) == 0;
+	}
+
+	private void validateLayoutDecorators(Node decl) {
+		bool packedSeen = false;
+		bool alignSeen = false;
+		Node? firstLayoutDec = null;
+		for dec in decl.decorators() {
+			if (dec.name == "packed") {
+				if (firstLayoutDec == null) { firstLayoutDec = dec; }
+				if (decl.isForward) { FeDiagnosticSources.fail("@packed cannot be applied to a forward declaration", dec.line, dec.col); }
+				if (packedSeen) { FeDiagnosticSources.fail("duplicate @packed annotation", dec.line, dec.col); }
+				packedSeen = true;
+				if (dec.args().length > 1) {
+					FeDiagnosticSources.fail("@packed alignment must be 1, 2, 4, 8, or 16", dec.line, dec.col);
+				} else if (dec.args().length == 1) {
+					Node arg = dec.args().get(0);
+					if (!dec.argNames().get(0).isEmpty() || arg.kind != NK_INT_LITERAL || !self.validLayoutPowerOfTwo(arg.valueInt, 16)) {
+						FeDiagnosticSources.fail("@packed alignment must be 1, 2, 4, 8, or 16", dec.line, dec.col);
+					}
+				}
+			} else if (dec.name == "align") {
+				if (firstLayoutDec == null) { firstLayoutDec = dec; }
+				if (decl.isForward) { FeDiagnosticSources.fail("@align cannot be applied to a forward declaration", dec.line, dec.col); }
+				if (alignSeen) { FeDiagnosticSources.fail("duplicate @align annotation", dec.line, dec.col); }
+				alignSeen = true;
+				if (dec.args().length != 1) {
+					FeDiagnosticSources.fail("@align requires a power-of-two alignment from 1 to 4096", dec.line, dec.col);
+				}
+				Node arg = dec.args().get(0);
+				if (!dec.argNames().get(0).isEmpty() || arg.kind != NK_INT_LITERAL || !self.validLayoutPowerOfTwo(arg.valueInt, 4096)) {
+					FeDiagnosticSources.fail("@align requires a power-of-two alignment from 1 to 4096", dec.line, dec.col);
+				}
+				if (decl.fields().length == 0 || (decl.fields().get(0).kind == NK_FIELD_DEF && decl.fields().get(0).valueNode != null)) {
+					FeDiagnosticSources.fail("@align requires a struct or union whose first member is not a bit-field", dec.line, dec.col);
+				}
+			}
+		}
+		if (packedSeen && alignSeen && firstLayoutDec != null) {
+			FeDiagnosticSources.fail("@packed and @align cannot be combined on the same declaration; nest a @packed struct inside an @align struct", firstLayoutDec.line, firstLayoutDec.col);
+		}
+	}
+
+	private void validateDecoratorList(Vector<Node> decorators, bool allowAspect, bool isGpu = false, bool allowExport = false, bool allowLayout = false) {
 		for dec in decorators {
 			if (dec.name == "export") {
 				/* ExportValidator checks the symbol and signature once types resolve. */
 				if (!allowExport) { FeDiagnosticSources.fail("@export applies only to top-level functions", dec.line, dec.col); }
+				continue;
+			}
+			if (dec.name == "packed" || dec.name == "align") {
+				if (!allowLayout) { FeDiagnosticSources.fail(f"@{dec.name} applies only to struct and union declarations", dec.line, dec.col); }
 				continue;
 			}
 			if (dec.name == "skip") {
@@ -1418,7 +1467,12 @@ class AspectWeaver {
 					if (sig.decoratorsStorage != null) { self.validateDecoratorList(sig.decoratorsStorage, false); }
 				}
 			}
-		} else if (decl.kind == NK_STRUCT_DECL || decl.kind == NK_ENUM_DECL || decl.kind == NK_RICH_ENUM_DECL) {
+		} else if (decl.kind == NK_STRUCT_DECL) {
+			if (decl.decoratorsStorage != null) {
+				self.validateDecoratorList(decl.decoratorsStorage, false, false, false, true);
+				self.validateLayoutDecorators(decl);
+			}
+		} else if (decl.kind == NK_ENUM_DECL || decl.kind == NK_RICH_ENUM_DECL) {
 			if (decl.decoratorsStorage != null) { self.validateDecoratorList(decl.decoratorsStorage, false); }
 		}
 	}

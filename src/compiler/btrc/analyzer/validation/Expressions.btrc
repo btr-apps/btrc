@@ -944,6 +944,17 @@ class ExpressionValidator implements ICallInitializerValidator {
 			if (flexibleMember != "") {
 				TypeValidator.fail("Cannot take the address of flexible array member '" + flexibleMember + "'; use the member itself or an element's address", expression);
 			}
+			if (expression.operand.kind == NK_FIELD_ACCESS_EXPR && expression.operand.obj != null) {
+				Node? ownerType = self.types.resolveAliases(self.types.inferType(expression.operand.obj, vars));
+				if (ownerType != null && self.state.analyzed.structTable.has(ownerType.base)) {
+					Node structDecl = self.state.analyzed.structTable.get(ownerType.base);
+					for field in SemanticTypeSystem.recordFields(structDecl) {
+						if (field.name == expression.operand.field && field.valueNode != null) {
+							TypeValidator.fail(f"Cannot take the address of bit-field '{ownerType.base}.{expression.operand.field}'", expression);
+						}
+					}
+				}
+			}
 			self.storage.validateNativeGlobalAddress(expression.operand, vars, expression);
 			bool addressable = self.storage.isLifetimeStableStorage(expression.operand, vars) || (expression.operand.kind == NK_IDENTIFIER && (self.state.analyzed.funcNames.has(expression.operand.name) || self.sourceRuntimeSymbols.helper(expression.operand.name)));
 			if (!addressable) {

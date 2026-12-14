@@ -1735,11 +1735,19 @@ class ClassLowerer:
             return
         provenance = CallableProvenance(self._analyzed, self._session, self._types, self._signatures, self._expressions)
         fields = self._record_fields(decl, provenance)
+        pack_alignment = self._pack_alignments.get(id(decl))
+        struct_alignment = None
+        for dec in decl.decorators:
+            if dec.name == "packed":
+                pack_alignment = dec.args[0].value if dec.args else 1
+            elif dec.name == "align" and dec.args:
+                struct_alignment = dec.args[0].value
         self._session.module.struct_defs.append(
             IRStructDef(
                 name=decl.name,
                 fields=fields,
-                pack_alignment=self._pack_alignments.get(id(decl)),
+                pack_alignment=pack_alignment,
+                struct_alignment=struct_alignment,
                 is_union=decl.is_union,
             )
         )

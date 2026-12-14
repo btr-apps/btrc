@@ -599,6 +599,7 @@ class IRStructDef(IRNode):
     name: str
     fields: list[IRStructField] = field(default_factory=list)
     pack_alignment: int | None = None
+    struct_alignment: int | None = None
     is_union: bool = False
     is_gpu_uniform_block: bool = False
 

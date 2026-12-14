@@ -266,7 +266,7 @@ class NativeTypeImporter {
 		if (!native.opaque && !self.state.expandedRecords.has(key)) {
 			NativeNode layout = self.state.layouts.get(native.identity);
 			self.state.recordLayouts.put(self.state.module + "\x1f" + declaration.name, layout);
-			if (layout.recordKind != "struct" || layout.recordKind != native.recordKind) { self.state.fail("native union values require native-type lowering"); }
+			if ((layout.recordKind != "struct" && layout.recordKind != "union") || layout.recordKind != native.recordKind) { self.state.fail("native union values require native-type lowering"); }
 			/* Register before walking fields: recursive pointers share this owner. */
 			declaration.isForward = false;
 			self.state.expandedRecords.put(key, true);
@@ -286,6 +286,7 @@ class NativeTypeImporter {
 				}
 				Node? callbackType = self.callbackField(declaration, field.name, field.fieldType);
 				member.type = callbackType == null ? self.fieldType(field.fieldType) : callbackType;
+				if (field.isBitfield) { member.valueNode = self.integer(field.widthBits); }
 				declaration.fieldsMut().push(member);
 			}
 		}
@@ -300,7 +301,10 @@ class NativeTypeImporter {
 	private Vector<NativeNode> memberFields(NativeNode layout) {
 		Vector<NativeNode> named = [];
 		for field in layout.fields {
-			if (field.isBitfield) { self.state.fail("anonymous fields and bitfields require native-type lowering"); }
+			if (field.isBitfield) {
+				if (!field.name.isEmpty()) { named.push(field); }
+				continue;
+			}
 			if (!field.name.isEmpty() && !field.isAnonymous) { named.push(field); continue; }
 			NativeNode inner = self.withoutSpellingWrappers(field.fieldType);
 			if (inner.kind != NNK_NATIVE_RECORD_TYPE || !self.state.layouts.has(inner.identity)) { self.state.fail("anonymous fields and bitfields require native-type lowering"); }
@@ -847,6 +851,10 @@ class NativeTypeImporter {
 	}
 
 	public Node callType(NativeNode native, bool parameter = false) {
+		NativeNode raw = self.unqualifiedNative(native);
+		if (parameter && raw.kind == NNK_NATIVE_RECORD_TYPE && raw.recordKind == "union") {
+			self.state.fail("native union values require native-type lowering");
+		}
 		string nullability = self.callNullability(native);
 		Node projected = self.type(self.withoutCallNullability(native, parameter));
 		if (nullability == "nullable") {
