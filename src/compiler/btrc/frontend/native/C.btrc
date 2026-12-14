@@ -1051,6 +1051,82 @@ class CNativeImporter {
 				if (callback.contextIndex >= 0) { callbackContexts.put(callback.contextIndex, true); }
 				for position in callback.registrationContexts { callbackContexts.put(position, true); }
 			}
+			Map<int, FeNativeSpanProjection> spanByPtr = {};
+			Map<int, Node> spanElements = {};
+			Map<int, bool> spanLengths = {};
+			for index in range(parameterNames.length) {
+				string key = declaration.name + "." + parameterNames.get(index);
+				if (!self.state.spans.has(key)) { continue; }
+				string lenName = self.state.spans.get(key);
+				self.state.spans.remove(key);
+				int lenIndex = -1;
+				for pi in range(parameterNames.length) { if (parameterNames.get(pi) == lenName) { lenIndex = pi; } }
+				if (lenIndex < 0) { self.state.fail(f"spans names unknown length parameter '{lenName}' on '{declaration.name}'"); }
+				if (callbackParameters.has(index) || callbackContexts.has(index) || index == callContract.boundParameter || callbackParameters.has(lenIndex) || callbackContexts.has(lenIndex) || lenIndex == callContract.boundParameter || (callContract.ownedOutput != null && (callContract.ownedOutput.hides(index) || callContract.ownedOutput.hides(lenIndex))) || (callContract.copiedInput != null && (index == callContract.copiedInput.inputIndex || lenIndex == callContract.copiedInput.inputIndex))) {
+					self.state.fail("spans parameters cannot conflict with callback, variadic, or ownership mappings");
+				}
+				NativeNode ptrNative = signature.parameters.get(index);
+				NativeNode lenNative = signature.parameters.get(lenIndex);
+				bool nonnullData = self.types.callNullability(ptrNative) == "nonnull";
+				NativeNode unwrappedPtr = ptrNative;
+				while (unwrappedPtr.kind == NNK_NATIVE_ALIAS || unwrappedPtr.kind == NNK_NATIVE_QUALIFIED_TYPE) { unwrappedPtr = unwrappedPtr.underlying; }
+				if (unwrappedPtr.kind != NNK_NATIVE_POINTER) { self.state.fail("spans pointer parameter must be a C pointer"); }
+				NativeNode pointeeNative = unwrappedPtr.pointee;
+				bool isConst = false;
+				while (pointeeNative.kind == NNK_NATIVE_ALIAS || pointeeNative.kind == NNK_NATIVE_QUALIFIED_TYPE) {
+					if (pointeeNative.qualifiers.isConst) { isConst = true; }
+					pointeeNative = pointeeNative.underlying;
+				}
+				if (pointeeNative.qualifiers.isConst) { isConst = true; }
+				bool isVoidPointer = false;
+				Node elementType = self.types.node(NK_TYPE_EXPR);
+				if (pointeeNative.kind == NNK_NATIVE_BUILTIN && pointeeNative.name == "void") {
+					isVoidPointer = true;
+					elementType.base = "unsigned char";
+					elementType.isConst = isConst;
+				} else {
+					Node projectedPtr = self.types.callType(ptrNative, true);
+					if (projectedPtr.pointerDepth != 1 || projectedPtr.isArray || projectedPtr.base == "__fn_ptr") {
+						self.state.fail("spans pointer parameter must be a single pointer to a POD element");
+					}
+					elementType = projectedPtr;
+					elementType.pointerDepth = 0;
+					elementType.isNullable = false;
+					elementType.isConst = isConst || projectedPtr.isConst;
+				}
+				NativeNode lenScalar = lenNative;
+				while (lenScalar.kind == NNK_NATIVE_ALIAS || lenScalar.kind == NNK_NATIVE_QUALIFIED_TYPE) { lenScalar = lenScalar.underlying; }
+				if (lenScalar.kind != NNK_NATIVE_BUILTIN || (lenScalar.signedness != "signed" && lenScalar.signedness != "unsigned") || lenScalar.name == "bool" || lenScalar.name == "_Bool") {
+					self.state.fail("spans length parameter must have an integral type");
+				}
+				Node lenProjected = self.types.callType(lenNative, true);
+				if (lenProjected.pointerDepth != 0 || lenProjected.isArray || lenProjected.isNullable) {
+					self.state.fail("spans length parameter must have an integral type");
+				}
+				string lengthMax = "";
+				if (lenScalar.signedness == "unsigned" && lenScalar.bits >= self.state.pointerBits) {
+					lengthMax = "";
+				} else if (lenScalar.signedness == "signed") {
+					if (lenScalar.bits == 8) { lengthMax = "SCHAR_MAX"; }
+					else if (lenScalar.bits == 16) { lengthMax = "SHRT_MAX"; }
+					else if (lenScalar.bits == 32) { lengthMax = "INT_MAX"; }
+					else if (lenScalar.bits == 64) { lengthMax = "LLONG_MAX"; }
+					else { lengthMax = "INT_MAX"; }
+				} else {
+					if (lenScalar.bits == 8) { lengthMax = "UCHAR_MAX"; }
+					else if (lenScalar.bits == 16) { lengthMax = "USHRT_MAX"; }
+					else if (lenScalar.bits == 32) { lengthMax = "UINT_MAX"; }
+					else { lengthMax = "UINT_MAX"; }
+				}
+				FeNativeSpanProjection proj = FeNativeSpanProjection(index, lenIndex, lenProjected.base, lengthMax, isVoidPointer, isConst, nonnullData);
+				spanByPtr.put(index, proj);
+				spanElements.put(index, elementType);
+				spanLengths.put(lenIndex, true);
+				callContract.spanParameters.push(proj);
+			}
+			for lenIdx in spanLengths.keys() {
+				if (spanByPtr.has(lenIdx)) { self.state.fail("spans parameter cannot be both a pointer and a length"); }
+			}
 			for index in range(signature.parameters.length) {
 				if (callContract.ownedOutput != null && callContract.ownedOutput.hides(index)) { continue; }
 				string name = parameterNames.get(index);
@@ -1066,6 +1142,13 @@ class CNativeImporter {
 					if (self.state.borrows.has(key) || !resourceParameter.isEmpty()) { self.state.fail("callback context cannot also declare a borrow or resource mapping"); }
 					continue;
 				}
+				if (spanLengths.has(index)) {
+					if (self.state.borrows.has(key) || !resourceParameter.isEmpty()) { self.state.fail("spans parameters cannot also declare read-only-borrows or resource mappings"); }
+					continue;
+				}
+				if (spanByPtr.has(index) && (self.state.borrows.has(key) || !resourceParameter.isEmpty())) {
+					self.state.fail("spans parameters cannot also declare read-only-borrows or resource mappings");
+				}
 				if (!resourceParameter.isEmpty()) {
 					if (self.state.resources.get(resourceParameter).ownership == "unique" && !self.types.resourcePointerAccepts(signature.parameters.get(index), self.state.resourceTypes.get(resourceParameter))) { self.state.fail("unique resource parameter has incompatible pointer qualifiers"); }
 					if (!self.state.resourceBorrows.has(key)) { self.state.fail(f"resource parameter {key} requires borrowed-parameters"); }
@@ -1075,7 +1158,11 @@ class CNativeImporter {
 				if (index == borrowedOwnerIndex) { callContract.borrowedResultOwner = imported.params().length; }
 				NativeNode? member = self.transparentUnionMember(signature.parameters.get(index));
 				callContract.transparentParameters.push(member != null);
-				if (callbackParameters.has(index) && callbackParameters.get(index).field.isEmpty()) {
+				if (spanElements.has(index)) {
+					parameter.type = self.types.node(NK_TYPE_EXPR);
+					parameter.type.base = "Span";
+					parameter.type.genericArgsMut().push(spanElements.get(index));
+				} else if (callbackParameters.has(index) && callbackParameters.get(index).field.isEmpty()) {
 					parameter.type = self.types.node(NK_TYPE_EXPR);
 					parameter.type.base = callbackParameters.get(index).interfaceName;
 				} else if (!resourceParameter.isEmpty()) { parameter.type = self.types.resourceCallType(signature.parameters.get(index), resourceParameter); }
@@ -1091,8 +1178,17 @@ class CNativeImporter {
 					self.state.borrows.remove(key);
 				}
 				callContract.readOnlyBorrows.push(borrowed);
-				callContract.nonnullParameters.push(callbackParameters.has(index) || (!(callContract.copiedInput != null && index == callContract.copiedInput.inputIndex) && self.types.callNullability(signature.parameters.get(index)) == "nonnull"));
+				callContract.nonnullParameters.push(callbackParameters.has(index) || (!spanByPtr.has(index) && !(callContract.copiedInput != null && index == callContract.copiedInput.inputIndex) && self.types.callNullability(signature.parameters.get(index)) == "nonnull"));
 				imported.paramsMut().push(parameter);
+			}
+			if (callContract.spanParameters.length > 0) {
+				bool specialCallback = false;
+				for callback in callContract.callbacks {
+					if (callback.oneShot || callback.realtime != null || callback.registrationContexts.length > 0) { specialCallback = true; }
+				}
+				if (callContract.ownedOutput != null || callContract.copiedInput != null || callContract.copiedResult != null || callContract.boundParameter >= 0 || callContract.transparentParameters.contains(true) || specialCallback) {
+					self.state.fail("spans cannot be combined with owned outputs, copied buffers, variadic calls, transparent unions, or non-call callbacks");
+				}
 			}
 			if (callContract.transparentParameters.contains(true)) {
 				bool borrowed = callContract.readOnlyBorrows.contains(true);

@@ -817,6 +817,11 @@ class FeNativeDeclarationImporter {
 			self.state.staticGlobals = {};
 			for name in binding.staticGlobals { self.state.staticGlobals.put(name, true); }
 			self.state.borrows = {};
+			self.state.spans = {};
+			for spec in binding.spans {
+				var pair = Strings.split(spec, ":");
+				self.state.spans.put(pair.get(0), pair.get(1));
+			}
 			self.state.realtime = {};
 			for name in binding.realtimeSafe { self.state.realtime.put(name, true); }
 			for borrow in binding.readOnlyBorrows { self.state.borrows.put(borrow, true); }
@@ -861,6 +866,7 @@ class FeNativeDeclarationImporter {
 			if (self.state.copiedOutputs.length > 0) { self.state.fail("copied-outputs names an unknown dispatched method parameter"); }
 			for key in self.state.errorOutputs.keys() { self.state.fail(f"error-outputs names an unknown Objective-C method parameter: {key}"); }
 			if (self.state.borrows.length > 0) { self.state.fail("read-only-borrows names unknown function parameter"); }
+			if (self.state.spans.length > 0) { self.state.fail("spans names unknown function or parameter"); }
 			if (self.state.realtime.length > 0) { self.state.fail("realtime-safe names a non-function declaration"); }
 			if (self.state.variadicCalls.length > 0) { self.state.fail("variadic-calls names an unknown function or parameter"); }
 			if (self.state.ownedResults.length > 0 || self.state.resourceBorrows.length > 0 || self.state.borrowedResults.length > 0 || self.state.ownedOutputs.length > 0 || self.state.outputOffsets.length > 0 || self.state.copiedResults.length > 0 || self.state.initializers.length > 0 || self.state.copiedInputs.length > 0) { self.state.fail("resource ownership names an unknown or non-resource result/parameter"); }

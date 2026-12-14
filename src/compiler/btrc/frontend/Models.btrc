@@ -994,6 +994,27 @@ class FeNativeJavaNatives {
 	}
 }
 
+/* One C (pointer, length) pair projected as a direct Span<T> parameter. */
+class FeNativeSpanProjection {
+	public int parameterIndex;
+	public int lengthIndex;
+	public string lengthCType;
+	public string lengthMax;
+	public bool isVoidPointer;
+	public bool isConst;
+	public bool nonnullData;
+
+	public FeNativeSpanProjection(int parameterIndex, int lengthIndex, string lengthCType, string lengthMax, bool isVoidPointer, bool isConst, bool nonnullData = false) {
+		self.parameterIndex = parameterIndex;
+		self.lengthIndex = lengthIndex;
+		self.lengthCType = lengthCType;
+		self.lengthMax = lengthMax;
+		self.isVoidPointer = isVoidPointer;
+		self.isConst = isConst;
+		self.nonnullData = nonnullData;
+	}
+}
+
 class FeNativeCallContract {
 	/* Native parameter positions of an Objective-C method's NSError**
 	 * error-outputs; the BTRC method omits them (F1). */
@@ -1026,6 +1047,7 @@ class FeNativeCallContract {
 	public bool realtimeSafe;
 	public Vector<FeNativeRecordInput?> recordInputs;
 	public Map<string, FeNativeRecordInput> recordTypes;
+	public Vector<FeNativeSpanProjection> spanParameters = [];
 	public FeNativeCallContract() {
 		self.nonnullParameters = [];
 		self.readOnlyBorrows = [];
@@ -1050,6 +1072,7 @@ class FeNativeCallContract {
 		// The SDK prototype takes a GNU transparent union, so only an
 		// adapter gives a function value the projected member signature.
 		if (self.transparentParameters.contains(true)) { return "__btrc_native_" + name; }
+		if (self.spanParameters.length > 0) { return "__btrc_native_" + name; }
 		if (self.recordOutput != null || self.ownedOutput != null || self.copiedResult != null || self.copiedInput != null) { return "__btrc_native_" + name; }
 		if (self.callbacks.length > 0) { return "__btrc_native_" + name; }
 		if (!self.resourceResult.isEmpty()) { return "__btrc_native_" + name; }

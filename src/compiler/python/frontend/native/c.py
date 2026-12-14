@@ -48,6 +48,7 @@ from .models import (
     NativeRecordPath,
     NativeRecordSnapshot,
     NativeSizedResourceOutput,
+    NativeSpanProjection,
     NativeStringViewProjection,
 )
 
@@ -2193,6 +2194,95 @@ class CNativeImporter:
             callback_contexts.update(
                 position for projection in callbacks for position in getattr(projection, "registration_contexts", ())
             )
+            span_by_ptr: dict[int, NativeSpanProjection] = {}
+            span_elements: dict[int, ast.TypeExpr] = {}
+            span_lengths: set[int] = set()
+            for index, name in enumerate(parameter_names):
+                key = f"{declaration.name}.{name}"
+                if key not in self._state.spans:
+                    continue
+                len_name = self._state.spans.pop(key)
+                if len_name not in parameter_names:
+                    raise NativeImportError(
+                        f"spans names unknown length parameter '{len_name}' on '{declaration.name}'"
+                    )
+                len_index = parameter_names.index(len_name)
+                if (
+                    index in callback_parameters
+                    or index in callback_contexts
+                    or index == bound_parameter
+                    or len_index in callback_parameters
+                    or len_index in callback_contexts
+                    or len_index == bound_parameter
+                    or (owned_output and (owned_output.hides(index) or owned_output.hides(len_index)))
+                    or (copied_input and (index == copied_input.input_index or len_index == copied_input.input_index))
+                ):
+                    raise NativeImportError(
+                        "spans parameters cannot conflict with callback, variadic, or ownership mappings"
+                    )
+                ptr_native = signature.parameters[index]
+                len_native = signature.parameters[len_index]
+                nonnull_data = self._types.call_nullability(ptr_native) == "nonnull"
+                unwrapped_ptr = ptr_native
+                while isinstance(unwrapped_ptr, (NativeAlias, NativeQualifiedType)):
+                    unwrapped_ptr = unwrapped_ptr.underlying
+                if not isinstance(unwrapped_ptr, NativePointer):
+                    raise NativeImportError("spans pointer parameter must be a C pointer")
+                pointee_native = unwrapped_ptr.pointee
+                is_const = False
+                while isinstance(pointee_native, (NativeAlias, NativeQualifiedType)):
+                    if pointee_native.qualifiers.is_const:
+                        is_const = True
+                    pointee_native = pointee_native.underlying
+                if pointee_native.qualifiers.is_const:
+                    is_const = True
+                if isinstance(pointee_native, NativeBuiltin) and pointee_native.name == "void":
+                    is_void_pointer = True
+                    element_type = ast.TypeExpr(base="unsigned char", is_const=is_const)
+                else:
+                    is_void_pointer = False
+                    projected_ptr = self._types.call_type(ptr_native, parameter=True)
+                    if projected_ptr.pointer_depth != 1 or projected_ptr.is_array or projected_ptr.base == "__fn_ptr":
+                        raise NativeImportError("spans pointer parameter must be a single pointer to a POD element")
+                    element_type = replace(
+                        projected_ptr,
+                        pointer_depth=0,
+                        is_nullable=False,
+                        is_const=is_const or projected_ptr.is_const,
+                    )
+                len_scalar = len_native
+                while isinstance(len_scalar, (NativeAlias, NativeQualifiedType)):
+                    len_scalar = len_scalar.underlying
+                if (
+                    not isinstance(len_scalar, NativeBuiltin)
+                    or len_scalar.signedness not in ("signed", "unsigned")
+                    or len_scalar.name in ("bool", "_Bool")
+                ):
+                    raise NativeImportError("spans length parameter must have an integral type")
+                len_projected = self._types.call_type(len_native, parameter=True)
+                if len_projected.pointer_depth != 0 or len_projected.is_array or len_projected.is_nullable:
+                    raise NativeImportError("spans length parameter must have an integral type")
+                if len_scalar.signedness == "unsigned" and len_scalar.bits >= self._state.pointer_bits:
+                    length_max = ""
+                elif len_scalar.signedness == "signed":
+                    length_max = {8: "SCHAR_MAX", 16: "SHRT_MAX", 32: "INT_MAX", 64: "LLONG_MAX"}.get(
+                        len_scalar.bits, "INT_MAX"
+                    )
+                else:
+                    length_max = {8: "UCHAR_MAX", 16: "USHRT_MAX", 32: "UINT_MAX"}.get(len_scalar.bits, "UINT_MAX")
+                span_by_ptr[index] = NativeSpanProjection(
+                    parameter_index=index,
+                    length_index=len_index,
+                    length_c_type=len_projected.base,
+                    length_max=length_max,
+                    is_void_pointer=is_void_pointer,
+                    is_const=is_const,
+                    nonnull_data=nonnull_data,
+                )
+                span_elements[index] = element_type
+                span_lengths.add(len_index)
+            if span_lengths & set(span_by_ptr):
+                raise NativeImportError("spans parameter cannot be both a pointer and a length")
             transparent = []
             for index, (native, _) in enumerate(
                 zip(signature.parameters, declaration.parameter_semantics, strict=True)
@@ -2206,6 +2296,12 @@ class CNativeImporter:
                     transparent.append(False)
                     continue
                 resource_parameter = self._project_resource_position(key, native)
+                if (index in span_by_ptr or index in span_lengths) and (
+                    key in self._state.borrows or resource_parameter
+                ):
+                    raise NativeImportError(
+                        "spans parameters cannot also declare read-only-borrows or resource mappings"
+                    )
                 if resource_parameter:
                     if self._state.resources[
                         resource_parameter
@@ -2221,7 +2317,9 @@ class CNativeImporter:
                 transparent.append(member is not None)
                 parameters.append(
                     ast.Param(
-                        type=ast.TypeExpr(base=callback_parameters[index].interface)
+                        type=ast.TypeExpr(base="Span", generic_args=[span_elements[index]])
+                        if index in span_elements
+                        else ast.TypeExpr(base=callback_parameters[index].interface)
                         if index in callback_parameters and not callback_parameters[index].field
                         else self._types.resource_call_type(native, resource_parameter)
                         if resource_parameter
@@ -2247,6 +2345,22 @@ class CNativeImporter:
                 borrows.append(borrowed)
             if any(borrows[index] or resource_parameters[index] for index in callback_contexts):
                 raise NativeImportError("callback context cannot also declare a borrow or resource mapping")
+            if span_by_ptr and (
+                owned_output is not None
+                or copied_input is not None
+                or copied_result is not None
+                or bound_parameter >= 0
+                or any(transparent)
+                or any(
+                    callback.one_shot
+                    or getattr(callback, "realtime", None) is not None
+                    or getattr(callback, "registration_contexts", ())
+                    for callback in callbacks
+                )
+            ):
+                raise NativeImportError(
+                    "spans cannot be combined with owned outputs, copied buffers, variadic calls, transparent unions, or non-call callbacks"
+                )
             if bound_parameter >= 0 and (borrows[bound_parameter] or resource_parameters[bound_parameter]):
                 raise NativeImportError("variadic-calls selector cannot carry a resource or borrow mapping")
             if any(transparent) and (
@@ -2272,6 +2386,7 @@ class CNativeImporter:
                 for index in range(len(parameters))
                 if index != bound_parameter
                 and index not in callback_contexts
+                and index not in span_lengths
                 and not (owned_output and owned_output.hides(index))
             ]
             imported = ast.FunctionDecl(
@@ -2291,6 +2406,7 @@ class CNativeImporter:
                     index in callback_parameters
                     or (
                         index < len(signature.parameters)
+                        and index not in span_by_ptr
                         and not (copied_input and index == copied_input.input_index)
                         and self._types.call_nullability(signature.parameters[index]) == "nonnull"
                     )
@@ -2310,6 +2426,7 @@ class CNativeImporter:
                 copied_result=copied_result,
                 copied_input=copied_input,
                 transparent_parameters=tuple(transparent[index] for index in visible),
+                span_parameters=tuple(span_by_ptr[index] for index in sorted(span_by_ptr)),
             )
             if any(getattr(callback, "registration_contexts", ()) for callback in callbacks):
                 # A stored C registration returns its managed registration; the

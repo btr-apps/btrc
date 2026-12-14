@@ -22,6 +22,7 @@ class NativeBindingState:
         self.records = {}
         self.expanded_records = set()
         self.borrows = set()
+        self.spans = {}
         self.realtime = set()
         self.layout_identities = {}
         self.interfaces = {}

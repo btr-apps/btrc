@@ -1891,9 +1891,23 @@ class CallAnalyzer:
             return True
         if not (isinstance(expression, CallExpr) and isinstance(expression.callee, Identifier)):
             return False
-        if expression.callee.name in {"Atomic", "Span"} and expected.base == expression.callee.name:
-            self.session.record_node_type(expression, expected)
+        canonical_expected = self.types.canonical_type(expected)
+        if (
+            expression.callee.name == "Atomic"
+            and canonical_expected is not None
+            and canonical_expected.base == "Atomic"
+        ):
+            self.session.record_node_type(expression, canonical_expected)
             return True
+        if expression.callee.name == "Span" and canonical_expected is not None and canonical_expected.base == "Span":
+            inferred = self.types.canonical_type(self.type_of(expression))
+            if inferred is not None and (
+                self.types.types_equal(canonical_expected, inferred)
+                or self.types.read_only_span_view(canonical_expected, inferred)
+            ):
+                self.session.record_node_type(expression, canonical_expected)
+                return True
+            return False
         constructor = self._constructor_target(expression)
         if constructor is None:
             return False

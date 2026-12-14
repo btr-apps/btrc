@@ -511,6 +511,19 @@ class NativeJavaNatives:
 
 
 @dataclass(frozen=True)
+class NativeSpanProjection:
+    """One C (pointer, length) pair projected as a direct Span<T> parameter."""
+
+    parameter_index: int
+    length_index: int
+    length_c_type: str
+    length_max: str
+    is_void_pointer: bool
+    is_const: bool
+    nonnull_data: bool = False
+
+
+@dataclass(frozen=True)
 class NativeCallContract:
     """Checks at a native call boundary, including calls through function values."""
 
@@ -548,6 +561,7 @@ class NativeCallContract:
     # Native parameter positions of an Objective-C method's NSError**
     # error-outputs; the BTRC method omits them (F1).
     error_outputs: tuple[int, ...] = ()
+    span_parameters: tuple[NativeSpanProjection, ...] = ()
 
     @property
     def returns_owned(self):
@@ -584,6 +598,7 @@ class NativeCallContract:
             # The SDK prototype takes a GNU transparent union, so only an
             # adapter gives a function value the projected member signature.
             or any(self.transparent_parameters)
+            or self.span_parameters
             else name
         )
 

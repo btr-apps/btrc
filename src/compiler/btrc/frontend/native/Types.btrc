@@ -718,6 +718,12 @@ class NativeTypeImporter {
 		for index in range(left.nonnullParameters.length) { if (left.nonnullParameters.get(index) != right.nonnullParameters.get(index)) { return false; } }
 
 		for index in range(left.readOnlyBorrows.length) { if (left.readOnlyBorrows.get(index) != right.readOnlyBorrows.get(index)) { return false; } }
+		if (left.spanParameters.length != right.spanParameters.length) { return false; }
+		for index in range(left.spanParameters.length) {
+			var a = left.spanParameters.get(index);
+			var b = right.spanParameters.get(index);
+			if (a.parameterIndex != b.parameterIndex || a.lengthIndex != b.lengthIndex || a.lengthCType != b.lengthCType || a.lengthMax != b.lengthMax || a.isVoidPointer != b.isVoidPointer || a.isConst != b.isConst || a.nonnullData != b.nonnullData) { return false; }
+		}
 		if (left.recordInputs.length != right.recordInputs.length) { return false; }
 		if (left.recordTypes.length != right.recordTypes.length) { return false; }
 		for name in left.recordTypes.keys() {
