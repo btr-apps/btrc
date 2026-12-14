@@ -761,7 +761,9 @@ class BoundsCheckVersioning {
 		if (init == null || init.kind != IRK_VAR_DECL) { return null; }
 		IRDeclarationPayload dp = (IRDeclarationPayload)init.payload;
 		if (dp.isStatic || dp.isExtern || dp.arraySize != null || (dp.cType != "int" && dp.cType != "size_t") || dp.init == null) { return null; }
-		if ((dp.cType == "int" && LoopIR.intLiteral(dp.init)) || (dp.cType == "size_t" && LoopIR.countLiteral(dp.init)) || dp.init.kind == IRK_VAR) { return init; }
+		IRNode initVal = dp.init;
+		if (initVal.kind == IRK_CAST && ((IRConversionPayload)initVal.payload).targetType == dp.cType) { initVal = initVal.expr; }
+		if ((dp.cType == "int" && LoopIR.intLiteral(initVal)) || (dp.cType == "size_t" && LoopIR.countLiteral(initVal)) || dp.init.kind == IRK_VAR) { return init; }
 		return null;
 	}
 

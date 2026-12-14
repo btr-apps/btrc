@@ -555,13 +555,16 @@ class BoundsCheckVersioning:
             and init.array_size is None
             and init.c_type.text in ("int", "size_t")
             and init.init is not None
-            and (
-                (init.c_type.text == "int" and cls._int_literal(init.init))
-                or (init.c_type.text == "size_t" and cls._count_literal(init.init))
-                or isinstance(init.init, IRVar)
-            )
         ):
-            return init
+            init_val = init.init
+            if isinstance(init_val, IRCast) and init_val.target_type.text == init.c_type.text:
+                init_val = init_val.expr
+            if (
+                (init.c_type.text == "int" and cls._int_literal(init_val))
+                or (init.c_type.text == "size_t" and cls._count_literal(init_val))
+                or isinstance(init.init, IRVar)
+            ):
+                return init
         return None
 
     def _is_candidate(self, loop: IRFor) -> bool:

@@ -1281,7 +1281,17 @@ class RealtimeAnalyzer {
 		}
 		if (inductionIndex < 0) { return proof; }
 		Node declaration = declarations.get(inductionIndex);
-		if (declaration.initializer == null || declaration.initializer.kind != NK_INT_LITERAL) {
+		Node? initExpr = declaration.initializer;
+		Node? initLiteral = null;
+		if (initExpr != null && initExpr.kind == NK_CAST_EXPR && initExpr.expr != null && initExpr.expr.kind == NK_INT_LITERAL && self.integralScalar(initExpr.targetType, {})) {
+			RealtimeIntegralRange castRange = self.integralRange(initExpr.targetType, {});
+			IntegerLiteralInfo castInfo = IntegerLiteral(initExpr.expr.raw).details();
+			if (!castRange.valid || !castInfo.valid || !RealtimeIntegralRange.containsUnsigned(castRange, castInfo.magnitude)) { return proof; }
+			initLiteral = initExpr.expr;
+		} else if (initExpr != null && initExpr.kind == NK_INT_LITERAL) {
+			initLiteral = initExpr;
+		}
+		if (initLiteral == null) {
 			return proof;
 		}
 		Node? inductionType = declaration.type;
@@ -1291,7 +1301,7 @@ class RealtimeAnalyzer {
 		if (!self.integralScalar(inductionType, {})) { return proof; }
 		RealtimeIntegralRange indRange = self.integralRange(inductionType, {});
 		if (!indRange.valid) { return proof; }
-		IntegerLiteralInfo startInfo = IntegerLiteral(declaration.initializer.raw).details();
+		IntegerLiteralInfo startInfo = IntegerLiteral(initLiteral.raw).details();
 		if (!startInfo.valid || !RealtimeIntegralRange.containsUnsigned(indRange, startInfo.magnitude)) { return proof; }
 
 		string boundName = "";

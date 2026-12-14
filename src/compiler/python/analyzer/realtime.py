@@ -873,7 +873,19 @@ class RealtimeAnalyzer:
         bound,
         direction: str,
     ) -> tuple[frozenset[str], ast.VarDeclStmt, object] | None:
-        if not isinstance(declaration.initializer, ast.IntLiteral):
+        init_expr = declaration.initializer
+        if (
+            isinstance(init_expr, ast.CastExpr)
+            and self._integral_scalar(init_expr.target_type)
+            and isinstance(init_expr.expr, ast.IntLiteral)
+        ):
+            cast_range = self._integral_range(init_expr.target_type)
+            if cast_range is None or init_expr.expr.value < cast_range[0] or init_expr.expr.value > cast_range[1]:
+                return None
+            init_literal = init_expr.expr
+        elif isinstance(init_expr, ast.IntLiteral):
+            init_literal = init_expr
+        else:
             return None
         induction_type = declaration.type or self.session.node_types.get(id(declaration.initializer))
         if not self._integral_scalar(induction_type):
@@ -883,7 +895,7 @@ class RealtimeAnalyzer:
         if induction_range is None:
             return None
         ind_min, ind_max = induction_range
-        start_val = declaration.initializer.value
+        start_val = init_literal.value
         if start_val < ind_min or start_val > ind_max:
             return None
 
