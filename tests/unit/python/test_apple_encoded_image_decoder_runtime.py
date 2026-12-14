@@ -105,7 +105,10 @@ def _transpile(
     if frontend != "python":
         generated.write_text(completed.stdout)
     payload = json.loads(plan.read_text())
-    assert payload["units"] == []  # No handwritten decoder implementation.
+    # No handwritten decoder implementation (or text provider C unit); only
+    # Media.Audio's device-change listener units appear when with_audio is set.
+    expected_unit_packages = {"btrc_stdlib_media_audio"} if with_audio else set()
+    assert {unit["package"] for unit in payload["units"]} <= expected_unit_packages, payload["units"]
     # Each stdlib group is its own package; the plan lists frameworks per
     # package in package order, so shared frameworks appear once per owner.
     expected = []
