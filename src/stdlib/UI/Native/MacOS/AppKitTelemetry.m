@@ -1819,6 +1819,23 @@ static void btrcInspectViewRecursive(BtrcJsonBuf* j, NSView* view, NSView* conte
 		enabled = pop.enabled;
 		hasNumericValue = true;
 		numericValue = (double)pop.indexOfSelectedItem;
+	} else if ([view isKindOfClass:[NSSwitch class]]) {
+		role = "switch";
+		NSSwitch* sw = (NSSwitch*)view;
+		hasEnabled = true;
+		enabled = sw.enabled;
+		valueStr = (sw.state == NSControlStateValueOn) ? @"on" : @"off";
+	} else if ([view isKindOfClass:[NSSegmentedControl class]]) {
+		role = "radiogroup";
+		NSSegmentedControl* seg = (NSSegmentedControl*)view;
+		hasEnabled = true;
+		enabled = seg.enabled;
+		hasNumericValue = true;
+		numericValue = (double)seg.selectedSegment;
+		if (seg.selectedSegment >= 0 && seg.selectedSegment < seg.segmentCount) {
+			titleStr = [seg labelForSegment:seg.selectedSegment];
+			textStr = titleStr;
+		}
 	} else if ([view isKindOfClass:[NSButton class]]) {
 		role = "button";
 		NSButton* btn = (NSButton*)view;

@@ -45,7 +45,8 @@ class ShimSymbols {
 			"line.3.horizontal.decrease", "xmark", "magnifyingglass", "tuningfork", "quote.bubble",
 			"speaker.slash.fill", "terminal", "pianokeys", "scissors", "slider.horizontal.3",
 			"music.note", "plus", "trash", "arrow.uturn.backward", "arrow.uturn.forward",
-			"square.and.arrow.up", "waveform.path.ecg"
+			"square.and.arrow.up", "waveform.path.ecg",
+			"line.3.horizontal", "square.and.arrow.down", "arrow.counterclockwise"
 		];
 		if (name == null) { return -1; }
 		for (int index = 0; index < names.length; index++) { if (names.get(index) == name) { return index; } }
@@ -197,6 +198,23 @@ class ShimSymbols {
 			painter.line(cx - r * 0.18, cy - r * 0.75, cx + r * 0.16, cy + r * 0.75, stroke, color);
 			painter.line(cx + r * 0.16, cy + r * 0.75, cx + r * 0.42, cy + r * 0.05, stroke, color);
 			painter.line(cx + r * 0.42, cy + r * 0.05, cx + r * 0.88, cy + r * 0.05, stroke, color);
+		} else if (symbol == 30) {  // line.3.horizontal
+			painter.line(cx - r * 0.78, cy - r * 0.52, cx + r * 0.78, cy - r * 0.52, stroke, color);
+			painter.line(cx - r * 0.78, cy, cx + r * 0.78, cy, stroke, color);
+			painter.line(cx - r * 0.78, cy + r * 0.52, cx + r * 0.78, cy + r * 0.52, stroke, color);
+		} else if (symbol == 31) {  // square.and.arrow.down
+			painter.line(cx, cy - r * 0.78, cx, cy + r * 0.28, stroke, color);
+			painter.line(cx, cy + r * 0.28, cx - r * 0.34, cy - r * 0.06, stroke, color);
+			painter.line(cx, cy + r * 0.28, cx + r * 0.34, cy - r * 0.06, stroke, color);
+			painter.line(cx - r * 0.68, cy - r * 0.12, cx - r * 0.68, cy + r * 0.78, stroke, color);
+			painter.line(cx + r * 0.68, cy - r * 0.12, cx + r * 0.68, cy + r * 0.78, stroke, color);
+			painter.line(cx - r * 0.68, cy + r * 0.78, cx + r * 0.68, cy + r * 0.78, stroke, color);
+		} else if (symbol == 32) {  // arrow.counterclockwise
+			ShimSymbols.arc(painter, cx, cy, r * 0.68, -2.25, 3.141592653589793, stroke, color);
+			double ax = cx + r * 0.68 * Math.cos(-2.25f);
+			double ay = cy + r * 0.68 * Math.sin(-2.25f);
+			painter.line(ax, ay, ax + r * 0.34, ay - r * 0.08, stroke, color);
+			painter.line(ax, ay, ax + r * 0.06, ay - r * 0.36, stroke, color);
 		}
 	}
 

@@ -1344,3 +1344,251 @@ int main() {
         f"StageHud335AppKit failed ({proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}"
     )
     assert proc.stdout.strip() == "STAGE_HUD_335_APPKIT_OK"
+
+
+@pytest.mark.macos_gui
+@pytest.mark.linux_gui
+def test_stage_hud_overlay_drawer_inspector_form_bounds_and_controls(tmp_path: Path):
+    """Regression (#361): UIInspectorForm inside stage_hud overlay_drawer stays inside drawer width, mounts native ISwitch toggles and buttons, and renders visible button text and switch pixels on GTK4/AppKit."""
+    if sys.platform not in {"darwin", "linux"}:
+        pytest.skip("runs live native window verification on macOS and Linux")
+
+    sock_path = Path(f"/tmp/btrc-361-{os.getpid()}.sock")
+    if sock_path.exists():
+        sock_path.unlink()
+
+    program = """
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+import Library.Core.Reactive.StateCell;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.UIAppDriver;
+import Library.UI.Native.ViewportMetrics;
+
+bool rectHasForegroundVariation(Image img, double scale, double x, double y, double w, double h) {
+	int x0 = (int)Math.floor(x * scale) + 2;
+	int y0 = (int)Math.floor(y * scale) + 2;
+	int x1 = (int)Math.floor((x + w) * scale) - 2;
+	int y1 = (int)Math.floor((y + h) * scale) - 2;
+	if (x0 < 0) { x0 = 0; }
+	if (y0 < 0) { y0 = 0; }
+	if (x1 > img.width) { x1 = img.width; }
+	if (y1 > img.height) { y1 = img.height; }
+	if (x1 <= x0 || y1 <= y0) { return false; }
+	int minLuma = 255;
+	int maxLuma = 0;
+	for (int py = y0; py < y1; py++) {
+		for (int px = x0; px < x1; px++) {
+			RGBA p = img.pixel(px, py);
+			int luma = ((int)p.red * 77 + (int)p.green * 150 + (int)p.blue * 29) >> 8;
+			if (luma < minLuma) { minLuma = luma; }
+			if (luma > maxLuma) { maxLuma = luma; }
+		}
+	}
+	return (maxLuma - minLuma) >= 18;
+}
+
+class InspectResult {
+	public bool sawTitle = false;
+	public bool sawSaveBtn = false;
+	public bool sawRewindLabel = false;
+	public bool sawRewindSwitch = false;
+	public double saveX = 0.0;
+	public double saveY = 0.0;
+	public double saveW = 0.0;
+	public double saveH = 0.0;
+	public double rewindX = 0.0;
+	public double rewindY = 0.0;
+	public double rewindW = 0.0;
+	public double rewindH = 0.0;
+	public InspectResult() {}
+}
+
+void walkInspectNodes(JSONValue arr, InspectResult res) {
+	if (!arr.isArray()) { return; }
+	for (int i = 0; i < arr.length; i++) {
+		var v = arr.at(i);
+		if (!v.isObject()) { continue; }
+		string role = v.has("role") ? v.get("role").asString() : "";
+		string text = v.has("title") ? v.get("title").asString() : "";
+		if (text.isEmpty() && v.has("text")) { text = v.get("text").asString(); }
+		if (text.isEmpty() && v.has("accessibilityLabel")) { text = v.get("accessibilityLabel").asString(); }
+		double vx = 0.0;
+		double vy = 0.0;
+		double vw = 0.0;
+		double vh = 0.0;
+		if (v.has("frame") && v.get("frame").isObject()) {
+			var fr = v.get("frame");
+			vx = fr.has("x") ? fr.get("x").asFloat() : 0.0;
+			vy = fr.has("y") ? fr.get("y").asFloat() : 0.0;
+			vw = fr.has("w") ? fr.get("w").asFloat() : 0.0;
+			vh = fr.has("h") ? fr.get("h").asFloat() : 0.0;
+		} else {
+			vx = v.has("x") ? v.get("x").asFloat() : 0.0;
+			vy = v.has("y") ? v.get("y").asFloat() : 0.0;
+			vw = v.has("w") ? v.get("w").asFloat() : 0.0;
+			vh = v.has("h") ? v.get("h").asFloat() : 0.0;
+		}
+		if (text == "Quick Menu") {
+			res.sawTitle = true;
+			Expect.isTrue(vw > 120.0 && vw <= 340.0, f"Quick Menu title width fits inside 340 px drawer (got {vw})");
+		}
+		if (text == "Save State" && role == "button") {
+			res.sawSaveBtn = true;
+			Expect.isTrue(vw > 120.0 && vw <= 340.0, f"Save State button width fits inside 340 px drawer (got {vw})");
+			Expect.isTrue(vx + vw <= 1280.0, f"Save State right edge stays inside window (x={vx}, w={vw})");
+			res.saveX = vx; res.saveY = vy; res.saveW = vw; res.saveH = vh;
+		}
+		if (text == "Rewind Buffer" && role == "label") {
+			res.sawRewindLabel = true;
+			Expect.isTrue(vw > 60.0 && vw <= 340.0, f"Rewind Buffer label fits inside 340 px drawer (got {vw})");
+		}
+		if (role == "switch" || (text == "Rewind Buffer" && role != "label")) {
+			res.sawRewindSwitch = true;
+			Expect.isTrue(vw >= 28.0 && vw <= 100.0, f"Rewind switch width stays compact pill size (got {vw})");
+			res.rewindX = vx; res.rewindY = vy; res.rewindW = vw; res.rewindH = vh;
+		}
+		if (v.has("children") && v.get("children").isArray()) {
+			walkInspectNodes(v.get("children"), res);
+		}
+	}
+}
+
+class Drawer361CheckWork implements IApplicationWork {
+	private MountedWindow _mounted;
+	private StateCell<bool> _openCell;
+	private int _step = 0;
+	public bool passed = false;
+
+	public Drawer361CheckWork(MountedWindow mounted, StateCell<bool> openCell) {
+		self._mounted = mounted;
+		self._openCell = openCell;
+	}
+
+	@ui(allowBlocking)
+	public void run() {
+		if (self._step == 0) {
+			self._mounted.applyViewport(ViewportMetrics(1280.0, 800.0, 1.0, INPUT_MODALITY_POINTER));
+			self._openCell.set(true);
+			self._step = 1;
+			GUI.postAfter(0.08, self);
+			return;
+		}
+		ISelect? slotSel = (ISelect?)self._mounted.viewById("qm_slot");
+		IButton? saveBtn = (IButton?)self._mounted.viewById("qm_save_btn");
+		IButton? quitBtn = (IButton?)self._mounted.viewById("qm_quit");
+		ISwitch? rewindSw = (ISwitch?)self._mounted.viewById("qm_rewind");
+		Expect.isTrue(slotSel != null, "qm_slot mounts native ISelect");
+		Expect.isTrue(saveBtn != null && saveBtn.title() == "Save State", "qm_save_btn mounts native IButton with title");
+		Expect.isTrue(quitBtn != null && quitBtn.title() == "Return to Library", "qm_quit mounts native IButton with title");
+		Expect.isTrue(rewindSw != null && rewindSw.isOn(), "qm_rewind mounts native ISwitch with bound true state");
+
+		var reqObj = JSONValue.makeObject();
+		reqObj.set("id", JSONValue.makeInt(1));
+		reqObj.set("method", JSONValue.makeString("inspect"));
+		reqObj.set("params", JSONValue.makeObject());
+		string inspectJson = UIAppDriver.executeJsonCommand(reqObj.stringify());
+		var doc = JSONValue.parse(inspectJson);
+		Expect.isTrue(!doc.isError() && doc.get("ok").asBool(), f"inspect succeeded: {inspectJson}");
+		var wins = doc.get("windows");
+		Expect.isTrue(wins.isArray() && wins.length >= 1, "at least one window in inspect");
+		var views = wins.at(0).get("views");
+		Expect.isTrue(views.isArray() && views.length > 0, "views present in inspect");
+
+		var res = InspectResult();
+		walkInspectNodes(views, res);
+		Expect.isTrue(res.sawTitle, f"saw Quick Menu header in inspect: {inspectJson}");
+		Expect.isTrue(res.sawSaveBtn, f"saw Save State button in inspect: {inspectJson}");
+		Expect.isTrue(res.sawRewindLabel, f"saw Rewind Buffer label in inspect: {inspectJson}");
+		Expect.isTrue(res.sawRewindSwitch, f"saw Rewind Buffer native switch in inspect: {inspectJson}");
+
+		IView? rootView = self._mounted.rootView();
+		if (rootView == null) { throw "mounted window missing rootView"; }
+		Vector<GUICaptureLayer> emptyLayers = [];
+		Image cap = GUI.capture(rootView, emptyLayers);
+		Expect.isTrue(!cap.isEmpty() && cap.width > 0 && cap.height > 0, "captured live window pixels");
+		double scale = (double)cap.width / 1280.0;
+		if (scale < 0.5) { scale = 1.0; }
+		Expect.isTrue(rectHasForegroundVariation(cap, scale, res.saveX, res.saveY, res.saveW, res.saveH), f"Save State button rendered visible text pixels (rect={res.saveX},{res.saveY},{res.saveW}x{res.saveH})");
+		if (res.sawRewindSwitch && res.rewindW > 8.0 && res.rewindH > 8.0 && res.rewindY + res.rewindH <= 800.0) {
+			Expect.isTrue(rectHasForegroundVariation(cap, scale, res.rewindX, res.rewindY, res.rewindW, res.rewindH), f"Rewind switch rendered visible track/knob pixels (rect={res.rewindX},{res.rewindY},{res.rewindW}x{res.rewindH})");
+		}
+		print(f"DRAWER_361_METRICS toolkit={GUI.toolkit()} saveW={res.saveW} rewindW={res.rewindW}");
+		self.passed = true;
+		GUI.requestQuit();
+	}
+}
+
+int main() {
+	@state bool quickMenuOpen = false;
+	@state bool rewindEnabled = true;
+	@state int slotIndex = 0;
+	@state int shaderIndex = 0;
+	var bindings = UITemplateBindings()
+		.bindBool("quick_menu.open", quickMenuOpen)
+		.bindBool("emu.rewind", rewindEnabled)
+		.bindInt("state.slot", slotIndex)
+		.bindInt("visual.shader", shaderIndex)
+		.onAction("quick_menu.toggle", () => { quickMenuOpen = !quickMenuOpen; })
+		.onAction("state.save", () => {})
+		.onAction("state.load", () => {})
+		.onAction("game.restart", () => {})
+		.onAction("game.quit", () => {});
+
+	string toml = "schema = 1\\n"
+		+ "[window]\\ntitle = \\"Drawer Inspector 361\\"\\nwidth = 1280\\nheight = 800\\ntheme = \\"studio-dark\\"\\n"
+		+ "[layout]\\npreset = \\"stage_hud\\"\\nstage_min_share = 0.92\\nhud_inset = 10\\n"
+		+ "[slots.primary_canvas]\\npreset = \\"gpu_canvas\\"\\n"
+		+ "[slots.top_hud]\\npreset = \\"flow_bar\\"\\nheight = { pointer = 44, touch = 52 }\\n"
+		+ "items = [{ id = \\"hud_menu\\", preset = \\"button\\", title = \\"Menu\\", icon = \\"line.3.horizontal\\", action = \\"quick_menu.toggle\\", priority = 1 }]\\n"
+		+ "[slots.overlay_drawer]\\ntitle = \\"Quick Menu\\"\\npreset = \\"inspector_form\\"\\nopen = false\\nbind = \\"quick_menu.open\\"\\nwidth = { compact = 280, medium = 320, regular = 340, wide = 380 }\\n"
+		+ "sections = [\\n"
+		+ "  { title = \\"Save States\\", fields = [\\n"
+		+ "    { id = \\"qm_slot\\", kind = \\"select\\", label = \\"Slot\\", bind = \\"state.slot\\", items = [\\"Slot 0\\", \\"Slot 1\\"] },\\n"
+		+ "    { id = \\"qm_save_btn\\", kind = \\"button\\", label = \\"Save State\\", action = \\"state.save\\" },\\n"
+		+ "    { id = \\"qm_load_btn\\", kind = \\"button\\", label = \\"Load State\\", action = \\"state.load\\" },\\n"
+		+ "  ]},\\n"
+		+ "  { title = \\"Visuals\\", fields = [\\n"
+		+ "    { id = \\"qm_shader\\", kind = \\"select\\", label = \\"Shader\\", bind = \\"visual.shader\\", items = [\\"GDV-NTSC\\", \\"CRT-Royale\\"] },\\n"
+		+ "  ]},\\n"
+		+ "  { title = \\"Session\\", fields = [\\n"
+		+ "    { id = \\"qm_rewind\\", kind = \\"toggle\\", label = \\"Rewind Buffer\\", bind = \\"emu.rewind\\" },\\n"
+		+ "    { id = \\"qm_restart\\", kind = \\"button\\", label = \\"Restart Game\\", action = \\"game.restart\\" },\\n"
+		+ "    { id = \\"qm_quit\\", kind = \\"button\\", label = \\"Return to Library\\", action = \\"game.quit\\" },\\n"
+		+ "  ]},\\n"
+		+ "]\\n";
+
+	var tpl = UITemplate.parseToml(toml, "drawer_361.ui.toml");
+	var spec = tpl.build(bindings);
+	var mounted = UI.mount(spec, false);
+	mounted.window().show();
+
+	var checkWork = Drawer361CheckWork(mounted, quickMenuOpen);
+	GUI.postAfter(0.05, checkWork);
+	GUI.run();
+	Expect.isTrue(checkWork.passed, "Drawer361CheckWork completed");
+	mounted.close();
+	print("DRAWER_INSPECTOR_361_OK");
+	return 0;
+}
+"""
+    exe = _compile_and_link_host(program, tmp_path, "DrawerInspector361")
+    env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "DEVELOPER_DIR")}
+    env["BTRC_GUI_BACKGROUND"] = "1"
+    env["BTRC_DRIVER_SOCK"] = str(sock_path)
+    if sys.platform == "linux" and "BTRC_UI_TOOLKIT_PATH" not in env:
+        env["BTRC_UI_TOOLKIT_PATH"] = str(exe.parent)
+    try:
+        proc = subprocess.run([str(exe)], cwd=REPO, env=env, capture_output=True, text=True, timeout=45)
+    finally:
+        if sock_path.exists():
+            sock_path.unlink()
+    assert proc.returncode == 0, (
+        f"DrawerInspector361 failed ({proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "DRAWER_INSPECTOR_361_OK" in proc.stdout
+

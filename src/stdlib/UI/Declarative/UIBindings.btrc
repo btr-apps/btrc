@@ -314,6 +314,7 @@ class UIMountContext implements IUIDisposable {
 	private Vector<IUIDisposable> _disposables = [];
 	private Vector<UIPendingArrange> _pendingArranges = [];
 	private Vector<IAdaptiveLayoutTarget> _adaptiveTargets = [];
+	private Vector<Vector<IAdaptiveLayoutTarget>> _adaptiveScopes = [];
 	private ViewportMetrics? _lastViewport = null;
 	private bool _disposed = false;
 	private bool _isRoot = true;
@@ -337,9 +338,26 @@ class UIMountContext implements IUIDisposable {
 		return child;
 	}
 
+	/// Begins capturing child `IAdaptiveLayoutTarget` registrations for a parent slot container
+	/// so nested presets receive their parent slot's solved bounds instead of full-window metrics.
+	public void beginAdaptiveSlotScope() {
+		Vector<IAdaptiveLayoutTarget> scope = [];
+		self._adaptiveScopes.push(scope);
+	}
+
+	/// Ends the innermost slot capture scope and returns all child `IAdaptiveLayoutTarget`s registered inside it.
+	public Vector<IAdaptiveLayoutTarget> endAdaptiveSlotScope() {
+		if (self._adaptiveScopes.length == 0) { return []; }
+		return self._adaptiveScopes.pop();
+	}
+
 	/// Registers a mounted adaptive layout target to re-arrange on viewport changes.
 	public void registerAdaptiveTarget(IAdaptiveLayoutTarget target) {
 		if (self._disposed) { return; }
+		if (self._adaptiveScopes.length > 0) {
+			self._adaptiveScopes.get(self._adaptiveScopes.length - 1).push(target);
+			return;
+		}
 		self._adaptiveTargets.push(target);
 	}
 

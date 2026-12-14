@@ -594,6 +594,17 @@ class UITOMLDocument {
 			if (!spec.id.isEmpty()) { seg.id(spec.id); }
 			return seg;
 		}
+		if (kind == "switch") {
+			StateCell<bool>? cell = bindings != null && !spec.bind.isEmpty() ? bindings.boolCell(spec.bind) : null;
+			IUIAction? act = bindings != null && !spec.actionName.isEmpty() ? bindings.action(spec.actionName) : null;
+			if (cell == null && bindings != null && !spec.actionName.isEmpty()) { cell = bindings.boolCell(f"checked:{spec.actionName}"); }
+			string lbl = !spec.label.isEmpty() ? spec.label : spec.title;
+			UISwitch sw = UI.switchControl("", cell, spec.initialBool, act).accessibilityLabel(lbl);
+			StateCell<bool>? enabled = bindings != null && !spec.actionName.isEmpty() ? bindings.boolCell(f"enabled:{spec.actionName}") : null;
+			if (enabled != null) { sw.enabled(UITemplateBoolCellProvider(enabled)); }
+			if (!spec.id.isEmpty()) { sw.id(spec.id); }
+			return sw;
+		}
 		if (kind == "toggle") {
 			StateCell<bool>? cell = bindings != null && !spec.bind.isEmpty() ? bindings.boolCell(spec.bind) : null;
 			IUIAction? act = bindings != null && !spec.actionName.isEmpty() ? bindings.action(spec.actionName) : null;
@@ -756,7 +767,7 @@ class UITOMLDocument {
 			var sec = UIFormSection(secSpec.title);
 			for (int f = 0; f < secSpec.fields.length; f++) {
 				UITOMLFieldSpec fSpec = secSpec.fields.get(f);
-				var widgetSpec = UITOMLWidgetSpec(fSpec.kind);
+				var widgetSpec = UITOMLWidgetSpec(fSpec.kind == "toggle" ? "switch" : fSpec.kind);
 				widgetSpec.id = fSpec.id;
 				widgetSpec.label = fSpec.label;
 				widgetSpec.title = fSpec.label;

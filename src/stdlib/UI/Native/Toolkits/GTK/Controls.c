@@ -430,6 +430,7 @@ BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(control->symbol), onSymbolDraw, control, NULL);
 	control->title = gtk_label_new(title);
 	gtk_label_set_single_line_mode(GTK_LABEL(control->title), TRUE);
+	gtk_label_set_ellipsize(GTK_LABEL(control->title), PANGO_ELLIPSIZE_END);
 	gtk_widget_set_visible(control->title, title[0] != '\0');
 	gtk_box_append(GTK_BOX(content), control->symbol);
 	gtk_box_append(GTK_BOX(content), control->title);
@@ -1092,8 +1093,11 @@ static void onSwitchActive(GObject* object, GParamSpec* spec, gpointer data) {
 BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
 	GtkWidget* sw = gtk_switch_new();
 	gtk_switch_set_active(GTK_SWITCH(sw), on ? TRUE : FALSE);
+	gtk_widget_set_halign(sw, GTK_ALIGN_START);
+	gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
 	BtrcShimControl* control = btrcGtkControlNew(id, sw);
 	if (control == NULL) { return NULL; }
+	reportFocus(control);
 	g_signal_connect(sw, "notify::active", G_CALLBACK(onSwitchActive), control);
 	return control;
 }
