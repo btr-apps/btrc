@@ -226,6 +226,17 @@ SPAN_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("isValid", "bool", "method", (), "Whether pointer and extent form a valid view"),
     BuiltinMemberSpec("tryGet", "bool", "method", (("size_t", "index"), ("T*", "output"),), "Copy an in-range element without changing output on failure"),
     BuiltinMemberSpec("trySet", "bool", "method", (("size_t", "index"), ("T", "value"),), "Replace an in-range element"),
+    BuiltinMemberSpec("slice", "Span<T>", "method", (("size_t", "offset"), ("size_t", "count"),), "Zero-copy checked sub-span starting at offset with count elements"),
+    BuiltinMemberSpec("sliceFrom", "Span<T>", "method", (("size_t", "offset"),), "Zero-copy checked sub-span from offset to the end"),
+    BuiltinMemberSpec("trySlice", "Span<T>", "method", (("size_t", "offset"), ("size_t", "count"), ("bool*", "ok"),), "Non-throwing zero-copy sub-span; writes validity into ok and returns empty on failure"),
+    BuiltinMemberSpec("trySliceFrom", "Span<T>", "method", (("size_t", "offset"), ("bool*", "ok"),), "Non-throwing zero-copy tail sub-span; writes validity into ok and returns empty on failure"),
+    BuiltinMemberSpec("copyFrom", "bool", "method", (("Span<const T>", "source"),), "Overlap-safe bulk copy from a source span into this span"),
+    BuiltinMemberSpec("fill", "void", "method", (("T", "value"),), "Fill every element of this span with value"),
+    BuiltinMemberSpec("compare", "int", "method", (("Span<const T>", "other"),), "Lexicographically compare this span with another span"),
+    BuiltinMemberSpec("equals", "bool", "method", (("Span<const T>", "other"),), "Whether two spans have equal length and equal elements"),
+    BuiltinMemberSpec("asBytes", "Span<unsigned char>", "method", (), "Zero-copy byte span view preserving constness"),
+    BuiltinMemberSpec("reinterpret", "Span<U>", "method", (), "Checked zero-copy reinterpretation as a span of another realtime POD type"),
+    BuiltinMemberSpec("tryReinterpret", "Span<U>", "method", (("bool*", "ok"),), "Non-throwing checked zero-copy reinterpretation; writes validity into ok"),
 )
 
 # Generated from src/stdlib/array.btrc

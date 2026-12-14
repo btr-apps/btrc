@@ -86,6 +86,8 @@ class StorageModel:
             return False
         if receiver_type.is_array or receiver_type.base == "string" or self.is_raw_pointer_value(receiver_type):
             return False
+        if receiver_type.base == "Span" and receiver_type.pointer_depth == 0 and len(receiver_type.generic_args) == 1:
+            return True
         return self.types.has_index_protocol(receiver_type)
 
     def is_virtual_projection(self, expression) -> bool:

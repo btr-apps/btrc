@@ -270,23 +270,38 @@ class StorageLowerer:
                 self._types.canonical_type(self._session.type_of(target.obj))
             )
             index_type = self._types.resolve_active_type(self._session.type_of(target.index))
-            protocol = self._index_protocols.resolve(receiver_type)
-            if protocol is not None:
-                if protocol.setter is None:
-                    raise CodegenError(f"Type '{receiver_type.base}' has no indexed setter")
-                if operator != "=" and protocol.getter is None:
-                    raise CodegenError(f"Type '{receiver_type.base}' has no indexed getter")
-                prefix = self._class_prefix(receiver_type, protocol.class_info)
+            if (
+                receiver_type is not None
+                and receiver_type.base == "Span"
+                and receiver_type.pointer_depth == 0
+                and not receiver_type.is_array
+                and len(receiver_type.generic_args) == 1
+            ):
+                realtime = self._session.realtime_body
                 kind = StorageKind.INDEXED
-                getter = f"{prefix}_get" if operator != "=" else None
-                setter = f"{prefix}_set"
-                # The setter's declared key governs the index, so a class key
-                # converts to the collection's key type instead of being stored
-                # with its own source type.
-                index_type = (
-                    self.resolved_indexed_type(protocol.setter.params[0].type, receiver_type, protocol.class_info)
-                    or index_type
+                getter = (
+                    self._types.span_helpers.require_get(receiver_type, realtime=realtime) if operator != "=" else None
                 )
+                setter = self._types.span_helpers.require_set(receiver_type, realtime=realtime)
+                index_type = TypeExpr(base="size_t")
+            else:
+                protocol = self._index_protocols.resolve(receiver_type)
+                if protocol is not None:
+                    if protocol.setter is None:
+                        raise CodegenError(f"Type '{receiver_type.base}' has no indexed setter")
+                    if operator != "=" and protocol.getter is None:
+                        raise CodegenError(f"Type '{receiver_type.base}' has no indexed getter")
+                    prefix = self._class_prefix(receiver_type, protocol.class_info)
+                    kind = StorageKind.INDEXED
+                    getter = f"{prefix}_get" if operator != "=" else None
+                    setter = f"{prefix}_set"
+                    # The setter's declared key governs the index, so a class key
+                    # converts to the collection's key type instead of being stored
+                    # with its own source type.
+                    index_type = (
+                        self.resolved_indexed_type(protocol.setter.params[0].type, receiver_type, protocol.class_info)
+                        or index_type
+                    )
 
         managed_value_type = None if is_weak else self._owned_identifier_slot(target, target_type, provenance)
         if managed_value_type is not None:
@@ -880,7 +895,10 @@ class StorageLowerer:
             return IRCall(callee=plan.getter, args=[target.receiver])
         if plan.kind is StorageKind.INDEXED:
             assert plan.getter is not None and target.receiver is not None and target.index is not None
-            return IRCall(callee=plan.getter, args=[target.receiver, target.index])
+            call = IRCall(callee=plan.getter, args=[target.receiver, target.index])
+            if plan.getter.startswith("__btrc_span_"):
+                self._lifetime.record_value_type(call, self._types.span_helpers.return_c_type(plan.getter))
+            return call
         if target.target is None:
             raise ValueError("physical storage load requires an assignable target")
         return target.target

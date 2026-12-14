@@ -576,6 +576,61 @@ name = "trySet"
 doc = "Replace an in-range element"
 
 [[members]]
+type = "Span"
+name = "slice"
+doc = "Zero-copy checked sub-span starting at offset with count elements"
+
+[[members]]
+type = "Span"
+name = "sliceFrom"
+doc = "Zero-copy checked sub-span from offset to the end"
+
+[[members]]
+type = "Span"
+name = "trySlice"
+doc = "Non-throwing zero-copy sub-span; writes validity into ok and returns empty on failure"
+
+[[members]]
+type = "Span"
+name = "trySliceFrom"
+doc = "Non-throwing zero-copy tail sub-span; writes validity into ok and returns empty on failure"
+
+[[members]]
+type = "Span"
+name = "copyFrom"
+doc = "Overlap-safe bulk copy from a source span into this span"
+
+[[members]]
+type = "Span"
+name = "fill"
+doc = "Fill every element of this span with value"
+
+[[members]]
+type = "Span"
+name = "compare"
+doc = "Lexicographically compare this span with another span"
+
+[[members]]
+type = "Span"
+name = "equals"
+doc = "Whether two spans have equal length and equal elements"
+
+[[members]]
+type = "Span"
+name = "asBytes"
+doc = "Zero-copy byte span view preserving constness"
+
+[[members]]
+type = "Span"
+name = "reinterpret"
+doc = "Checked zero-copy reinterpretation as a span of another realtime POD type"
+
+[[members]]
+type = "Span"
+name = "tryReinterpret"
+doc = "Non-throwing checked zero-copy reinterpretation; writes validity into ok"
+
+[[members]]
 type = "Map"
 name = "forEach"
 doc = "Call fn(key, value) for each entry"

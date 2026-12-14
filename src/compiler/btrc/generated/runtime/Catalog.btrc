@@ -162,12 +162,23 @@ class GeneratedRuntimeCatalogData {
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Atomic", "init", "unknown", "atomic_init", "Atomic.init"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Atomic", "load", "safe", "atomic_load_explicit", "Atomic.load"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Atomic", "store", "safe", "atomic_store_explicit", "Atomic.store"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "asBytes", "safe", "", "Span.asBytes"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "compare", "safe", "memcmp", "Span.compare"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "constructor", "safe", "", "Span.constructor"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "copyFrom", "safe", "memmove", "Span.copyFrom"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "equals", "safe", "", "Span.equals"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "fill", "safe", "memset", "Span.fill"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "isEmpty", "safe", "", "Span.isEmpty"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "isValid", "safe", "", "Span.isValid"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "length", "safe", "", "Span.length"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "reinterpret", "safe", "", "Span.reinterpret"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "slice", "safe", "", "Span.slice"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "sliceFrom", "safe", "", "Span.sliceFrom"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "tryGet", "safe", "", "Span.tryGet"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "tryReinterpret", "safe", "", "Span.tryReinterpret"));
 		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "trySet", "safe", "", "Span.trySet"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "trySlice", "safe", "", "Span.trySlice"));
+		self.intrinsicEffects.push(GeneratedIntrinsicEffectRow("Span", "trySliceFrom", "safe", "", "Span.trySliceFrom"));
 	}
 
 	private void pushRows0() {

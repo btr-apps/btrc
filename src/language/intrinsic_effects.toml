@@ -62,8 +62,36 @@ c_callee = "atomic_store_explicit"
 
 [[methods]]
 receiver = "Span"
+method = "asBytes"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "compare"
+realtime_effect = "safe"
+c_callee = "memcmp"
+
+[[methods]]
+receiver = "Span"
 method = "constructor"
 realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "copyFrom"
+realtime_effect = "safe"
+c_callee = "memmove"
+
+[[methods]]
+receiver = "Span"
+method = "equals"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "fill"
+realtime_effect = "safe"
+c_callee = "memset"
 
 [[methods]]
 receiver = "Span"
@@ -82,10 +110,40 @@ realtime_effect = "safe"
 
 [[methods]]
 receiver = "Span"
+method = "reinterpret"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "slice"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "sliceFrom"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
 method = "tryGet"
 realtime_effect = "safe"
 
 [[methods]]
 receiver = "Span"
+method = "tryReinterpret"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
 method = "trySet"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "trySlice"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "trySliceFrom"
 realtime_effect = "safe"

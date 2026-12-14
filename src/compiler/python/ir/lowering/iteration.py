@@ -72,6 +72,7 @@ class IterationPlan:
     update: IRExpr | None
     owners: tuple[ManagedLocal, ...] = ()
     body_prefix: tuple[IRStmt, ...] = ()
+    realtime_bounded: bool = False
 
 
 @dataclass(slots=True)
@@ -545,6 +546,7 @@ class IterationLowerer:
                 right=IRFieldAccess(obj=view, field="length", arrow=False),
             ),
             update=IRUnaryOp(op="++", operand=IRVar(name=index), prefix=False),
+            realtime_bounded=True,
         )
 
     @staticmethod
@@ -904,6 +906,7 @@ class IterationLowerer:
                 condition=plan.condition,
                 update=plan.update,
                 body=loop_body,
+                realtime_bounded=plan.realtime_bounded,
             ),
         ]
         for owner in reversed(plan.owners):

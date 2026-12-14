@@ -1,0 +1,615 @@
+/* On-demand static C11 helper functions for first-class Span<T> operations. */
+
+import Library.Core.Text.Strings;
+
+import ../../analyzer/Models.btrc;
+import ../../analyzer/Operators.btrc;
+import ../../analyzer/Types.btrc;
+import ../../generated/ast/Node.btrc;
+import ../../syntax/Types.btrc;
+import ../Model.btrc;
+import ./Context.btrc;
+import ./Types.btrc;
+
+class SpanHelperRegistry {
+	private Analyzed analyzed;
+	private LoweringContext context;
+	private CTypeLowerer cTypes;
+	private Map<string, IRFunctionDecl> helperDecls;
+	private Map<string, IRFunction> helperDefs;
+	private Vector<string> helperOrder;
+	private bool usesTrap;
+
+	public SpanHelperRegistry(Analyzed analyzed, LoweringContext context, CTypeLowerer cTypes) {
+		self.analyzed = analyzed;
+		self.context = context;
+		self.cTypes = cTypes;
+		self.helperDecls = {};
+		self.helperDefs = {};
+		self.helperOrder = [];
+		self.usesTrap = false;
+	}
+
+	private string errExit() { return "__btrc_span_err_exit"; }
+
+	private Node plainElement(Node element) {
+		if (element.pointerDepth == 0) {
+			Node copy = TypeShape.copy(element);
+			copy.isConst = false;
+			copy.isVolatile = false;
+			return copy;
+		}
+		return element;
+	}
+
+	private Node constSpanType(Node spanType) {
+		Node element = spanType.genericArgs().get(0);
+		Node constElem = element;
+		if (element.pointerDepth == 0) {
+			constElem = TypeShape.copy(element);
+			constElem.isConst = true;
+		}
+		Node result = SemanticTypeSystem.primitive("Span");
+		result.genericArgsMut().push(constElem);
+		return result;
+	}
+
+	private string recordHelper(string name, IRFunctionDecl decl, IRFunction defn) {
+		self.helperDecls.put(name, decl);
+		self.helperDefs.put(name, defn);
+		self.helperOrder.push(name);
+		return name;
+	}
+
+	public string returnCType(string name) { return self.helperDecls.get(name).returnType; }
+
+	private IRNode zeroValue(string cType) {
+		string text = cType.trim();
+		if (text.endsWith("*")) { return IRNode.literal("NULL"); }
+		bool arithmetic = true;
+		for word in Strings.split(text, " ") {
+			if (word == "") { continue; }
+			if (!(word == "_Bool" || word == "bool" || word == "char" || word == "double" || word == "float" || word == "int" || word == "long" || word == "short" || word == "signed" || word == "unsigned")) {
+				arithmetic = false;
+			}
+		}
+		if (arithmetic) { return IRNode.literal("0"); }
+		Vector<string> names = [];
+		Vector<IRNode> values = [];
+		return IRNode.compoundLiteral(text, names, values);
+	}
+
+	private Vector<IRNode> failBlock(string message, bool realtime) {
+		if (realtime) {
+			self.usesTrap = true;
+			Vector<IRNode> noArgs = [];
+			IRNode trap = IRNode.call("__builtin_trap", noArgs);
+			((IRCallPayload)trap.payload).neverReturns = true;
+			Vector<IRNode> trapStmts = [IRNode.expressionStatement(trap)];
+			return trapStmts;
+		}
+		self.context.referenceHelper("__btrc_error_raise");
+		Vector<IRNode> raiseArgs = [IRNode.literal("\"" + message + "\"")];
+		IRNode raise = IRNode.call("__btrc_error_raise", raiseArgs);
+		((IRCallPayload)raise.payload).helperRef = "__btrc_error_raise";
+		Vector<IRNode> stmts = [IRNode.expressionStatement(raise), IRNode.gotoStatement(self.errExit())];
+		return stmts;
+	}
+
+	private IRNode spanInvalidCond(IRNode span) {
+		return IRNode.binary(
+			IRNode.binary(IRNode.fieldAccess(span, "data", false), "==", IRNode.literal("NULL")),
+			"&&",
+			IRNode.binary(IRNode.fieldAccess(span, "length", false), "!=", IRNode.literal("0"))
+		);
+	}
+
+	private IRNode emptySpan(string cType) {
+		Vector<string> names = ["data", "length"];
+		Vector<IRNode> values = [IRNode.literal("NULL"), IRNode.literal("0")];
+		return IRNode.compoundLiteral(cType, names, values);
+	}
+
+	private IRNode sizeMax() { return IRNode.cast("size_t", IRNode.unary("-", IRNode.literal("1"), true)); }
+
+	private Node? canonicalBase(Node element) { return SemanticTypeSystem.resolveTypedefType(element, self.analyzed.typedefTable); }
+
+	private bool isOneByteScalar(Node element) {
+		Node? canonical = self.canonicalBase(element);
+		if (canonical == null || canonical.pointerDepth != 0 || canonical.isArray || canonical.genericArgs().length > 0) { return false; }
+		string b = canonical.base;
+		return b == "char" || b == "signed char" || b == "unsigned char" || b == "byte" || b == "int8_t" || b == "uint8_t" || b == "bool";
+	}
+
+	private bool isFloating(Node element) {
+		Node? canonical = self.canonicalBase(element);
+		if (canonical == null || canonical.pointerDepth != 0 || canonical.isArray) { return false; }
+		return canonical.base == "float" || canonical.base == "double" || canonical.base == "long double";
+	}
+
+	private bool usesMemcmpCompare(Node element) {
+		Node? canonical = self.canonicalBase(element);
+		if (canonical == null || canonical.pointerDepth > 0 || canonical.isArray) { return false; }
+		string b = canonical.base;
+		if (b == "unsigned char" || b == "uint8_t" || b == "bool") { return true; }
+		if (b == "float" || b == "double" || b == "long double" || NumericSemantics.isType(canonical, self.analyzed)) { return false; }
+		return true;
+	}
+
+	private IRFunctionDecl makeDecl(string name, string retType, Vector<IRParam> params) {
+		IRFunctionDecl decl = IRFunctionDecl(name, retType, true);
+		for p in params { decl.params.push(IRParam(p.cType, p.name)); }
+		return decl;
+	}
+
+	private IRFunction makeDef(string name, string retType, Vector<IRParam> params, Vector<IRNode> stmts, bool realtime, bool mayThrow) {
+		IRFunction defn = IRFunction();
+		defn.name = name;
+		defn.returnType = retType;
+		defn.params = params;
+		defn.body = IRNode.block(stmts);
+		defn.isStatic = true;
+		defn.isRealtime = realtime;
+		defn.errorExit = mayThrow ? self.errExit() : "";
+		defn.mayThrow = mayThrow;
+		return defn;
+	}
+
+	public string requireGet(Node spanType, bool realtime) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = (realtime ? "__btrc_span_rt_get_" : "__btrc_span_get_") + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		string elemC = self.cTypes.lower(self.plainElement(spanType.genericArgs().get(0)));
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam("size_t", "index")];
+		IRNode span = IRNode.variable("span");
+		IRNode index = IRNode.variable("index");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode oob = IRNode.binary(IRNode.binary(data, "==", IRNode.literal("NULL")), "||", IRNode.binary(index, ">=", length));
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(oob, IRNode.block(self.failBlock("Span index out of bounds", realtime)), null),
+			IRNode.returnStatement(IRNode.indexAccess(data, index))
+		];
+		if (!realtime) {
+			stmts.push(IRNode.labelStatement(self.errExit()));
+			stmts.push(IRNode.returnStatement(self.zeroValue(elemC)));
+		}
+		return self.recordHelper(name, self.makeDecl(name, elemC, params), self.makeDef(name, elemC, params, stmts, realtime, !realtime));
+	}
+
+	public string requireSet(Node spanType, bool realtime) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = (realtime ? "__btrc_span_rt_set_" : "__btrc_span_set_") + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		string elemC = self.cTypes.lower(self.plainElement(spanType.genericArgs().get(0)));
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam("size_t", "index"), IRParam(elemC, "value")];
+		IRNode span = IRNode.variable("span");
+		IRNode index = IRNode.variable("index");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode oob = IRNode.binary(IRNode.binary(data, "==", IRNode.literal("NULL")), "||", IRNode.binary(index, ">=", length));
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(oob, IRNode.block(self.failBlock("Span index out of bounds", realtime)), null),
+			IRNode.expressionStatement(IRNode.binary(IRNode.indexAccess(data, index), "=", IRNode.variable("value")))
+		];
+		if (!realtime) {
+			stmts.push(IRNode.returnStatement(null));
+			stmts.push(IRNode.labelStatement(self.errExit()));
+			stmts.push(IRNode.returnStatement(null));
+		}
+		return self.recordHelper(name, self.makeDecl(name, "void", params), self.makeDef(name, "void", params, stmts, realtime, !realtime));
+	}
+
+	public string requireSlice(Node spanType, bool realtime) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = (realtime ? "__btrc_span_rt_slice_" : "__btrc_span_slice_") + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam("size_t", "offset"), IRParam("size_t", "count")];
+		IRNode span = IRNode.variable("span");
+		IRNode offset = IRNode.variable("offset");
+		IRNode count = IRNode.variable("count");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode oob = IRNode.binary(
+			IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length)),
+			"||",
+			IRNode.binary(count, ">", IRNode.binary(length, "-", offset))
+		);
+		IRNode slicedPtr = IRNode.ternary(IRNode.binary(data, "!=", IRNode.literal("NULL")), IRNode.binary(data, "+", offset), IRNode.literal("NULL"));
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [slicedPtr, count];
+		IRNode result = IRNode.compoundLiteral(symbol, fNames, fValues);
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(oob, IRNode.block(self.failBlock("Span slice out of bounds", realtime)), null),
+			IRNode.returnStatement(result)
+		];
+		if (!realtime) {
+			stmts.push(IRNode.labelStatement(self.errExit()));
+			stmts.push(IRNode.returnStatement(self.emptySpan(symbol)));
+		}
+		return self.recordHelper(name, self.makeDecl(name, symbol, params), self.makeDef(name, symbol, params, stmts, realtime, !realtime));
+	}
+
+	public string requireSliceFrom(Node spanType, bool realtime) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = (realtime ? "__btrc_span_rt_slice_from_" : "__btrc_span_slice_from_") + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam("size_t", "offset")];
+		IRNode span = IRNode.variable("span");
+		IRNode offset = IRNode.variable("offset");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode oob = IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length));
+		IRNode slicedPtr = IRNode.ternary(IRNode.binary(data, "!=", IRNode.literal("NULL")), IRNode.binary(data, "+", offset), IRNode.literal("NULL"));
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [slicedPtr, IRNode.binary(length, "-", offset)];
+		IRNode result = IRNode.compoundLiteral(symbol, fNames, fValues);
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(oob, IRNode.block(self.failBlock("Span slice out of bounds", realtime)), null),
+			IRNode.returnStatement(result)
+		];
+		if (!realtime) {
+			stmts.push(IRNode.labelStatement(self.errExit()));
+			stmts.push(IRNode.returnStatement(self.emptySpan(symbol)));
+		}
+		return self.recordHelper(name, self.makeDecl(name, symbol, params), self.makeDef(name, symbol, params, stmts, realtime, !realtime));
+	}
+
+	public string requireTrySlice(Node spanType) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = "__btrc_span_try_slice_" + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam("size_t", "offset"), IRParam("size_t", "count"), IRParam("bool*", "ok")];
+		IRNode span = IRNode.variable("span");
+		IRNode offset = IRNode.variable("offset");
+		IRNode count = IRNode.variable("count");
+		IRNode ok = IRNode.variable("ok");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode oob = IRNode.binary(
+			IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length)),
+			"||",
+			IRNode.binary(count, ">", IRNode.binary(length, "-", offset))
+		);
+		IRNode slicedPtr = IRNode.ternary(IRNode.binary(data, "!=", IRNode.literal("NULL")), IRNode.binary(data, "+", offset), IRNode.literal("NULL"));
+		Vector<IRNode> failStmts = [
+			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("false"))]), null),
+			IRNode.returnStatement(self.emptySpan(symbol))
+		];
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [slicedPtr, count];
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(oob, IRNode.block(failStmts), null),
+			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("true"))]), null),
+			IRNode.returnStatement(IRNode.compoundLiteral(symbol, fNames, fValues))
+		];
+		return self.recordHelper(name, self.makeDecl(name, symbol, params), self.makeDef(name, symbol, params, stmts, true, false));
+	}
+
+	public string requireTrySliceFrom(Node spanType) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = "__btrc_span_try_slice_from_" + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam("size_t", "offset"), IRParam("bool*", "ok")];
+		IRNode span = IRNode.variable("span");
+		IRNode offset = IRNode.variable("offset");
+		IRNode ok = IRNode.variable("ok");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode oob = IRNode.binary(self.spanInvalidCond(span), "||", IRNode.binary(offset, ">", length));
+		IRNode slicedPtr = IRNode.ternary(IRNode.binary(data, "!=", IRNode.literal("NULL")), IRNode.binary(data, "+", offset), IRNode.literal("NULL"));
+		Vector<IRNode> failStmts = [
+			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("false"))]), null),
+			IRNode.returnStatement(self.emptySpan(symbol))
+		];
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [slicedPtr, IRNode.binary(length, "-", offset)];
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(oob, IRNode.block(failStmts), null),
+			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("true"))]), null),
+			IRNode.returnStatement(IRNode.compoundLiteral(symbol, fNames, fValues))
+		];
+		return self.recordHelper(name, self.makeDecl(name, symbol, params), self.makeDef(name, symbol, params, stmts, true, false));
+	}
+
+	public string requireCopyFrom(Node spanType) {
+		string symbol = self.cTypes.lower(spanType);
+		string constSymbol = self.cTypes.lower(self.constSpanType(spanType));
+		string name = "__btrc_span_copy_from_" + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		string elemC = self.cTypes.lower(self.plainElement(spanType.genericArgs().get(0)));
+		Vector<IRParam> params = [IRParam(symbol, "dst"), IRParam(constSymbol, "src")];
+		IRNode dst = IRNode.variable("dst");
+		IRNode src = IRNode.variable("src");
+		IRNode dstLen = IRNode.fieldAccess(dst, "length", false);
+		IRNode srcLen = IRNode.fieldAccess(src, "length", false);
+		IRNode bad = IRNode.binary(
+			IRNode.binary(self.spanInvalidCond(dst), "||", self.spanInvalidCond(src)),
+			"||",
+			IRNode.binary(srcLen, ">", dstLen)
+		);
+		IRNode overflow = IRNode.binary(srcLen, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(elemC)));
+		Vector<IRNode> moveArgs = [
+			IRNode.fieldAccess(dst, "data", false),
+			IRNode.fieldAccess(src, "data", false),
+			IRNode.binary(srcLen, "*", IRNode.sizeofType(elemC))
+		];
+		IRNode moveCall = IRNode.call("memmove", moveArgs);
+		((IRCallPayload)moveCall.payload).realtimeProvenance = "Span.copyFrom";
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(bad, IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null),
+			IRNode.ifStatement(IRNode.binary(srcLen, "==", IRNode.literal("0")), IRNode.block([IRNode.returnStatement(IRNode.literal("true"))]), null),
+			IRNode.ifStatement(overflow, IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null),
+			IRNode.expressionStatement(moveCall),
+			IRNode.returnStatement(IRNode.literal("true"))
+		];
+		return self.recordHelper(name, self.makeDecl(name, "bool", params), self.makeDef(name, "bool", params, stmts, true, false));
+	}
+
+	public string requireFill(Node spanType) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = "__btrc_span_fill_" + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Node element = spanType.genericArgs().get(0);
+		string elemC = self.cTypes.lower(self.plainElement(element));
+		Vector<IRParam> params = [IRParam(symbol, "span"), IRParam(elemC, "value")];
+		IRNode span = IRNode.variable("span");
+		IRNode value = IRNode.variable("value");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		Vector<IRNode> stmts = [];
+		if (self.isOneByteScalar(element)) {
+			Vector<IRNode> setArgs = [data, IRNode.cast("unsigned char", value), length];
+			IRNode setCall = IRNode.call("memset", setArgs);
+			((IRCallPayload)setCall.payload).realtimeProvenance = "Span.fill";
+			stmts.push(IRNode.ifStatement(
+				IRNode.binary(IRNode.binary(data, "!=", IRNode.literal("NULL")), "&&", IRNode.binary(length, ">", IRNode.literal("0"))),
+				IRNode.block([IRNode.expressionStatement(setCall)]),
+				null
+			));
+		} else {
+			IRNode ptr = IRNode.variable("__p");
+			IRNode count = IRNode.variable("__n");
+			IRNode idx = IRNode.variable("__i");
+			stmts.push(IRNode.ifStatement(IRNode.binary(data, "==", IRNode.literal("NULL")), IRNode.block([IRNode.returnStatement(null)]), null));
+			stmts.push(IRNode.variableDeclaration(elemC + "*", "__p", data));
+			stmts.push(IRNode.variableDeclaration("size_t", "__n", length));
+			IRNode loop = IRNode.forStatement(
+				IRNode.variableDeclaration("size_t", "__i", IRNode.literal("0")),
+				IRNode.binary(idx, "<", count),
+				IRNode.unary("++", idx, false),
+				IRNode.block([IRNode.assignment(IRNode.indexAccess(ptr, idx), value)])
+			);
+			((IRControlPayload)loop.payload).realtimeBounded = true;
+			stmts.push(loop);
+		}
+		return self.recordHelper(name, self.makeDecl(name, "void", params), self.makeDef(name, "void", params, stmts, true, false));
+	}
+
+	public string requireCompare(Node spanType) {
+		string symbol = self.cTypes.lower(spanType);
+		string constSymbol = self.cTypes.lower(self.constSpanType(spanType));
+		string name = "__btrc_span_compare_" + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Node element = spanType.genericArgs().get(0);
+		string elemC = self.cTypes.lower(self.plainElement(element));
+		Vector<IRParam> params = [IRParam(symbol, "left"), IRParam(constSymbol, "right")];
+		IRNode left = IRNode.variable("left");
+		IRNode right = IRNode.variable("right");
+		IRNode leftData = IRNode.fieldAccess(left, "data", false);
+		IRNode rightData = IRNode.fieldAccess(right, "data", false);
+		IRNode leftLen = IRNode.fieldAccess(left, "length", false);
+		IRNode rightLen = IRNode.fieldAccess(right, "length", false);
+		IRNode minLen = IRNode.variable("__n");
+		Vector<IRNode> stmts = [
+			IRNode.variableDeclaration("size_t", "__n", IRNode.ternary(IRNode.binary(leftLen, "<", rightLen), leftLen, rightLen))
+		];
+		IRNode bothNonnull = IRNode.binary(
+			IRNode.binary(leftData, "!=", IRNode.literal("NULL")),
+			"&&",
+			IRNode.binary(rightData, "!=", IRNode.literal("NULL"))
+		);
+		if (self.usesMemcmpCompare(element)) {
+			IRNode cmpVar = IRNode.variable("__cmp");
+			Vector<IRNode> cmpArgs = [leftData, rightData, IRNode.binary(minLen, "*", IRNode.sizeofType(elemC))];
+			IRNode cmpCall = IRNode.call("memcmp", cmpArgs);
+			((IRCallPayload)cmpCall.payload).realtimeProvenance = "Span.compare";
+			IRNode cmpRet = IRNode.returnStatement(IRNode.ternary(IRNode.binary(cmpVar, "<", IRNode.literal("0")), IRNode.literal("-1"), IRNode.literal("1")));
+			stmts.push(IRNode.ifStatement(
+				IRNode.binary(IRNode.binary(minLen, ">", IRNode.literal("0")), "&&", bothNonnull),
+				IRNode.block([
+					IRNode.variableDeclaration("int", "__cmp", cmpCall),
+					IRNode.ifStatement(IRNode.binary(cmpVar, "!=", IRNode.literal("0")), IRNode.block([cmpRet]), null)
+				]),
+				null
+			));
+		} else {
+			IRNode idx = IRNode.variable("__i");
+			IRNode loop = IRNode.forStatement(
+				IRNode.variableDeclaration("size_t", "__i", IRNode.literal("0")),
+				IRNode.binary(idx, "<", minLen),
+				IRNode.unary("++", idx, false),
+				IRNode.block([
+					IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), "<", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("-1"))]), null),
+					IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), ">", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("1"))]), null)
+				])
+			);
+			((IRControlPayload)loop.payload).realtimeBounded = true;
+			stmts.push(IRNode.ifStatement(bothNonnull, IRNode.block([loop]), null));
+		}
+		stmts.push(IRNode.ifStatement(IRNode.binary(leftLen, "<", rightLen), IRNode.block([IRNode.returnStatement(IRNode.literal("-1"))]), null));
+		stmts.push(IRNode.ifStatement(IRNode.binary(leftLen, ">", rightLen), IRNode.block([IRNode.returnStatement(IRNode.literal("1"))]), null));
+		stmts.push(IRNode.returnStatement(IRNode.literal("0")));
+		return self.recordHelper(name, self.makeDecl(name, "int", params), self.makeDef(name, "int", params, stmts, true, false));
+	}
+
+	public string requireEquals(Node spanType) {
+		string symbol = self.cTypes.lower(spanType);
+		string constSymbol = self.cTypes.lower(self.constSpanType(spanType));
+		string name = "__btrc_span_equals_" + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Node element = spanType.genericArgs().get(0);
+		string elemC = self.cTypes.lower(self.plainElement(element));
+		Vector<IRParam> params = [IRParam(symbol, "left"), IRParam(constSymbol, "right")];
+		IRNode left = IRNode.variable("left");
+		IRNode right = IRNode.variable("right");
+		IRNode leftData = IRNode.fieldAccess(left, "data", false);
+		IRNode rightData = IRNode.fieldAccess(right, "data", false);
+		IRNode leftLen = IRNode.fieldAccess(left, "length", false);
+		IRNode rightLen = IRNode.fieldAccess(right, "length", false);
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(IRNode.binary(leftLen, "!=", rightLen), IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null),
+			IRNode.ifStatement(IRNode.binary(leftLen, "==", IRNode.literal("0")), IRNode.block([IRNode.returnStatement(IRNode.literal("true"))]), null),
+			IRNode.ifStatement(
+				IRNode.binary(IRNode.binary(leftData, "==", IRNode.literal("NULL")), "||", IRNode.binary(rightData, "==", IRNode.literal("NULL"))),
+				IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]),
+				null
+			)
+		];
+		if (self.isFloating(element)) {
+			IRNode idx = IRNode.variable("__i");
+			IRNode count = IRNode.variable("__n");
+			stmts.push(IRNode.variableDeclaration("size_t", "__n", leftLen));
+			IRNode loop = IRNode.forStatement(
+				IRNode.variableDeclaration("size_t", "__i", IRNode.literal("0")),
+				IRNode.binary(idx, "<", count),
+				IRNode.unary("++", idx, false),
+				IRNode.block([
+					IRNode.ifStatement(IRNode.binary(IRNode.indexAccess(leftData, idx), "!=", IRNode.indexAccess(rightData, idx)), IRNode.block([IRNode.returnStatement(IRNode.literal("false"))]), null)
+				])
+			);
+			((IRControlPayload)loop.payload).realtimeBounded = true;
+			stmts.push(loop);
+			stmts.push(IRNode.returnStatement(IRNode.literal("true")));
+		} else {
+			Vector<IRNode> cmpArgs = [leftData, rightData, IRNode.binary(leftLen, "*", IRNode.sizeofType(elemC))];
+			IRNode cmpCall = IRNode.call("memcmp", cmpArgs);
+			((IRCallPayload)cmpCall.payload).realtimeProvenance = "Span.compare";
+			stmts.push(IRNode.returnStatement(IRNode.binary(cmpCall, "==", IRNode.literal("0"))));
+		}
+		return self.recordHelper(name, self.makeDecl(name, "bool", params), self.makeDef(name, "bool", params, stmts, true, false));
+	}
+
+	public string requireAsBytes(Node spanType, bool realtime) {
+		string symbol = self.cTypes.lower(spanType);
+		string name = (realtime ? "__btrc_span_rt_as_bytes_" : "__btrc_span_as_bytes_") + symbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Node element = spanType.genericArgs().get(0);
+		bool isConst = element.isConst && element.pointerDepth == 0;
+		Node byteElem = SemanticTypeSystem.primitive("unsigned char");
+		byteElem.isConst = isConst;
+		Node byteSpanType = SemanticTypeSystem.primitive("Span");
+		byteSpanType.genericArgsMut().push(byteElem);
+		string byteSymbol = self.cTypes.lower(byteSpanType);
+		string elemC = self.cTypes.lower(self.plainElement(element));
+		Vector<IRParam> params = [IRParam(symbol, "span")];
+		IRNode span = IRNode.variable("span");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode overflow = IRNode.binary(
+			self.spanInvalidCond(span),
+			"||",
+			IRNode.binary(length, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(elemC)))
+		);
+		string voidPtr = isConst ? "const void*" : "void*";
+		string bytePtr = isConst ? "const unsigned char*" : "unsigned char*";
+		IRNode castData = IRNode.cast(bytePtr, IRNode.cast(voidPtr, data));
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [castData, IRNode.binary(length, "*", IRNode.sizeofType(elemC))];
+		IRNode result = IRNode.compoundLiteral(byteSymbol, fNames, fValues);
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(overflow, IRNode.block(self.failBlock("Span byte length overflow", realtime)), null),
+			IRNode.returnStatement(result)
+		];
+		if (!realtime) {
+			stmts.push(IRNode.labelStatement(self.errExit()));
+			stmts.push(IRNode.returnStatement(self.emptySpan(byteSymbol)));
+		}
+		return self.recordHelper(name, self.makeDecl(name, byteSymbol, params), self.makeDef(name, byteSymbol, params, stmts, realtime, !realtime));
+	}
+
+	public string requireReinterpret(Node srcType, Node dstType, bool realtime) {
+		string srcSymbol = self.cTypes.lower(srcType);
+		string dstSymbol = self.cTypes.lower(dstType);
+		string name = (realtime ? "__btrc_span_rt_reinterpret_" : "__btrc_span_reinterpret_") + srcSymbol + "_to_" + dstSymbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Node srcElem = srcType.genericArgs().get(0);
+		Node dstElem = dstType.genericArgs().get(0);
+		string srcPlainC = self.cTypes.lower(self.plainElement(srcElem));
+		string dstPlainC = self.cTypes.lower(self.plainElement(dstElem));
+		string dstPtrC = self.cTypes.lower(dstElem) + "*";
+		string voidPtr = (srcElem.isConst && srcElem.pointerDepth == 0) ? "const void*" : "void*";
+		Vector<IRParam> params = [IRParam(srcSymbol, "span")];
+		IRNode span = IRNode.variable("span");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode byteLen = IRNode.binary(length, "*", IRNode.sizeofType(srcPlainC));
+		IRNode overflow = IRNode.binary(length, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(srcPlainC)));
+		IRNode sizeMismatch = IRNode.binary(IRNode.binary(byteLen, "%", IRNode.sizeofType(dstPlainC)), "!=", IRNode.literal("0"));
+		IRNode alignMismatch = IRNode.binary(IRNode.binary(IRNode.cast("uintptr_t", data), "%", IRNode.literal("_Alignof(" + dstPlainC + ")")), "!=", IRNode.literal("0"));
+		IRNode invalid = IRNode.binary(IRNode.binary(IRNode.binary(self.spanInvalidCond(span), "||", overflow), "||", sizeMismatch), "||", alignMismatch);
+		IRNode castData = IRNode.cast(dstPtrC, IRNode.cast(voidPtr, data));
+		IRNode outLen = IRNode.binary(IRNode.binary(length, "*", IRNode.sizeofType(srcPlainC)), "/", IRNode.sizeofType(dstPlainC));
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [castData, outLen];
+		IRNode result = IRNode.compoundLiteral(dstSymbol, fNames, fValues);
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(invalid, IRNode.block(self.failBlock("Span reinterpret alignment or size mismatch", realtime)), null),
+			IRNode.returnStatement(result)
+		];
+		if (!realtime) {
+			stmts.push(IRNode.labelStatement(self.errExit()));
+			stmts.push(IRNode.returnStatement(self.emptySpan(dstSymbol)));
+		}
+		return self.recordHelper(name, self.makeDecl(name, dstSymbol, params), self.makeDef(name, dstSymbol, params, stmts, realtime, !realtime));
+	}
+
+	public string requireTryReinterpret(Node srcType, Node dstType) {
+		string srcSymbol = self.cTypes.lower(srcType);
+		string dstSymbol = self.cTypes.lower(dstType);
+		string name = "__btrc_span_try_reinterpret_" + srcSymbol + "_to_" + dstSymbol;
+		if (self.helperDecls.has(name)) { return name; }
+		Node srcElem = srcType.genericArgs().get(0);
+		Node dstElem = dstType.genericArgs().get(0);
+		string srcPlainC = self.cTypes.lower(self.plainElement(srcElem));
+		string dstPlainC = self.cTypes.lower(self.plainElement(dstElem));
+		string dstPtrC = self.cTypes.lower(dstElem) + "*";
+		string voidPtr = (srcElem.isConst && srcElem.pointerDepth == 0) ? "const void*" : "void*";
+		Vector<IRParam> params = [IRParam(srcSymbol, "span"), IRParam("bool*", "ok")];
+		IRNode span = IRNode.variable("span");
+		IRNode ok = IRNode.variable("ok");
+		IRNode data = IRNode.fieldAccess(span, "data", false);
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode byteLen = IRNode.binary(length, "*", IRNode.sizeofType(srcPlainC));
+		IRNode overflow = IRNode.binary(length, ">", IRNode.binary(self.sizeMax(), "/", IRNode.sizeofType(srcPlainC)));
+		IRNode sizeMismatch = IRNode.binary(IRNode.binary(byteLen, "%", IRNode.sizeofType(dstPlainC)), "!=", IRNode.literal("0"));
+		IRNode alignMismatch = IRNode.binary(IRNode.binary(IRNode.cast("uintptr_t", data), "%", IRNode.literal("_Alignof(" + dstPlainC + ")")), "!=", IRNode.literal("0"));
+		IRNode invalid = IRNode.binary(IRNode.binary(IRNode.binary(self.spanInvalidCond(span), "||", overflow), "||", sizeMismatch), "||", alignMismatch);
+		IRNode castData = IRNode.cast(dstPtrC, IRNode.cast(voidPtr, data));
+		IRNode outLen = IRNode.binary(IRNode.binary(length, "*", IRNode.sizeofType(srcPlainC)), "/", IRNode.sizeofType(dstPlainC));
+		Vector<string> fNames = ["data", "length"];
+		Vector<IRNode> fValues = [castData, outLen];
+		IRNode result = IRNode.compoundLiteral(dstSymbol, fNames, fValues);
+		Vector<IRNode> failStmts = [
+			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("false"))]), null),
+			IRNode.returnStatement(self.emptySpan(dstSymbol))
+		];
+		Vector<IRNode> stmts = [
+			IRNode.ifStatement(invalid, IRNode.block(failStmts), null),
+			IRNode.ifStatement(IRNode.binary(ok, "!=", IRNode.literal("NULL")), IRNode.block([IRNode.assignment(IRNode.dereference(ok), IRNode.literal("true"))]), null),
+			IRNode.returnStatement(result)
+		];
+		return self.recordHelper(name, self.makeDecl(name, dstSymbol, params), self.makeDef(name, dstSymbol, params, stmts, true, false));
+	}
+
+	public void emitInto(IRModule module) {
+		if (self.usesTrap) {
+			module.realtimeSafeExternals.put("__builtin_trap", true);
+		}
+		self.helperOrder.sort();
+		for name in self.helperOrder {
+			module.functionDecls.push(self.helperDecls.get(name));
+			module.functions.push(self.helperDefs.get(name));
+		}
+	}
+}

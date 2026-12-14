@@ -436,6 +436,9 @@ class TypeValidator implements IGpuArgumentRules {
 		if (objectType.pointerDepth > 0 && (!self.state.analyzed.isClass(objectType.base) && !self.state.analyzed.isGenericClass(objectType.base) || objectType.pointerDepth > 1)) {
 			return TypeShape.withoutOuterPointers(objectType, 1);
 		}
+		if (!objectType.isArray && objectType.base == "Span" && objectType.pointerDepth == 0 && objectType.genericArgs().length == 1) {
+			return objectType.genericArgs().get(0);
+		}
 		Node? getter = self.indexedMethod(objectType, "get");
 		Node? result = null;
 		if (getter != null && getter.access != "class" && getter.genericParams().length == 0 && getter.params().length == 1 && !getter.params().get(0).keep_ && getter.returnType != null && !TypeValidator.scalarVoid(getter.returnType)) {
@@ -715,7 +718,7 @@ class TypeValidator implements IGpuArgumentRules {
 		if (role == "field" || role == "stable_field") {
 			TypeValidator.fail(subject + " cannot store nonescaping rich enum '" + richEnum + "'; " + TypeValidator.nonescapingRichEnumReason(), site);
 		}
-		if (role == "return") {
+		if (role == "return" || role == "method_return") {
 			TypeValidator.fail(subject + " cannot be nonescaping rich enum '" + richEnum + "'; " + TypeValidator.nonescapingRichEnumReason(), site);
 		}
 	}
@@ -782,7 +785,7 @@ class TypeValidator implements IGpuArgumentRules {
 		if (role == "stable_field" || (role == "field" && !subject.startsWith("Struct field ") && !subject.startsWith("Union field ") && !subject.startsWith("Rich-enum payload "))) {
 			TypeValidator.fail(subject + " cannot store nonescaping struct '" + structName + "'; " + TypeValidator.nonescapingStructReason(), site);
 		}
-		if (role == "return") {
+		if (role == "return" || role == "method_return") {
 			TypeValidator.fail(subject + " cannot be nonescaping struct '" + structName + "'; " + TypeValidator.nonescapingStructReason(), site);
 		}
 	}
@@ -929,6 +932,13 @@ class TypeValidator implements IGpuArgumentRules {
 			if (isSpan && expression.callee != null && expression.callee.kind == NK_IDENTIFIER && expression.callee.name == "Span") {
 				if (expression.args().length > 0) {
 					self.collectBorrowedOwners(expression.args().get(0), true, vars, collected);
+				}
+			} else if (isSpan && expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null && expression.callee.obj.kind == NK_GENERIC_TYPE_REF && expression.callee.obj.type != null && expression.callee.obj.type.base == "Span" && (expression.callee.field == "reinterpret" || expression.callee.field == "tryReinterpret") && expression.args().length > 0) {
+				self.collectBorrowedOwners(expression.args().get(0), true, vars, collected);
+			} else if (isSpan && expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null) {
+				Node? callType = self.resolveAliases(self.inferType(expression, vars));
+				if (callType != null && callType.base == "Span" && callType.pointerDepth == 0) {
+					self.collectBorrowedOwners(expression.callee.obj, true, vars, collected);
 				}
 			} else if (expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null && expression.callee.obj.kind == NK_IDENTIFIER && self.state.analyzed.richEnumTable.has(expression.callee.obj.name)) {
 				for argument in expression.args() {
@@ -1797,7 +1807,7 @@ class TypeValidator implements IGpuArgumentRules {
 			TypeValidator.fail("Type '" + typeExpr.base + "' expects " + Strings.fromInt(expectedArguments) + " generic argument(s) but got " + Strings.fromInt(typeExpr.genericArgs().length), site);
 		}
 		self.validateDeclarationSpecifiers(typeExpr, subject, role, site);
-		if (role == "return" && (SemanticTypeSystem.typeEffectiveOuterConst(typeExpr, self.state.analyzed.typedefTable) || SemanticTypeSystem.typeEffectiveOuterVolatile(typeExpr, self.state.analyzed))) {
+		if ((role == "return" || role == "method_return") && (SemanticTypeSystem.typeEffectiveOuterConst(typeExpr, self.state.analyzed.typedefTable) || SemanticTypeSystem.typeEffectiveOuterVolatile(typeExpr, self.state.analyzed))) {
 			TypeValidator.fail(subject + " cannot carry an outer const/volatile qualifier; " + "C discards qualifiers on returned values", site);
 		}
 		Node? canonical = self.resolveAliases(typeExpr);
@@ -1842,7 +1852,7 @@ class TypeValidator implements IGpuArgumentRules {
 			if (directAtomic && role == "parameter") {
 				TypeValidator.fail("Atomic<T> owner cannot be passed by value; pass Atomic<T>*", site);
 			}
-			if (directAtomic && role == "return") {
+			if (directAtomic && (role == "return" || role == "method_return")) {
 				TypeValidator.fail("Atomic<T> owner cannot be returned by value", site);
 			}
 			if (directAtomic && role == "field") {
@@ -1889,7 +1899,7 @@ class TypeValidator implements IGpuArgumentRules {
 				TypeValidator.fail(TypeValidator.threadAggregateResultMessage(), site);
 			}
 		}
-		if (role != "return" && role != "alias" && TypeValidator.scalarVoid(canonical)) {
+		if (role != "return" && role != "method_return" && role != "alias" && TypeValidator.scalarVoid(canonical)) {
 			TypeValidator.fail(subject + " cannot have scalar/non-pointer void type", site);
 		}
 		/* A typedef may name an incomplete struct, as SDK handle types do; only by-value use sites need the definition. */
@@ -1942,7 +1952,7 @@ class TypeValidator implements IGpuArgumentRules {
 				int methodIndex = 0;
 				while (methodIndex < declaration.methods().length) {
 					Node method = declaration.methods().get(methodIndex);
-					self.validateDeclaredType(method.returnType, "Return type of interface method '" + declaration.name + "." + method.name + "'", "return", method);
+					self.validateDeclaredType(method.returnType, "Return type of interface method '" + declaration.name + "." + method.name + "'", "method_return", method);
 					self.validateArrayReturn(method, "Interface method '" + declaration.name + "." + method.name + "'");
 					int parameterIndex = 0;
 					while (parameterIndex < method.params().length) {

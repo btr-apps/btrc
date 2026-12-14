@@ -1116,7 +1116,8 @@ class DeclarationValidator {
 			}
 		}
 		string returnSubject = classDeclaration == null ? "Return type of function '" + callable.name + "'" : "Return type of method '" + classDeclaration.name + "." + callable.name + "'";
-		self.types.validateDeclaredType(declaredReturnType, returnSubject, "return", callable);
+		string returnRole = (classDeclaration != null && callable.access != "class") ? "method_return" : "return";
+		self.types.validateDeclaredType(declaredReturnType, returnSubject, returnRole, callable);
 		self.types.rejectRuntimeInterfaceType(declaredReturnType, callable);
 		int typeIndex = 0;
 		while (typeIndex < callable.params().length) {

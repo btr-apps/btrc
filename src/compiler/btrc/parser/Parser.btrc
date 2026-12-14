@@ -2090,6 +2090,12 @@ class Parser {
 		return end >= 0 && self.tokenTypeAt(end) == "DOT";
 	}
 
+	/// Reports whether `<` at index `p` opens a generic argument list before `(`.
+	public bool isGenericCallStartAt(int p) {
+		int end = self.scanAngleGroup(p);
+		return end >= 0 && self.tokenTypeAt(end) == "LPAREN";
+	}
+
 	/* Return the position after a C-compatible integer base, or -1. */
 	/// Scans a multi-word C integer type base starting at `p`, returning the end index or `-1`.
 	public int scanIntegerBase(int p) {
@@ -4146,6 +4152,42 @@ class Parser {
 			self.refuseNumericMember(expr, member.value, member);
 			fieldName = member.value;
 		}
+		if ((fieldName == "reinterpret" || fieldName == "tryReinterpret")
+			&& self.check("LT")
+			&& self.isGenericCallStartAt(self.pos)) {
+			Token ltTok = self.advance();
+			Node targetType = self.parseGenericArg();
+			self.expectGt();
+			self.expect("LPAREN");
+			Node spanType = Node();
+			spanType.kind = NK_TYPE_EXPR;
+			spanType.base = "Span";
+			spanType.genericArgsMut().push(targetType);
+			spanType.line = ltTok.line;
+			spanType.col = ltTok.col;
+			Node spanRef = Node();
+			spanRef.kind = NK_GENERIC_TYPE_REF;
+			spanRef.type = spanType;
+			spanRef.line = expr.line;
+			spanRef.col = expr.col;
+			Node callee = Node();
+			callee.kind = NK_FIELD_ACCESS_EXPR;
+			callee.obj = spanRef;
+			callee.field = fieldName;
+			callee.arrow = false;
+			callee.line = expr.line;
+			callee.col = expr.col;
+			Node call = Node();
+			call.kind = NK_CALL_EXPR;
+			call.callee = callee;
+			call.argsMut().push(expr);
+			call.argNamesMut().push("");
+			self.parseArgListInto(call);
+			self.expect("RPAREN");
+			call.line = expr.line;
+			call.col = expr.col;
+			return call;
+		}
 		Node fa = Node();
 		fa.kind = NK_FIELD_ACCESS_EXPR;
 		fa.obj = expr;
@@ -4380,6 +4422,10 @@ class Parser {
 					typeExpr.genericArgsMut().push(self.parseGenericArg());
 				}
 				self.expectGt();
+				if (typeExpr.base == "ReadOnlySpan" && typeExpr.genericArgs().length == 1) {
+					typeExpr.base = "Span";
+					typeExpr.genericArgs().get(0).isConst = true;
+				}
 				Node ref = Node();
 				ref.kind = NK_GENERIC_TYPE_REF;
 				ref.type = typeExpr;

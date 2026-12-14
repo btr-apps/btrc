@@ -193,7 +193,8 @@ class TranslationUnitLowerer:
         if not shared:
             self._emit_forward_decls()
             self._emit_tuple_structs(class_views, method_views)
-        self._emit_span_types()
+        span_forward_pos = len(self._session.module.struct_forwards)
+        span_layout_pos = len(self._session.module.struct_defs)
         self._emit_fn_ptr_typedefs()
         if not shared:
             self._emit_structs()
@@ -218,6 +219,9 @@ class TranslationUnitLowerer:
         if self._session.declarations_elsewhere:
             self._emit_referenced_interfaces()
         self._emit_fn_ptr_typedefs()
+        if not shared:
+            self._emit_span_types(span_forward_pos, span_layout_pos)
+        self._types.span_helpers.emit_into(self._session.module)
         self._session.module.enum_defs = self._types.atomic_lock_free_proofs() + self._session.module.enum_defs
         self._slot_adapters.finalize()
         if self._session.owned_group is not None:
@@ -1115,21 +1119,8 @@ class TranslationUnitLowerer:
                 self._type_identity.generic_symbol("Tuple", type_expr.generic_args), list(type_expr.generic_args)
             )
 
-    def _emit_span_types(self) -> None:
+    def _emit_span_types(self, forward_pos: int, layout_pos: int) -> None:
         """Emit concrete borrowed-view layouts."""
-        for symbol in sorted(self._span_types):
-            element = self._span_types[symbol]
-            definition = IRStructDef(
-                name=symbol,
-                fields=[
-                    IRStructField(
-                        c_type=CType(text=self._types.render(TypeSystem.add_outer_pointer(element))),
-                        name="data",
-                    ),
-                    IRStructField(c_type=CType(text="size_t"), name="length"),
-                ],
-            )
-            self._session.module.struct_defs.append(definition)
-            forward = IRStructForward(name=symbol)
-            if forward not in self._session.module.struct_forwards:
-                self._session.module.struct_forwards.append(forward)
+        for symbol, element in self._span_types.items():
+            self._types.register_span_type(symbol, element)
+        self._types.emit_span_types(self._session.module, forward_pos, layout_pos)

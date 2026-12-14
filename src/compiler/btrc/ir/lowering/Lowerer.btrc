@@ -41,6 +41,7 @@ import ../../analyzer/Reachability.btrc;
 import ./ownership/ManagedTypes.btrc;
 import ./ownership/Operands.btrc;
 import ./ownership/Semantics.btrc;
+import ./SpanHelpers.btrc;
 import ./Strings.btrc;
 import ./Statements.btrc;
 import ./Types.btrc;
@@ -55,6 +56,7 @@ class IRLowerer {
 	private LoweringContext context;
 	private TypedSlotAdapters slotAdapters;
 	private CTypeLowerer cTypes;
+	private SpanHelperRegistry spanHelpers;
 	private GenericLowerer genericPlans;
 	private ExpressionLowerer expressions;
 	private ControlFlowLowerer controlFlow;
@@ -90,7 +92,8 @@ class IRLowerer {
 		}
 		self.context.configureSourceVisibleHelpers(sourceVisibleHelpers);
 		self.slotAdapters = TypedSlotAdapters();
-		self.cTypes = CTypeLowerer(analyzed, hostedAbi);
+		self.cTypes = CTypeLowerer(analyzed, hostedAbi, self.context.temporaryNames());
+		self.spanHelpers = SpanHelperRegistry(analyzed, self.context, self.cTypes);
 
 		CallableValueSemantics callableValues = CallableValueSemantics(analyzed, expressionTypes, self.context);
 		CallableBoundaryPolicy callableBoundaries = CallableBoundaryPolicy(callableValues);
@@ -111,7 +114,7 @@ class IRLowerer {
 		StringLowerer strings = StringLowerer(analyzed, hostedAbi, operators, managedValues, operandPlanner, callOwnership, self.context, self.cTypes, managedLifetime);
 		ConcurrencyLowerer concurrency = ConcurrencyLowerer(analyzed, hostedAbi, operators, expressionTypes, managedValues, self.slotAdapters, managedLifetime, self.context, self.cTypes, runtimeHelpers);
 		CallableValueLowerer callableLowering = CallableValueLowerer(analyzed, hostedAbi, callableValues, callableBoundaries, self.context, self.cTypes, managedValues, managedLifetime, concurrency);
-		self.expressions = ExpressionLowerer(analyzed, hostedAbi, semanticDeclarations, operators, expressionTypes, managedValues, cycles, callableValues, callableBoundaries, callableLowering, assignments, self.context, operandPlanner, ownershipSemantics, callOwnership, managedLifetime, managedTypes, aggregateValues, self.cTypes, callTargets, calls, strings, concurrency, self.gpu);
+		self.expressions = ExpressionLowerer(analyzed, hostedAbi, semanticDeclarations, operators, expressionTypes, managedValues, cycles, callableValues, callableBoundaries, callableLowering, assignments, self.context, operandPlanner, ownershipSemantics, callOwnership, managedLifetime, managedTypes, aggregateValues, self.cTypes, callTargets, calls, strings, concurrency, self.gpu, self.spanHelpers);
 		self.controlFlow = ControlFlowLowerer();
 		ExceptionLowerer exceptions = ExceptionLowerer(analyzed, managedValues, self.context, managedLifetime, self.cTypes, self.expressions, self.controlFlow);
 		self.exceptions = exceptions;
@@ -343,6 +346,7 @@ class IRLowerer {
 		if (self.context.declarationsElsewhere) { self.declarations.emitReferencedInterfaces(program, module, self.exceptions.pendingNativeHandlerBodies()); }
 		self.cTypes.appendFunctionPointerTypedefs(module);
 		if (!shared) { self.cTypes.emitSpanTypeDeclarations(module, spanForwardPosition, spanLayoutPosition); }
+		self.spanHelpers.emitInto(module);
 		self.cTypes.emitAtomicLockFreeProofs(module);
 		self.slotAdapters.finalize(module);
 		if (self.context.moduleUnits && facts != null) {

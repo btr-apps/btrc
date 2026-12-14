@@ -710,6 +710,13 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (expression.obj == null) { return; }
 		if (requireGetter) { self.validateNativeCallbackRead(expression, vars); }
 		if (expression.obj.kind == NK_GENERIC_TYPE_REF) {
+			if (expression.obj.type != null && expression.obj.type.base == "Span") {
+				if (expression.field != "reinterpret" && expression.field != "tryReinterpret") {
+					TypeValidator.fail("Span<T> has no class method '" + expression.field + "'", expression);
+				}
+				TypeValidator.fail("Class method 'Span." + expression.field + "' cannot be used as a value without a call", expression);
+				return;
+			}
 			if (expression.obj.type != null && self.state.analyzed.isGenericClass(expression.obj.type.base)) {
 				self.validateClassProjection(expression, expression.obj.type.base, requireGetter, false);
 			}
@@ -773,7 +780,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		}
 		if (receiver.base == "Span") {
 			string member = expression.field;
-			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet") {
+			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet" && member != "slice" && member != "sliceFrom" && member != "trySlice" && member != "trySliceFrom" && member != "copyFrom" && member != "fill" && member != "compare" && member != "equals" && member != "asBytes") {
 				TypeValidator.fail("Span<T> has no method '" + member + "'", expression);
 			}
 			if (member != "length") {
@@ -1091,10 +1098,13 @@ class ExpressionValidator implements ICallInitializerValidator {
 				Node freed = expression.args().get(0);
 				while (freed.kind == NK_CAST_EXPR && freed.expr != null) { freed = freed.expr; }
 				self.types.rejectBorrowedOwnerMutation(freed, "free", expression);
-			} else if (expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.field == "free" && expression.args().length == 0 && expression.callee.obj != null) {
+			} else if (expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null) {
 				Node? receiver = self.types.resolveAliases(self.types.inferType(expression.callee.obj, vars));
-				if (receiver != null && TypeValidator.arrayObjectElement(receiver) != null) {
-					self.types.rejectBorrowedOwnerMutation(expression.callee.obj, "free", expression);
+				string methodName = expression.callee.field;
+				if ((methodName == "free" || methodName == "close") && expression.args().length == 0) {
+					self.types.rejectBorrowedOwnerMutation(expression.callee.obj, methodName, expression);
+				} else if (receiver != null && receiver.base == "Bytes" && (methodName == "clear" || methodName == "resize" || methodName == "reserve" || methodName == "resetZeros" || methodName.startsWith("append"))) {
+					self.types.rejectBorrowedOwnerMutation(expression.callee.obj, "mutate", expression);
 				}
 			}
 			self.names.deferGeneratedSymbolCall(expression, vars);
@@ -1177,6 +1187,12 @@ class ExpressionValidator implements ICallInitializerValidator {
 		Node? obj = callee.obj;
 		if (obj == null) { return; }
 		if (obj.kind == NK_GENERIC_TYPE_REF) {
+			if (obj.type != null && obj.type.base == "Span") {
+				if (callee.field != "reinterpret" && callee.field != "tryReinterpret") {
+					TypeValidator.fail("Span<T> has no class method '" + callee.field + "'", callee);
+				}
+				return;
+			}
 			if (obj.type != null && self.state.analyzed.isGenericClass(obj.type.base)) {
 				self.validateClassProjection(callee, obj.type.base, true, true);
 			}
@@ -1214,7 +1230,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 			return;
 		}
 		if (receiver.base == "Span") {
-			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet") { TypeValidator.fail("Span<T> has no method '" + member + "'", callee); }
+			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet" && member != "slice" && member != "sliceFrom" && member != "trySlice" && member != "trySliceFrom" && member != "copyFrom" && member != "fill" && member != "compare" && member != "equals" && member != "asBytes") { TypeValidator.fail("Span<T> has no method '" + member + "'", callee); }
 			return;
 		}
 		if (self.state.analyzed.isRichEnum(receiver.base)) {
@@ -1746,6 +1762,10 @@ class ExpressionValidator implements ICallInitializerValidator {
 			}
 		} else if (expression.kind == NK_GENERIC_TYPE_REF) {
 			self.types.validateTypeNameStorage(expression.type);
+			if (expression.type != null && expression.type.base == "Span") {
+				self.types.validateDeclaredType(expression.type, "Span<T>", "local", expression);
+				return;
+			}
 			if (!self.state.analyzed.isAnyClass(expression.type.base)) {
 				TypeValidator.fail("Unknown generic class '" + expression.type.base + "'", expression);
 			}

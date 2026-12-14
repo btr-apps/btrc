@@ -2031,6 +2031,7 @@ class CallDispatch(StrEnum):
     ATOMIC_CONSTRUCTOR = "atomic_constructor"
     SPAN_CONSTRUCTOR = "span_constructor"
     SPAN_METHOD = "span_method"
+    SPAN_STATIC_METHOD = "span_static_method"
     IMMEDIATE_LAMBDA = "immediate_lambda"
     GPU_VALUE = "gpu_value"
 
@@ -2218,22 +2219,30 @@ class CallLowerer:
             receiver_type = parent_type
             dispatch = CallDispatch.DIRECT
         elif isinstance(node.callee, FieldAccessExpr):
-            receiver_type = self._resolved_receiver_type(node.callee.obj)
-            member_name = node.callee.field
-            dispatch = self._builtin_method_dispatch(receiver_type, member_name)
-            if dispatch is not None:
+            if isinstance(node.callee.obj, GenericTypeRef) and node.callee.obj.type.base == "Span":
+                receiver_type = self._types.resolve_active_type(node.callee.obj.type)
+                member_name = node.callee.field
+                dispatch = CallDispatch.SPAN_STATIC_METHOD
                 callee = None
                 declaration = None
-                receiver = node.callee.obj
+                receiver = None
             else:
-                method = self._method_target(node, receiver_type)
-                if method is not None:
-                    callee, declaration, receiver = method
-                    dispatch = CallDispatch.DIRECT
-                else:
-                    callee = node.callee
+                receiver_type = self._resolved_receiver_type(node.callee.obj)
+                member_name = node.callee.field
+                dispatch = self._builtin_method_dispatch(receiver_type, member_name)
+                if dispatch is not None:
+                    callee = None
                     declaration = None
-                    dispatch = CallDispatch.CALLABLE
+                    receiver = node.callee.obj
+                else:
+                    method = self._method_target(node, receiver_type)
+                    if method is not None:
+                        callee, declaration, receiver = method
+                        dispatch = CallDispatch.DIRECT
+                    else:
+                        callee = node.callee
+                        declaration = None
+                        dispatch = CallDispatch.CALLABLE
         else:
             callee = node.callee
             callee_name = getattr(callee, "name", None)
@@ -2414,20 +2423,59 @@ class CallLowerer:
             if receiver_type is None or receiver_type.base != "Span" or len(receiver_type.generic_args) != 1:
                 raise CodegenError("Span method has no concrete analyzed receiver type")
             element = receiver_type.generic_args[0]
+            output_element = (
+                replace(element, is_const=False, is_volatile=False) if element.pointer_depth == 0 else element
+            )
+            const_elem = replace(element, is_const=True) if element.pointer_depth == 0 else element
+            const_span = TypeExpr(base="Span", generic_args=[const_elem])
             signatures = {
                 "length": (),
                 "isEmpty": (),
                 "isValid": (),
                 "tryGet": (
                     self._synthetic_parameter("index", TypeExpr(base="size_t")),
-                    self._synthetic_parameter("output", TypeSystem.add_outer_pointer(element)),
+                    self._synthetic_parameter("output", TypeSystem.add_outer_pointer(output_element)),
                 ),
                 "trySet": (
                     self._synthetic_parameter("index", TypeExpr(base="size_t")),
                     self._synthetic_parameter("value", element),
                 ),
+                "slice": (
+                    self._synthetic_parameter("offset", TypeExpr(base="size_t")),
+                    self._synthetic_parameter("count", TypeExpr(base="size_t")),
+                ),
+                "sliceFrom": (self._synthetic_parameter("offset", TypeExpr(base="size_t")),),
+                "trySlice": (
+                    self._synthetic_parameter("offset", TypeExpr(base="size_t")),
+                    self._synthetic_parameter("count", TypeExpr(base="size_t")),
+                    self._synthetic_parameter("ok", TypeExpr(base="bool", pointer_depth=1)),
+                ),
+                "trySliceFrom": (
+                    self._synthetic_parameter("offset", TypeExpr(base="size_t")),
+                    self._synthetic_parameter("ok", TypeExpr(base="bool", pointer_depth=1)),
+                ),
+                "copyFrom": (self._synthetic_parameter("source", const_span),),
+                "fill": (self._synthetic_parameter("value", output_element),),
+                "compare": (self._synthetic_parameter("other", const_span),),
+                "equals": (self._synthetic_parameter("other", const_span),),
+                "asBytes": (),
             }
             return signatures.get(getattr(node.callee, "field", ""), ())
+        if dispatch is CallDispatch.SPAN_STATIC_METHOD:
+            method_name = getattr(node.callee, "field", "")
+            source_type = (
+                self._types.resolve_active_type(self._types.canonical_type(self._session.type_of(node.args[0])))
+                if node.args
+                else None
+            )
+            if method_name == "reinterpret" and source_type is not None:
+                return (self._synthetic_parameter("source", source_type),)
+            if method_name == "tryReinterpret" and source_type is not None:
+                return (
+                    self._synthetic_parameter("source", source_type),
+                    self._synthetic_parameter("ok", TypeExpr(base="bool", pointer_depth=1)),
+                )
+            return ()
         if dispatch is CallDispatch.BUILTIN_PRINT:
             return tuple(
                 self._synthetic_parameter(
@@ -2621,6 +2669,15 @@ class CallLowerer:
                 "isValid",
                 "tryGet",
                 "trySet",
+                "slice",
+                "sliceFrom",
+                "trySlice",
+                "trySliceFrom",
+                "copyFrom",
+                "fill",
+                "compare",
+                "equals",
+                "asBytes",
             }
         ):
             return CallDispatch.SPAN_METHOD
@@ -2859,6 +2916,8 @@ class CallLowerer:
             if lowered_receiver is None:
                 raise CodegenError("Span method requires a receiver")
             return self._materialize_span_method(plan, lowered_receiver, arguments)
+        if plan.dispatch is CallDispatch.SPAN_STATIC_METHOD:
+            return self._materialize_span_static_method(plan, arguments)
         if lowered_callee is None:
             raise ValueError("direct or callable dispatch requires a lowered callee")
         if plan.gpu_call is not None:
@@ -2932,11 +2991,69 @@ class CallLowerer:
             fields=[("data", data), ("length", length)],
         )
 
+    def _materialize_span_static_method(self, plan: CallPlan, arguments: list[IRExpr]) -> IRExpr:
+        target_type = plan.receiver_type
+        if target_type is None or target_type.base != "Span" or len(target_type.generic_args) != 1:
+            raise CodegenError("Span static method has no concrete analyzed target type")
+        source_type = self._types.resolve_active_type(
+            self._types.canonical_type(self._session.type_of(plan.source.args[0]))
+        )
+        if source_type is None or source_type.base != "Span" or len(source_type.generic_args) != 1:
+            raise CodegenError("Span reinterpret requires a concrete Span source type")
+        method = plan.member_name
+        if method == "reinterpret":
+            helper = self._types.span_helpers.require_reinterpret(
+                source_type, target_type, realtime=self._session.realtime_body
+            )
+            call = IRCall(callee=helper, args=[arguments[0]])
+            self._cleanup_scope.record_value_type(call, self._types.span_helpers.return_c_type(helper))
+            return call
+        if method == "tryReinterpret":
+            helper = self._types.span_helpers.require_try_reinterpret(source_type, target_type)
+            call = IRCall(callee=helper, args=[arguments[0], arguments[1]])
+            self._cleanup_scope.record_value_type(call, self._types.span_helpers.return_c_type(helper))
+            return call
+        raise CodegenError(f"unsupported Span<T> static method '{method}'")
+
     def _materialize_span_method(self, plan: CallPlan, receiver: IRExpr, arguments: list[IRExpr]) -> IRExpr:
         receiver_type = plan.receiver_type
         if receiver_type is None or receiver_type.base != "Span" or len(receiver_type.generic_args) != 1:
             raise CodegenError("Span method has no concrete analyzed receiver type")
         method = plan.member_name
+        realtime = self._session.realtime_body
+        helper_call: IRCall | None = None
+        if method == "slice":
+            helper = self._types.span_helpers.require_slice(receiver_type, realtime=realtime)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0], arguments[1]])
+        elif method == "sliceFrom":
+            helper = self._types.span_helpers.require_slice_from(receiver_type, realtime=realtime)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0]])
+        elif method == "trySlice":
+            helper = self._types.span_helpers.require_try_slice(receiver_type)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0], arguments[1], arguments[2]])
+        elif method == "trySliceFrom":
+            helper = self._types.span_helpers.require_try_slice_from(receiver_type)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0], arguments[1]])
+        elif method == "copyFrom":
+            helper = self._types.span_helpers.require_copy_from(receiver_type)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0]])
+        elif method == "fill":
+            helper = self._types.span_helpers.require_fill(receiver_type)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0]])
+        elif method == "compare":
+            helper = self._types.span_helpers.require_compare(receiver_type)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0]])
+        elif method == "equals":
+            helper = self._types.span_helpers.require_equals(receiver_type)
+            helper_call = IRCall(callee=helper, args=[receiver, arguments[0]])
+        elif method == "asBytes":
+            helper = self._types.span_helpers.require_as_bytes(receiver_type, realtime=realtime)
+            helper_call = IRCall(callee=helper, args=[receiver])
+        if helper_call is not None:
+            ret_c = self._types.span_helpers.return_c_type(helper_call.callee)
+            if ret_c != "void":
+                self._cleanup_scope.record_value_type(helper_call, ret_c)
+            return helper_call
         span_decl = self._temporary("__btrc_span", self._types.render(receiver_type))
         span = IRVar(name=span_decl.name)
         declarations = [span_decl]

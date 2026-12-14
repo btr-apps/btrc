@@ -176,22 +176,72 @@ class CallValidator {
 	private void validateSpanMethod(Node call, Node receiver, Map<string, Node> vars) {
 		string method = call.callee.field;
 		Node element = receiver.genericArgs().get(0);
+		Node outputElement = TypeShape.copy(element);
+		outputElement.isConst = false;
+		outputElement.isVolatile = false;
+		Node constElement = TypeShape.copy(element);
+		constElement.isConst = true;
+		Node constSpan = SemanticTypeSystem.primitive("Span");
+		constSpan.genericArgsMut().push(constElement);
 		Vector<Node> expected = [];
 		if (method == "tryGet") {
 			expected.push(SemanticTypeSystem.primitive("size_t"));
-			Node outputElement = TypeShape.copy(element);
-			outputElement.isConst = false;
-			outputElement.isVolatile = false;
 			expected.push(TypeShape.withOuterPointer(outputElement));
 		} else if (method == "trySet") {
 			expected.push(SemanticTypeSystem.primitive("size_t"));
 			expected.push(element);
-		} else if (method != "length" && method != "isEmpty" && method != "isValid") {
+		} else if (method == "slice") {
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+		} else if (method == "sliceFrom") {
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+		} else if (method == "trySlice") {
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+			expected.push(TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool")));
+		} else if (method == "trySliceFrom") {
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+			expected.push(TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool")));
+		} else if (method == "copyFrom" || method == "compare" || method == "equals") {
+			expected.push(constSpan);
+		} else if (method == "fill") {
+			expected.push(outputElement);
+		} else if (method != "length" && method != "isEmpty" && method != "isValid" && method != "asBytes") {
 			TypeValidator.fail("Span<T> has no method '" + method + "'", call);
 		}
 		self.validateBuiltinSignature("Span." + method, expected, call, vars);
-		if (method == "trySet" && element.isConst) {
-			TypeValidator.fail("Span<const T>.trySet is not available", call);
+		if ((method == "trySet" || method == "copyFrom" || method == "fill") && element.isConst) {
+			TypeValidator.fail("Span<const T>." + method + " is not available", call);
+		}
+	}
+
+	private void validateSpanStaticMethod(Node call, Node targetType, Map<string, Node> vars) {
+		string method = call.callee.field;
+		if (method != "reinterpret" && method != "tryReinterpret") {
+			TypeValidator.fail("Span<T> has no class method '" + method + "'", call);
+			return;
+		}
+		int expectedArity = method == "reinterpret" ? 1 : 2;
+		if (call.args().length != expectedArity) {
+			TypeValidator.fail("Span." + method + " expects " + Strings.fromInt(expectedArity) + " argument(s) but got " + Strings.fromInt(call.args().length), call);
+			return;
+		}
+		Node? sourceType = self.types.resolveAliases(self.types.inferType(call.args().get(0), vars));
+		if (sourceType == null || sourceType.base != "Span" || sourceType.pointerDepth != 0 || sourceType.isArray || sourceType.genericArgs().length != 1) {
+			TypeValidator.fail("Span." + method + " source must be a Span<T>", call);
+			return;
+		}
+		if (targetType.genericArgs().length == 1) {
+			if (sourceType.genericArgs().get(0).isConst && !targetType.genericArgs().get(0).isConst) {
+				TypeValidator.fail("Cannot reinterpret read-only '" + self.types.formatType(sourceType) + "' as mutable '" + self.types.formatType(targetType) + "'", call);
+			}
+		}
+		if (method == "tryReinterpret") {
+			Node? okType = self.types.resolveAliases(self.types.inferType(call.args().get(1), vars));
+			Node expectedOk = TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"));
+			if (okType != null && !self.types.assignmentCompatible(expectedOk, okType)) {
+				TypeValidator.fail("Argument 2 to 'Span.tryReinterpret()' expects 'bool*' but got '" + self.types.formatType(okType) + "'", call.args().get(1));
+			}
 		}
 	}
 
@@ -601,6 +651,10 @@ class CallValidator {
 			return;
 		}
 		string methodName = callee.field;
+		if (callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && callee.obj.type.base == "Span") {
+			self.validateSpanStaticMethod(call, callee.obj.type, vars);
+			return;
+		}
 		if (callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && self.state.analyzed.isGenericClass(callee.obj.type.base)) {
 			TypeValidator.fail("Class '" + callee.obj.type.base + "' has no class method '" + methodName + "'", call);
 		}

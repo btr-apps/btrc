@@ -151,6 +151,70 @@ class StatementAnalyzer:
             return inferred
         return self.types.add_outer_pointer(canonical, clear_array=True)
 
+    def _span_borrows_local_stack(self, expression) -> bool:
+        """Whether a returned Span expression directly references a local stack variable or array."""
+        if expression is None:
+            return False
+        if isinstance(expression, CastExpr):
+            return self._span_borrows_local_stack(expression.expr)
+        if isinstance(expression, BinaryExpr) and expression.op in {"+", "-"}:
+            return self._span_borrows_local_stack(expression.left) or self._span_borrows_local_stack(expression.right)
+        if isinstance(expression, TernaryExpr):
+            return self._span_borrows_local_stack(expression.true_expr) or self._span_borrows_local_stack(
+                expression.false_expr
+            )
+        if isinstance(expression, UnaryExpr) and expression.op == "&":
+            operand = expression.operand
+            while isinstance(operand, (FieldAccessExpr, IndexExpr)):
+                if isinstance(operand, FieldAccessExpr) and operand.arrow:
+                    return False
+                operand = operand.obj
+            if isinstance(operand, Identifier):
+                symbol = self.session.scope.lookup(operand.name)
+                return (
+                    symbol is not None
+                    and symbol.kind != "function"
+                    and symbol is not self.session.global_scope.lookup(operand.name)
+                )
+            return False
+        if isinstance(expression, Identifier):
+            symbol = self.session.scope.lookup(expression.name)
+            if (
+                symbol is not None
+                and symbol.kind != "function"
+                and symbol is not self.session.global_scope.lookup(expression.name)
+            ):
+                sym_type = self.types.canonical_type(symbol.type)
+                if sym_type is not None and sym_type.is_array and symbol.kind != "param":
+                    return True
+                for target in self.session.borrower_targets.get(expression.name, ()):
+                    root = target.partition(".")[0]
+                    target_sym = self.session.scope.lookup(root)
+                    if (
+                        target_sym is not None
+                        and target_sym.kind not in {"function", "param"}
+                        and target_sym is not self.session.global_scope.lookup(root)
+                    ):
+                        target_type = self.types.canonical_type(target_sym.type)
+                        if target_type is not None and (target_type.is_array or target_type.pointer_depth == 0):
+                            if target_type.base not in self.index.class_table:
+                                return True
+            return False
+        if isinstance(expression, CallExpr):
+            if isinstance(expression.callee, Identifier) and expression.callee.name == "Span":
+                return bool(expression.args) and self._span_borrows_local_stack(expression.args[0])
+            if isinstance(expression.callee, FieldAccessExpr):
+                if (
+                    isinstance(expression.callee.obj, GenericTypeRef)
+                    and expression.callee.obj.type.base == "Span"
+                    and expression.callee.field in {"reinterpret", "tryReinterpret"}
+                ):
+                    return bool(expression.args) and self._span_borrows_local_stack(expression.args[0])
+                receiver_type = self.types.canonical_type(self.expressions.infer_type(expression.callee.obj))
+                if receiver_type is not None and receiver_type.base == "Span":
+                    return self._span_borrows_local_stack(expression.callee.obj)
+        return False
+
     def _validate_enum_declaration(self, declaration) -> None:
         owner = declaration.name or ""
         prior = set()
@@ -1922,7 +1986,7 @@ class StatementAnalyzer:
                             f"Return type of method '{declaration.name}.{member.name}'",
                             member.line,
                             member.col,
-                            role="return",
+                            role="method_return" if member.access != "class" else "return",
                             active_type_params=active,
                         )
                         for parameter in member.params:
@@ -1960,7 +2024,7 @@ class StatementAnalyzer:
                     f"Return type of interface method '{declaration.name}.{method.name}'",
                     method.line,
                     method.col,
-                    role="return",
+                    role="method_return",
                     active_type_params=active,
                 )
                 for parameter in method.params:
@@ -2736,6 +2800,18 @@ class StatementAnalyzer:
                 self.storage.validate_volatile_reference_conversion(
                     self.session.current_return_type, stmt.value, "Return value", stmt.line, stmt.col
                 )
+                canonical_return = self.types.canonical_type(self.session.current_return_type)
+                if (
+                    canonical_return is not None
+                    and canonical_return.base == "Span"
+                    and canonical_return.pointer_depth == 0
+                    and self._span_borrows_local_stack(stmt.value)
+                ):
+                    self.session.error(
+                        "Cannot return Span<T> borrowing local stack storage",
+                        stmt.line,
+                        stmt.col,
+                    )
                 contextual_literal = False
                 if self.session.current_return_type:
                     self.expressions.apply_initializer_plan(

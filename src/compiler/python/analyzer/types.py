@@ -2639,7 +2639,7 @@ class TypeSystem:
         type_col = type_expr.col or col
         self.validate_tag_keyword(type_expr, type_line, type_col)
         self.validate_declaration_specifiers(type_expr, subject, role, type_line, type_col)
-        if role == "return" and self._return_type_has_outer_cv_qualifier(type_expr):
+        if role in {"return", "method_return"} and self._return_type_has_outer_cv_qualifier(type_expr):
             self.session.error(
                 f"{subject} cannot carry an outer const/volatile qualifier; C discards qualifiers on returned values",
                 type_line,
@@ -2757,7 +2757,7 @@ class TypeSystem:
                 )
             if direct_atomic and role == "parameter":
                 self.session.error("Atomic<T> owner cannot be passed by value; pass Atomic<T>*", type_line, type_col)
-            if direct_atomic and role == "return":
+            if direct_atomic and role in {"return", "method_return"}:
                 self.session.error("Atomic<T> owner cannot be returned by value", type_line, type_col)
             if direct_atomic and role == "field":
                 self.session.error(
@@ -2849,7 +2849,7 @@ class TypeSystem:
                     type_line,
                     type_col,
                 )
-        if role not in {"alias", "return"} and self.is_nonpointer_void_object(canonical):
+        if role not in {"alias", "return", "method_return"} and self.is_nonpointer_void_object(canonical):
             self.session.error(f"{subject} cannot have scalar/non-pointer void type", type_line, type_col)
         if not self.is_known_declaration_type(type_expr, active_type_params):
             self.session.error(
@@ -2898,7 +2898,7 @@ class TypeSystem:
             )
         elif role in {"field", "stable_field"}:
             message = f"{subject} cannot store nonescaping rich enum '{rich_enum}'; {NONESCAPING_RICH_ENUM_REASON}"
-        elif role == "return":
+        elif role in {"return", "method_return"}:
             message = f"{subject} cannot be nonescaping rich enum '{rich_enum}'; {NONESCAPING_RICH_ENUM_REASON}"
         if message is not None:
             self.report_type_shape_error(message, None, line, col)
@@ -2923,7 +2923,7 @@ class TypeSystem:
             and not subject.startswith("Rich-enum payload ")
         ):
             message = f"{subject} cannot store nonescaping struct '{struct_name}'; {NONESCAPING_STRUCT_REASON}"
-        elif role == "return":
+        elif role in {"return", "method_return"}:
             message = f"{subject} cannot be nonescaping struct '{struct_name}'; {NONESCAPING_STRUCT_REASON}"
         if message is not None:
             self.report_type_shape_error(message, None, line, col)
@@ -3127,7 +3127,7 @@ class TypeSystem:
             return True
         if canonical.generic_args:
             return False
-        if canonical.base == "bool" or canonical.base in self.NUMERIC_TYPES or canonical.base in self.index.enum_table:
+        if canonical.base == "bool" or self.is_numeric_type(canonical, self.index.enum_table):
             return True
         name = TypeSystem.record_tag_name(canonical.base)
         if name in visiting:

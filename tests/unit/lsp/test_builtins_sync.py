@@ -55,6 +55,17 @@ def test_realtime_primitive_surfaces_are_in_the_builtin_catalog():
         "isValid",
         "tryGet",
         "trySet",
+        "slice",
+        "sliceFrom",
+        "trySlice",
+        "trySliceFrom",
+        "copyFrom",
+        "fill",
+        "compare",
+        "equals",
+        "asBytes",
+        "reinterpret",
+        "tryReinterpret",
     }
     assert {member.name for member in catalog.members("SPSCQueue<int>")} == {
         "tryPush",

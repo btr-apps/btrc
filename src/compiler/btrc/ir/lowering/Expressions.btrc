@@ -31,6 +31,7 @@ import ./ownership/Lifetime.btrc;
 import ./ownership/ManagedTypes.btrc;
 import ./ownership/Operands.btrc;
 import ./ownership/Semantics.btrc;
+import ./SpanHelpers.btrc;
 import ./Strings.btrc;
 import ./Types.btrc;
 
@@ -85,10 +86,11 @@ class ExpressionLowerer {
 	private StringLowerer strings;
 	private ConcurrencyLowerer concurrency;
 	private GpuLowerer gpu;
+	private SpanHelperRegistry spanHelpers;
 	private Map<string, IRNode> preloweredCalls;
 	private Map<Node, bool> ternaryEmptyMemo;
 
-	public ExpressionLowerer(Analyzed analyzed, HostedAbiRepository hostedAbi, DeclarationRegistry declarations, OperatorSemantics operators, ExpressionTypeResolver expressionTypes, ManagedValueSemantics managedValues, CycleSemantics cycles, CallableValueSemantics callableValues, CallableBoundaryPolicy callableBoundaries, CallableValueLowerer callableLowering, AssignmentLowerer assignments, LoweringContext context, OwnershipOperandPlanner operandPlanner, OwnershipSemantics ownershipSemantics, CallOwnershipLowerer callOwnership, ManagedLifetimeLowerer managedLifetime, ManagedTypeLowerer managedTypes, AggregateValueLowerer aggregateValues, CTypeLowerer cTypes, CallTargetResolver callTargets, CallLowerer calls, StringLowerer strings, ConcurrencyLowerer concurrency, GpuLowerer gpu) {
+	public ExpressionLowerer(Analyzed analyzed, HostedAbiRepository hostedAbi, DeclarationRegistry declarations, OperatorSemantics operators, ExpressionTypeResolver expressionTypes, ManagedValueSemantics managedValues, CycleSemantics cycles, CallableValueSemantics callableValues, CallableBoundaryPolicy callableBoundaries, CallableValueLowerer callableLowering, AssignmentLowerer assignments, LoweringContext context, OwnershipOperandPlanner operandPlanner, OwnershipSemantics ownershipSemantics, CallOwnershipLowerer callOwnership, ManagedLifetimeLowerer managedLifetime, ManagedTypeLowerer managedTypes, AggregateValueLowerer aggregateValues, CTypeLowerer cTypes, CallTargetResolver callTargets, CallLowerer calls, StringLowerer strings, ConcurrencyLowerer concurrency, GpuLowerer gpu, SpanHelperRegistry spanHelpers) {
 		self.analyzed = analyzed; self.operators = operators;
 		self.hostedAbi = hostedAbi;
 		self.declarations = declarations;
@@ -106,6 +108,7 @@ class ExpressionLowerer {
 		self.calls = calls; self.strings = strings;
 		self.concurrency = concurrency;
 		self.gpu = gpu;
+		self.spanHelpers = spanHelpers;
 		self.preloweredCalls = {};
 		self.ternaryEmptyMemo = {};
 	}
@@ -1650,6 +1653,25 @@ class ExpressionLowerer {
 
 		if (target.kind == NK_INDEX_EXPR) {
 			Node? receiverType = self.resolvedExpressionType(target.obj, varTypes);
+			if (receiverType != null && receiverType.base == "Span" && receiverType.pointerDepth == 0 && !receiverType.isArray && receiverType.genericArgs().length == 1) {
+				bool realtime = self.managedLifetime.realtimeBody;
+				Node valueType = receiverType.genericArgs().get(0);
+				Node indexType = SemanticTypeSystem.primitive("size_t");
+				MaterializedStorageTarget storage = self.materializeVirtualTarget(target, receiverType, indexType, varTypes, callableFlow);
+				if (node.op != "=") {
+					string getter = self.spanHelpers.requireGet(receiverType, realtime);
+					storage.target = IRNode.call(getter, storage.arguments);
+					self.managedLifetime.recordValueType(storage.target, self.spanHelpers.returnCType(getter));
+				}
+				storage.setter = self.spanHelpers.requireSet(receiverType, realtime);
+				PreparedValue right = self.prepareTargetValue(node.valueNode, valueType, varTypes, callableFlow);
+				if (node.op == "=") {
+					IRNode value = self.strings.upcastClassPointer(valueType, right.effectiveType, right.value);
+					IRNode store = self.managedTypes.materializeVirtualStore(storage.declarations, storage.setter, storage.arguments, valueType, self.storageTemporaryCType(valueType), value, right.owned);
+					return self.assignments.wrapStorage(storage, store);
+				}
+				return self.materializeStorageUpdate(storage, node.op, right.value, valueType, right.effectiveType);
+			}
 			if (receiverType != null && !StorageValidator.rawIndexedPointer(receiverType, self.analyzed) && StorageValidator.validIndexedSetter(StorageValidator.indexedMethod(receiverType, "set", self.analyzed))) {
 				Node? valueType = self.resolvedExpressionType(target, varTypes);
 				if (node.op == "=") {
@@ -1737,6 +1759,17 @@ class ExpressionLowerer {
 
 		if (target.kind == NK_INDEX_EXPR) {
 			Node? receiverType = self.resolvedExpressionType(target.obj, varTypes);
+			if (receiverType != null && receiverType.base == "Span" && receiverType.pointerDepth == 0 && !receiverType.isArray && receiverType.genericArgs().length == 1) {
+				bool realtime = self.managedLifetime.realtimeBody;
+				Node valueType = receiverType.genericArgs().get(0);
+				Node indexType = SemanticTypeSystem.primitive("size_t");
+				MaterializedStorageTarget storage = self.materializeVirtualTarget(target, receiverType, indexType, varTypes, callableFlow);
+				string getter = self.spanHelpers.requireGet(receiverType, realtime);
+				storage.target = IRNode.call(getter, storage.arguments);
+				self.managedLifetime.recordValueType(storage.target, self.spanHelpers.returnCType(getter));
+				storage.setter = self.spanHelpers.requireSet(receiverType, realtime);
+				return self.materializeStorageUpdate(storage, arithmeticOp + "=", IRNode.literal("1"), valueType, oneType, !node.prefix);
+			}
 			if (receiverType != null && !StorageValidator.rawIndexedPointer(receiverType, self.analyzed) && StorageValidator.validIndexedSetter(StorageValidator.indexedMethod(receiverType, "set", self.analyzed))) {
 				Node? valueType = self.resolvedExpressionType(target, varTypes);
 				Node? indexType = self.resolvedExpressionType(target.index, varTypes);
@@ -3315,7 +3348,81 @@ class ExpressionLowerer {
 		return IRNode.compoundLiteral(self.cTypes.lower(spanType), fields, values);
 	}
 
+	private IRNode lowerSpanStaticMethod(Node call, Node targetType, string method, Vector<IRNode> args, Map<string, Node> varTypes) {
+		Node? sourceType = call.args().length > 0 ? self.resolvedExpressionType(call.args().get(0), varTypes) : null;
+		if (sourceType == null || sourceType.base != "Span" || sourceType.genericArgs().length != 1) {
+			print("irgen: Span reinterpret requires a concrete Span source type");
+			exit(1);
+			return IRNode.literal("0");
+		}
+		bool realtime = self.managedLifetime.realtimeBody;
+		if (method == "reinterpret") {
+			string helper = self.spanHelpers.requireReinterpret(sourceType, targetType, realtime);
+			Vector<IRNode> callArgs = [args.get(0)];
+			IRNode helperCall = IRNode.call(helper, callArgs);
+			self.managedLifetime.recordValueType(helperCall, self.spanHelpers.returnCType(helper));
+			return helperCall;
+		}
+		if (method == "tryReinterpret") {
+			string helper = self.spanHelpers.requireTryReinterpret(sourceType, targetType);
+			Vector<IRNode> callArgs = [args.get(0), args.get(1)];
+			IRNode helperCall = IRNode.call(helper, callArgs);
+			self.managedLifetime.recordValueType(helperCall, self.spanHelpers.returnCType(helper));
+			return helperCall;
+		}
+		print("irgen: unsupported Span static method");
+		exit(1);
+		return IRNode.literal("0");
+	}
+
 	private IRNode lowerSpanMethod(IRNode receiver, string method, Node receiverType, Vector<IRNode> args) {
+		bool realtime = self.managedLifetime.realtimeBody;
+		IRNode? helperCall = null;
+		if (method == "slice") {
+			string helper = self.spanHelpers.requireSlice(receiverType, realtime);
+			Vector<IRNode> callArgs = [receiver, args.get(0), args.get(1)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "sliceFrom") {
+			string helper = self.spanHelpers.requireSliceFrom(receiverType, realtime);
+			Vector<IRNode> callArgs = [receiver, args.get(0)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "trySlice") {
+			string helper = self.spanHelpers.requireTrySlice(receiverType);
+			Vector<IRNode> callArgs = [receiver, args.get(0), args.get(1), args.get(2)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "trySliceFrom") {
+			string helper = self.spanHelpers.requireTrySliceFrom(receiverType);
+			Vector<IRNode> callArgs = [receiver, args.get(0), args.get(1)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "copyFrom") {
+			string helper = self.spanHelpers.requireCopyFrom(receiverType);
+			Vector<IRNode> callArgs = [receiver, args.get(0)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "fill") {
+			string helper = self.spanHelpers.requireFill(receiverType);
+			Vector<IRNode> callArgs = [receiver, args.get(0)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "compare") {
+			string helper = self.spanHelpers.requireCompare(receiverType);
+			Vector<IRNode> callArgs = [receiver, args.get(0)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "equals") {
+			string helper = self.spanHelpers.requireEquals(receiverType);
+			Vector<IRNode> callArgs = [receiver, args.get(0)];
+			helperCall = IRNode.call(helper, callArgs);
+		} else if (method == "asBytes") {
+			string helper = self.spanHelpers.requireAsBytes(receiverType, realtime);
+			Vector<IRNode> callArgs = [receiver];
+			helperCall = IRNode.call(helper, callArgs);
+		}
+		if (helperCall != null) {
+			IRNode call = helperCall;
+			string retC = self.spanHelpers.returnCType(((IRCallPayload)call.payload).callee);
+			if (retC != "void") {
+				self.managedLifetime.recordValueType(call, retC);
+			}
+			return call;
+		}
 		Node element = receiverType.genericArgs().get(0);
 		string spanName = self.context.freshTemporary("__btrc_span");
 		IRNode span = IRNode.variable(spanName);
@@ -3600,6 +3707,9 @@ class ExpressionLowerer {
 			IRNode obj = self.lowerExpr(objNode, varTypes, callableFlow);
 			return self.concurrency.lowerAtomicMethod(obj, method, ot, arguments);
 		}
+		if (objNode != null && objNode.kind == NK_GENERIC_TYPE_REF && ot != null && ot.base == "Span" && ot.genericArgs().length > 0) {
+			return self.lowerSpanStaticMethod(node, ot, method, arguments, varTypes);
+		}
 		if (ot != null && ot.base == "Span" && ot.genericArgs().length > 0) {
 			IRNode obj = self.lowerExpr(objNode, varTypes, callableFlow);
 			return self.lowerSpanMethod(obj, method, ot, arguments);
@@ -3843,6 +3953,13 @@ class ExpressionLowerer {
 		IRNode object = self.lowerExpr(node.obj, varTypes, callableFlow);
 		IRNode index = self.lowerExpr(node.index, varTypes, callableFlow);
 		Node? objectType = self.resolvedExpressionType(node.obj, varTypes);
+		if (objectType != null && objectType.base == "Span" && objectType.pointerDepth == 0 && !objectType.isArray && objectType.genericArgs().length == 1) {
+			string helper = self.spanHelpers.requireGet(objectType, self.managedLifetime.realtimeBody);
+			Vector<IRNode> arguments = [object, index];
+			IRNode call = IRNode.call(helper, arguments);
+			self.managedLifetime.recordValueType(call, self.spanHelpers.returnCType(helper));
+			return call;
+		}
 		if (objectType != null && !StorageValidator.rawIndexedPointer(objectType, self.analyzed) && StorageValidator.validIndexedGetter(StorageValidator.indexedMethod(objectType, "get", self.analyzed))) {
 			string prefix = objectType.base;
 			if (self.analyzed.isGenericClass(objectType.base)) {

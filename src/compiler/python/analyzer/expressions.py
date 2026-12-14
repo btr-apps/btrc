@@ -850,6 +850,19 @@ class ExpressionAnalyzer:
                 if expression.args:
                     self._collect_borrowed_owners(expression.args[0], is_span=True, collected=collected)
             elif (
+                is_span
+                and isinstance(expression.callee, FieldAccessExpr)
+                and isinstance(expression.callee.obj, GenericTypeRef)
+                and expression.callee.obj.type.base == "Span"
+                and expression.callee.field in {"reinterpret", "tryReinterpret"}
+                and expression.args
+            ):
+                self._collect_borrowed_owners(expression.args[0], is_span=True, collected=collected)
+            elif is_span and isinstance(expression.callee, FieldAccessExpr):
+                call_type = self.types.canonical_type(self.infer_type(expression))
+                if call_type is not None and call_type.base == "Span" and call_type.pointer_depth == 0:
+                    self._collect_borrowed_owners(expression.callee.obj, is_span=True, collected=collected)
+            elif (
                 isinstance(expression.callee, FieldAccessExpr)
                 and isinstance(expression.callee.obj, Identifier)
                 and expression.callee.obj.name in self.index.rich_enum_table
@@ -878,6 +891,35 @@ class ExpressionAnalyzer:
             self.session.binding_orders[name] = self.session.next_binding_order
             self.session.next_binding_order += 1
 
+    def _span_has_temporary_managed_receiver(self, expression) -> bool:
+        """Whether a Span expression borrows directly from an unnamed temporary managed object."""
+        if expression is None:
+            return False
+        if isinstance(expression, CastExpr):
+            return self._span_has_temporary_managed_receiver(expression.expr)
+        if isinstance(expression, TernaryExpr):
+            return self._span_has_temporary_managed_receiver(
+                expression.true_expr
+            ) or self._span_has_temporary_managed_receiver(expression.false_expr)
+        if isinstance(expression, CallExpr) and isinstance(expression.callee, FieldAccessExpr):
+            if (
+                isinstance(expression.callee.obj, GenericTypeRef)
+                and expression.callee.obj.type.base == "Span"
+                and expression.callee.field in {"reinterpret", "tryReinterpret"}
+                and expression.args
+            ):
+                return self._span_has_temporary_managed_receiver(expression.args[0])
+            call_type = self.types.canonical_type(self.infer_type(expression))
+            if call_type is not None and call_type.base == "Span" and call_type.pointer_depth == 0:
+                receiver = expression.callee.obj
+                receiver_type = self.types.canonical_type(self.infer_type(receiver))
+                if receiver_type is not None and receiver_type.base == "Span":
+                    return self._span_has_temporary_managed_receiver(receiver)
+                if isinstance(receiver, (CallExpr, NewExpr)) and self.ownership.is_managed_result_type(receiver_type):
+                    return True
+                return self.has_temporary_managed_owner(receiver)
+        return False
+
     def record_local_borrow(self, name: str, type_expr, initializer) -> None:
         """Track active owners borrowed by a local Span, rich enum, or shallow struct."""
         canonical = self.types.canonical_type(type_expr)
@@ -887,6 +929,13 @@ class ExpressionAnalyzer:
         is_rich_enum = self.types.nonescaping_rich_enum(canonical) is not None
         is_struct = self.types.nonescaping_struct(canonical) is not None
         if not (is_span or is_rich_enum or is_struct):
+            return
+        if is_span and self._span_has_temporary_managed_receiver(initializer):
+            self.session.error(
+                "Borrowed Span<T> local cannot borrow from a temporary managed owner; bind the owner to a local first",
+                getattr(initializer, "line", 0),
+                getattr(initializer, "col", 0),
+            )
             return
         collected: list[str] = []
         self._collect_borrowed_owners(initializer, is_span=is_span, collected=collected)
@@ -1670,6 +1719,13 @@ class ExpressionAnalyzer:
             return value_index
         canonical = self.types.canonical_type(object_type)
         collection = canonical is not None and (not canonical.is_array)
+        if (
+            collection
+            and canonical.base == "Span"
+            and canonical.pointer_depth == 0
+            and len(canonical.generic_args) == 1
+        ):
+            return canonical.generic_args[0]
         if collection and canonical.base in {"Vector", "List", "Array", "Set"} and (len(canonical.generic_args) == 1):
             self.generics.record_class_method_use(
                 canonical,
@@ -2975,14 +3031,19 @@ class ExpressionAnalyzer:
                 while isinstance(freed, CastExpr):
                     freed = freed.expr
                 self.reject_borrowed_owner_mutation(freed, "free", expr.line, expr.col)
-            elif (
-                isinstance(expr.callee, FieldAccessExpr)
-                and expr.callee.field == "free"
-                and not expr.args
-                and self.types.array_object_element(self.types.canonical_type(self.infer_type(expr.callee.obj)))
-                is not None
-            ):
-                self.reject_borrowed_owner_mutation(expr.callee.obj, "free", expr.line, expr.col)
+            elif isinstance(expr.callee, FieldAccessExpr):
+                receiver_type = self.types.canonical_type(self.infer_type(expr.callee.obj))
+                method_name = expr.callee.field
+                if method_name in {"free", "close"} and not expr.args:
+                    self.reject_borrowed_owner_mutation(expr.callee.obj, method_name, expr.line, expr.col)
+                elif (
+                    receiver_type is not None
+                    and receiver_type.base == "Bytes"
+                    and (
+                        method_name in {"clear", "resize", "reserve", "resetZeros"} or method_name.startswith("append")
+                    )
+                ):
+                    self.reject_borrowed_owner_mutation(expr.callee.obj, "mutate", expr.line, expr.col)
             self.calls.analyze_call(expr)
         elif isinstance(expr, IndexExpr):
             self._analyze_expr(expr.obj)
@@ -3363,6 +3424,7 @@ class ExpressionAnalyzer:
                 self._validate_indexed_method_access(protocol, protocol.getter, expression.line, expression.col)
         integral_index = (
             object_type.base in ("string", "Vector", "List", "Array")
+            or (object_type.base == "Span" and object_type.pointer_depth == 0 and not object_type.is_array)
             or self.storage.is_raw_pointer_value(object_type)
             or object_type.is_array
         )
@@ -3513,6 +3575,16 @@ class ExpressionAnalyzer:
             return
         if isinstance(expr.obj, GenericTypeRef):
             self._analyze_expr(expr.obj)
+            if expr.obj.type.base == "Span":
+                if expr.field not in {"reinterpret", "tryReinterpret"}:
+                    self.session.error(f"Span<T> has no class method '{expr.field}'", expr.line, expr.col)
+                elif not call_target:
+                    self.session.error(
+                        f"Class method 'Span.{expr.field}' cannot be used as a value without a call",
+                        expr.line,
+                        expr.col,
+                    )
+                return
             cls = self.index.class_table.get(expr.obj.type.base)
             if cls is not None and cls.generic_params and len(expr.obj.type.generic_args) == len(cls.generic_params):
                 self._validate_static_member_access(expr, cls, call_target=call_target, owner_type=expr.obj.type)
@@ -3615,7 +3687,22 @@ class ExpressionAnalyzer:
                 )
             return
         if obj_type and obj_type.base == "Span":
-            if expr.field not in {"length", "isEmpty", "isValid", "tryGet", "trySet"}:
+            if expr.field not in {
+                "length",
+                "isEmpty",
+                "isValid",
+                "tryGet",
+                "trySet",
+                "slice",
+                "sliceFrom",
+                "trySlice",
+                "trySliceFrom",
+                "copyFrom",
+                "fill",
+                "compare",
+                "equals",
+                "asBytes",
+            }:
                 self.session.error(f"Span<T> has no method '{expr.field}'", expr.line, expr.col)
             elif not call_target and expr.field != "length":
                 self.session.error(
@@ -3742,6 +3829,16 @@ class ExpressionAnalyzer:
     def _analyze_generic_type_ref(self, expr: GenericTypeRef) -> None:
         expr.type = self.types.upgrade_class_type(expr.type)
         self.types.validate_type_name_storage(expr.type)
+        if expr.type.base == "Span":
+            self.types.validate_declared_type(
+                expr.type,
+                "Span<T>",
+                expr.line,
+                expr.col,
+                role="local",
+                active_type_params=self.storage.active_type_parameters(),
+            )
+            return
         cls = self.index.class_table.get(expr.type.base)
         if cls is None:
             self.session.error(f"Unknown generic class '{expr.type.base}'", expr.line, expr.col)

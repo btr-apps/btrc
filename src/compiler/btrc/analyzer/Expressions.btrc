@@ -1048,6 +1048,12 @@ class ExpressionTypeResolver {
 				if (callee.obj != null && callee.obj.kind == NK_IDENTIFIER && !varTypes.has(callee.obj.name) && self.richEnumVariant(callee.obj.name, method, a) != null) {
 					return SemanticTypeSystem.primitive(callee.obj.name);
 				}
+				if (callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && callee.obj.type.base == "Span") {
+					if (method == "reinterpret" || method == "tryReinterpret") {
+						return callee.obj.type;
+					}
+					return null;
+				}
 				/* Static method call ClassName.method(...) */
 				if (callee.obj != null && callee.obj.kind == NK_IDENTIFIER && !varTypes.has(callee.obj.name) && a.isClass(callee.obj.name)) {
 					Node? sm = a.classMethod(callee.obj.name, method);
@@ -1089,12 +1095,29 @@ class ExpressionTypeResolver {
 						return SemanticTypeSystem.primitive("void");
 					}
 				}
-				if (ot != null && ot.base == "Span" && ot.genericArgs().length > 0) {
+				Node? resolvedSpanOt = ot == null ? null : SemanticTypeSystem.resolveTypedefType(ot, a.typedefTable);
+				if (resolvedSpanOt != null && resolvedSpanOt.base == "Span" && resolvedSpanOt.genericArgs().length > 0) {
 					if (method == "length") {
 						return SemanticTypeSystem.primitive("size_t");
 					}
-					if (method == "isEmpty" || method == "isValid" || method == "tryGet" || method == "trySet") {
+					if (method == "isEmpty" || method == "isValid" || method == "tryGet" || method == "trySet" || method == "copyFrom" || method == "equals") {
 						return SemanticTypeSystem.primitive("bool");
+					}
+					if (method == "fill") {
+						return SemanticTypeSystem.primitive("void");
+					}
+					if (method == "compare") {
+						return SemanticTypeSystem.primitive("int");
+					}
+					if (method == "slice" || method == "sliceFrom" || method == "trySlice" || method == "trySliceFrom") {
+						return resolvedSpanOt;
+					}
+					if (method == "asBytes") {
+						Node byteElem = SemanticTypeSystem.primitive("unsigned char");
+						byteElem.isConst = resolvedSpanOt.genericArgs().get(0).isConst;
+						Node byteSpan = SemanticTypeSystem.primitive("Span");
+						byteSpan.genericArgsMut().push(byteElem);
+						return byteSpan;
 					}
 				}
 				if (ot != null && a.isInterface(ot.base)) {
