@@ -157,6 +157,8 @@ class ElementAccessor:
     writes: bool
     data_field: str
     length_field: str
+    by_value: bool = False
+    traps: bool = False
 
 
 class ElementAccessors:
@@ -183,7 +185,11 @@ class ElementAccessors:
 
         body = function.body
         params = function.params
-        if body is None or not function.error_exit or len(params) not in (2, 3):
+        if body is None or len(params) not in (2, 3):
+            return None
+        if params[1].c_type.text == "size_t" and not params[0].c_type.text.endswith("*"):
+            return cls._recognize_span(function)
+        if not function.error_exit:
             return None
         if params[1].c_type.text != "int" or not params[0].c_type.text.endswith("*"):
             return None
@@ -229,6 +235,118 @@ class ElementAccessors:
         if not data_field or data_field == length_field:
             return None
         return ElementAccessor(function.name, writes, data_field, length_field)
+
+    @classmethod
+    def _recognize_span(cls, function: IRFunctionDef) -> ElementAccessor | None:
+        """Recognize a by-value Span<T> get/set helper (throwing or realtime trapping)."""
+
+        body = function.body
+        params = function.params
+        if body is None:
+            return None
+        receiver = params[0].name
+        index = params[1].name
+        writes = len(params) == 3
+        traps = not function.error_exit
+        stmts = body.stmts
+        if traps:
+            if len(stmts) != 2:
+                return None
+        elif writes:
+            if len(stmts) != 5:
+                return None
+        elif len(stmts) != 4:
+            return None
+        checked_data, length_field = cls._span_bounds_check(stmts[0], receiver, index, function.error_exit, traps)
+        if not checked_data or not length_field or checked_data == length_field:
+            return None
+        if not traps:
+            exit_label = stmts[-2]
+            if not isinstance(exit_label, IRLabel) or exit_label.name != function.error_exit:
+                return None
+            if not isinstance(stmts[-1], IRReturn):
+                return None
+        if writes:
+            data_field = cls._span_store(stmts[1], receiver, index, params[2].name)
+            if not traps:
+                tail = stmts[2]
+                if not isinstance(tail, IRReturn) or tail.value is not None or stmts[-1].value is not None:
+                    return None
+        else:
+            read = stmts[1]
+            data_field = cls._span_element(read.value, receiver, index) if isinstance(read, IRReturn) else ""
+        if data_field != checked_data:
+            return None
+        return ElementAccessor(function.name, writes, data_field, length_field, by_value=True, traps=traps)
+
+    @classmethod
+    def _span_bounds_check(
+        cls, statement: IRNode, receiver: str, index: str, exit_label: str, traps: bool
+    ) -> tuple[str, str]:
+        if not isinstance(statement, IRIf) or statement.else_block is not None or statement.then_block is None:
+            return ("", "")
+        condition = statement.condition
+        if not (isinstance(condition, IRBinOp) and condition.op == "||"):
+            return ("", "")
+        null_check, high = condition.left, condition.right
+        if not (
+            isinstance(null_check, IRBinOp)
+            and null_check.op == "=="
+            and isinstance(null_check.left, IRFieldAccess)
+            and not null_check.left.arrow
+            and cls._is_var(null_check.left.obj, receiver)
+            and isinstance(null_check.right, IRLiteral)
+            and null_check.right.text == "NULL"
+        ):
+            return ("", "")
+        if not (isinstance(high, IRBinOp) and high.op == ">=" and cls._is_var(high.left, index)):
+            return ("", "")
+        length = high.right
+        if not (isinstance(length, IRFieldAccess) and not length.arrow and cls._is_var(length.obj, receiver)):
+            return ("", "")
+        fail_stmts = statement.then_block.stmts
+        if traps:
+            if (
+                len(fail_stmts) != 1
+                or not isinstance(fail_stmts[0], IRExprStmt)
+                or not isinstance(fail_stmts[0].expr, IRCall)
+                or fail_stmts[0].expr.callee != "__builtin_trap"
+                or fail_stmts[0].expr.args
+            ):
+                return ("", "")
+            return (null_check.left.field, length.field)
+        if not fail_stmts or not isinstance(fail_stmts[-1], IRGoto) or fail_stmts[-1].name != exit_label:
+            return ("", "")
+        raises = False
+        for node in IRNode.walk_value(statement.then_block):
+            if isinstance(node, IRCall):
+                if not isinstance(node.callee, str) or node.callee not in _RAISE_PATH_CALLEES:
+                    return ("", "")
+                raises = raises or node.callee == "__btrc_error_raise"
+            elif isinstance(node, IRGoto):
+                if node.name != exit_label:
+                    return ("", "")
+            elif isinstance(node, (IRLabel, *_NATIVE_NODES, *_LOOP_NODES)) or not cls._stores_only_locals(node):
+                return ("", "")
+        return (null_check.left.field, length.field) if raises else ("", "")
+
+    @classmethod
+    def _span_element(cls, node: IRNode | None, receiver: str, index: str) -> str:
+        if not isinstance(node, IRIndex) or not cls._is_var(node.index, index):
+            return ""
+        data = node.obj
+        if isinstance(data, IRFieldAccess) and not data.arrow and cls._is_var(data.obj, receiver):
+            return data.field
+        return ""
+
+    @classmethod
+    def _span_store(cls, statement: IRNode, receiver: str, index: str, value: str) -> str:
+        if not isinstance(statement, IRExprStmt):
+            return ""
+        expression = statement.expr
+        if isinstance(expression, IRBinOp) and expression.op == "=" and cls._is_var(expression.right, value):
+            return cls._span_element(expression.left, receiver, index)
+        return ""
 
     @classmethod
     def _bounds_check(cls, statement: IRNode, receiver: str, index: str, exit_label: str) -> str:
@@ -362,6 +480,9 @@ class _FunctionFacts:
     def is_int(self, name: str) -> bool:
         return self.types.get(name) == {"int"}
 
+    def is_count(self, name: str) -> bool:
+        return self.type_of(name) in ("int", "size_t")
+
     def type_of(self, name: str) -> str:
         types = self.types.get(name, set())
         return next(iter(types)) if len(types) == 1 else ""
@@ -405,7 +526,7 @@ class BoundsCheckVersioning:
             self._struct_fields.setdefault(struct.name, {f.name: f.c_type.text for f in struct.fields})
         self._defined = {function.name for function in self._module.function_defs if function.body is not None}
         for function in self._module.function_defs:
-            if function.body is not None and function.error_state:
+            if function.body is not None:
                 self._version_function(function)
         return self._module
 
@@ -432,9 +553,13 @@ class BoundsCheckVersioning:
             and not init.is_static
             and not init.is_extern
             and init.array_size is None
-            and init.c_type.text == "int"
+            and init.c_type.text in ("int", "size_t")
             and init.init is not None
-            and (cls._int_literal(init.init) or isinstance(init.init, IRVar))
+            and (
+                (init.c_type.text == "int" and cls._int_literal(init.init))
+                or (init.c_type.text == "size_t" and cls._count_literal(init.init))
+                or isinstance(init.init, IRVar)
+            )
         ):
             return init
         return None
@@ -493,8 +618,9 @@ class BoundsCheckVersioning:
 
     def _plan(self, function: IRFunctionDef, facts: _FunctionFacts, loop: IRFor) -> list[_Access]:
         induction = self._induction(loop)
-        if not induction or induction in facts.escaped or not facts.is_int(induction):
+        if not induction or induction in facts.escaped or not facts.is_count(induction):
             return []
+        ind_type = facts.type_of(induction)
         init_decl = self._init_decl(loop.init) if loop.init is not None else None
         if loop.init is not None and (init_decl is None or init_decl.name != induction):
             return []
@@ -534,27 +660,31 @@ class BoundsCheckVersioning:
             if (
                 init_decl.init.name == induction
                 or not invariant.holds(init_decl.init.name)
-                or not invariant.facts.is_int(init_decl.init.name)
+                or invariant.facts.type_of(init_decl.init.name) != ind_type
             ):
                 return []
-        if not self._invariant_bound(loop.condition.right, invariant, loop):
+        if not self._invariant_bound(loop.condition.right, invariant, loop, ind_type):
             return []
         temps = self._single_assignments(body, facts)
-        guards = self._guards(function, body)
+        guards = self._guards(function, body) if function.error_state else {}
         accesses: list[_Access] = []
         roots: set[str] = set()
         for node in IRNode.walk_value(body):
             if not (isinstance(node, IRCall) and isinstance(node.callee, str) and node.callee in self._accessors):
                 continue
             accessor = self._accessors[node.callee]
+            if not accessor.by_value and ind_type != "int":
+                continue
             if len(node.args) != (3 if accessor.writes else 2):
                 continue
             guard = guards.get(id(node))
             if node.unwind and guard is None:
                 continue
-            path = self._receiver(node.args[0], temps, invariant)
-            terms = self._offset(node.args[1], temps, invariant, induction)
+            path = self._receiver(node.args[0], temps, invariant, by_value=accessor.by_value)
+            terms = self._offset(node.args[1], temps, invariant, induction, ind_type, by_value=accessor.by_value)
             if path is None or terms is None:
+                continue
+            if ind_type == "size_t" and len(terms) > 1:
                 continue
             fields = [step.field for step in path if isinstance(step, IRFieldAccess)]
             fields.extend((accessor.data_field, accessor.length_field))
@@ -600,17 +730,22 @@ class BoundsCheckVersioning:
             return name
         return ""
 
-    def _invariant_bound(self, bound: IRNode, invariant: _Invariance, loop: IRFor) -> bool:
-        if self._int_literal(bound):
+    def _invariant_bound(self, bound: IRNode, invariant: _Invariance, loop: IRFor, ind_type: str) -> bool:
+        if ind_type == "int" and self._int_literal(bound):
+            return True
+        if ind_type == "size_t" and self._count_literal(bound):
             return True
         if isinstance(bound, IRVar):
-            return invariant.holds(bound.name) and invariant.facts.is_int(bound.name)
-        if isinstance(bound, IRFieldAccess) and bound.arrow:
-            owner_path = self._receiver(bound.obj, {}, invariant)
+            return invariant.holds(bound.name) and invariant.facts.type_of(bound.name) == ind_type
+        if isinstance(bound, IRFieldAccess):
+            by_value = not bound.arrow
+            if by_value and ind_type != "size_t":
+                return False
+            owner_path = self._receiver(bound.obj, {}, invariant, by_value=by_value)
             if owner_path is None:
                 return False
-            struct = self._path_struct(owner_path, invariant.facts)
-            if self._struct_fields.get(struct, {}).get(bound.field) != "int":
+            struct = self._path_struct(owner_path, invariant.facts, by_value=by_value)
+            if self._struct_fields.get(struct, {}).get(bound.field) != ind_type:
                 return False
             region = [loop.condition, loop.update, loop.body]
             fields = [step.field for step in owner_path if isinstance(step, IRFieldAccess)]
@@ -685,28 +820,37 @@ class BoundsCheckVersioning:
             return statement.then_block.stmts[0].name
         return ""
 
-    def _receiver(self, node: IRNode, temps: dict[str, IRNode], invariant: _Invariance) -> list[IRNode] | None:
+    def _receiver(
+        self, node: IRNode, temps: dict[str, IRNode], invariant: _Invariance, *, by_value: bool = False
+    ) -> list[IRNode] | None:
         """The receiver as an invariant variable followed by invariant field loads, or None."""
 
         value = self._resolve(node, temps)
-        steps: list[IRNode] = []
-        while isinstance(value, IRFieldAccess) and value.arrow:
+        steps: list[IRFieldAccess] = []
+        while isinstance(value, IRFieldAccess) and (value.arrow or by_value):
             steps.append(value)
             value = self._resolve(value.obj, temps)
         if not isinstance(value, IRVar) or not invariant.holds(value.name):
             return None
         path: list[IRNode] = [IRVar(name=value.name)]
         for step in reversed(steps):
-            path.append(IRFieldAccess(obj=path[-1], field=step.field, arrow=True))
+            path.append(IRFieldAccess(obj=path[-1], field=step.field, arrow=step.arrow))
         return path
 
     def _offset(
-        self, node: IRNode, temps: dict[str, IRNode], invariant: _Invariance, induction: str
+        self,
+        node: IRNode,
+        temps: dict[str, IRNode],
+        invariant: _Invariance,
+        induction: str,
+        ind_type: str,
+        *,
+        by_value: bool = False,
     ) -> list[tuple[str, IRNode]] | None:
         """The invariant terms ``C`` of an index ``induction + C``, or None."""
 
         terms: list[tuple[str, IRNode]] = []
-        count = self._affine(self._resolve(node, temps), temps, invariant, induction, "+", terms, 0)
+        count = self._affine(self._resolve(node, temps), temps, invariant, induction, ind_type, by_value, "+", terms, 0)
         return terms if count == 1 else None
 
     def _affine(
@@ -715,6 +859,8 @@ class BoundsCheckVersioning:
         temps: dict[str, IRNode],
         invariant: _Invariance,
         induction: str,
+        ind_type: str,
+        by_value: bool,
         sign: str,
         terms: list[tuple[str, IRNode]],
         depth: int,
@@ -723,26 +869,52 @@ class BoundsCheckVersioning:
 
         if depth > 8:
             return -1
+        if by_value and isinstance(node, IRCast) and node.target_type.text == "size_t":
+            return self._affine(
+                self._resolve(node.expr, temps), temps, invariant, induction, ind_type, by_value, sign, terms, depth + 1
+            )
         if isinstance(node, IRVar):
             if node.name == induction:
                 return 1 if sign == "+" else -1
-            if invariant.holds(node.name) and invariant.facts.is_int(node.name):
+            if invariant.holds(node.name) and invariant.facts.type_of(node.name) == ind_type:
+                if ind_type == "size_t" and sign != "+":
+                    return -1
                 terms.append((sign, IRVar(name=node.name)))
                 return 0
             return -1
         if self._int_literal(node):
+            if ind_type == "size_t" and sign != "+":
+                return -1
             terms.append((sign, IRLiteral(text=node.text)))
             return 0
         if isinstance(node, IRBinOp) and node.op in ("+", "-"):
-            left = self._affine(self._resolve(node.left, temps), temps, invariant, induction, sign, terms, depth + 1)
+            if ind_type == "size_t" and node.op != "+":
+                return -1
+            left = self._affine(
+                self._resolve(node.left, temps), temps, invariant, induction, ind_type, by_value, sign, terms, depth + 1
+            )
             right_sign = sign if node.op == "+" else ("-" if sign == "+" else "+")
             right = self._affine(
-                self._resolve(node.right, temps), temps, invariant, induction, right_sign, terms, depth + 1
+                self._resolve(node.right, temps),
+                temps,
+                invariant,
+                induction,
+                ind_type,
+                by_value,
+                right_sign,
+                terms,
+                depth + 1,
             )
             if left < 0 or right < 0:
                 return -1
             return left + right
         return -1
+
+    @classmethod
+    def _count_literal(cls, node: IRNode | None) -> bool:
+        if cls._int_literal(node):
+            return True
+        return isinstance(node, IRCast) and node.target_type.text == "size_t" and cls._int_literal(node.expr)
 
     @staticmethod
     def _resolve(node: IRNode | None, temps: dict[str, IRNode]) -> IRNode | None:
@@ -783,7 +955,9 @@ class BoundsCheckVersioning:
             call = memo[id(access.call)]
             pointer = pointers.get(self._path_key(access.path))
             if pointer is None:
-                data = IRFieldAccess(obj=call.args[0], field=access.accessor.data_field, arrow=True)
+                data = IRFieldAccess(
+                    obj=call.args[0], field=access.accessor.data_field, arrow=not access.accessor.by_value
+                )
             else:
                 data = IRVar(name=pointer.name)
             element = IRIndex(obj=data, index=call.args[1])
@@ -799,12 +973,13 @@ class BoundsCheckVersioning:
         if distinct is not None:
             for pointer in pointers.values():
                 pointer.c_type = CType(text=f"{pointer.c_type.text} restrict")
-        condition = self._precheck(loop, accesses, distinct or [])
+        condition = self._precheck(loop, accesses, distinct or [], facts)
         position = next(index for index, statement in enumerate(stmts) if statement is loop)
         then_block = IRBlock(stmts=[*pointers.values(), fast])
         stmts[position] = IRIf(condition=condition, then_block=then_block, else_block=IRBlock(stmts=[loop]))
         # The copy's pads that only the replaced calls' guards reached go now.
-        ErrorGuardPruner.sweep(function, fast.body.stmts)
+        if function.error_state:
+            ErrorGuardPruner.sweep(function, fast.body.stmts)
         self.versioned += 1
         if distinct is not None:
             self.restricted += 1
@@ -822,23 +997,28 @@ class BoundsCheckVersioning:
             key = self._path_key(access.path)
             if key in pointers:
                 continue
-            struct = self._path_struct(access.path, facts)
+            struct = self._path_struct(access.path, facts, by_value=access.accessor.by_value)
             data_type = self._struct_fields.get(struct, {}).get(access.accessor.data_field, "")
             if not data_type.endswith("*"):
                 continue
             name = f"__btrc_loop_data_{facts.next_number}"
             facts.next_number += 1
             self._module.temporary_names.add(name)
-            source = IRFieldAccess(obj=deepcopy(access.path[-1]), field=access.accessor.data_field, arrow=True)
+            source = IRFieldAccess(
+                obj=deepcopy(access.path[-1]), field=access.accessor.data_field, arrow=not access.accessor.by_value
+            )
             pointers[key] = IRVarDecl(c_type=CType(text=data_type), name=name, init=source)
         return pointers
 
-    def _path_struct(self, path: list[IRNode], facts: _FunctionFacts) -> str:
-        """The struct a receiver path points to, or ""."""
+    def _path_struct(self, path: list[IRNode], facts: _FunctionFacts, *, by_value: bool = False) -> str:
+        """The struct a receiver path points to (or names by value), or ""."""
 
         current = facts.type_of(path[0].name)
         for step in path[1:]:
-            current = self._struct_fields.get(current.removesuffix("*"), {}).get(step.field, "")
+            owner = current.removesuffix("*") if isinstance(step, IRFieldAccess) and step.arrow else current
+            current = self._struct_fields.get(owner, {}).get(step.field, "")
+        if by_value:
+            return current if current and not current.endswith("*") else ""
         return current.removesuffix("*") if current.endswith("*") else ""
 
     @classmethod
@@ -917,7 +1097,7 @@ class BoundsCheckVersioning:
         that each written receiver differs from every other receiver.
         """
 
-        if not self._restrict_allowed or not pointers:
+        if not self._restrict_allowed or not pointers or any(access.accessor.by_value for access in accesses):
             return None
         keys = {self._path_key(access.path) for access in accesses}
         if keys != set(pointers):
@@ -1138,11 +1318,12 @@ class BoundsCheckVersioning:
                         return True
         return False
 
-    def _precheck(self, loop: IRFor, accesses: list[_Access], distinct: list[IRNode]) -> IRNode:
+    def _precheck(self, loop: IRFor, accesses: list[_Access], distinct: list[IRNode], facts: _FunctionFacts) -> IRNode:
         """Null receivers, then for each access ``I + C >= 0`` and ``BOUND + C <= LEN``,
         then each receiver pair a ``restrict`` copy needs to be distinct."""
 
         induction = loop.condition.left.name
+        ind_type = facts.type_of(induction)
         init_decl = self._init_decl(loop.init) if loop.init is not None else None
         start_expr: IRNode = (
             deepcopy(init_decl.init) if init_decl is not None and init_decl.init is not None else IRVar(name=induction)
@@ -1151,47 +1332,126 @@ class BoundsCheckVersioning:
         seen: set[str] = set()
         nonnull: list[IRNode] = []
         ranges: list[IRNode] = []
-        if isinstance(bound, IRFieldAccess) and bound.arrow:
-            bound_steps: list[IRNode] = []
+        if isinstance(bound, IRFieldAccess):
+            bound_steps: list[IRFieldAccess] = []
             cur_bound = bound.obj
-            while isinstance(cur_bound, IRFieldAccess) and cur_bound.arrow:
+            while isinstance(cur_bound, IRFieldAccess) and (cur_bound.arrow or not bound.arrow):
                 bound_steps.append(cur_bound)
                 cur_bound = cur_bound.obj
             if isinstance(cur_bound, IRVar):
                 bound_path: list[IRNode] = [IRVar(name=cur_bound.name)]
                 for step in reversed(bound_steps):
-                    bound_path.append(IRFieldAccess(obj=bound_path[-1], field=step.field, arrow=True))
-                for depth in range(1, len(bound_path) + 1):
-                    key = "nonnull:" + self._path_key(bound_path[:depth])
+                    bound_path.append(IRFieldAccess(obj=bound_path[-1], field=step.field, arrow=step.arrow))
+                if bound.arrow:
+                    for depth in range(1, len(bound_path) + 1):
+                        key = "nonnull:" + self._path_key(bound_path[:depth])
+                        if key not in seen:
+                            seen.add(key)
+                            nonnull.append(
+                                IRBinOp(left=deepcopy(bound_path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
+                            )
+                else:
+                    for depth in range(1, len(bound_path)):
+                        step_next = bound_path[depth]
+                        if isinstance(step_next, IRFieldAccess) and step_next.arrow:
+                            key = "nonnull:" + self._path_key(bound_path[:depth])
+                            if key not in seen:
+                                seen.add(key)
+                                nonnull.append(
+                                    IRBinOp(left=deepcopy(bound_path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
+                                )
+        for access in accesses:
+            if access.accessor.by_value:
+                for depth in range(1, len(access.path)):
+                    step_next = access.path[depth]
+                    if isinstance(step_next, IRFieldAccess) and step_next.arrow:
+                        key = "nonnull:" + self._path_key(access.path[:depth])
+                        if key not in seen:
+                            seen.add(key)
+                            nonnull.append(
+                                IRBinOp(left=deepcopy(access.path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
+                            )
+                data_key = f"nonnull:{self._path_key(access.path)}.{access.accessor.data_field}"
+                if data_key not in seen:
+                    seen.add(data_key)
+                    data_expr = IRFieldAccess(
+                        obj=deepcopy(access.path[-1]), field=access.accessor.data_field, arrow=False
+                    )
+                    nonnull.append(IRBinOp(left=data_expr, op="!=", right=IRLiteral(text="NULL")))
+            else:
+                for depth in range(1, len(access.path) + 1):
+                    key = "nonnull:" + self._path_key(access.path[:depth])
                     if key not in seen:
                         seen.add(key)
                         nonnull.append(
-                            IRBinOp(left=deepcopy(bound_path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
+                            IRBinOp(left=deepcopy(access.path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
                         )
-        for access in accesses:
-            for depth in range(1, len(access.path) + 1):
-                key = "nonnull:" + self._path_key(access.path[:depth])
-                if key not in seen:
-                    seen.add(key)
-                    nonnull.append(
-                        IRBinOp(left=deepcopy(access.path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
-                    )
             terms_key = "".join(f"{sign}{self._term_key(term)}" for sign, term in access.terms)
-            lower_key = "lower:" + terms_key
-            if lower_key not in seen:
-                seen.add(lower_key)
-                if access.terms:
-                    lower = self._sum(deepcopy(start_expr), access.terms)
-                    ranges.append(IRBinOp(left=lower, op=">=", right=IRLiteral(text="0")))
-                else:
-                    ranges.append(IRBinOp(left=deepcopy(start_expr), op=">=", right=IRLiteral(text="0")))
+            if ind_type == "int":
+                lower_key = "lower:" + terms_key
+                if lower_key not in seen:
+                    seen.add(lower_key)
+                    if access.terms:
+                        lower = self._sum(deepcopy(start_expr), access.terms)
+                        ranges.append(IRBinOp(left=lower, op=">=", right=IRLiteral(text="0")))
+                    else:
+                        ranges.append(IRBinOp(left=deepcopy(start_expr), op=">=", right=IRLiteral(text="0")))
             upper_key = f"upper:{self._path_key(access.path)}.{access.accessor.length_field}:{terms_key}"
             if upper_key not in seen:
                 seen.add(upper_key)
-                length = IRFieldAccess(obj=deepcopy(access.path[-1]), field=access.accessor.length_field, arrow=True)
-                ranges.append(
-                    IRBinOp(left=self._sum(deepcopy(bound), access.terms), op="<=", right=self._widen(length))
+                length = IRFieldAccess(
+                    obj=deepcopy(access.path[-1]),
+                    field=access.accessor.length_field,
+                    arrow=not access.accessor.by_value,
                 )
+                if not access.accessor.by_value:
+                    ranges.append(
+                        IRBinOp(left=self._sum(deepcopy(bound), access.terms), op="<=", right=self._widen(length))
+                    )
+                elif ind_type == "int":
+                    bound_sum = self._sum(deepcopy(bound), access.terms)
+                    ranges.append(
+                        IRBinOp(
+                            left=IRBinOp(left=deepcopy(bound_sum), op="<=", right=IRLiteral(text="0")),
+                            op="||",
+                            right=IRBinOp(
+                                left=IRCast(target_type=CType(text="size_t"), expr=bound_sum),
+                                op="<=",
+                                right=length,
+                            ),
+                        )
+                    )
+                else:
+                    bound_sz = (
+                        IRCast(target_type=CType(text="size_t"), expr=deepcopy(bound))
+                        if self._int_literal(bound)
+                        else deepcopy(bound)
+                    )
+                    if not access.terms:
+                        same_length = (
+                            isinstance(bound, IRFieldAccess)
+                            and not bound.arrow
+                            and bound.field == access.accessor.length_field
+                            and self._same_field_path(bound.obj, access.path)
+                        )
+                        if not same_length:
+                            ranges.append(IRBinOp(left=bound_sz, op="<=", right=length))
+                    else:
+                        _, term = access.terms[0]
+                        term_sz = (
+                            IRCast(target_type=CType(text="size_t"), expr=deepcopy(term))
+                            if self._int_literal(term)
+                            else deepcopy(term)
+                        )
+                        ranges.append(
+                            IRBinOp(
+                                left=IRBinOp(left=deepcopy(term_sz), op="<=", right=deepcopy(length)),
+                                op="&&",
+                                right=IRBinOp(
+                                    left=bound_sz, op="<=", right=IRBinOp(left=length, op="-", right=term_sz)
+                                ),
+                            )
+                        )
         ranges.extend(distinct)
         condition: IRNode | None = None
         for test in [*nonnull, *ranges]:
@@ -1213,6 +1473,26 @@ class BoundsCheckVersioning:
     def _path_key(path: list[IRNode]) -> str:
         first = path[0]
         return ".".join([first.name, *(step.field for step in path[1:])])
+
+    @classmethod
+    def _same_field_path(cls, expr: IRNode | None, path: list[IRNode]) -> bool:
+        steps: list[IRFieldAccess] = []
+        cur = expr
+        while isinstance(cur, IRFieldAccess):
+            steps.append(cur)
+            cur = cur.obj
+        if not isinstance(cur, IRVar) or len(steps) + 1 != len(path):
+            return False
+        if not isinstance(path[0], IRVar) or cur.name != path[0].name:
+            return False
+        for expected, actual in zip(path[1:], reversed(steps), strict=True):
+            if (
+                not isinstance(expected, IRFieldAccess)
+                or expected.field != actual.field
+                or expected.arrow != actual.arrow
+            ):
+                return False
+        return True
 
     @staticmethod
     def _term_key(term: IRNode) -> str:
