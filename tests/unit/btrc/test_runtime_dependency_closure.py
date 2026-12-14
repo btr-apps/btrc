@@ -44,9 +44,9 @@ def test_helper_comment_does_not_materialize_an_unused_runtime_function(
     result, generated = compile_source(semantic_btrcc, tmp_path, RETAIN_SOURCE)
     assert result.returncode == 0, result.stderr
     emitted = generated.read_text()
-    assert "static inline int __btrc_arc_retain_checked(" in emitted
+    assert "static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_checked(" in emitted
     assert "__btrc_arc_try_retain raises." in emitted
-    assert "static inline int __btrc_arc_try_retain(" not in emitted
+    assert "int __btrc_arc_try_retain(" not in emitted
 
     binary = tmp_path / "program"
     compiled = subprocess.run(

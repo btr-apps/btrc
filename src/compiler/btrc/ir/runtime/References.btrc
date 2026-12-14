@@ -43,7 +43,7 @@ class RuntimeReferenceCollector {
 
 		self.collectMacroReferences(module, canonicalOrder, used);
 		self.collectStructuredRoots(module, used);
-		self.closeDeclaredDependencies(used);
+		self.closeDeclaredDependencies(used, module.batchRuntime || module.singleThreadedRuntime);
 		return used;
 	}
 
@@ -250,11 +250,11 @@ class RuntimeReferenceCollector {
 		}
 	}
 
-	private void closeDeclaredDependencies(Map<string, bool> used) {
+	private void closeDeclaredDependencies(Map<string, bool> used, bool singleThreadedRuntime = false) {
 		Vector<string> worklist = used.keys();
 		while (worklist.length > 0) {
 			string current = worklist.pop();
-			Vector<string> dependencies = self.catalog.dependencies(current);
+			Vector<string> dependencies = self.catalog.dependencies(current, singleThreadedRuntime);
 			int dependencyIndex = 0;
 			while (dependencyIndex < dependencies.length) {
 				string dependency = dependencies.get(dependencyIndex);

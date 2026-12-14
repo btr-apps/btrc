@@ -25,6 +25,7 @@ _REQUIRED_HELPERS = {
     "__btrc_arc_topology_complete",
     "__btrc_arc_abandon",
     "__btrc_arc_collect_idle",
+    "__btrc_collect_cycles",
     "__btrc_flush_cycles",
     "__btrc_arc_thread_state_cleanup",
     "__btrc_cycle_state_cleanup",
@@ -554,6 +555,145 @@ static void test_biased_abandon_with_remote_bias(void) {
     assert(atomic_load_explicit(&node_destroyed, memory_order_acquire) == destroyed_before + 1);
 }
 
+/* 8. Issue #368: unrelated worker cycle collection must never steal a live
+ * thread's suspects and execute their hooks/destructors on the worker thread. */
+static pthread_t affinity_owner_thread;
+static _Atomic int affinity_wrong_thread = 0;
+static _Atomic int affinity_hooks = 0;
+static _Atomic int affinity_destroyed = 0;
+static _Atomic int affinity_worker_destroyed = 0;
+static _Atomic int affinity_stop = 0;
+
+typedef struct AffinityNode {
+    __btrc_arc_header __arc;
+    struct AffinityNode* peer;
+    int worker_owned;
+} AffinityNode;
+
+static void* affinity_slot_access(
+        volatile void* slot, void* expected, void* replacement, int write) {
+    AffinityNode* volatile* p = (AffinityNode* volatile*)slot;
+    AffinityNode* cur = *p;
+    if (write && cur == (AffinityNode*)expected) *p = (AffinityNode*)replacement;
+    return (void*)cur;
+}
+
+static void affinity_visit(void* object, __btrc_field_visit_fn visitor, void* ctx);
+static void affinity_destroy(void* object);
+static void affinity_hook(void* object);
+
+static const __btrc_arc_type affinity_type = {
+    .visit = affinity_visit,
+    .destroy = affinity_destroy,
+    .hook = affinity_hook,
+    .guard = node_guard,
+    .raise = __btrc_error_raise,
+    .interfaces = NULL,
+    .interface_count = 0,
+};
+
+static void affinity_visit(void* object, __btrc_field_visit_fn visitor, void* ctx) {
+    AffinityNode* self = (AffinityNode*)object;
+    visitor((volatile void*)&self->peer, affinity_slot_access, &affinity_type, ctx);
+}
+
+static void affinity_hook(void* object) {
+    AffinityNode* self = (AffinityNode*)object;
+    if (!self->worker_owned) {
+        if (!pthread_equal(pthread_self(), affinity_owner_thread))
+            atomic_fetch_add_explicit(&affinity_wrong_thread, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&affinity_hooks, 1, memory_order_relaxed);
+    }
+}
+
+static void affinity_destroy(void* object) {
+    AffinityNode* self = (AffinityNode*)object;
+    if (!self->worker_owned) {
+        if (!pthread_equal(pthread_self(), affinity_owner_thread))
+            atomic_fetch_add_explicit(&affinity_wrong_thread, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&affinity_destroyed, 1, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&affinity_worker_destroyed, 1, memory_order_relaxed);
+    }
+    if (self->peer) {
+        __btrc_arc_replace_edge(
+            (volatile void*)&self->peer, affinity_slot_access,
+            NULL, self, &affinity_type, 0);
+    }
+    free(self);
+}
+
+static AffinityNode* new_affinity_node(int worker_owned) {
+    AffinityNode* n = (AffinityNode*)calloc(1, sizeof(AffinityNode));
+    assert(n != NULL);
+    n->__arc.rc = 1;
+    n->__arc.type = &affinity_type;
+    n->__arc.state = __BTRC_ARC_LIVE;
+    n->worker_owned = worker_owned;
+    return n;
+}
+
+static void* affinity_collector_worker(void* raw) {
+    (void)raw;
+    /* Also create a worker-owned cycle to confirm workers still reclaim their own cycles. */
+    AffinityNode* wa = new_affinity_node(1);
+    AffinityNode* wb = new_affinity_node(1);
+    __btrc_arc_replace_edge(
+        (volatile void*)&wa->peer, affinity_slot_access, wb, wa, &affinity_type, 0);
+    __btrc_arc_replace_edge(
+        (volatile void*)&wb->peer, affinity_slot_access, wa, wb, &affinity_type, 0);
+    __btrc_arc_release(wa, &affinity_type);
+    __btrc_arc_release(wb, &affinity_type);
+    while (!atomic_load_explicit(&affinity_stop, memory_order_acquire)) {
+        __btrc_collect_cycles();
+        __btrc_flush_cycles();
+        struct timespec ts = { 0, 200000L };
+        nanosleep(&ts, NULL);
+    }
+    __btrc_arc_thread_state_cleanup();
+    return NULL;
+}
+
+static void test_worker_collection_preserves_suspect_thread_affinity(void) {
+    affinity_owner_thread = pthread_self();
+    atomic_store_explicit(&affinity_wrong_thread, 0, memory_order_relaxed);
+    atomic_store_explicit(&affinity_hooks, 0, memory_order_relaxed);
+    atomic_store_explicit(&affinity_destroyed, 0, memory_order_relaxed);
+    atomic_store_explicit(&affinity_worker_destroyed, 0, memory_order_relaxed);
+    atomic_store_explicit(&affinity_stop, 0, memory_order_release);
+
+    pthread_t workers[2];
+    for (int i = 0; i < 2; i++)
+        assert(pthread_create(&workers[i], NULL, affinity_collector_worker, NULL) == 0);
+
+    for (int iter = 0; iter < 20; iter++) {
+        AffinityNode* a = new_affinity_node(0);
+        AffinityNode* b = new_affinity_node(0);
+        __btrc_arc_replace_edge(
+            (volatile void*)&a->peer, affinity_slot_access, b, a, &affinity_type, 0);
+        __btrc_arc_replace_edge(
+            (volatile void*)&b->peer, affinity_slot_access, a, b, &affinity_type, 0);
+        __btrc_arc_release(a, &affinity_type);
+        __btrc_arc_release(b, &affinity_type);
+        struct timespec ts = { 0, 1000000L };
+        nanosleep(&ts, NULL);
+    }
+
+    atomic_store_explicit(&affinity_stop, 1, memory_order_release);
+    for (int i = 0; i < 2; i++) assert(pthread_join(workers[i], NULL) == 0);
+
+    /* Workers must have reclaimed their own cycles (4 nodes) without touching main's 40 nodes. */
+    assert(atomic_load_explicit(&affinity_worker_destroyed, memory_order_acquire) == 4);
+    assert(atomic_load_explicit(&affinity_wrong_thread, memory_order_acquire) == 0);
+    assert(atomic_load_explicit(&affinity_destroyed, memory_order_acquire) == 0);
+
+    /* Now main collects its own suspects on the creating thread. */
+    __btrc_flush_cycles();
+    assert(atomic_load_explicit(&affinity_wrong_thread, memory_order_acquire) == 0);
+    assert(atomic_load_explicit(&affinity_hooks, memory_order_acquire) == 40);
+    assert(atomic_load_explicit(&affinity_destroyed, memory_order_acquire) == 40);
+}
+
 int main(void) {
     test_bias_claim_and_overflow();
     test_concurrent_owner_and_remote_stress();
@@ -562,6 +702,7 @@ int main(void) {
     test_biased_weak_no_resurrection();
     test_biased_destroy_slot();
     test_biased_abandon_with_remote_bias();
+    test_worker_collection_preserves_suspect_thread_affinity();
     __btrc_cycle_state_cleanup();
     printf("PASS all biased RC scenarios\n");
     return 0;
@@ -743,3 +884,71 @@ int main() {{
     assert built.returncode == 0, built.stderr
     run = subprocess.run([str(exe_path)], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
+
+
+@requires_host_c_compiler
+def test_single_threaded_cyclic_program_uses_single_threaded_arc_while_export_stays_threaded(tmp_path: Path) -> None:
+    cyclic_source = """
+class Node {
+    public int id;
+    public Node? next = null;
+    public Node(int id) { self.id = id; }
+}
+int main() {
+    Node a = new Node(1);
+    Node b = new Node(2);
+    a.next = b;
+    b.next = a;
+    int sum = a.id + b.id;
+    return sum == 3 ? 0 : 1;
+}
+""".lstrip()
+    export_source = """
+class Node {
+    public int id;
+    public Node? next = null;
+    public Node(int id) { self.id = id; }
+}
+@noThrow
+@export("btrc_test_st_gate_probe")
+int probe() {
+    Node a = new Node(3);
+    Node b = new Node(4);
+    a.next = b;
+    b.next = a;
+    return a.id + b.id;
+}
+int main() { return probe() == 7 ? 0 : 1; }
+""".lstrip()
+
+    cyclic_path = tmp_path / "cyclic_st.btrc"
+    cyclic_path.write_text(cyclic_source)
+    st_result = Compiler().compile(cyclic_source, str(cyclic_path), CompilerOptions(use_cache=False))
+    assert st_result.failure is None and not st_result.diagnostics, st_result.diagnostics
+    assert st_result.ir_module is not None and st_result.ir_module.single_threaded_runtime
+    assert st_result.c_source is not None
+    assert "__btrc_arc_bias_init_thread" not in st_result.c_source
+    assert "bias_tid_blocks" not in st_result.c_source
+    assert "__btrc_collect_cycles_once" in st_result.c_source
+
+    c_path = tmp_path / "cyclic_st.c"
+    exe_path = tmp_path / "cyclic_st"
+    c_path.write_text(st_result.c_source)
+    compiler = HOST_C_COMPILERS[0]
+    built = subprocess.run(
+        [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(c_path), "-o", str(exe_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert built.returncode == 0, built.stderr
+    run = subprocess.run([str(exe_path)], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+
+    export_path = tmp_path / "export_mt.btrc"
+    export_path.write_text(export_source)
+    mt_result = Compiler().compile(export_source, str(export_path), CompilerOptions(use_cache=False))
+    assert mt_result.failure is None and not mt_result.diagnostics, mt_result.diagnostics
+    assert mt_result.ir_module is not None and not mt_result.ir_module.single_threaded_runtime
+    assert mt_result.c_source is not None
+    assert "__BTRC_ARC_BIASED" in mt_result.c_source

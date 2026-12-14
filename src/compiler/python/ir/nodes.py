@@ -807,23 +807,42 @@ class IRHelperDecl(IRNode):
         cls,
         definition: GeneratedRuntimeHelperRow,
         batch_runtime: bool = False,
+        single_threaded_runtime: bool = False,
     ) -> IRHelperDecl:
         """Project one generated runtime definition into structured IR."""
 
         return cls(
             category=definition.category,
             name=definition.name,
-            c_source=cls.runtime_source(definition, batch_runtime),
-            depends_on=list(definition.depends_on),
+            c_source=cls.runtime_source(definition, batch_runtime, single_threaded_runtime),
+            depends_on=list(cls.runtime_dependencies(definition, batch_runtime, single_threaded_runtime)),
             required_headers=list(definition.required_headers),
         )
 
     @staticmethod
-    def runtime_source(definition: GeneratedRuntimeHelperRow, batch_runtime: bool) -> str:
+    def runtime_dependencies(
+        definition: GeneratedRuntimeHelperRow,
+        batch_runtime: bool,
+        single_threaded_runtime: bool = False,
+    ) -> tuple[str, ...]:
+        """The helper's dependencies in the runtime variant the program takes."""
+
+        if (batch_runtime or single_threaded_runtime) and definition.single_threaded_depends_on is not None:
+            return definition.single_threaded_depends_on
+        return definition.depends_on
+
+    @staticmethod
+    def runtime_source(
+        definition: GeneratedRuntimeHelperRow,
+        batch_runtime: bool,
+        single_threaded_runtime: bool = False,
+    ) -> str:
         """The helper's source in the runtime variant the program takes."""
 
         if batch_runtime and definition.batch_c_source is not None:
             return definition.batch_c_source
+        if not batch_runtime and single_threaded_runtime and definition.single_threaded_c_source is not None:
+            return definition.single_threaded_c_source
         return definition.c_source
 
 
@@ -1725,6 +1744,12 @@ class IRModule(IRNode):
     # The program takes the single-threaded batch runtime (--batch-runtime):
     # its runtime helpers carry that variant's source.
     batch_runtime: bool = field(
+        default=False, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
+    )
+    # Whole-program Stage 5 proved the program is single-threaded (no spawn,
+    # threads, native/foreign entry points, exports, or unknown externals):
+    # materialize the single-threaded full ARC runtime without atomics/locks.
+    single_threaded_runtime: bool = field(
         default=False, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
     )
     runtime_roots: set[str] = field(default_factory=set)

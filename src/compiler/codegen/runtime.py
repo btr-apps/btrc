@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -91,21 +91,27 @@ class RuntimeSourceMarker:
 class RuntimeVariant:
     """Resolve the runtime's build-variant conditionals for one variant.
 
-    The runtime sources hold two variants of the string and ARC runtime: the
-    threaded default, and the single-threaded batch runtime selected by
-    `BTRC_SINGLE_THREADED` with `BTRC_BATCH_FAST_RUNTIME`. A program takes
-    one of them at compile time (`--batch-runtime`), so the catalog stores each
-    helper with those conditionals already decided: the emitted C carries the
-    variant it runs and none of the other. Every other conditional is kept,
-    with the variant's terms folded out of a mixed condition.
+    The runtime sources hold three variants of the string and ARC runtime: the
+    threaded default, the single-threaded full runtime (`BTRC_SINGLE_THREADED`
+    without `BTRC_BATCH_FAST_RUNTIME`, selected automatically for provably
+    single-threaded whole programs), and the single-threaded batch runtime
+    selected by `--batch-runtime` (`BTRC_SINGLE_THREADED` with
+    `BTRC_BATCH_FAST_RUNTIME`). The catalog stores each helper with those
+    conditionals already decided: the emitted C carries the variant it runs
+    and none of the others. Every other conditional is kept, with the
+    variant's terms folded out of a mixed condition.
     """
 
     MACROS = ("BTRC_SINGLE_THREADED", "BTRC_BATCH_FAST_RUNTIME")
     _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)\Z")
     _TOKEN = re.compile(r"\s*(defined|&&|\|\||!(?!=)|\(|\)|[A-Za-z_][A-Za-z0-9_]*|[^\s()!&|]+|.)")
 
-    def __init__(self, batch: bool) -> None:
-        self._defined = dict.fromkeys(self.MACROS, batch)
+    def __init__(self, batch: bool = False, *, single_threaded: bool | None = None) -> None:
+        is_single = batch if single_threaded is None else single_threaded
+        self._defined = {
+            "BTRC_SINGLE_THREADED": is_single,
+            "BTRC_BATCH_FAST_RUNTIME": batch,
+        }
 
     def resolve(self, source: str, context: str) -> str:
         # Each frame: [kept, taking, taken]. A kept frame's directives stay in
@@ -293,9 +299,12 @@ class RuntimeHelperSpec:
     # An empty tuple reaches one and contains it.
     error_effect: tuple[str, ...] | None = None
     # `source` with the build-variant conditionals decided: the threaded
-    # default and the single-threaded batch runtime (RuntimeVariant).
+    # default, the single-threaded full runtime, and the batch runtime.
     threaded_source: str = ""
+    single_threaded_source: str = ""
     batch_source: str = ""
+    # Dependencies needed by single-threaded variants; None when identical to `dependencies`.
+    single_threaded_dependencies: tuple[str, ...] | None = None
 
     def order_for(self, catalog: str) -> int | None:
         if catalog == "python":
@@ -581,6 +590,9 @@ class RuntimeManifest:
                     realtime_effect=realtime_effect,
                     error_effect=error_effect,
                     threaded_source=RuntimeVariant(batch=False).resolve(source_entry[1], context),
+                    single_threaded_source=RuntimeVariant(single_threaded=True, batch=False).resolve(
+                        source_entry[1], context
+                    ),
                     batch_source=RuntimeVariant(batch=True).resolve(source_entry[1], context),
                 )
             )
@@ -594,7 +606,7 @@ class RuntimeManifest:
             external_objects=cls._external_objects(document.get("external_objects", []), asset_root, helpers),
         )
         manifest._validate(sections_by_asset, expected_asset_order)
-        return manifest
+        return replace(manifest, helpers=cls._with_single_threaded_dependencies(manifest.helpers))
 
     @staticmethod
     def _resolve_asset_path(asset_root: Path, asset_name: str) -> Path:
@@ -789,6 +801,93 @@ class RuntimeManifest:
         )
 
     @classmethod
+    def _with_single_threaded_dependencies(
+        cls,
+        helpers: tuple[RuntimeHelperSpec, ...],
+    ) -> tuple[RuntimeHelperSpec, ...]:
+        """Drop threaded-only direct dependencies unused in single-threaded variants.
+
+        A declared dependency is dropped from a helper's single-threaded closure
+        only when its symbols are referenced in ``threaded_source``, absent from
+        both ``single_threaded_source`` and ``batch_source``, and not relied upon
+        transitively by any helper in either single-threaded variant.
+        """
+        by_name = {helper.name: helper for helper in helpers}
+
+        def tokens_of(source: str) -> set[str]:
+            return set(cls._C_IDENTIFIER.findall(cls._C_NON_CODE.sub(" ", source)))
+
+        def closure_of(deps_map: dict[str, tuple[str, ...] | list[str]], root: str) -> set[str]:
+            seen: set[str] = set()
+            worklist = list(deps_map[root])
+            while worklist:
+                dep = worklist.pop()
+                if dep in seen:
+                    continue
+                seen.add(dep)
+                worklist.extend(deps_map[dep])
+            return seen
+
+        dep_symbols = {
+            helper.name: {helper.name, *helper.provided_types, *helper.provided_objects}
+            | {
+                token
+                for token in tokens_of(helper.source)
+                if token.startswith(("__btrc_", "btrc_", "__BTRC_", "BTRC_"))
+            }
+            for helper in helpers
+        }
+        threaded_tokens = {helper.name: tokens_of(helper.threaded_source) for helper in helpers}
+        single_tokens = {
+            helper.name: tokens_of(helper.single_threaded_source) | tokens_of(helper.batch_source) for helper in helpers
+        }
+        full_deps: dict[str, tuple[str, ...] | list[str]] = {helper.name: helper.dependencies for helper in helpers}
+        full_closures = {helper.name: closure_of(full_deps, helper.name) for helper in helpers}
+
+        variant_deps: dict[str, list[str]] = {}
+        for helper in helpers:
+            if helper.single_threaded_source == helper.threaded_source:
+                variant_deps[helper.name] = list(helper.dependencies)
+            else:
+                variant_deps[helper.name] = [
+                    dep
+                    for dep in helper.dependencies
+                    if not (
+                        (dep_symbols[dep] & threaded_tokens[helper.name])
+                        and not (dep_symbols[dep] & single_tokens[helper.name])
+                    )
+                ]
+
+        changed = True
+        while changed:
+            changed = False
+            for helper in helpers:
+                variant_closure = closure_of(variant_deps, helper.name)
+                missing = full_closures[helper.name] - variant_closure
+                needed = {dep for dep in missing if dep_symbols[dep] & single_tokens[helper.name]}
+                if not needed:
+                    continue
+                for node in (helper.name, *full_closures[helper.name]):
+                    for original_dep in by_name[node].dependencies:
+                        if original_dep in variant_deps[node]:
+                            continue
+                        if original_dep in needed or (full_closures[original_dep] & needed):
+                            variant_deps[node].append(original_dep)
+                            changed = True
+
+        result: list[RuntimeHelperSpec] = []
+        for helper in helpers:
+            kept = set(variant_deps[helper.name])
+            pruned = tuple(dep for dep in helper.dependencies if dep in kept)
+            result.append(
+                replace(
+                    helper,
+                    single_threaded_dependencies=None if pruned == helper.dependencies else pruned,
+                )
+            )
+        return tuple(result)
+
+    @classmethod
     def _validate_error_effects(cls, helpers_by_name: dict[str, RuntimeHelperSpec]) -> None:
         """``error_effect`` is spelled by exactly the rows that reach the raise.
 
@@ -972,6 +1071,10 @@ class RuntimeCatalogGenerator:
             "    error_effect: tuple[str, ...] = ()",
             "    # The single-threaded batch runtime's source; None when it is c_source.",
             "    batch_c_source: str | None = None",
+            "    # The single-threaded full runtime's source; None when it is c_source.",
+            "    single_threaded_c_source: str | None = None",
+            "    # Single-threaded variant dependencies; None when identical to depends_on.",
+            "    single_threaded_depends_on: tuple[str, ...] | None = None",
             "",
             "",
             "class GeneratedIntrinsicEffectRow(NamedTuple):",
@@ -1011,6 +1114,20 @@ class RuntimeCatalogGenerator:
                             "        ),",
                         ]
                         if helper.batch_source != helper.threaded_source
+                        else []
+                    ),
+                    *(
+                        [
+                            "        single_threaded_c_source=(",
+                            *self._python_string_lines(helper.single_threaded_source, 12),
+                            "        ),",
+                        ]
+                        if helper.single_threaded_source != helper.threaded_source
+                        else []
+                    ),
+                    *(
+                        [f"        single_threaded_depends_on={helper.single_threaded_dependencies!r},"]
+                        if helper.single_threaded_dependencies is not None
                         else []
                     ),
                     "    ),",
@@ -1067,6 +1184,8 @@ class RuntimeCatalogGenerator:
             "    public string realtimeEffect;",
             "    public Vector<string>? errorEffect;",
             "    public Vector<string>? batchSourceChunks;",
+            "    public Vector<string>? singleThreadedSourceChunks;",
+            "    public Vector<string>? singleThreadedDependencies;",
             "",
             "    public GeneratedRuntimeHelperRow(",
             "            string category,",
@@ -1079,7 +1198,9 @@ class RuntimeCatalogGenerator:
             "            bool sourceVisible,",
             "            string realtimeEffect,",
             "            Vector<string>? errorEffect,",
-            "            Vector<string>? batchSourceChunks) {",
+            "            Vector<string>? batchSourceChunks,",
+            "            Vector<string>? singleThreadedSourceChunks = null,",
+            "            Vector<string>? singleThreadedDependencies = null) {",
             "        self.category = category;",
             "        self.name = name;",
             "        self.sourceChunks = sourceChunks;",
@@ -1091,6 +1212,8 @@ class RuntimeCatalogGenerator:
             "        self.realtimeEffect = realtimeEffect;",
             "        self.errorEffect = errorEffect;",
             "        self.batchSourceChunks = batchSourceChunks;",
+            "        self.singleThreadedSourceChunks = singleThreadedSourceChunks;",
+            "        self.singleThreadedDependencies = singleThreadedDependencies;",
             "    }",
             "}",
             "",
@@ -1145,13 +1268,25 @@ class RuntimeCatalogGenerator:
                     f"            {self._btrc_vector(helper.error_effect or ())},",
                 ]
             )
+            has_single = helper.single_threaded_source != helper.threaded_source
+            has_single_deps = helper.single_threaded_dependencies is not None
             if helper.batch_source == helper.threaded_source:
-                block.append("            null));")
+                block.append("            null," if (has_single or has_single_deps) else "            null));")
             else:
                 block.append("            [")
                 for chunk in self._btrc_chunks(helper.batch_source):
                     block.append(f"                {GeneratedSourceStyle.btrc_string(chunk)},")
-                block.append("            ]));")
+                block.append("            ]," if (has_single or has_single_deps) else "            ]));")
+            if has_single:
+                block.append("            [")
+                for chunk in self._btrc_chunks(helper.single_threaded_source):
+                    block.append(f"                {GeneratedSourceStyle.btrc_string(chunk)},")
+                block.append("            ]," if has_single_deps else "            ]));")
+            elif has_single_deps:
+                block.append("            null,")
+            if has_single_deps:
+                assert helper.single_threaded_dependencies is not None
+                block.append(f"            {self._btrc_vector(helper.single_threaded_dependencies)}));")
             blocks.append(block)
         methods: list[str] = []
         for start in range(0, len(blocks), self.BTRC_ROWS_PER_METHOD):

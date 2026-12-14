@@ -174,14 +174,18 @@ def test_runtime_linkage_strips_inline_even_around_attribute_macros() -> None:
         "static __BTRC_ARC_BIAS_UNUSED inline void f1(void* p) { (void)p; }\n"
         "static inline __BTRC_ARC_BIAS_UNUSED void f2(void* p) { (void)p; }\n"
         "static __attribute__((unused)) inline int f3(void) { return 1; }\n"
+        "static __BTRC_ARC_BIAS_COLD inline void f4(void) {}\n"
     )
     defined = RuntimeUnitState.runtime_linkage(sample, True)
     declared = RuntimeUnitState.runtime_linkage(sample, False)
     assert " inline " not in defined and not defined.startswith("inline ")
     assert " inline " not in declared and not declared.startswith("inline ")
-    assert "__BTRC_ARC_BIAS_UNUSED void f1(void* p)" in defined
-    assert "__BTRC_ARC_BIAS_UNUSED void f2(void* p)" in defined
+    assert "__BTRC_ARC_BIAS_UNUSED" not in defined
+    assert "__BTRC_ARC_BIAS_UNUSED" not in declared
+    assert "void f1(void* p)" in defined
+    assert "void f2(void* p)" in defined
     assert "__attribute__((unused)) int f3(void)" in defined
+    assert "__BTRC_ARC_BIAS_COLD void f4(void)" in defined
 
     for source in _helper_sources():
         rt = RuntimeUnitState.runtime_linkage(source, True)

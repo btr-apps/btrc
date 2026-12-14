@@ -14,6 +14,7 @@ class RuntimeHelperCatalog {
 	private Map<string, string> typeProviders;
 	private Map<string, string> objectProviders;
 	private Map<string, string> materializedSources;
+	private Map<string, string> materializedSingleSources;
 	private Map<string, string> materializedBatchSources;
 
 	public RuntimeHelperCatalog(Vector<GeneratedRuntimeHelperRow> rows, Vector<GeneratedIntrinsicEffectRow> intrinsicEffects = []) {
@@ -26,6 +27,7 @@ class RuntimeHelperCatalog {
 		self.typeProviders = {};
 		self.objectProviders = {};
 		self.materializedSources = {};
+		self.materializedSingleSources = {};
 		self.materializedBatchSources = {};
 
 		int index = 0;
@@ -190,8 +192,8 @@ class RuntimeHelperCatalog {
 	}
 
 	/* The helper's source in the runtime variant the program takes: the
-	 * threaded default, or the single-threaded batch runtime. */
-	public string source(string name, bool batchRuntime = false) {
+	 * threaded default, the single-threaded full runtime, or the batch runtime. */
+	public string source(string name, bool batchRuntime = false, bool singleThreadedRuntime = false) {
 		if (!self.indices.has(name)) { return ""; }
 		GeneratedRuntimeHelperRow row = self.rows.get(self.indices.get(name));
 		var batchChunks = row.batchSourceChunks;
@@ -201,6 +203,13 @@ class RuntimeHelperCatalog {
 			}
 			return self.materializedBatchSources.get(name);
 		}
+		var singleChunks = row.singleThreadedSourceChunks;
+		if (!batchRuntime && singleThreadedRuntime && singleChunks != null) {
+			if (!self.materializedSingleSources.has(name)) {
+				self.materializedSingleSources.put(name, self.joinSource(singleChunks));
+			}
+			return self.materializedSingleSources.get(name);
+		}
 		if (self.materializedSources.has(name)) {
 			return self.materializedSources.get(name);
 		}
@@ -209,12 +218,16 @@ class RuntimeHelperCatalog {
 		return source;
 	}
 
-	public Vector<string> dependencies(string name) {
+	public Vector<string> dependencies(string name, bool singleThreadedRuntime = false) {
 		if (!self.indices.has(name)) {
 			Vector<string> none = [];
 			return none;
 		}
 		GeneratedRuntimeHelperRow row = self.rows.get(self.indices.get(name));
+		var singleDeps = row.singleThreadedDependencies;
+		if (singleThreadedRuntime && singleDeps != null) {
+			return self.copyStrings(singleDeps);
+		}
 		return self.copyStrings(row.dependencies);
 	}
 
@@ -288,7 +301,7 @@ class RuntimeHelperCatalog {
 		Vector<string> ordered = self.selectedInCanonicalOrder(selected);
 		Map<string, bool> required = {};
 		for name in ordered {
-			materialized.push(self.source(name, module.batchRuntime));
+			materialized.push(self.source(name, module.batchRuntime, module.singleThreadedRuntime));
 			for header in self.headers(name) { required.put(header, true); }
 		}
 		module.helpers = materialized;

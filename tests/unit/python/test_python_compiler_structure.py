@@ -213,6 +213,8 @@ def test_stage_five_runs_the_normative_order() -> None:
         # Step 3: error effects, then the program entries' cycle drains.
         "_apply_error_effects",
         "_delete_unneeded_program_boundaries",
+        "_deduplicate_acyclic_helpers",
+        "_module_is_single_threaded",
         # Step 4 reads the helpers the module would be emitted with.
         "_live_helpers",
         "_rematerialized_helpers",

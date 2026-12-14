@@ -27,7 +27,7 @@ def _void_function_bodies(generated: str) -> dict[str, str]:
 def _detach_position(body: str, field: str) -> int:
     field_expr = rf"self\s*->\s*{field}"
     patterns = (
-        rf"__btrc_arc_replace_edge\([^;]*{field_expr}[^;]*NULL",
+        rf"__btrc_arc_replace_edge(?:_acyclic)?\([^;]*{field_expr}[^;]*NULL",
         rf"{field_expr}\s*=\s*NULL",
     )
     positions = [match.start() for pattern in patterns if (match := re.search(pattern, body, re.S))]

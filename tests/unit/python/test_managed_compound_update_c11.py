@@ -480,7 +480,8 @@ def test_arc_field_publication_keeps_a_protected_caller_reference(
         cleared = body.index(f"({value} = NULL)", published)
         released = body.index("__btrc_arc_release_acyclic", cleared)
         descriptor = re.search(
-            rf"__btrc_arc_replace_edge\(.*?{value}.*?\(&(__btrc_fb_\d+)\), 0\)", body[published:cleared]
+            rf"__btrc_arc_replace_edge(?:_acyclic)?\(.*?{value}.*?\(&(__btrc_fb_\d+)\), 0\)",
+            body[published:cleared],
         )
         assert descriptor is not None
         assert (

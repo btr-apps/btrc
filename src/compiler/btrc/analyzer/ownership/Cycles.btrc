@@ -95,6 +95,11 @@ class CycleSemantics {
 			for runtimeClass in self.analyzed.subclassesOf(resolved.base) {
 				output.push(SemanticTypeSystem.primitive(runtimeClass));
 			}
+			for genericClass in self.analyzed.genericClassTable.keys() {
+				if (self.analyzed.isSubclass(genericClass, resolved.base)) {
+					output.push(SemanticTypeSystem.primitive(genericClass));
+				}
+			}
 			for instance in self.analyzed.genericSubclassesOf(resolved.base) {
 				output.push(self.rootType(instance));
 			}
@@ -237,7 +242,7 @@ class CycleSemantics {
 			for fieldType in fieldTypes { self.appendFieldRuntimeTypes(fieldType, output); }
 			return;
 		}
-		if (self.analyzed.isClass(resolvedType.base)) {
+		if (self.analyzed.isAnyClass(resolvedType.base)) {
 			Vector<Node> fieldTypes = [];
 			Vector<Node> emptyArgs = [];
 			Map<string, bool> visited = {};
@@ -369,8 +374,9 @@ class CycleSemantics {
 		self.appendRuntimeTypes(resolved, candidates);
 		for candidate in candidates {
 			Node? c = self.canonical(candidate);
-			if (c == null || !self.values.isArc(c)) { continue; }
-			if (self.analyzed.isGenericClass(c.base) && c.genericArgs().length == 0) { return true; }
+			if (c == null) { continue; }
+			if (self.analyzed.isGenericClass(c.base) && c.genericArgs().length == 0 && !self.values.isNativeName(c.base)) { return true; }
+			if (!self.values.isArc(c)) { continue; }
 			if (c.genericArgs().length > 0) {
 				GenInstance? instance = self.analyzed.genericInstanceByMangled(self.values.runtimeType(c));
 				if (instance == null || self.genericInstanceNeedsVisitor(instance)) { return true; }
@@ -410,8 +416,9 @@ class CycleSemantics {
 		while (stack.length > 0) {
 			Node current = stack.pop();
 			Node? resolved = self.canonical(current);
-			if (resolved == null || !self.values.isArc(resolved)) { continue; }
-			if (self.analyzed.isGenericClass(resolved.base) && resolved.genericArgs().length == 0) { return true; }
+			if (resolved == null) { continue; }
+			if (self.analyzed.isGenericClass(resolved.base) && resolved.genericArgs().length == 0 && !self.values.isNativeName(resolved.base)) { return true; }
+			if (!self.values.isArc(resolved)) { continue; }
 			string key = self.typeKey(resolved);
 			if (visited.has(key)) { continue; }
 			visited.put(key, true);

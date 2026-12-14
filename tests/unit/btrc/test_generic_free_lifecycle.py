@@ -72,7 +72,7 @@ def _assert_pool_terminal_contract(generated: str) -> None:
         f"ordinary method {free_method} was called from {destroy_name}:\n{body}"
     )
     detached = re.search(
-        r"__btrc_arc_replace_edge\s*\([^;]*self\s*->\s*item[^;]*NULL",
+        r"__btrc_arc_replace_edge(?:_acyclic)?\s*\([^;]*self\s*->\s*item[^;]*NULL",
         body,
         re.S,
     ) or re.search(r"self\s*->\s*item\s*=\s*NULL", body)
