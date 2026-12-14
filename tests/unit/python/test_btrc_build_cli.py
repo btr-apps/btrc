@@ -20,6 +20,7 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import shutil
@@ -1061,6 +1062,7 @@ depends_on = ["a"]
             pytest.skip("POSIX PTY test")
         import pty
         import select
+        import signal
         import time
 
         ws = tmp_path / "task-pty"
@@ -1069,25 +1071,27 @@ depends_on = ["a"]
             """manifest-version = 1
 
 [task.tty-probe]
-cmd = ["python3", "-c", "import sys, termios; attrs = termios.tcgetattr(0); termios.tcsetattr(0, termios.TCSANOW, attrs); line = sys.stdin.readline().strip(); print('tty-' + line, flush=True)"]
+cmd = ["python3", "-c", "import os, sys, termios; assert os.tcgetpgrp(0) == os.getpgrp(), (os.tcgetpgrp(0), os.getpgrp()); attrs = termios.tcgetattr(0); termios.tcsetattr(0, termios.TCSANOW, attrs); line = sys.stdin.readline().strip(); print('tty-' + line, flush=True)"]
 """,
         )
-        master_fd, slave_fd = pty.openpty()
+        # Use pty.fork() so btrc-build genuinely acquires the slave PTY as its
+        # controlling terminal (TIOCSCTTY), and clear any inherited signal mask
+        # from container init so POSIX SIGTTIN/SIGTTOU job control applies.
+        pid, master_fd = pty.fork()
+        if pid == 0:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, set())
+                signal.signal(signal.SIGTTIN, signal.SIG_DFL)
+                signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+                os.chdir(ws)
+                os.execv(str(btrc_build_bin), [str(btrc_build_bin), "task", "tty-probe"])
+            finally:
+                os._exit(127)
+        status = 0
         try:
-            proc = subprocess.Popen(
-                [str(btrc_build_bin), "task", "tty-probe"],
-                cwd=ws,
-                stdin=slave_fd,
-                stdout=slave_fd,
-                stderr=slave_fd,
-                start_new_session=True,
-                close_fds=True,
-            )
-            os.close(slave_fd)
-            slave_fd = -1
             os.write(master_fd, b"ok\n")
             output = bytearray()
-            deadline = time.monotonic() + 15.0
+            deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
                 ready, _, _ = select.select([master_fd], [], [], 0.1)
                 if ready:
@@ -1098,17 +1102,36 @@ cmd = ["python3", "-c", "import sys, termios; attrs = termios.tcgetattr(0); term
                     if not chunk:
                         break
                     output.extend(chunk)
-                if proc.poll() is not None and not ready:
-                    break
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
+                else:
+                    waited_pid, status = os.waitpid(pid, os.WNOHANG)
+                    if waited_pid == pid:
+                        pid = -1
+                        break
+            if pid > 0:
+                # On Linux, do_exit() closes the slave PTY (causing EIO on
+                # master_fd) before exit_notify() makes the child waitable.
+                # Reap up to the remaining deadline before concluding it hung.
+                while time.monotonic() < deadline:
+                    waited_pid, status = os.waitpid(pid, os.WNOHANG)
+                    if waited_pid == pid:
+                        pid = -1
+                        break
+                    time.sleep(0.01)
+            if pid > 0:
+                os.kill(pid, signal.SIGKILL)
+                _, status = os.waitpid(pid, 0)
+                pid = -1
                 pytest.fail(f"btrc-build task hung on controlling TTY (btr-apps/btrc#273); output={output!r}")
-            assert proc.returncode == 0, output.decode("utf-8", errors="replace")
-            assert "tty-ok" in output.decode("utf-8", errors="replace")
+            code = os.waitstatus_to_exitcode(status)
+            decoded = output.decode("utf-8", errors="replace")
+            assert code == 0, decoded
+            assert "tty-ok" in decoded, decoded
         finally:
-            if slave_fd >= 0:
-                os.close(slave_fd)
+            if pid > 0:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    os.waitpid(pid, 0)
             os.close(master_fd)
 
     def test_pure_check_handles_nested_strings_in_fstrings(self, btrc_build_bin: Path, tmp_path: Path) -> None:
