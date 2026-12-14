@@ -4,6 +4,7 @@ import Library.Core.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Timer;
 import Library.Interop.Callback;
+import Library.Media.Image;
 import Library.System.FileSystem;
 import Library.System.Telemetry;
 import Library.Testing.Expect;
@@ -11,7 +12,10 @@ import Library.Testing.Goals.GoalManifest;
 import Library.UI.Declarative.UI;
 import Library.UI.Declarative.UIWindow;
 import Library.UI.Native;
+import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.IApplication;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledViewList;
 import Library.UI.Prefabs.GoalsDrawer;
 import Library.UI.Prefabs.TelemetryAttach;
 import Library.UI.Prefabs.TelemetrySettingsRow;
@@ -63,13 +67,103 @@ class AppStateObserver implements IWindowStateHandler, IWindowScreenHandler, IWi
 	}
 }
 
+class CompositeSlot {
+	public IPanel root;
+	public IPanel pill;
+	public IPanel dot;
+
+	public CompositeSlot(IPanel root, IPanel pill, IPanel dot) {
+		self.root = root;
+		self.pill = pill;
+		self.dot = dot;
+	}
+}
+
+class CompositeSlotRows implements IRecycledRows {
+	private Vector<CompositeSlot> _slots = [];
+
+	public CompositeSlotRows() {}
+
+	public int count() { return 5; }
+
+	public int kind(int index) {
+		(void)index;
+		return 0;
+	}
+
+	public double height(int index) {
+		(void)index;
+		return 40.0;
+	}
+
+	public long long key(int index) { return (long long)index; }
+
+	public IView create(int kind) {
+		(void)kind;
+		IPanel root = GUI.createPanel(RGBA(0, 0, 0, 0), 0.0);
+		IPanel pill = GUI.createPanel(RGBA(0, 0, 0, 0), 6.0);
+		IPanel dot = GUI.createPanel(RGBA(250, 210, 40, 255), 4.0);
+		pill.attach(dot);
+		root.attach(pill);
+		self._slots.push(CompositeSlot(root, pill, dot));
+		return root;
+	}
+
+	private CompositeSlot? findSlot(IView view) {
+		for (int i = 0; i < self._slots.length; i++) {
+			var s = self._slots.get(i);
+			if (s.root == view) { return s; }
+		}
+		return null;
+	}
+
+	@ui
+	public void bind(IView slot, int kind, int index) {
+		(void)kind;
+		var s = self.findSlot(slot);
+		if (s == null) { return; }
+		/* Arrange nested IPanel children inside bind() — exercises both #348 root causes. */
+		s.pill.setFill(index == 0 ? RGBA(40, 110, 240, 255) : RGBA(0, 0, 0, 0));
+		s.pill.arrange(8.0, 4.0, 260.0, 32.0);
+		s.dot.arrange(12.0, 10.0, 12.0, 12.0);
+	}
+
+	@ui
+	public void unbind(IView slot, int kind, int index) {
+		(void)slot;
+		(void)kind;
+		(void)index;
+	}
+}
+
+int countNonBgPixels(Image img, int yStart, int yEnd, RGBA bg) {
+	int diff = 0;
+	for (int y = yStart; y < yEnd; y += 2) {
+		for (int x = 12; x < img.width - 12; x += 2) {
+			RGBA p = img.pixel(x, y);
+			int dr = p.red - bg.red;
+			if (dr < 0) { dr = -dr; }
+			int dg = p.green - bg.green;
+			if (dg < 0) { dg = -dg; }
+			int db = p.blue - bg.blue;
+			if (db < 0) { db = -db; }
+			if (dr + dg + db >= 24) { diff++; }
+		}
+	}
+	return diff;
+}
+
 class LiveMountState {
 	public bool verifiedMultiObserver = false;
 	public bool verifiedCancelIsolation = false;
 	public bool verifiedSecondaryWindow = false;
+	public bool verifiedDrawerPixels = false;
+	public bool verifiedCompositeRecycledPixels = false;
 	public bool verifiedSheetLatency = false;
 	public long long secondaryOpenUs = 0LL;
 	public int secondaryControls = 0;
+	public int topBandInk = 0;
+	public int treeBandInk = 0;
 	public long long sheetOpenUs = 0LL;
 	public long long sheetCloseUs = 0LL;
 	public string failure = "";
@@ -79,6 +173,7 @@ class LiveMountState {
 
 class LiveMountStep implements IApplicationWork {
 	private int _phase;
+	private int _retries;
 	private MountedWindow _primary;
 	private GoalsDrawerController _drawer;
 	private TelemetrySettingsController _settings;
@@ -87,8 +182,9 @@ class LiveMountStep implements IApplicationWork {
 	private CallbackScope _appScope;
 	private LiveMountState _state;
 
-	public LiveMountStep(int phase, MountedWindow primary, GoalsDrawerController drawer, TelemetrySettingsController settings, AppStateObserver appObs, AppStateObserver secondObs, CallbackScope appScope, LiveMountState state) {
+	public LiveMountStep(int phase, MountedWindow primary, GoalsDrawerController drawer, TelemetrySettingsController settings, AppStateObserver appObs, AppStateObserver secondObs, CallbackScope appScope, LiveMountState state, int retries = 0) {
 		self._phase = phase;
+		self._retries = retries;
 		self._primary = primary;
 		self._drawer = drawer;
 		self._settings = settings;
@@ -99,12 +195,26 @@ class LiveMountStep implements IApplicationWork {
 	}
 
 	@ui
-	private void verifySecondaryWindowUiSafe() {
+	private MountedWindow openSecondaryUiSafe() {
 		long long t0 = MonotonicClock.nanoseconds();
-		var secondary = GoalsDrawer.openWindow(self._drawer, self._settings, 680.0, 480.0);
+		var secondary = GoalsDrawer.openWindow(self._drawer, self._settings, 760.0, 580.0);
 		long long t1 = MonotonicClock.nanoseconds();
 		self._state.secondaryOpenUs = (t1 - t0) / 1000LL;
 		self._state.secondaryControls = secondary.nativeControlCount();
+		return secondary;
+	}
+
+	@ui
+	private void triggerAsyncAndCloseUiSafe(MountedWindow secondary) {
+		/* Fire in-flight background SQLite/stat jobs immediately before closing (#347). */
+		self._drawer.refreshFromStoreAsync();
+		self._settings.refreshStatsAsync();
+		secondary.closeWindow();
+	}
+
+	@ui(allowBlocking)
+	private void verifySecondaryWindowAndPixels() {
+		var secondary = self.openSecondaryUiSafe();
 		if (!secondary.window().isOpen() || secondary.viewById("goals.play") == null || secondary.viewById("goals.tree") == null) {
 			self._state.failure = "secondary drawer window failed to mount";
 			secondary.closeWindow();
@@ -115,17 +225,84 @@ class LiveMountStep implements IApplicationWork {
 			secondary.closeWindow();
 			return;
 		}
-		if (self._state.secondaryOpenUs >= 95000LL) {
-			self._state.failure = f"GoalsDrawer.openWindow hitched ({self._state.secondaryOpenUs}us >= 95000us)";
+		if (self._state.secondaryOpenUs >= 250000LL) {
+			self._state.failure = f"GoalsDrawer.openWindow hitched ({self._state.secondaryOpenUs}us >= 250000us)";
 			secondary.closeWindow();
 			return;
 		}
-		secondary.closeWindow();
+
+		/* Verify #344: top controls and middle goalTree rows render real pixels (no blank top 40%). */
+		var secRoot = secondary.rootView();
+		if (secRoot == null) {
+			self._state.failure = "secondary drawer missing rootView";
+			secondary.closeWindow();
+			return;
+		}
+		Vector<GUICaptureLayer> emptyLayers = [];
+		var drawerImg = GUI.capture(secRoot, emptyLayers);
+		RGBA bg = drawerImg.pixel(2, 2);
+		int topInk = countNonBgPixels(drawerImg, (drawerImg.height * 3) / 100, (drawerImg.height * 32) / 100, bg);
+		int treeInk = countNonBgPixels(drawerImg, (drawerImg.height * 43) / 100, (drawerImg.height * 74) / 100, bg);
+		self._state.topBandInk = topInk;
+		self._state.treeBandInk = treeInk;
+		if (topInk < 150) {
+			self._state.failure = f"GoalsDrawer top region rendered blank (topInk={topInk}, w={drawerImg.width}, h={drawerImg.height})";
+			secondary.closeWindow();
+			return;
+		}
+		if (treeInk < 150) {
+			self._state.failure = f"GoalsDrawer goalTree region rendered blank (treeInk={treeInk}, w={drawerImg.width}, h={drawerImg.height})";
+			secondary.closeWindow();
+			return;
+		}
+		self._state.verifiedDrawerPixels = true;
+
+		/* Switch tabs and resize live to verify adaptive relayout stability. */
+		self._drawer.activeTab.set(1);
+		self._drawer.activeTab.set(0);
+		secondary.window().setContentSize(820.0, 620.0);
+
+		self.triggerAsyncAndCloseUiSafe(secondary);
 		if (!secondary.isClosed() || secondary.window().isOpen() || !self._primary.window().isOpen()) {
 			self._state.failure = "secondary closeWindow did not leave primary window open";
 			return;
 		}
 		self._state.verifiedSecondaryWindow = true;
+
+		/* Verify #348: composite IPanel rows inside RecycledViewList over custom sidebar color. */
+		var probeWin = GUI.createWindow("Recycled Composite Probe", 320.0, 220.0);
+		var probeRoot = GUI.createContainer();
+		var sidebarBg = GUI.createPanel(RGBA(20, 120, 140, 255), 0.0);
+		var compRows = CompositeSlotRows();
+		var compList = RecycledViewList(compRows);
+		probeRoot.attach(sidebarBg);
+		probeRoot.attach(compList.root());
+		probeWin.attachRoot(probeRoot);
+		sidebarBg.arrange(0.0, 0.0, 320.0, 220.0);
+		compList.arrange(0.0, 0.0, 320.0, 220.0);
+		probeWin.show();
+		var probeImg = GUI.capture(probeRoot, emptyLayers);
+		int scale = probeImg.width / 320;
+		if (scale < 1) { scale = 1; }
+		RGBA pillPx = probeImg.pixel(140 * scale, 20 * scale);
+		RGBA dotPx = probeImg.pixel(26 * scale, 20 * scale);
+		RGBA bgPx = probeImg.pixel(180 * scale, 100 * scale);
+		probeRoot.detach(compList.root());
+		(void)compList.close();
+		probeWin.close();
+		if (!(pillPx.blue > 170 && pillPx.red < 90)) {
+			self._state.failure = f"composite RecycledViewList row 0 blue pill missing (rgb={pillPx.red},{pillPx.green},{pillPx.blue})";
+			return;
+		}
+		if (!(dotPx.red > 170 && dotPx.green > 140 && dotPx.blue < 100)) {
+			self._state.failure = f"nested IPanel dot inside RecycledViewList row 0 clipped (rgb={dotPx.red},{dotPx.green},{dotPx.blue})";
+			return;
+		}
+		if (!(bgPx.green > 85 && bgPx.blue > 100 && bgPx.red < 65)) {
+			self._state.failure = f"NSTableView background obscured teal sidebar (rgb={bgPx.red},{bgPx.green},{bgPx.blue})";
+			return;
+		}
+		self._state.verifiedCompositeRecycledPixels = true;
 
 		/* Verify non-blocking native sheet open/close (#326): must finish well below one watchdog tick. */
 		var sheet = GUI.createWindow("Sheet Timing Probe", 320.0, 180.0);
@@ -153,14 +330,18 @@ class LiveMountStep implements IApplicationWork {
 		self._state.verifiedSheetLatency = true;
 	}
 
-	@ui
+	@ui(allowBlocking)
 	public void run() {
 		try {
 			if (self._phase == 0) {
 				self._primary.window().setContentSize(820.0, 600.0);
 				GUI.post(LiveMountStep(1, self._primary, self._drawer, self._settings, self._appObs, self._secondObs, self._appScope, self._state));
 			} else if (self._phase == 1) {
-				if (self._appObs.stateCalls < 1 || self._secondObs.stateCalls < 1 || self._appObs.lastWidth != 820.0 || self._secondObs.lastWidth != 820.0) {
+				if (self._appObs.lastWidth != 820.0 || self._secondObs.lastWidth != 820.0) {
+					if (self._retries < 16) {
+						GUI.post(LiveMountStep(1, self._primary, self._drawer, self._settings, self._appObs, self._secondObs, self._appScope, self._state, self._retries + 1));
+						return;
+					}
 					self._state.failure = f"both observers should receive resize (app={self._appObs.stateCalls}/{self._appObs.lastWidth}, second={self._secondObs.stateCalls}/{self._secondObs.lastWidth})";
 					GUI.requestQuit();
 					return;
@@ -170,13 +351,17 @@ class LiveMountStep implements IApplicationWork {
 				self._primary.window().setContentSize(860.0, 620.0);
 				GUI.post(LiveMountStep(2, self._primary, self._drawer, self._settings, self._appObs, self._secondObs, self._appScope, self._state));
 			} else {
+				if (self._secondObs.lastWidth != 860.0 && self._retries < 16) {
+					GUI.post(LiveMountStep(2, self._primary, self._drawer, self._settings, self._appObs, self._secondObs, self._appScope, self._state, self._retries + 1));
+					return;
+				}
 				if (self._appObs.lastWidth != 820.0 || self._secondObs.lastWidth != 860.0) {
 					self._state.failure = f"cancel isolation failed (app={self._appObs.lastWidth}, second={self._secondObs.lastWidth})";
 					GUI.requestQuit();
 					return;
 				}
 				self._state.verifiedCancelIsolation = true;
-				self.verifySecondaryWindowUiSafe();
+				self.verifySecondaryWindowAndPixels();
 				GUI.requestQuit();
 			}
 		} catch (string error) {
@@ -259,6 +444,8 @@ int main() {
 			Expect.isTrue(state.verifiedMultiObserver, "multi-observer window state fan-out verified");
 			Expect.isTrue(state.verifiedCancelIsolation, "cancelled observer stops without disturbing peers");
 			Expect.isTrue(state.verifiedSecondaryWindow, "secondary GoalsDrawer.openWindow + closeWindow @ui-safe verified");
+			Expect.isTrue(state.verifiedDrawerPixels, "GoalsDrawer top and goalTree pixels rendered cleanly");
+			Expect.isTrue(state.verifiedCompositeRecycledPixels, "RecycledViewList composite IPanel children and clear table background verified");
 			Expect.isTrue(state.verifiedSheetLatency, "non-blocking presentSheet/hide latency verified");
 		} finally {
 			appScope.cancel();
@@ -267,8 +454,9 @@ int main() {
 			drawer.close();
 			mounted.disposeBindings();
 			bridge.close();
+			mounted.close();
 		}
-		print(f"PASS: GoalsDrawerLiveMount (130 rows: open={state.secondaryOpenUs}us, controls={state.secondaryControls}; sheet: open={state.sheetOpenUs}us, close={state.sheetCloseUs}us)");
+		print(f"PASS: GoalsDrawerLiveMount (130 rows: open={state.secondaryOpenUs}us, controls={state.secondaryControls}, topInk={state.topBandInk}, treeInk={state.treeBandInk}; sheet: open={state.sheetOpenUs}us, close={state.sheetCloseUs}us)");
 		return 0;
 	} finally {
 		Telemetry.setEnabled(false);

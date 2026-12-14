@@ -63,6 +63,8 @@ typedef NS_ENUM(NSInteger, BtrcRecycledAlignment) {
 /* Lays the rows out now rather than at the next display, so the cells of
  * the rows in view are bound when it returns. */
 - (void)layoutRows;
+/* Sets the scroll view's preferred intrinsic size for Auto Layout containers. */
+- (void)setPreferredWidth:(double)width height:(double)height;
 /* The first row with a view, and one past the last; both 0 with none. */
 - (NSInteger)firstVisibleRow;
 - (NSInteger)endVisibleRow;

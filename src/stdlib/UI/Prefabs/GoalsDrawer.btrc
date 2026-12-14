@@ -31,6 +31,7 @@
 
 import Library.Core.Collections.Vector;
 import Library.Core.Commands;
+import Library.Core.Math;
 import Library.Core.Reactive.StateCell;
 import Library.Core.Time.Timer;
 import Library.Interop.Callback;
@@ -54,6 +55,7 @@ import Library.UI.Native.AccessibilityTree;
 import Library.UI.Native.BackgroundDispatch;
 import Library.UI.Native.IRecycledRows;
 import Library.UI.Native.RecycledViewList;
+import Library.UI.Native.ViewportMetrics;
 import Library.UI.Prefabs.PrefabSupport;
 import Library.UI.Prefabs.TelemetryAttach;
 import Library.UI.Prefabs.TelemetrySettingsRow;
@@ -87,8 +89,10 @@ class GoalsIntEqualsProvider implements IBoolProvider {
 }
 
 /// Background worker loading latest checks and recent sessions from SQLite off `@ui`.
-class GoalsStoreRefreshWork implements IBackgroundWork, IBackgroundCompletion {
-	private GoalsDrawerController _controller;
+///
+/// Retains only thread-safe query inputs and outputs so worker teardown never
+/// drops `GoalsDrawerController` or its UI-thread `CallbackScope` off-thread.
+class GoalsStoreRefreshWork implements IBackgroundWork {
 	private SessionStore? _sharedStore;
 	private string _dbPath;
 	private string _app;
@@ -96,9 +100,8 @@ class GoalsStoreRefreshWork implements IBackgroundWork, IBackgroundCompletion {
 	private Vector<SessionRecord> _sessions = [];
 	private string _error = "";
 
-	/// Creates a background SQLite refresh task for `controller`.
-	public GoalsStoreRefreshWork(GoalsDrawerController controller, SessionStore? sharedStore, string dbPath, string app) {
-		self._controller = controller;
+	/// Creates a background SQLite refresh task for `app`.
+	public GoalsStoreRefreshWork(SessionStore? sharedStore, string dbPath, string app) {
 		self._sharedStore = sharedStore;
 		self._dbPath = dbPath;
 		self._app = app;
@@ -130,16 +133,39 @@ class GoalsStoreRefreshWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Latest check receipts loaded on the worker thread.
+	public Vector<CheckResultRecord> loadedChecks() { return self._checks; }
+
+	/// Recent local telemetry sessions loaded on the worker thread.
+	public Vector<SessionRecord> loadedSessions() { return self._sessions; }
+
+	/// Optional error captured during `run()`.
+	public string workerError() { return self._error; }
+}
+
+/// UI-thread completion publishing `GoalsStoreRefreshWork` results to `GoalsDrawerController`.
+class GoalsStoreRefreshCompletion implements IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private GoalsStoreRefreshWork _work;
+
+	/// Creates a UI-thread completion bound to `controller` and `work`.
+	public GoalsStoreRefreshCompletion(GoalsDrawerController controller, GoalsStoreRefreshWork work) {
+		self._controller = controller;
+		self._work = work;
+	}
+
 	/// Publishes loaded check and session snapshots onto `@ui`.
-	public void onComplete() { self._controller.applyStoreSnapshot(self._checks, self._sessions, self._error); }
+	public void onComplete() { self._controller.applyStoreSnapshot(self._work.loadedChecks(), self._work.loadedSessions(), self._work.workerError()); }
 
 	/// Reports a SQLite refresh error onto `@ui`.
 	public void onError(string error) { self._controller.applyStoreSnapshot([], [], error); }
 }
 
 /// Background worker loading ordered events for one selected telemetry session.
-class GoalsSessionEventsWork implements IBackgroundWork, IBackgroundCompletion {
-	private GoalsDrawerController _controller;
+///
+/// Retains only thread-safe query inputs and outputs so worker teardown never
+/// drops `GoalsDrawerController` or its UI-thread `CallbackScope` off-thread.
+class GoalsSessionEventsWork implements IBackgroundWork {
 	private SessionStore? _sharedStore;
 	private string _dbPath;
 	private string _sessionId;
@@ -147,8 +173,7 @@ class GoalsSessionEventsWork implements IBackgroundWork, IBackgroundCompletion {
 	private string _error = "";
 
 	/// Creates a background session-events query task for `sessionId`.
-	public GoalsSessionEventsWork(GoalsDrawerController controller, SessionStore? sharedStore, string dbPath, string sessionId) {
-		self._controller = controller;
+	public GoalsSessionEventsWork(SessionStore? sharedStore, string dbPath, string sessionId) {
 		self._sharedStore = sharedStore;
 		self._dbPath = dbPath;
 		self._sessionId = sessionId;
@@ -175,24 +200,46 @@ class GoalsSessionEventsWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Target session identifier queried on the worker thread.
+	public string sessionId() { return self._sessionId; }
+
+	/// Ordered session events loaded on the worker thread.
+	public Vector<TelemetryEvent> loadedEvents() { return self._events; }
+
+	/// Optional error captured during `run()`.
+	public string workerError() { return self._error; }
+}
+
+/// UI-thread completion publishing `GoalsSessionEventsWork` results to `GoalsDrawerController`.
+class GoalsSessionEventsCompletion implements IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private GoalsSessionEventsWork _work;
+
+	/// Creates a UI-thread completion bound to `controller` and `work`.
+	public GoalsSessionEventsCompletion(GoalsDrawerController controller, GoalsSessionEventsWork work) {
+		self._controller = controller;
+		self._work = work;
+	}
+
 	/// Publishes the loaded event trace onto `@ui`.
-	public void onComplete() { self._controller.applySessionEvents(self._sessionId, self._events, self._error); }
+	public void onComplete() { self._controller.applySessionEvents(self._work.sessionId(), self._work.loadedEvents(), self._work.workerError()); }
 
 	/// Reports a session-trace read failure onto `@ui`.
-	public void onError(string error) { self._controller.applySessionEvents(self._sessionId, [], error); }
+	public void onError(string error) { self._controller.applySessionEvents(self._work.sessionId(), [], error); }
 }
 
 /// Background worker writing canonical `goals.toml` atomically off `@ui`.
-class GoalsManifestSaveWork implements IBackgroundWork, IBackgroundCompletion {
-	private GoalsDrawerController _controller;
+///
+/// Retains only thread-safe path and TOML payload so worker teardown never
+/// drops `GoalsDrawerController` or its UI-thread `CallbackScope` off-thread.
+class GoalsManifestSaveWork implements IBackgroundWork {
 	private string _path;
 	private string _toml;
 	private bool _saved = false;
 	private string _error = "";
 
 	/// Creates an atomic `goals.toml` write task for `path`.
-	public GoalsManifestSaveWork(GoalsDrawerController controller, string path, string toml) {
-		self._controller = controller;
+	public GoalsManifestSaveWork(string path, string toml) {
 		self._path = path;
 		self._toml = toml;
 	}
@@ -207,16 +254,36 @@ class GoalsManifestSaveWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Reports whether the atomic write succeeded.
+	public bool saved() { return self._saved; }
+
+	/// Optional error captured during `run()`.
+	public string workerError() { return self._error; }
+}
+
+/// UI-thread completion publishing `GoalsManifestSaveWork` outcomes to `GoalsDrawerController`.
+class GoalsManifestSaveCompletion implements IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private GoalsManifestSaveWork _work;
+
+	/// Creates a UI-thread completion bound to `controller` and `work`.
+	public GoalsManifestSaveCompletion(GoalsDrawerController controller, GoalsManifestSaveWork work) {
+		self._controller = controller;
+		self._work = work;
+	}
+
 	/// Delivers the save outcome back onto `@ui`.
-	public void onComplete() { self._controller.applySaveResult(self._saved, self._error); }
+	public void onComplete() { self._controller.applySaveResult(self._work.saved(), self._work.workerError()); }
 
 	/// Reports a save failure back onto `@ui`.
 	public void onError(string error) { self._controller.applySaveResult(false, error); }
 }
 
 /// Background worker provisioning an isolated `GoalSandbox` copy of a seed fixture off `@ui`.
-class GoalsSandboxOpenWork implements IBackgroundWork, IBackgroundCompletion {
-	private GoalsDrawerController _controller;
+///
+/// Retains only thread-safe fixture paths and sandbox results so worker teardown
+/// never drops `GoalsDrawerController` or its UI-thread `CallbackScope` off-thread.
+class GoalsSandboxOpenWork implements IBackgroundWork {
 	private string _app;
 	private string _journeyId;
 	private string _fixturePath;
@@ -225,8 +292,7 @@ class GoalsSandboxOpenWork implements IBackgroundWork, IBackgroundCompletion {
 	private string _error = "";
 
 	/// Creates a sandbox setup task for `journeyId`, `fixturePath`, and optional `variant`.
-	public GoalsSandboxOpenWork(GoalsDrawerController controller, string app, string journeyId, string fixturePath, string variant = "") {
-		self._controller = controller;
+	public GoalsSandboxOpenWork(string app, string journeyId, string fixturePath, string variant = "") {
 		self._app = app;
 		self._journeyId = journeyId;
 		self._fixturePath = fixturePath;
@@ -242,11 +308,35 @@ class GoalsSandboxOpenWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Target journey identifier for the opened sandbox.
+	public string journeyId() { return self._journeyId; }
+
+	/// Scenario variant resolved for this sandbox run.
+	public string variant() { return self._variant; }
+
+	/// Opened isolated `GoalSandbox`, or null on failure.
+	public GoalSandbox? sandbox() { return self._sandbox; }
+
+	/// Optional error captured during `run()`.
+	public string workerError() { return self._error; }
+}
+
+/// UI-thread completion handing an opened `GoalSandbox` back to `GoalsDrawerController`.
+class GoalsSandboxOpenCompletion implements IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private GoalsSandboxOpenWork _work;
+
+	/// Creates a UI-thread completion bound to `controller` and `work`.
+	public GoalsSandboxOpenCompletion(GoalsDrawerController controller, GoalsSandboxOpenWork work) {
+		self._controller = controller;
+		self._work = work;
+	}
+
 	/// Hands the opened sandbox back to `controller` on `@ui`.
-	public void onComplete() { self._controller.onSandboxReady(self._journeyId, self._sandbox, self._error, self._variant); }
+	public void onComplete() { self._controller.onSandboxReady(self._work.journeyId(), self._work.sandbox(), self._work.workerError(), self._work.variant()); }
 
 	/// Reports sandbox creation failure to `controller` on `@ui`.
-	public void onError(string error) { self._controller.onSandboxReady(self._journeyId, null, error, self._variant); }
+	public void onError(string error) { self._controller.onSandboxReady(self._work.journeyId(), null, error, self._work.variant()); }
 }
 
 /// Lifecycle bridge forwarding `GoalPlayer.observeLifecycle` start events into `GoalsDrawerController`.
@@ -1061,8 +1151,9 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		}
 		self.applyEdit();
 		self.feedbackText.set(f"Saving {self._manifestPath}...");
-		var work = GoalsManifestSaveWork(self, self._manifestPath, self._manifest.toTOML());
-		GUI.dispatchBackground(work, work, self._windowScope);
+		var work = GoalsManifestSaveWork(self._manifestPath, self._manifest.toTOML());
+		var completion = GoalsManifestSaveCompletion(self, work);
+		GUI.dispatchBackground(work, completion, self._windowScope);
 	}
 
 	/// Internal completion callback receiving canonical `goals.toml` write status on `@ui`.
@@ -1123,8 +1214,9 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId} [{resolvedVariant}]) — isolated copy, user files untouched");
 		if (!fixturePath.isEmpty()) {
 			self.playbackStatusText.set(f"Preparing isolated sandbox for {journeyId}...");
-			var work = GoalsSandboxOpenWork(self, self._manifest.app, journeyId, fixturePath, resolvedVariant);
-			GUI.dispatchBackground(work, work, self._windowScope);
+			var work = GoalsSandboxOpenWork(self._manifest.app, journeyId, fixturePath, resolvedVariant);
+			var completion = GoalsSandboxOpenCompletion(self, work);
+			GUI.dispatchBackground(work, completion, self._windowScope);
 			return;
 		}
 		self.startPlayerInSandbox(journeyId, null, false, resolvedVariant);
@@ -1409,8 +1501,9 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// Refreshes latest check evidence and recent local sessions off `@ui` via `GUI.dispatchBackground`.
 	@ui
 	public void refreshFromStoreAsync() {
-		var work = GoalsStoreRefreshWork(self, self._store, self._databasePath, self._manifest.app);
-		GUI.dispatchBackground(work, work, self._windowScope);
+		var work = GoalsStoreRefreshWork(self._store, self._databasePath, self._manifest.app);
+		var completion = GoalsStoreRefreshCompletion(self, work);
+		GUI.dispatchBackground(work, completion, self._windowScope);
 	}
 
 	/// Internal completion callback receiving SQLite check and session snapshots on `@ui`.
@@ -1459,8 +1552,9 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		if (index < 0 || index >= self._sessions.length) { return; }
 		self.selectedSessionRow.set(index);
 		string sid = self._sessions.get(index).id;
-		var work = GoalsSessionEventsWork(self, self._store, self._databasePath, sid);
-		GUI.dispatchBackground(work, work, self._windowScope);
+		var work = GoalsSessionEventsWork(self._store, self._databasePath, sid);
+		var completion = GoalsSessionEventsCompletion(self, work);
+		GUI.dispatchBackground(work, completion, self._windowScope);
 	}
 
 	/// Internal completion callback receiving ordered trace events on `@ui`.
@@ -1495,15 +1589,196 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	public void dispose() { self.close(); }
 }
 
-/// Embeddable `Debug -> Goals & Telemetry` drawer and standalone window factory.
-class GoalsDrawer {
-	/// Builds the embeddable declarative native drawer backed by `controller` and optional `settings`.
-	///
-	/// @param controller goals & telemetry drawer state controller
-	/// @param settings optional `TelemetrySettingsController` rendered at the top of the drawer
-	/// @returns declarative `IUINode` tree ready for any split pane, sheet, or debug window
-	class IUINode view(GoalsDrawerController controller, TelemetrySettingsController? settings = null) {
-		var sandboxBanner = UI.when(UITemplateBoolCellProvider(controller.sandboxBannerVisible), UI.panel(UI.label(GoalsCellText(controller.sandboxBannerText)).font(12.0, true, false).wrap().id("goals.sandbox_banner"), RGBA(196, 128, 24, 255), 8.0, 8.0));
+/// Adaptive layout controller arranging `GoalsDrawer` sections top-down with zero hidden-pane gaps.
+///
+/// Directly arranges the active tab's `RecycledViewList` controls into the full
+/// remaining viewport height so rows bind and render immediately on frame 1 and
+/// reflow smoothly on window resize, tab switching, or sandbox banner toggles.
+class GoalsDrawerLayoutTarget implements IAdaptiveLayoutTarget, IReactiveObserver, IUIDisposable {
+	private GoalsDrawerController _controller;
+	private IContainer _root;
+	private IPanel _bannerPanel;
+	private IView _bannerLabel;
+	private IView? _settingsView;
+	private IView _headerView;
+	private IView _summaryView;
+	private IView _playbackView;
+	private RecycledViewList _goalList;
+	private IView _inspectorView;
+	private IView _markerView;
+	private IView _sessionsHeading;
+	private RecycledViewList _sessionsList;
+	private IView _eventsHeading;
+	private RecycledViewList _eventsList;
+	private IView _feedbackView;
+	private int _tabSub = 0;
+	private int _bannerSub = 0;
+	private double _lastWidth = 760.0;
+	private double _lastHeight = 580.0;
+	private bool _disposed = false;
+
+	/// Creates an adaptive layout target for all mounted views of one `GoalsDrawer`.
+	public GoalsDrawerLayoutTarget(GoalsDrawerController controller, IContainer root, IPanel bannerPanel, IView bannerLabel, IView? settingsView, IView headerView, IView summaryView, IView playbackView, RecycledViewList goalList, IView inspectorView, IView markerView, IView sessionsHeading, RecycledViewList sessionsList, IView eventsHeading, RecycledViewList eventsList, IView feedbackView) {
+		self._controller = controller;
+		self._root = root;
+		self._bannerPanel = bannerPanel;
+		self._bannerLabel = bannerLabel;
+		self._settingsView = settingsView;
+		self._headerView = headerView;
+		self._summaryView = summaryView;
+		self._playbackView = playbackView;
+		self._goalList = goalList;
+		self._inspectorView = inspectorView;
+		self._markerView = markerView;
+		self._sessionsHeading = sessionsHeading;
+		self._sessionsList = sessionsList;
+		self._eventsHeading = eventsHeading;
+		self._eventsList = eventsList;
+		self._feedbackView = feedbackView;
+		self._tabSub = controller.activeTab.subscribe(self);
+		self._bannerSub = controller.sandboxBannerVisible.subscribe(self);
+	}
+
+	/// Re-arranges every visible section to fit `metrics` without leaving blank hidden gaps.
+	public void applyViewport(ViewportMetrics metrics) {
+		if (self._disposed || !self._root.isOpen()) { return; }
+		if (metrics.logicalWidth <= 0.0 || metrics.logicalHeight <= 0.0) { return; }
+		self._lastWidth = metrics.logicalWidth;
+		self._lastHeight = metrics.logicalHeight;
+		self.relayout();
+	}
+
+	/// Re-runs drawer layout when the active tab or sandbox playback banner changes.
+	public void onStateChanged() { self.relayout(); }
+
+	/// Computes exact top-down frames for every visible drawer section and recycled list.
+	public void relayout() {
+		if (self._disposed || !self._root.isOpen()) { return; }
+		double width = self._lastWidth;
+		double height = self._lastHeight;
+		if (width <= 0.0 || height <= 0.0) { return; }
+		double pad = 12.0;
+		double gap = 8.0;
+		double cw = Math.maxDouble(180.0, width - pad * 2.0);
+		double y = pad;
+
+		bool bannerOn = self._controller.sandboxBannerVisible.peek();
+		self._bannerPanel.setVisible(bannerOn);
+		if (bannerOn) {
+			double innerW = Math.maxDouble(60.0, cw - 16.0);
+			self._bannerPanel.arrange(pad, y, cw, 36.0);
+			self._bannerLabel.arrange(8.0, 6.0, innerW, 24.0);
+			double bh = Math.maxDouble(32.0, self._bannerLabel.fittingHeight() + 12.0);
+			self._bannerPanel.arrange(pad, y, cw, bh);
+			self._bannerLabel.arrange(8.0, 6.0, innerW, Math.maxDouble(16.0, bh - 12.0));
+			y += bh + gap;
+		}
+
+		var settingsView = self._settingsView;
+		if (settingsView != null) {
+			double sh = cw < 460.0 ? 140.0 : 118.0;
+			settingsView.arrange(pad, y, cw, sh);
+			y += sh + gap;
+		}
+
+		double rowH = Math.maxDouble(32.0, ControlMetrics.minimumHitTarget());
+		self._headerView.arrange(pad, y, cw, rowH);
+		y += rowH + gap;
+
+		self._summaryView.arrange(pad, y, cw, 20.0);
+		double sumH = Math.minDouble(48.0, Math.maxDouble(18.0, self._summaryView.fittingHeight()));
+		self._summaryView.arrange(pad, y, cw, sumH);
+		y += sumH + 4.0;
+
+		self._playbackView.arrange(pad, y, cw, 18.0);
+		double playH = Math.minDouble(44.0, Math.maxDouble(16.0, self._playbackView.fittingHeight()));
+		self._playbackView.arrange(pad, y, cw, playH);
+		y += playH + gap;
+
+		double fbGuessY = Math.maxDouble(y, height - pad - 18.0);
+		self._feedbackView.arrange(pad, fbGuessY, cw, 18.0);
+		double fbH = Math.minDouble(36.0, Math.maxDouble(16.0, self._feedbackView.fittingHeight()));
+		double fbY = Math.maxDouble(y, height - pad - fbH);
+		self._feedbackView.arrange(pad, fbY, cw, fbH);
+		double bottomY = fbY - gap;
+
+		bool showGoals = self._controller.activeTab.peek() == 0;
+		self._goalList.root().setVisible(showGoals);
+		self._inspectorView.setVisible(showGoals);
+		self._markerView.setVisible(showGoals);
+		self._sessionsHeading.setVisible(!showGoals);
+		self._sessionsList.root().setVisible(!showGoals);
+		self._eventsHeading.setVisible(!showGoals);
+		self._eventsList.root().setVisible(!showGoals);
+
+		if (showGoals) {
+			double markerY = Math.maxDouble(y + 80.0, bottomY - rowH);
+			double inspY = Math.maxDouble(y + 40.0, markerY - gap - rowH);
+			double treeH = Math.maxDouble(100.0, inspY - gap - y);
+			self._goalList.arrange(pad, y, cw, treeH);
+			self._inspectorView.arrange(pad, inspY, cw, rowH);
+			self._markerView.arrange(pad, markerY, cw, rowH);
+		} else {
+			double headH = 18.0;
+			self._sessionsHeading.arrange(pad, y, cw, headH);
+			double sY = y + headH + 4.0;
+			double avail = Math.maxDouble(120.0, bottomY - sY - headH - 4.0 - gap);
+			double sH = Math.maxDouble(60.0, avail * 0.45);
+			double eH = Math.maxDouble(60.0, avail - sH);
+			self._sessionsList.arrange(pad, sY, cw, sH);
+			double ehY = sY + sH + gap;
+			self._eventsHeading.arrange(pad, ehY, cw, headH);
+			self._eventsList.arrange(pad, ehY + headH + 4.0, cw, eH);
+		}
+	}
+
+	/// Unsubscribes reactive layout observers on unmount.
+	public void dispose() {
+		if (self._disposed) { return; }
+		self._disposed = true;
+		if (self._tabSub > 0) {
+			self._controller.activeTab.unsubscribe(self._tabSub);
+			self._tabSub = 0;
+		}
+		if (self._bannerSub > 0) {
+			self._controller.sandboxBannerVisible.unsubscribe(self._bannerSub);
+			self._bannerSub = 0;
+		}
+	}
+}
+
+/// Declarative adaptive root node for `GoalsDrawer`, replacing stacked hidden panes with explicit top-down framing.
+class GoalsDrawerLayoutNode implements IUINode {
+	private GoalsDrawerController _controller;
+	private TelemetrySettingsController? _settings;
+
+	/// Creates a drawer layout node backed by `controller` and optional `settings`.
+	public GoalsDrawerLayoutNode(GoalsDrawerController controller, TelemetrySettingsController? settings = null) {
+		self._controller = controller;
+		self._settings = settings;
+	}
+
+	/// Mounts the native drawer controls once and registers adaptive viewport layout.
+	public IView mount(UIMountContext context) {
+		var controller = self._controller;
+		IContainer root = GUI.createContainer();
+		context.stats().recordNativeControl();
+		context.registry().registerViewId("goals.drawer", root);
+
+		IPanel bannerPanel = GUI.createPanel(RGBA(196, 128, 24, 255), 8.0);
+		context.stats().recordNativeControl();
+		IView bannerLabel = UI.label(GoalsCellText(controller.sandboxBannerText)).font(12.0, true, false).wrap().id("goals.sandbox_banner").mount(context);
+		bannerPanel.attach(bannerLabel);
+		bannerPanel.setVisible(controller.sandboxBannerVisible.peek());
+		root.attach(bannerPanel);
+
+		IView? settingsView = null;
+		var settings = self._settings;
+		if (settings != null) {
+			settingsView = TelemetrySettingsRow.node(settings).mount(context);
+			root.attach(settingsView);
+			settingsView.arrange(12.0, 12.0, 736.0, 118.0);
+		}
 
 		var headerBar = UI.row([
 			UI.segmented(["Goals", "Sessions"], controller.activeTab).id("goals.tabs"),
@@ -1514,10 +1789,22 @@ class GoalsDrawer {
 			UI.button("Speed: 350ms", GoalsDrawerButtonAction(controller, 4)).titleFn(GoalsCellText(controller.speedLabel)).subtle().id("goals.speed"),
 			UI.button("Refresh", GoalsDrawerButtonAction(controller, 9)).subtle().id("goals.refresh"),
 		], 8.0, 0.0);
-		var summaryLabel = UI.label(GoalsCellText(controller.summaryText)).font(13.0, true, false).wrap().id("goals.summary");
-		var playbackLabel = UI.label(GoalsCellText(controller.playbackStatusText)).secondary().font(12.0, false, true).wrap().id("goals.playback_status");
+		IView headerView = headerBar.mount(context);
+		root.attach(headerView);
+		headerView.arrange(12.0, 138.0, 736.0, 32.0);
+
+		IView summaryView = UI.label(GoalsCellText(controller.summaryText)).font(13.0, true, false).wrap().id("goals.summary").mount(context);
+		root.attach(summaryView);
+
+		IView playbackView = UI.label(GoalsCellText(controller.playbackStatusText)).secondary().font(12.0, false, true).wrap().id("goals.playback_status").mount(context);
+		root.attach(playbackView);
+
 		var goalRows = GoalsButtonRecycledRows(controller, controller.goalRowLabels, false, 28.0);
-		var goalTree = GoalsRecycledListNode(controller.goalRowLabels, goalRows, goalRows, null, 700.0, 220.0).id("goals.tree");
+		var goalList = RecycledViewList(goalRows);
+		context.track(GoalsRecycledListBinding(goalList, controller.goalRowLabels, goalRows, null, context.stats()));
+		context.stats().recordNativeControl();
+		context.registry().registerViewId("goals.tree", goalList.root());
+		root.attach(goalList.root());
 
 		var inspectorRow = UI.row([
 			UI.textField(controller.editTitle, "Node title").id("goals.edit_title"),
@@ -1525,32 +1812,66 @@ class GoalsDrawer {
 			UI.button("Apply", GoalsDrawerButtonAction(controller, 5)).subtle().id("goals.apply_edit"),
 			UI.button("Save goals.toml", GoalsDrawerButtonAction(controller, 6)).primary().id("goals.save_manifest"),
 		], 8.0, 0.0);
+		IView inspectorView = inspectorRow.mount(context);
+		root.attach(inspectorView);
+		inspectorView.arrange(12.0, 460.0, 736.0, 32.0);
 
 		var markerRow = UI.row([
 			UI.textField(controller.markerInput, "Goal note or gap summary").id("goals.marker_input"),
 			UI.button("Mark Goal", GoalsDrawerButtonAction(controller, 7)).subtle().id("goals.mark_goal"),
 			UI.button("Flag Gap", GoalsDrawerButtonAction(controller, 8)).destructive().id("goals.flag_gap"),
 		], 8.0, 0.0);
-		var goalsPane = UI.when(GoalsIntEqualsProvider(controller.activeTab, 0), UI.column([goalTree, inspectorRow, markerRow], 8.0, 0.0));
+		IView markerView = markerRow.mount(context);
+		root.attach(markerView);
+		markerView.arrange(12.0, 500.0, 736.0, 32.0);
+
+		IView sessionsHeading = UI.text("Recent Local Sessions").font(12.0, true, false).mount(context);
+		root.attach(sessionsHeading);
+
 		var sessionRows = GoalsButtonRecycledRows(controller, controller.sessionRowLabels, true, 28.0);
-		var sessionsList = GoalsRecycledListNode(controller.sessionRowLabels, sessionRows, sessionRows, null, 700.0, 120.0).id("goals.sessions_list");
+		var sessionsList = RecycledViewList(sessionRows);
+		context.track(GoalsRecycledListBinding(sessionsList, controller.sessionRowLabels, sessionRows, null, context.stats()));
+		context.stats().recordNativeControl();
+		context.registry().registerViewId("goals.sessions_list", sessionsList.root());
+		root.attach(sessionsList.root());
+
+		IView eventsHeading = UI.text("Session Event Trace").font(12.0, true, false).mount(context);
+		root.attach(eventsHeading);
+
 		var eventRows = GoalsEventRecycledRows(controller.eventRowLabels, 22.0);
-		var eventsList = GoalsRecycledListNode(controller.eventRowLabels, eventRows, null, eventRows, 700.0, 160.0).id("goals.events_list");
-		var sessionsPane = UI.when(GoalsIntEqualsProvider(controller.activeTab, 1), UI.column([UI.text("Recent Local Sessions").font(12.0, true, false), sessionsList, UI.text("Session Event Trace").font(12.0, true, false), eventsList], 6.0, 0.0));
-		var feedbackLabel = UI.label(GoalsCellText(controller.feedbackText)).secondary().font(11.0, false, true).wrap().id("goals.feedback");
-		Vector<IUINode> sections = [];
-		sections.push(sandboxBanner);
-		if (settings != null) {
-			sections.push(TelemetrySettingsRow.node(settings));
-		}
-		sections.push(headerBar);
-		sections.push(summaryLabel);
-		sections.push(playbackLabel);
-		sections.push(goalsPane);
-		sections.push(sessionsPane);
-		sections.push(feedbackLabel);
-		return UI.column(sections, 10.0, 12.0).id("goals.drawer");
+		var eventsList = RecycledViewList(eventRows);
+		context.track(GoalsRecycledListBinding(eventsList, controller.eventRowLabels, null, eventRows, context.stats()));
+		context.stats().recordNativeControl();
+		context.registry().registerViewId("goals.events_list", eventsList.root());
+		root.attach(eventsList.root());
+
+		IView feedbackView = UI.label(GoalsCellText(controller.feedbackText)).secondary().font(11.0, false, true).wrap().id("goals.feedback").mount(context);
+		root.attach(feedbackView);
+
+		bool showGoals = controller.activeTab.peek() == 0;
+		goalList.root().setVisible(showGoals);
+		inspectorView.setVisible(showGoals);
+		markerView.setVisible(showGoals);
+		sessionsHeading.setVisible(!showGoals);
+		sessionsList.root().setVisible(!showGoals);
+		eventsHeading.setVisible(!showGoals);
+		eventsList.root().setVisible(!showGoals);
+
+		var target = GoalsDrawerLayoutTarget(controller, root, bannerPanel, bannerLabel, settingsView, headerView, summaryView, playbackView, goalList, inspectorView, markerView, sessionsHeading, sessionsList, eventsHeading, eventsList, feedbackView);
+		context.registerAdaptiveTarget(target);
+		context.track(target);
+		return root;
 	}
+}
+
+/// Embeddable `Debug -> Goals & Telemetry` drawer and standalone window factory.
+class GoalsDrawer {
+	/// Builds the embeddable declarative native drawer backed by `controller` and optional `settings`.
+	///
+	/// @param controller goals & telemetry drawer state controller
+	/// @param settings optional `TelemetrySettingsController` rendered at the top of the drawer
+	/// @returns declarative `IUINode` tree ready for any split pane, sheet, or debug window
+	class IUINode view(GoalsDrawerController controller, TelemetrySettingsController? settings = null) { return GoalsDrawerLayoutNode(controller, settings); }
 
 	/// Builds a standalone `Debug -> Goals & Telemetry` `UIWindowSpec`.
 	///

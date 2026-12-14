@@ -82,6 +82,22 @@ class MacOSPanelLayout implements IMacOSContainerLayout {
 		self._hasCornerRadius = true;
 	}
 
+	public void syncContentSize(double width, double height) {
+		var content = self.childParent();
+		double inset = self._borderWidth > 0.0 ? self._borderWidth : 0.0;
+		double cw = width - inset * 2.0;
+		double ch = height - inset * 2.0;
+		if (cw < 0.0) { cw = 0.0; }
+		if (ch < 0.0) { ch = 0.0; }
+		var frame = content.frame();
+		if (frame.origin.x == inset && frame.origin.y == inset && frame.size.width == cw && frame.size.height == ch) { return; }
+		frame.origin.x = inset;
+		frame.origin.y = inset;
+		frame.size.width = cw;
+		frame.size.height = ch;
+		content.setFrame(frame);
+	}
+
 	public void setBorder(RGBA color, double width) {
 		if (color == null) { throw "Native panel border color is missing"; }
 		if (!Math.isFinite(width) || width < 0.0 || width > 128.0) { throw "Invalid native panel border width"; }
@@ -93,6 +109,10 @@ class MacOSPanelLayout implements IMacOSContainerLayout {
 		self._borderPacked = packed;
 		self._borderWidth = width;
 		self._hasBorder = true;
+		var boxFrame = self.nativeView().frame();
+		if (boxFrame.size.width > 0.0 || boxFrame.size.height > 0.0) {
+			self.syncContentSize(boxFrame.size.width, boxFrame.size.height);
+		}
 	}
 
 	public void close() { self._box = null; }
@@ -140,7 +160,10 @@ class MacOSPanel implements IPanel, IMacOSView {
 
 	public double fittingHeight() { return self._container.fittingHeight(); }
 
-	public void arrange(double x, double y, double width, double height) { self._container.arrange(x, y, width, height); }
+	public void arrange(double x, double y, double width, double height) {
+		self._container.arrange(x, y, width, height);
+		self._layout.syncContentSize(width, height);
+	}
 
 	public bool isVisible() { return self._container.isVisible(); }
 

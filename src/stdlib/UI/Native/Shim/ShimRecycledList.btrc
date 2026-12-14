@@ -138,7 +138,12 @@ class ShimRecycledList implements IRecycledListBackend, IShimPlacementSink {
 		if (row < 0 || row >= self._count) { return; }
 		int slot = self.slotOfCell(cell, self._rows.kind(row));
 		if (self._slots.kindOf(slot) != self._rows.kind(row)) { throw "Native list gave a row to a cell of another kind"; }
-		self._cellWidths.set(cell, (double)event->x);
+		double cellWidth = (double)event->x;
+		self._cellWidths.set(cell, cellWidth);
+		double fixedHeight = self._rows.height(row);
+		if (fixedHeight > 0.0) {
+			self._slots.view(slot).arrange(0.0, 0.0, cellWidth, fixedHeight);
+		}
 		if (self._slots.rowOf(slot) != row) { self._slots.bind(slot, row); }
 		self.placeCell(cell, slot);
 	}

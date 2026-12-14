@@ -17,8 +17,23 @@
 }
 @end
 
+@class BTRCRecycledTable;
+
+/* Scroll view hosting the recycled table: reports an explicit intrinsic size
+ * to Auto Layout stacks and triggers row layout whenever its content bounds
+ * change, so RecycledViewList renders rows inside IStack/UI.column containers
+ * as well as manual arrange() layouts. */
+@interface BTRCRecycledScrollView : NSScrollView {
+@public
+	/* Not retained: the table owns this scroll view. */
+	BTRCRecycledTable *owner;
+	NSSize preferredSize;
+	NSSize lastLaidOutSize;
+}
+@end
+
 @interface BTRCRecycledTable () <NSTableViewDataSource, NSTableViewDelegate> {
-	NSScrollView *_scroll;
+	BTRCRecycledScrollView *_scroll;
 	NSTableView *_table;
 	NSTableColumn *_column;
 	/* Every cell made, by number - 1. */
@@ -38,6 +53,35 @@
 	BOOL _closed;
 }
 - (void)cell:(BTRCRecycledCell *)cell resizedTo:(NSSize)size;
+- (void)scrollViewDidLayout;
+@end
+
+@implementation BTRCRecycledScrollView
+- (instancetype)initWithFrame:(NSRect)frame {
+	self = [super initWithFrame:frame];
+	if (self == nil) return nil;
+	owner = nil;
+	preferredSize = NSMakeSize(NSViewNoIntrinsicMetric, NSViewNoIntrinsicMetric);
+	lastLaidOutSize = NSZeroSize;
+	return self;
+}
+
+- (NSSize)intrinsicContentSize {
+	return preferredSize;
+}
+
+- (void)layout {
+	[super layout];
+	if (owner != nil) [owner scrollViewDidLayout];
+}
+
+- (void)viewDidMoveToWindow {
+	[super viewDidMoveToWindow];
+	if ([self window] != nil && owner != nil) {
+		lastLaidOutSize = NSZeroSize;
+		[self setNeedsLayout:YES];
+	}
+}
 @end
 
 @implementation BTRCRecycledCell
@@ -64,7 +108,8 @@
 	if (self == nil) return nil;
 	_cells = [[NSMutableArray alloc] init];
 	_changedHeights = [[NSMutableIndexSet alloc] init];
-	_scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 480.0)];
+	_scroll = [[BTRCRecycledScrollView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 480.0)];
+	_scroll->owner = self;
 	[_scroll setHasVerticalScroller:YES];
 	[_scroll setHasHorizontalScroller:NO];
 	[_scroll setAutohidesScrollers:YES];
@@ -78,6 +123,7 @@
 	[_table setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];
 	[_table setIntercellSpacing:NSMakeSize(0.0, 0.0)];
 	[_table setStyle:NSTableViewStylePlain];
+	[_table setBackgroundColor:[NSColor clearColor]];
 	[_table setUsesAutomaticRowHeights:NO];
 	[_table setAccessibilityLabel:@"Rows"];
 	[_table setDataSource:self];
@@ -88,6 +134,7 @@
 }
 
 - (void)dealloc {
+	_scroll->owner = nil;
 	[_table setDataSource:nil];
 	[_table setDelegate:nil];
 	for (BTRCRecycledCell *cell in _cells) cell->table = nil;
@@ -177,6 +224,7 @@
 	if (shown != nil && shown != cell && [shown isKindOfClass:[BTRCRecycledCell class]]) [self unbindCell:shown];
 	[self unbindCell:cell];
 	NSRect frame = [tableView rectOfRow:row];
+	if (!NSEqualSizes([cell frame].size, frame.size)) [cell setFrameSize:frame.size];
 	cell->row = row;
 	[self send:BtrcRecycledRequestBind cell:cell->number row:row kind:kind width:frame.size.width height:frame.size.height];
 	return cell;
@@ -319,9 +367,31 @@
 	if ([self scrollToTop:top]) [self layoutRows];
 }
 
+- (void)setPreferredWidth:(double)width height:(double)height {
+	NSSize next = NSMakeSize(width > 0.0 ? (CGFloat)width : NSViewNoIntrinsicMetric,
+	                         height > 0.0 ? (CGFloat)height : NSViewNoIntrinsicMetric);
+	if (NSEqualSizes(_scroll->preferredSize, next)) return;
+	_scroll->preferredSize = next;
+	[_scroll invalidateIntrinsicContentSize];
+}
+
+- (void)scrollViewDidLayout {
+	if (_closed || _depth > 0) return;
+	NSSize size = [_scroll contentSize];
+	if (size.width <= 0.0 || size.height <= 0.0) return;
+	if (fabs((double)size.width - (double)[_column width]) >= 0.5) [_column setWidth:size.width];
+	if (!NSEqualSizes(_scroll->lastLaidOutSize, size)) {
+		_scroll->lastLaidOutSize = size;
+		[_table layoutSubtreeIfNeeded];
+	}
+}
+
 - (void)layoutRows {
 	if (_closed) return;
 	[_scroll layoutSubtreeIfNeeded];
+	NSSize size = [_scroll contentSize];
+	if (size.width > 0.0 && fabs((double)size.width - (double)[_column width]) >= 0.5) [_column setWidth:size.width];
+	if (size.width > 0.0 && size.height > 0.0) _scroll->lastLaidOutSize = size;
 	[_table layoutSubtreeIfNeeded];
 }
 
@@ -400,6 +470,7 @@
 	if (_closed) return;
 	for (BTRCRecycledCell *cell in _cells) [self unbindCell:cell];
 	_closed = YES;
+	_scroll->owner = nil;
 	[NSObject cancelPreviousPerformRequestsWithTarget:self];
 	[_table setDataSource:nil];
 	[_table setDelegate:nil];

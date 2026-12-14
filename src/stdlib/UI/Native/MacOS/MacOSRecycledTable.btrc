@@ -105,6 +105,7 @@ class MacOSRecycledTable implements IRecycledListBackend {
 
 	public void arrange(double x, double y, double width, double height) {
 		self.rethrow();
+		self._table.setPreferredWidth(width, height);
 		self._container.arrange(x, y, width, height);
 		if (width != self._arrangedWidth || height != self._arrangedHeight) {
 			self._arrangedWidth = width;
@@ -158,27 +159,29 @@ class MacOSRecycledTable implements IRecycledListBackend {
 			self._cellWidths.push(0.0);
 		}
 		int slot = self._slots.create(kind);
-		self._cellSlots.set(cell, slot);
 		self._layout.cell = self._table.cellView((long)cell);
 		try { self._container.attach(self._slots.view(slot)); }
 		finally { self._layout.cell = null; }
+		self._cellSlots.set(cell, slot);
 	}
 
 	private void bind(int cell, int row, double width, double height) {
 		int slot = self.slotOf(cell);
 		if (slot < 0) { throw "RecycledViewList: the table bound a cell it never made"; }
 		if (self._slots.kindOf(slot) != self._rows.kind(row)) { throw "RecycledViewList: the table gave a row to a cell of another kind"; }
-		self._slots.bind(slot, row);
 		var view = self._slots.view(slot);
-		if (self._rows.height(row) < 0.0 && row < self._extents.length) {
+		double rowHeight = self._rows.height(row);
+		view.arrange(0.0, 0.0, width, height);
+		self._slots.bind(slot, row);
+		if (rowHeight < 0.0 && row < self._extents.length) {
 			view.arrange(0.0, 0.0, width, height);
 			double measured = Math.maxDouble(1.0, view.fittingHeight());
 			if (self._extents.setLength(row, measured) != 0.0 || measured != height) {
 				self._table.noteHeightChangedForRow((long)row);
 				height = measured;
+				view.arrange(0.0, 0.0, width, height);
 			}
 		}
-		view.arrange(0.0, 0.0, width, height);
 	}
 
 	public void reload(bool contentChanged) {
@@ -282,15 +285,17 @@ class MacOSRecycledTable implements IRecycledListBackend {
 		self._scope.cancel();
 		self._table.close();
 		self._slots.unbindAll();
-		for (int cell = 1; cell < self._cellSlots.length; cell++) {
-			int slot = self._cellSlots.get(cell);
-			if (slot < 0) { continue; }
-			self._layout.cell = self._table.cellView((long)cell);
-			try { self._container.detach(self._slots.view(slot)); }
-			finally { self._layout.cell = null; }
+		if (self._container.isOpen()) {
+			for (int cell = 1; cell < self._cellSlots.length; cell++) {
+				int slot = self._cellSlots.get(cell);
+				if (slot < 0) { continue; }
+				self._layout.cell = self._table.cellView((long)cell);
+				try { self._container.detach(self._slots.view(slot)); }
+				finally { self._layout.cell = null; }
+			}
 		}
 		var state = self._slots.closeViews();
-		if (self._container.isAttached()) { return state; }
+		if (!self._container.isOpen() || self._container.isAttached()) { return state; }
 		var closed = self._container.close();
 		return closed != CALLBACK_CANCELLATION_COMPLETE ? closed : state;
 	}

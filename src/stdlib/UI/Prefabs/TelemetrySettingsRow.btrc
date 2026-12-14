@@ -49,18 +49,17 @@ class TelemetryCellText implements IStringProvider {
 }
 
 /// Background worker reading the local SQLite database size off the UI thread.
-class TelemetryStatsWork implements IBackgroundWork, IBackgroundCompletion {
-	private TelemetrySettingsController _controller;
+///
+/// Holds only thread-safe path and result fields so worker teardown can never
+/// release UI-thread controllers or `CallbackScope` instances off-thread.
+class TelemetryStatsWork implements IBackgroundWork {
 	private string _dbPath;
 	private long long _bytes = 0LL;
 	private bool _exists = false;
 	private string _error = "";
 
-	/// Creates a background size-check task for `dbPath` reporting back to `controller`.
-	public TelemetryStatsWork(TelemetrySettingsController controller, string dbPath) {
-		self._controller = controller;
-		self._dbPath = dbPath;
-	}
+	/// Creates a background size-check task for `dbPath`.
+	public TelemetryStatsWork(string dbPath) { self._dbPath = dbPath; }
 
 	/// Reads the SQLite main file and WAL byte sizes on a worker thread.
 	public void run() {
@@ -80,25 +79,45 @@ class TelemetryStatsWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Reports whether the database or WAL file existed on disk.
+	public bool fileExists() { return self._exists; }
+
+	/// Total database plus WAL byte size measured on the worker thread.
+	public long long measuredBytes() { return self._bytes; }
+
+	/// Optional error captured during `run()`.
+	public string workerError() { return self._error; }
+}
+
+/// UI-thread completion delivering `TelemetryStatsWork` results to `TelemetrySettingsController`.
+class TelemetryStatsCompletion implements IBackgroundCompletion {
+	private TelemetrySettingsController _controller;
+	private TelemetryStatsWork _work;
+
+	/// Creates a UI-thread completion bound to `controller` and `work`.
+	public TelemetryStatsCompletion(TelemetrySettingsController controller, TelemetryStatsWork work) {
+		self._controller = controller;
+		self._work = work;
+	}
+
 	/// Publishes the measured database size back onto the UI thread.
-	public void onComplete() { self._controller.applyStatsResult(self._exists, self._bytes, self._error); }
+	public void onComplete() { self._controller.applyStatsResult(self._work.fileExists(), self._work.measuredBytes(), self._work.workerError()); }
 
 	/// Reports a background stat error onto the UI thread.
 	public void onError(string error) { self._controller.applyStatsResult(false, 0LL, error); }
 }
 
 /// Background worker clearing all local telemetry rows from SQLite off the UI thread.
-class TelemetryClearWork implements IBackgroundWork, IBackgroundCompletion {
-	private TelemetrySettingsController _controller;
+///
+/// Holds only thread-safe path and result fields so worker teardown can never
+/// release UI-thread controllers or `CallbackScope` instances off-thread.
+class TelemetryClearWork implements IBackgroundWork {
 	private string _dbPath;
 	private long long _bytesAfter = 0LL;
 	private string _error = "";
 
-	/// Creates a background clear task for `dbPath` reporting back to `controller`.
-	public TelemetryClearWork(TelemetrySettingsController controller, string dbPath) {
-		self._controller = controller;
-		self._dbPath = dbPath;
-	}
+	/// Creates a background clear task for `dbPath`.
+	public TelemetryClearWork(string dbPath) { self._dbPath = dbPath; }
 
 	/// Deletes recorded telemetry sessions and vacuums the local database on a worker thread.
 	public void run() {
@@ -109,8 +128,26 @@ class TelemetryClearWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Database size in bytes measured after clearing.
+	public long long bytesAfter() { return self._bytesAfter; }
+
+	/// Optional error captured during `run()`.
+	public string workerError() { return self._error; }
+}
+
+/// UI-thread completion delivering `TelemetryClearWork` results to `TelemetrySettingsController`.
+class TelemetryClearCompletion implements IBackgroundCompletion {
+	private TelemetrySettingsController _controller;
+	private TelemetryClearWork _work;
+
+	/// Creates a UI-thread completion bound to `controller` and `work`.
+	public TelemetryClearCompletion(TelemetrySettingsController controller, TelemetryClearWork work) {
+		self._controller = controller;
+		self._work = work;
+	}
+
 	/// Publishes the post-clear database size onto the UI thread.
-	public void onComplete() { self._controller.applyClearResult(self._bytesAfter, self._error); }
+	public void onComplete() { self._controller.applyClearResult(self._work.bytesAfter(), self._work.workerError()); }
 
 	/// Reports a background clear failure onto the UI thread.
 	public void onError(string error) { self._controller.applyClearResult(0LL, error); }
@@ -303,8 +340,9 @@ class TelemetrySettingsController {
 	/// Dispatches a background file-size check off `@ui` and updates the status line when finished.
 	@ui
 	public void refreshStatsAsync() {
-		var work = TelemetryStatsWork(self, self._databasePath);
-		GUI.dispatchBackground(work, work);
+		var work = TelemetryStatsWork(self._databasePath);
+		var completion = TelemetryStatsCompletion(self, work);
+		GUI.dispatchBackground(work, completion);
 	}
 
 	/// Internal completion callback receiving background database size stats on `@ui`.
@@ -345,8 +383,9 @@ class TelemetrySettingsController {
 		self.busy.set(true);
 		self._lastFeedback = "Clearing local telemetry...";
 		self.refreshStatusLabel();
-		var work = TelemetryClearWork(self, self._databasePath);
-		GUI.dispatchBackground(work, work);
+		var work = TelemetryClearWork(self._databasePath);
+		var completion = TelemetryClearCompletion(self, work);
+		GUI.dispatchBackground(work, completion);
 	}
 
 	/// Internal completion callback invoked on `@ui` after clearing local telemetry data.
