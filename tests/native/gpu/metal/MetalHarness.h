@@ -155,6 +155,9 @@ static inline int harnessMain(int argc, char** argv, const HarnessCase* cases, s
 		for (size_t index = 0; index < count; index++) { printf("%s\n", cases[index].name); }
 		return 0;
 	}
+	if (getenv("BTRC_GPU_PIPELINE_CACHE_DIR") == NULL && getenv("BTRC_GPU_PIPELINE_CACHE") == NULL) {
+		setenv("BTRC_GPU_PIPELINE_CACHE", "0", 0);
+	}
 	harnessDriver = btrc_gpu_metal_driver();
 	if (!harnessDriver->available()) {
 		fprintf(stderr, "no Metal device\n");

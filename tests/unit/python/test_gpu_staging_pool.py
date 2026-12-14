@@ -30,6 +30,7 @@ def test_staging_pool_backpressure_and_deferred_retirement(frontend: str, tmp_pa
 
 
 @pytest.mark.parametrize("frontend", FRONTENDS)
-def test_staging_pool_real_gpu_buffer_and_texture_roundtrip(frontend: str, tmp_path, request) -> None:
+def test_staging_pool_real_gpu_buffer_and_texture_roundtrip(frontend: str, tmp_path, request, monkeypatch) -> None:
+    monkeypatch.setenv("BTRC_GPU_PIPELINE_CACHE_DIR", str(tmp_path / "pipeline-cache"))
     output = GpuLibraryProgram.create("RealStagingPool", tmp_path, fake=False).run(frontend, request)
     assert output.splitlines() == ["PASS: staging pool real"]

@@ -742,9 +742,12 @@ static BtrcGpuDevice* bdx_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         return NULL;
     }
     {
+        size_t maxBytes = btrc_gpu_cache_max_bytes();
         char rootDir[768];
-        if (btrc_gpu_cache_resolve_dir(rootDir, sizeof rootDir)) {
-            uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "d3d12-v1");
+        if (maxBytes > 0u && btrc_gpu_cache_resolve_dir(rootDir, sizeof rootDir)) {
+            uint64_t appKey = btrc_gpu_cache_app_key();
+            uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "d3d12-v2");
+            key = btrc_gpu_cache_fnv1a64(key, &appKey, sizeof appKey);
             key = btrc_gpu_cache_fnv1a64(key, &description.VendorId, sizeof description.VendorId);
             key = btrc_gpu_cache_fnv1a64(key, &description.DeviceId, sizeof description.DeviceId);
             key = btrc_gpu_cache_fnv1a64(key, &description.SubSysId, sizeof description.SubSysId);
@@ -1655,7 +1658,8 @@ static BtrcGpuPipeline* bdx_compute_pipeline_create(BtrcGpuDevice* device, const
     void* cachedBlob = NULL;
     size_t cachedSize = 0u;
     bool shouldSave = false;
-    if (device->pipelineCacheDir[0] != '\0') {
+    size_t maxCacheBytes = btrc_gpu_cache_max_bytes();
+    if (maxCacheBytes > 0u && device->pipelineCacheDir[0] != '\0') {
         uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "cs-v1");
         key = btrc_gpu_cache_fnv1a64(key, bytecode.pShaderBytecode, (size_t)bytecode.BytecodeLength);
         key = btrc_gpu_cache_fnv1a64(key, &shader->uniformSize, sizeof shader->uniformSize);
@@ -1668,7 +1672,7 @@ static BtrcGpuPipeline* bdx_compute_pipeline_create(BtrcGpuDevice* device, const
         int written = snprintf(cachePath, sizeof cachePath, "%s\\%016llx.bin", device->pipelineCacheDir, (unsigned long long)key);
         if (written <= 0 || (size_t)written >= sizeof cachePath) {
             cachePath[0] = '\0';
-        } else if (btrc_gpu_cache_read_file(cachePath, &cachedBlob, &cachedSize, 32u * 1024u * 1024u)) {
+        } else if (btrc_gpu_cache_read_file(cachePath, &cachedBlob, &cachedSize, maxCacheBytes)) {
             desc.CachedPSO.pCachedBlob = cachedBlob;
             desc.CachedPSO.CachedBlobSizeInBytes = cachedSize;
         } else {
@@ -1678,6 +1682,7 @@ static BtrcGpuPipeline* bdx_compute_pipeline_create(BtrcGpuDevice* device, const
     HRESULT result = ID3D12Device_CreateComputePipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
     if (FAILED(result) && cachedBlob != NULL) {
         /* Driver version mismatch or corrupt PSO blob: rebuild without cache and overwrite. */
+        btrc_gpu_cache_remove(cachePath);
         desc.CachedPSO.pCachedBlob = NULL;
         desc.CachedPSO.CachedBlobSizeInBytes = 0u;
         result = ID3D12Device_CreateComputePipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
@@ -1690,10 +1695,13 @@ static BtrcGpuPipeline* bdx_compute_pipeline_create(BtrcGpuDevice* device, const
         bdx_pipeline_free(pipeline);
         return NULL;
     }
-    if (shouldSave && cachePath[0] != '\0') {
+    if (shouldSave && maxCacheBytes > 0u && cachePath[0] != '\0') {
         ID3DBlob* blob = NULL;
         if (SUCCEEDED(ID3D12PipelineState_GetCachedBlob(pipeline->state, &blob)) && blob != NULL) {
-            (void)btrc_gpu_cache_write_atomic(cachePath, ID3D10Blob_GetBufferPointer(blob), (size_t)ID3D10Blob_GetBufferSize(blob));
+            size_t blobSize = (size_t)ID3D10Blob_GetBufferSize(blob);
+            if (blobSize > 0u && blobSize <= maxCacheBytes) {
+                (void)btrc_gpu_cache_write_atomic(cachePath, ID3D10Blob_GetBufferPointer(blob), blobSize);
+            }
             ID3D10Blob_Release(blob);
         }
     }

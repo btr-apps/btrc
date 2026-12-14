@@ -6,9 +6,14 @@
  * file never prevents opening a GPU device or compiling a pipeline.
  *
  * Environment controls:
- *   BTRC_GPU_PIPELINE_CACHE=0|off|false  disables on-disk persistence.
- *   BTRC_GPU_PIPELINE_CACHE_DIR=<path>   overrides the cache directory (an
- *                                        empty string disables persistence).
+ *   BTRC_GPU_PIPELINE_CACHE=0|off|false    disables on-disk persistence.
+ *   BTRC_GPU_PIPELINE_CACHE_DIR=<path>     overrides the cache directory (an
+ *                                          empty string disables persistence).
+ *   BTRC_GPU_PIPELINE_CACHE_KEY=<string>   overrides the per-application key
+ *                                          (defaults to executable path).
+ *   BTRC_GPU_PIPELINE_CACHE_MAX_BYTES=<n>  hard cap on loaded/saved archive
+ *                                          size in bytes (default 16 MiB;
+ *                                          0 disables persistence).
  *
  * Strict C11; links only kernel32 on Windows and libc on POSIX.
  */
@@ -24,6 +29,11 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <errno.h>
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #elif !defined(__EMSCRIPTEN__)
 #include <errno.h>
 #include <sys/stat.h>
@@ -32,6 +42,8 @@
 
 #define BTRC_GPU_CACHE_FNV_OFFSET UINT64_C(14695981039346656037)
 #define BTRC_GPU_CACHE_FNV_PRIME  UINT64_C(1099511628211)
+#define BTRC_GPU_PIPELINE_CACHE_DEFAULT_MAX_BYTES ((size_t)(16u * 1024u * 1024u))
+#define BTRC_GPU_PIPELINE_CACHE_HARD_MAX_BYTES    ((size_t)(256u * 1024u * 1024u))
 
 static inline uint64_t btrc_gpu_cache_fnv1a64(uint64_t hash, const void* data, size_t size) {
     const unsigned char* bytes = (const unsigned char*)data;
@@ -189,16 +201,114 @@ static inline bool btrc_gpu_cache_temp_path(const char* path, char* out, size_t 
     return written > 0 && (size_t)written < cap;
 }
 
+static inline size_t btrc_gpu_cache_max_bytes(void) {
+    char value[64];
+    bool found = false;
+    if (!btrc_gpu_cache_env("BTRC_GPU_PIPELINE_CACHE_MAX_BYTES", value, sizeof value, &found) || !found || value[0] == '\0') {
+        return BTRC_GPU_PIPELINE_CACHE_DEFAULT_MAX_BYTES;
+    }
+    if (value[0] == '-' || value[0] == '+') { return BTRC_GPU_PIPELINE_CACHE_DEFAULT_MAX_BYTES; }
+    char* end = NULL;
+    unsigned long long parsed = strtoull(value, &end, 10);
+    if (end == value || end == NULL || *end != '\0') { return BTRC_GPU_PIPELINE_CACHE_DEFAULT_MAX_BYTES; }
+    if (parsed == 0ull) { return 0u; }
+    if (parsed > (unsigned long long)BTRC_GPU_PIPELINE_CACHE_HARD_MAX_BYTES) {
+        return BTRC_GPU_PIPELINE_CACHE_HARD_MAX_BYTES;
+    }
+    return (size_t)parsed;
+}
+
+static inline uint64_t btrc_gpu_cache_app_key(void) {
+    char value[1024];
+    bool found = false;
+    if (btrc_gpu_cache_env("BTRC_GPU_PIPELINE_CACHE_KEY", value, sizeof value, &found) && found && value[0] != '\0') {
+        uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "env-key");
+        return btrc_gpu_cache_fnv1a64_str(hash, value);
+    }
+#if defined(_WIN32)
+    DWORD length = GetModuleFileNameA(NULL, value, (DWORD)(sizeof value));
+    if (length > 0u && length < (DWORD)(sizeof value)) {
+        uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "exe");
+        return btrc_gpu_cache_fnv1a64(hash, value, (size_t)length);
+    }
+#elif defined(__APPLE__)
+    uint32_t size = (uint32_t)(sizeof value);
+    if (_NSGetExecutablePath(value, &size) == 0 && value[0] != '\0') {
+        uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "exe");
+        return btrc_gpu_cache_fnv1a64_str(hash, value);
+    }
+    if (size > (uint32_t)(sizeof value) && size <= 65536u) {
+        char* dynamicPath = (char*)malloc((size_t)size);
+        if (dynamicPath != NULL) {
+            uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "default-app");
+            if (_NSGetExecutablePath(dynamicPath, &size) == 0 && dynamicPath[0] != '\0') {
+                hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "exe");
+                hash = btrc_gpu_cache_fnv1a64_str(hash, dynamicPath);
+            }
+            free(dynamicPath);
+            return hash;
+        }
+    }
+#elif defined(__linux__)
+    ssize_t length = readlink("/proc/self/exe", value, sizeof value - 1u);
+    if (length > 0) {
+        value[(size_t)length] = '\0';
+        uint64_t hash = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "exe");
+        return btrc_gpu_cache_fnv1a64(hash, value, (size_t)length);
+    }
+#endif
+    return btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "default-app");
+}
+
+static inline bool btrc_gpu_cache_file_size(const char* path, size_t* outSize) {
+    if (outSize != NULL) { *outSize = 0u; }
+    if (path == NULL || path[0] == '\0' || outSize == NULL) { return false; }
+#if defined(_WIN32)
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &attrs)) { return false; }
+    if ((attrs.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) { return false; }
+    uint64_t combined = ((uint64_t)attrs.nFileSizeHigh << 32) | (uint64_t)attrs.nFileSizeLow;
+    if (combined > (uint64_t)SIZE_MAX) { return false; }
+    *outSize = (size_t)combined;
+    return true;
+#elif defined(__EMSCRIPTEN__)
+    return false;
+#else
+    struct stat info;
+    if (stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) { return false; }
+    if ((uint64_t)info.st_size > (uint64_t)SIZE_MAX) { return false; }
+    *outSize = (size_t)info.st_size;
+    return true;
+#endif
+}
+
+static inline void btrc_gpu_cache_remove(const char* path) {
+    if (path == NULL || path[0] == '\0') { return; }
+#if defined(_WIN32)
+    (void)DeleteFileA(path);
+#elif !defined(__EMSCRIPTEN__)
+    (void)unlink(path);
+#endif
+}
+
 static inline bool btrc_gpu_cache_read_file(const char* path, void** outBytes, size_t* outSize, size_t maxBytes) {
     if (outBytes != NULL) { *outBytes = NULL; }
     if (outSize != NULL) { *outSize = 0u; }
-    if (path == NULL || path[0] == '\0' || outBytes == NULL || outSize == NULL) { return false; }
+    if (path == NULL || path[0] == '\0' || outBytes == NULL || outSize == NULL || maxBytes == 0u) { return false; }
+    size_t probed = 0u;
+    if (btrc_gpu_cache_file_size(path, &probed)) {
+        if (probed == 0u || probed > maxBytes) {
+            btrc_gpu_cache_remove(path);
+            return false;
+        }
+    }
 #if defined(_WIN32)
     HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) { return false; }
     LARGE_INTEGER rawSize;
     if (!GetFileSizeEx(file, &rawSize) || rawSize.QuadPart <= 0 || (uint64_t)rawSize.QuadPart > (uint64_t)maxBytes) {
         CloseHandle(file);
+        btrc_gpu_cache_remove(path);
         return false;
     }
     size_t size = (size_t)rawSize.QuadPart;
@@ -238,6 +348,7 @@ static inline bool btrc_gpu_cache_read_file(const char* path, void** outBytes, s
     long rawSize = ftell(file);
     if (rawSize <= 0L || (size_t)rawSize > maxBytes || fseek(file, 0L, SEEK_SET) != 0) {
         fclose(file);
+        if (rawSize <= 0L || (size_t)rawSize > maxBytes) { btrc_gpu_cache_remove(path); }
         return false;
     }
     size_t size = (size_t)rawSize;
@@ -260,6 +371,8 @@ static inline bool btrc_gpu_cache_read_file(const char* path, void** outBytes, s
 
 static inline bool btrc_gpu_cache_write_atomic(const char* path, const void* bytes, size_t size) {
     if (path == NULL || path[0] == '\0' || bytes == NULL || size == 0u) { return false; }
+    size_t cap = btrc_gpu_cache_max_bytes();
+    if (cap == 0u || size > cap) { return false; }
 #if defined(__EMSCRIPTEN__)
     return false;
 #else

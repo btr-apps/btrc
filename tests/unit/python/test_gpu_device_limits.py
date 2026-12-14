@@ -36,7 +36,8 @@ def test_device_reports_the_fake_drivers_limits_unchanged(frontend: str, tmp_pat
 
 
 @pytest.mark.parametrize("frontend", FRONTENDS)
-def test_real_device_grants_the_adapters_maxima(frontend: str, tmp_path, request) -> None:
+def test_real_device_grants_the_adapters_maxima(frontend: str, tmp_path, request, monkeypatch) -> None:
+    monkeypatch.setenv("BTRC_GPU_PIPELINE_CACHE_DIR", str(tmp_path / "pipeline-cache"))
     output = GpuLibraryProgram.create("RealLimits", tmp_path, fake=False).run(frontend, request)
     values = GpuLibraryProgram.values(output)
     limit = int(values["maxTextureDimension2D"])

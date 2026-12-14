@@ -75,6 +75,7 @@ struct BtrcGpuDevice {
 	void* binaryArchive;  /* id<MTLBinaryArchive>, or NULL */
 	char archivePath[1024];
 	pthread_mutex_t archiveLock;
+	uint32_t archiveAdded;
 	bool archiveDirty;
 	BtrcGpuDeviceInfo info;
 	pthread_mutex_t lock;
@@ -432,11 +433,17 @@ static uint64_t btrcMetalDeadline(uint64_t timeoutNanoseconds) {
 	return timeoutNanoseconds > UINT64_MAX - 1u - now ? UINT64_MAX - 1u : now + timeoutNanoseconds;
 }
 
+#define BTRC_METAL_ARCHIVE_MAX_ADDS 512u
+
 static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
 	if (@available(macOS 11.0, iOS 14.0, *)) {
+		size_t maxBytes = btrc_gpu_cache_max_bytes();
+		if (maxBytes == 0u) { return; }
 		char dir[768];
 		if (!btrc_gpu_cache_resolve_dir(dir, sizeof dir)) { return; }
-		uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "metal-v1");
+		uint64_t appKey = btrc_gpu_cache_app_key();
+		uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "metal-v2");
+		key = btrc_gpu_cache_fnv1a64(key, &appKey, sizeof appKey);
 		key = btrc_gpu_cache_fnv1a64_str(key, device.name != nil ? device.name.UTF8String : "");
 		uint64_t registryId = (uint64_t)device.registryID;
 		key = btrc_gpu_cache_fnv1a64(key, &registryId, sizeof registryId);
@@ -450,14 +457,20 @@ static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
 		MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
 		NSError* archiveError = nil;
 		id<MTLBinaryArchive> archive = nil;
-		if (access(record->archivePath, R_OK) == 0) {
-			desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:record->archivePath]];
-			archive = [device newBinaryArchiveWithDescriptor:desc error:&archiveError];
-			if (archive == nil) {
-				/* Corrupt or driver-mismatched archive: discard and rebuild cleanly. */
-				unlink(record->archivePath);
-				desc.url = nil;
-				archiveError = nil;
+		size_t existingSize = 0u;
+		if (btrc_gpu_cache_file_size(record->archivePath, &existingSize)) {
+			if (existingSize == 0u || existingSize > maxBytes) {
+				/* Oversized or empty archive: discard and rebuild cleanly instead of mapping into RSS. */
+				btrc_gpu_cache_remove(record->archivePath);
+			} else if (access(record->archivePath, R_OK) == 0) {
+				desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:record->archivePath]];
+				archive = [device newBinaryArchiveWithDescriptor:desc error:&archiveError];
+				if (archive == nil) {
+					/* Corrupt or driver-mismatched archive: discard and rebuild cleanly. */
+					btrc_gpu_cache_remove(record->archivePath);
+					desc.url = nil;
+					archiveError = nil;
+				}
 			}
 		}
 		if (archive == nil) { archive = [device newBinaryArchiveWithDescriptor:desc error:&archiveError]; }
@@ -472,6 +485,8 @@ static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
 static void btrcMetalArchiveFlush(BtrcGpuDevice* device) {
 	if (device == NULL) { return; }
 	if (@available(macOS 11.0, iOS 14.0, *)) {
+		size_t maxBytes = btrc_gpu_cache_max_bytes();
+		if (maxBytes == 0u) { return; }
 		@autoreleasepool {
 			pthread_mutex_lock(&device->archiveLock);
 			if (device->binaryArchive != NULL && device->archiveDirty && device->archivePath[0] != '\0') {
@@ -481,10 +496,18 @@ static void btrcMetalArchiveFlush(BtrcGpuDevice* device) {
 					NSError* saveError = nil;
 					id<MTLBinaryArchive> archive = BTRC_METAL(id<MTLBinaryArchive>, device->binaryArchive);
 					if ([archive serializeToURL:tmpUrl error:&saveError]) {
-						if (rename(tmpPath, device->archivePath) == 0) {
-							device->archiveDirty = false;
+						size_t serializedSize = 0u;
+						if (btrc_gpu_cache_file_size(tmpPath, &serializedSize) && serializedSize > 0u && serializedSize <= maxBytes) {
+							if (rename(tmpPath, device->archivePath) == 0) {
+								device->archiveDirty = false;
+							} else {
+								unlink(tmpPath);
+							}
 						} else {
+							/* Refusing to persist an oversized archive keeps startup RSS bounded. */
 							unlink(tmpPath);
+							btrc_gpu_cache_remove(device->archivePath);
+							device->archiveDirty = false;
 						}
 					} else {
 						unlink(tmpPath);
@@ -1275,7 +1298,10 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 					if (state != nil) {
 						NSError* addError = nil;
 						pthread_mutex_lock(&device->archiveLock);
-						if ([archive addComputePipelineFunctionsWithDescriptor:desc error:&addError]) { device->archiveDirty = true; }
+						if (device->archiveAdded < BTRC_METAL_ARCHIVE_MAX_ADDS && [archive addComputePipelineFunctionsWithDescriptor:desc error:&addError]) {
+							device->archiveAdded++;
+							device->archiveDirty = true;
+						}
 						pthread_mutex_unlock(&device->archiveLock);
 					}
 				}
@@ -1448,7 +1474,10 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 					if (state != nil) {
 						NSError* addError = nil;
 						pthread_mutex_lock(&device->archiveLock);
-						if ([archive addRenderPipelineFunctionsWithDescriptor:pipeline error:&addError]) { device->archiveDirty = true; }
+						if (device->archiveAdded < BTRC_METAL_ARCHIVE_MAX_ADDS && [archive addRenderPipelineFunctionsWithDescriptor:pipeline error:&addError]) {
+							device->archiveAdded++;
+							device->archiveDirty = true;
+						}
 						pthread_mutex_unlock(&device->archiveLock);
 					}
 				}

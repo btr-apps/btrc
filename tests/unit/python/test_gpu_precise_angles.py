@@ -56,6 +56,7 @@ def test_precise_angles_c_parity(tmp_path, request):
 
 
 @pytest.mark.parametrize("frontend", FRONTENDS)
-def test_precise_angles_gpu(frontend, tmp_path, request):
+def test_precise_angles_gpu(frontend, tmp_path, request, monkeypatch):
+    monkeypatch.setenv("BTRC_GPU_PIPELINE_CACHE_DIR", str(tmp_path / "pipeline-cache"))
     program = GpuLibraryProgram.create("PreciseAngles", tmp_path, fake=False)
     check_pairs(program.run(frontend, request))

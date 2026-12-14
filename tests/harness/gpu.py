@@ -397,11 +397,13 @@ class VulkanProbe:
         return cls(binary)
 
     def run(self, case: str, environment: dict[str, str], *arguments: str) -> ProbeResult:
+        run_env = dict(environment)
+        run_env.setdefault("BTRC_GPU_PIPELINE_CACHE_DIR", str(self.binary.parent / "pipeline-cache"))
         ran = subprocess.run(
             [str(self.binary), case, *arguments],
             capture_output=True,
             text=True,
-            env=environment,
+            env=run_env,
             timeout=PROBE_TIMEOUT,
             check=False,
         )
@@ -959,6 +961,7 @@ class KernelRunner:
         """Every kernel's outputs by slot, or None when the backend opens no
         device. A kernel the device lacks features for has no entry."""
         run_env = dict(environment)
+        run_env.setdefault("BTRC_GPU_PIPELINE_CACHE_DIR", str(self.binary.parent / "pipeline-cache"))
         if backend == "vulkan" and platform.system() == "Darwin":
             run_env["MVK_CONFIG_FAST_MATH_ENABLED"] = "0"
             run_env.setdefault("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "0")

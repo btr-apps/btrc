@@ -23,12 +23,26 @@ RECORDING = NATIVE / "recording"
 STDLIB_GPU = ROOT / "src" / "stdlib" / "GPU"
 
 
-def _run_with_cache(executable: Path, cache_dir: Path) -> dict[str, str]:
+def _run_with_cache(
+    executable: Path,
+    cache_dir: Path,
+    *,
+    cache_key: str | None = None,
+    max_bytes: int | None = None,
+) -> dict[str, str]:
     env = {
         **os.environ,
         "BTRC_GPU_PIPELINE_CACHE": "1",
         "BTRC_GPU_PIPELINE_CACHE_DIR": str(cache_dir),
     }
+    if cache_key is not None:
+        env["BTRC_GPU_PIPELINE_CACHE_KEY"] = cache_key
+    else:
+        env.pop("BTRC_GPU_PIPELINE_CACHE_KEY", None)
+    if max_bytes is not None:
+        env["BTRC_GPU_PIPELINE_CACHE_MAX_BYTES"] = str(max_bytes)
+    else:
+        env.pop("BTRC_GPU_PIPELINE_CACHE_MAX_BYTES", None)
     ran = subprocess.run([str(executable)], env=env, capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT)
     if ran.returncode == SKIP_STATUS:
         reasons = [line[len("SKIP: ") :] for line in ran.stdout.splitlines() if line.startswith("SKIP: ")]
@@ -36,6 +50,10 @@ def _run_with_cache(executable: Path, cache_dir: Path) -> dict[str, str]:
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "PASS: prepare async cache" in ran.stdout.splitlines(), ran.stdout
     return GpuLibraryProgram.values(ran.stdout)
+
+
+def _cache_files(cache_dir: Path) -> list[Path]:
+    return sorted(p for p in cache_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp"))
 
 
 @pytest.mark.parametrize("frontend", FRONTENDS)
@@ -58,7 +76,7 @@ def test_prepare_async_and_persistent_binary_cache(
     assert float(cold["async_ms"]) < 10.0, cold
     assert float(cold["warm_ms"]) < 1.0, cold
 
-    cache_files = [p for p in cache_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")]
+    cache_files = _cache_files(cache_dir)
     assert cache_files, f"expected persisted pipeline cache file under {cache_dir}"
     initial_sizes = {p: p.stat().st_size for p in cache_files}
     assert all(size > 0 for size in initial_sizes.values()), initial_sizes
@@ -76,9 +94,40 @@ def test_prepare_async_and_persistent_binary_cache(
     recovered = _run_with_cache(executable, cache_dir)
     assert recovered["prepared"] == "true"
     assert recovered["values_ok"] == "true"
-    rebuilt_files = [p for p in cache_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")]
+    rebuilt_files = _cache_files(cache_dir)
     assert rebuilt_files
     assert all(p.read_bytes() != b"corrupt-btrc-pipeline-cache-bytes" for p in rebuilt_files)
+
+    # 4. Per-application cache key isolation: two distinct keys never share one archive file.
+    isolated_dir = tmp_path / f"pipeline-cache-keys-{frontend}"
+    alpha = _run_with_cache(executable, isolated_dir, cache_key="app-alpha")
+    assert alpha["prepared"] == "true" and alpha["values_ok"] == "true"
+    alpha_files = set(_cache_files(isolated_dir))
+    assert len(alpha_files) >= 1
+
+    beta = _run_with_cache(executable, isolated_dir, cache_key="app-beta")
+    assert beta["prepared"] == "true" and beta["values_ok"] == "true"
+    all_key_files = set(_cache_files(isolated_dir))
+    beta_files = all_key_files - alpha_files
+    assert beta_files, f"expected distinct cache files for app-alpha vs app-beta; got {sorted(all_key_files)}"
+
+    # 5. Oversized archive cap: a stale file exceeding BTRC_GPU_PIPELINE_CACHE_MAX_BYTES is discarded
+    #    and replaced cleanly rather than mapped into RSS, and a tiny cap prevents persisting oversized blobs.
+    cap_bytes = max(max(initial_sizes.values()) * 2, 128 * 1024)
+    oversized_bytes = cap_bytes + 65536
+    target = next(iter(alpha_files))
+    target.write_bytes(b"X" * oversized_bytes)
+    assert target.stat().st_size == oversized_bytes
+
+    replaced = _run_with_cache(executable, isolated_dir, cache_key="app-alpha", max_bytes=cap_bytes)
+    assert replaced["prepared"] == "true" and replaced["values_ok"] == "true"
+    assert target.is_file()
+    assert 0 < target.stat().st_size <= cap_bytes
+
+    tiny_dir = tmp_path / f"pipeline-cache-tiny-cap-{frontend}"
+    tiny = _run_with_cache(executable, tiny_dir, cache_key="app-tiny", max_bytes=16)
+    assert tiny["prepared"] == "true" and tiny["values_ok"] == "true"
+    assert _cache_files(tiny_dir) == [], f"expected oversized archive not to be written under 16B cap: {_cache_files(tiny_dir)}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sanitizer concurrency probe requires POSIX threads")

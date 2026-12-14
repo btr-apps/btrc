@@ -1325,9 +1325,12 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     size_t cacheInitialSize = 0u;
     atomic_init(&device->pipelineCacheDirty, false);
     {
+        size_t maxBytes = btrc_gpu_cache_max_bytes();
         char cacheDir[768];
-        if (btrc_gpu_cache_resolve_dir(cacheDir, sizeof cacheDir)) {
-            uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "vk-v1");
+        if (maxBytes > 0u && btrc_gpu_cache_resolve_dir(cacheDir, sizeof cacheDir)) {
+            uint64_t appKey = btrc_gpu_cache_app_key();
+            uint64_t key = btrc_gpu_cache_fnv1a64_str(BTRC_GPU_CACHE_FNV_OFFSET, "vk-v2");
+            key = btrc_gpu_cache_fnv1a64(key, &appKey, sizeof appKey);
             key = btrc_gpu_cache_fnv1a64(key, &properties.properties.vendorID, sizeof properties.properties.vendorID);
             key = btrc_gpu_cache_fnv1a64(key, &properties.properties.deviceID, sizeof properties.properties.deviceID);
             key = btrc_gpu_cache_fnv1a64(key, &properties.properties.driverVersion, sizeof properties.properties.driverVersion);
@@ -1336,7 +1339,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
                 cacheDir, (unsigned)properties.properties.vendorID, (unsigned)properties.properties.deviceID, (unsigned long long)key);
             if (written <= 0 || (size_t)written >= sizeof device->pipelineCachePath) {
                 device->pipelineCachePath[0] = '\0';
-            } else if (btrc_gpu_cache_read_file(device->pipelineCachePath, &cacheInitialData, &cacheInitialSize, 64u * 1024u * 1024u)) {
+            } else if (btrc_gpu_cache_read_file(device->pipelineCachePath, &cacheInitialData, &cacheInitialSize, maxBytes)) {
                 cache.initialDataSize = cacheInitialSize;
                 cache.pInitialData = cacheInitialData;
             }
@@ -1359,6 +1362,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         VkResult cacheResult = device->vk.CreatePipelineCache(device->device, &cache, NULL, &device->pipelineCache);
         if (cacheResult != VK_SUCCESS && cacheInitialData != NULL) {
             /* Corrupt or incompatible on-disk cache: discard and start empty. */
+            btrc_gpu_cache_remove(device->pipelineCachePath);
             VkPipelineCacheCreateInfo emptyCache = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
             cacheResult = device->vk.CreatePipelineCache(device->device, &emptyCache, NULL, &device->pipelineCache);
         }
@@ -1439,14 +1443,19 @@ static void bvk_device_close(BtrcGpuDevice* device) {
         if (device->defaultSampler != VK_NULL_HANDLE) { device->vk.DestroySampler(device->device, device->defaultSampler, NULL); }
         if (device->pipelineCache != VK_NULL_HANDLE) {
             if (atomic_load_explicit(&device->pipelineCacheDirty, memory_order_acquire) && device->pipelineCachePath[0] != '\0' && device->vk.GetPipelineCacheData != NULL) {
+                size_t maxBytes = btrc_gpu_cache_max_bytes();
                 size_t dataSize = 0u;
-                if (device->vk.GetPipelineCacheData(device->device, device->pipelineCache, &dataSize, NULL) == VK_SUCCESS && dataSize > 0u && dataSize <= 64u * 1024u * 1024u) {
-                    void* data = malloc(dataSize);
-                    if (data != NULL) {
-                        if (device->vk.GetPipelineCacheData(device->device, device->pipelineCache, &dataSize, data) == VK_SUCCESS && dataSize > 0u) {
-                            (void)btrc_gpu_cache_write_atomic(device->pipelineCachePath, data, dataSize);
+                if (maxBytes > 0u && device->vk.GetPipelineCacheData(device->device, device->pipelineCache, &dataSize, NULL) == VK_SUCCESS && dataSize > 0u) {
+                    if (dataSize <= maxBytes) {
+                        void* data = malloc(dataSize);
+                        if (data != NULL) {
+                            if (device->vk.GetPipelineCacheData(device->device, device->pipelineCache, &dataSize, data) == VK_SUCCESS && dataSize > 0u && dataSize <= maxBytes) {
+                                (void)btrc_gpu_cache_write_atomic(device->pipelineCachePath, data, dataSize);
+                            }
+                            free(data);
                         }
-                        free(data);
+                    } else {
+                        btrc_gpu_cache_remove(device->pipelineCachePath);
                     }
                 }
             }

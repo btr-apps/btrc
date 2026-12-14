@@ -73,12 +73,14 @@ def presentation(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return binary
 
 
-def test_a_wayland_surface_presents_a_frame_that_reads_back(presentation: Path) -> None:
+def test_a_wayland_surface_presents_a_frame_that_reads_back(presentation: Path, tmp_path: Path) -> None:
+    env = dict(VulkanRuntime.discover().environment)
+    env.setdefault("BTRC_GPU_PIPELINE_CACHE_DIR", str(tmp_path / "pipeline-cache"))
     ran = subprocess.run(
         [str(presentation)],
         capture_output=True,
         text=True,
-        env=VulkanRuntime.discover().environment,
+        env=env,
         timeout=PROBE_TIMEOUT,
         check=False,
     )
