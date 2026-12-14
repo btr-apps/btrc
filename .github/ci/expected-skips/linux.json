@@ -113,9 +113,10 @@
     {
       "id": "apple-sdk-headers",
       "files": [
+        "tests/unit/python/test_compiler_api.py",
         "tests/unit/python/test_native_header_reader.py"
       ],
-      "reason": "^requires the (Apple (AppKit|Foundation) SDK|actual macOS CoreFoundation SDK)$",
+      "reason": "^(?:requires the (?:Apple (?:AppKit|Foundation) SDK|actual macOS CoreFoundation SDK)|AppKit headers require macOS)$",
       "category": "platform",
       "covered_by": [
         "macos-hosted"
@@ -935,7 +936,8 @@
         "tests/unit/python/test_native_ui_material_web.py",
         "tests/unit/python/test_native_ui_theme_appearance_web.py",
         "tests/unit/python/test_ui_surface_web.py",
-        "tests/unit/python/test_ui_web_accessibility.py"
+        "tests/unit/python/test_ui_web_accessibility.py",
+        "tests/unit/python/test_ui_web_views.py"
       ],
       "nodes": [
         "tests/unit/python/test_filesystem_web.py::*",
@@ -944,7 +946,8 @@
         "tests/unit/python/test_native_ui_material_web.py::test_a_backdrop_filter_material_shows_through_a_premultiplied_canvas",
         "tests/unit/python/test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[[]*]",
         "tests/unit/python/test_ui_surface_web.py::*",
-        "tests/unit/python/test_ui_web_accessibility.py::*"
+        "tests/unit/python/test_ui_web_accessibility.py::*",
+        "tests/unit/python/test_ui_web_views.py::test_web_views_are_semantic_html_a_person_can_use"
       ],
       "reason": "^(?:a live Web run needs emcc with a built sysroot \\(EM_CACHE\\) and Chrome \\(BTRC_CHROME\\)|an Emscripten compile needs emcc with a built sysroot \\(EM_CACHE\\))$",
       "category": "missing-sdk",
