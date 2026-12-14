@@ -99,8 +99,9 @@ static BdxLoader bdx = {INIT_ONCE_STATIC_INIT, NULL, NULL, NULL, NULL, NULL, NUL
 
 /* Whether the environment variable `name` is set to "1". */
 static bool bdx_env_enabled(const char* name) {
-    const char* value = getenv(name);
-    return value != NULL && strcmp(value, "1") == 0;
+    char value[16];
+    DWORD length = GetEnvironmentVariableA(name, value, (DWORD)(sizeof value));
+    return length == 1u && value[0] == '1';
 }
 
 /* GetProcAddress returns FARPROC; C converts between function pointer types

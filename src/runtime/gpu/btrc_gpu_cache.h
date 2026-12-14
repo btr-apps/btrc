@@ -193,6 +193,42 @@ static inline bool btrc_gpu_cache_read_file(const char* path, void** outBytes, s
     if (outBytes != NULL) { *outBytes = NULL; }
     if (outSize != NULL) { *outSize = 0u; }
     if (path == NULL || path[0] == '\0' || outBytes == NULL || outSize == NULL) { return false; }
+#if defined(_WIN32)
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) { return false; }
+    LARGE_INTEGER rawSize;
+    if (!GetFileSizeEx(file, &rawSize) || rawSize.QuadPart <= 0 || (uint64_t)rawSize.QuadPart > (uint64_t)maxBytes) {
+        CloseHandle(file);
+        return false;
+    }
+    size_t size = (size_t)rawSize.QuadPart;
+    void* bytes = malloc(size);
+    if (bytes == NULL) {
+        CloseHandle(file);
+        return false;
+    }
+    size_t offset = 0u;
+    bool ok = true;
+    const size_t chunkLimit = (size_t)0x40000000u;
+    while (offset < size) {
+        size_t remaining = size - offset;
+        DWORD chunk = remaining > chunkLimit ? (DWORD)chunkLimit : (DWORD)remaining;
+        DWORD got = 0u;
+        if (!ReadFile(file, (unsigned char*)bytes + offset, chunk, &got, NULL) || got == 0u) {
+            ok = false;
+            break;
+        }
+        offset += (size_t)got;
+    }
+    CloseHandle(file);
+    if (!ok) {
+        free(bytes);
+        return false;
+    }
+    *outBytes = bytes;
+    *outSize = size;
+    return true;
+#else
     FILE* file = fopen(path, "rb");
     if (file == NULL) { return false; }
     if (fseek(file, 0L, SEEK_END) != 0) {
@@ -219,6 +255,7 @@ static inline bool btrc_gpu_cache_read_file(const char* path, void** outBytes, s
     *outBytes = bytes;
     *outSize = size;
     return true;
+#endif
 }
 
 static inline bool btrc_gpu_cache_write_atomic(const char* path, const void* bytes, size_t size) {
@@ -228,30 +265,48 @@ static inline bool btrc_gpu_cache_write_atomic(const char* path, const void* byt
 #else
     char tmp[1280];
     if (!btrc_gpu_cache_temp_path(path, tmp, sizeof tmp)) { return false; }
+#if defined(_WIN32)
+    HANDLE file = CreateFileA(tmp, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) { return false; }
+    size_t offset = 0u;
+    bool ok = true;
+    const size_t chunkLimit = (size_t)0x40000000u;
+    while (offset < size) {
+        size_t remaining = size - offset;
+        DWORD chunk = remaining > chunkLimit ? (DWORD)chunkLimit : (DWORD)remaining;
+        DWORD wrote = 0u;
+        if (!WriteFile(file, (const unsigned char*)bytes + offset, chunk, &wrote, NULL) || wrote == 0u) {
+            ok = false;
+            break;
+        }
+        offset += (size_t)wrote;
+    }
+    if (ok && !FlushFileBuffers(file)) { ok = false; }
+    if (!CloseHandle(file)) { ok = false; }
+    if (!ok) {
+        DeleteFileA(tmp);
+        return false;
+    }
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileA(tmp);
+        return false;
+    }
+    return true;
+#else
     FILE* file = fopen(tmp, "wb");
     if (file == NULL) { return false; }
     bool ok = fwrite(bytes, 1u, size, file) == size && fflush(file) == 0;
     if (fclose(file) != 0) { ok = false; }
     if (!ok) {
-#if defined(_WIN32)
-        DeleteFileA(tmp);
-#else
         unlink(tmp);
-#endif
         return false;
     }
-#if defined(_WIN32)
-    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
-        DeleteFileA(tmp);
-        return false;
-    }
-#else
     if (rename(tmp, path) != 0) {
         unlink(tmp);
         return false;
     }
-#endif
     return true;
+#endif
 #endif
 }
 

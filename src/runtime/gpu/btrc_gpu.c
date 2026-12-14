@@ -666,13 +666,32 @@ static const BtrcGpuDriver* front_find_backend(uint32_t backend) {
     return NULL;
 }
 
+static bool front_read_env(const char* name, char* out, size_t cap) {
+    if (out == NULL || cap == 0u) { return false; }
+    out[0] = '\0';
+#if defined(_WIN32)
+    DWORD length = GetEnvironmentVariableA(name, out, (DWORD)cap);
+    if (length == 0u) { return false; }
+    if (length >= (DWORD)cap) { (void)snprintf(out, cap, "<too long>"); }
+    return out[0] != '\0';
+#else
+    const char* value = getenv(name);
+    if (value == NULL || value[0] == '\0') { return false; }
+    size_t length = strlen(value);
+    if (length >= cap) { length = cap - 1u; }
+    memcpy(out, value, length);
+    out[length] = '\0';
+    return true;
+#endif
+}
+
 /* The backend BTRC_GPU_BACKEND names, AUTO when it names none. `*invalid` is
  * set when the variable holds an unknown name. */
 static uint32_t front_environment_backend(bool* invalid) {
     unsigned int state = atomic_load_explicit(&front_environment, memory_order_acquire);
     if (state == 0u) {
-        const char* value = getenv("BTRC_GPU_BACKEND");
-        if (value == NULL || value[0] == '\0') {
+        char value[64];
+        if (!front_read_env("BTRC_GPU_BACKEND", value, sizeof value)) {
             state = 1u;
         } else if (strcmp(value, "metal") == 0) {
             state = 3u + (unsigned int)BTRC_GPU_BACKEND_METAL;
@@ -713,7 +732,9 @@ static const BtrcGpuDriver* front_select(const BtrcGpuDeviceDescriptor* descript
         bool invalid = false;
         requested = front_environment_backend(&invalid);
         if (invalid) {
-            front_fail(error, BTRC_GPU_UNAVAILABLE, "BTRC_GPU_BACKEND is '%.60s'; the accepted values are metal, vulkan, cuda, webgpu and d3d12", front_text(getenv("BTRC_GPU_BACKEND"), ""));
+            char value[64];
+            (void)front_read_env("BTRC_GPU_BACKEND", value, sizeof value);
+            front_fail(error, BTRC_GPU_UNAVAILABLE, "BTRC_GPU_BACKEND is '%.60s'; the accepted values are metal, vulkan, cuda, webgpu and d3d12", value);
             return NULL;
         }
     }
