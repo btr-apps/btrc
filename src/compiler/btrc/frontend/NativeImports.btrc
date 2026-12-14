@@ -537,6 +537,15 @@ class FeNativeDeclarationImporter {
 			if (binding.resources.get(resourceName).ownership != "com") { continue; }
 			for slot in ["QueryInterface", "AddRef", "Release"] { string path = resourceName + ".lpVtbl." + slot; if (!snapshotPaths.contains(path)) { snapshotPaths.push(path); } }
 		}
+		/* An indirect vtable binding's listed slots load its table layout without exporting the table. */
+		for vtable in binding.vtables {
+			if (!vtable.tableField.isEmpty() && vtable.methods.length > 0) {
+				for slot in vtable.methods {
+					string path = vtable.structName + "." + vtable.tableField + "." + slot;
+					if (!snapshotPaths.contains(path)) { snapshotPaths.push(path); }
+				}
+			}
+		}
 		snapshotPaths.sortBy((string left, string right) => Strings.lessThan(left, right));
 		for path in snapshotPaths { arguments.push("--record-path=" + path); }
 		bool bindingIsStdlib = binding.packageName.startsWith("btrc_stdlib_");
@@ -866,6 +875,7 @@ class FeNativeDeclarationImporter {
 			for declaration in decoded.exports { self.c.importDeclaration(declaration); }
 			self.c.projectEnums(binding);
 			self.c.projectMacroWrappers(binding);
+			self.c.projectVtables(binding);
 			self.c.projectRealtimeCallbacks(binding);
 			self.c.projectCallbackTables(binding);
 			self.com.projectComInterfaces(binding);

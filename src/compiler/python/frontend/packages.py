@@ -630,6 +630,19 @@ class NativeMacroWrapperBinding:
 
 
 @dataclass(frozen=True)
+class NativeVtableBinding:
+    """Typed C function-pointer struct vtable projected as checked static operations."""
+
+    name: str
+    struct_name: str
+    table_field: str = ""
+    self_index: int = -1
+    methods: tuple[str, ...] = ()
+    realtime_safe: tuple[str, ...] = ()
+    rename: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class NativeBinding:
     """A header import owned by one BTRC module, not a handwritten ABI."""
 
@@ -691,6 +704,7 @@ class NativeBinding:
     rename: tuple[tuple[str, str], ...] = ()
     enums: tuple[NativeEnumBinding, ...] = ()
     macro_wrappers: tuple[NativeMacroWrapperBinding, ...] = ()
+    vtables: tuple[NativeVtableBinding, ...] = ()
 
     @property
     def selector(self) -> TargetSelector:
@@ -3617,6 +3631,7 @@ class PackageManifestValidator:
                         "rename",
                         "enums",
                         "macro-wrappers",
+                        "vtables",
                     }
                 ),
                 context,
@@ -3946,6 +3961,15 @@ class PackageManifestValidator:
                 context,
                 language,
             )
+            vtables = self._vtable_bindings(
+                entry.get("vtables", {}),
+                symbols,
+                rename_map,
+                enums,
+                macro_wrappers,
+                context,
+                language,
+            )
             binding = replace(
                 binding,
                 environments=selector.environments,
@@ -3955,6 +3979,7 @@ class PackageManifestValidator:
                 rename=rename_map,
                 enums=enums,
                 macro_wrappers=macro_wrappers,
+                vtables=vtables,
             )
             if any(binding.overlaps(previous) for previous in bindings):
                 raise ValueError(f"{context} overlaps a native binding for the same module and target")
@@ -4128,6 +4153,110 @@ class PackageManifestValidator:
                     params=tuple(item.strip() for item in params),
                     returns=returns.strip(),
                     realtime_safe=rt_safe,
+                )
+            )
+        return tuple(result)
+
+    def _vtable_bindings(
+        self,
+        raw,
+        symbols: list[str],
+        rename_map: tuple[tuple[str, str], ...],
+        enums: tuple[NativeEnumBinding, ...],
+        macro_wrappers: tuple[NativeMacroWrapperBinding, ...],
+        context: str,
+        language: str,
+    ) -> tuple[NativeVtableBinding, ...]:
+        if raw == {}:
+            return ()
+        if language != "c":
+            raise ValueError(f"{context}.vtables requires a C binding")
+        if not isinstance(raw, dict):
+            raise ValueError(f"{context}.vtables must map ASCII names to vtable tables")
+        occupied = (
+            set(symbols)
+            | {target for _, target in rename_map}
+            | {enum.name for enum in enums}
+            | {wrapper.name for wrapper in macro_wrappers}
+        )
+        result: list[NativeVtableBinding] = []
+        for ops_name, spec in sorted(raw.items()):
+            location = f"{context}.vtables.{ops_name}"
+            if not isinstance(ops_name, str) or _IDENTIFIER.fullmatch(ops_name) is None or not isinstance(spec, dict):
+                raise ValueError(f"{context}.vtables must map ASCII names to vtable tables")
+            if ops_name in occupied:
+                raise ValueError(f"{location} conflicts with another imported name")
+            occupied.add(ops_name)
+            self._reject_unknown(
+                spec,
+                frozenset({"struct", "table-field", "self-index", "methods", "realtime-safe", "rename"}),
+                location,
+            )
+            struct_name = spec.get("struct")
+            if (
+                not isinstance(struct_name, str)
+                or _IDENTIFIER.fullmatch(struct_name) is None
+                or struct_name not in symbols
+            ):
+                raise ValueError(f"{location}.struct must name a selected C struct or typedef")
+            if "table-field" in spec:
+                table_field = spec["table-field"]
+                if not isinstance(table_field, str) or _IDENTIFIER.fullmatch(table_field) is None:
+                    raise ValueError(f"{location}.table-field must be an ASCII identifier")
+            else:
+                table_field = ""
+            if "self-index" in spec:
+                self_index = spec["self-index"]
+                if isinstance(self_index, bool) or not isinstance(self_index, int) or self_index < 0:
+                    raise ValueError(f"{location}.self-index must be a non-negative integer")
+            else:
+                self_index = -1
+            methods_raw = spec.get("methods", [])
+            if "methods" in spec and (
+                not isinstance(methods_raw, list)
+                or not methods_raw
+                or any(not isinstance(item, str) or _IDENTIFIER.fullmatch(item) is None for item in methods_raw)
+                or len(set(methods_raw)) != len(methods_raw)
+            ):
+                raise ValueError(f"{location}.methods must name distinct ASCII slot identifiers")
+            methods = tuple(methods_raw)
+            rt_raw = spec.get("realtime-safe", [])
+            if (
+                not isinstance(rt_raw, list)
+                or any(not isinstance(item, str) or _IDENTIFIER.fullmatch(item) is None for item in rt_raw)
+                or len(set(rt_raw)) != len(rt_raw)
+            ):
+                raise ValueError(f"{location}.realtime-safe must name distinct ASCII slot identifiers")
+            if methods and any(item not in methods for item in rt_raw):
+                raise ValueError(f"{location}.realtime-safe must name listed methods")
+            rt_slots = tuple(sorted(rt_raw))
+            vt_rename_raw = spec.get("rename", {})
+            if not isinstance(vt_rename_raw, dict):
+                raise ValueError(f"{location}.rename must map slot names to ASCII identifiers")
+            vt_rename_items: list[tuple[str, str]] = []
+            seen_targets: set[str] = set()
+            for src_slot, dst_name in sorted(vt_rename_raw.items()):
+                if (
+                    not isinstance(src_slot, str)
+                    or _IDENTIFIER.fullmatch(src_slot) is None
+                    or not isinstance(dst_name, str)
+                    or _IDENTIFIER.fullmatch(dst_name) is None
+                    or (methods and src_slot not in methods)
+                ):
+                    raise ValueError(f"{location}.rename must map slot names to ASCII identifiers")
+                if dst_name in seen_targets:
+                    raise ValueError(f"{location}.rename contains a duplicate target name")
+                seen_targets.add(dst_name)
+                vt_rename_items.append((src_slot, dst_name))
+            result.append(
+                NativeVtableBinding(
+                    name=ops_name,
+                    struct_name=struct_name,
+                    table_field=table_field,
+                    self_index=self_index,
+                    methods=methods,
+                    realtime_safe=rt_slots,
+                    rename=tuple(vt_rename_items),
                 )
             )
         return tuple(result)

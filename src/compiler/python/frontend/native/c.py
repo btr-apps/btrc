@@ -50,6 +50,7 @@ from .models import (
     NativeSizedResourceOutput,
     NativeSpanProjection,
     NativeStringViewProjection,
+    NativeVtableCall,
 )
 
 if TYPE_CHECKING:
@@ -2870,3 +2871,225 @@ class CNativeImporter:
             )
             identity = ("macro-wrapper", wrapper.macro, wrapper.returns, wrapper.params, wrapper.realtime_safe)
             self._types.add(wrapper.name, decl, identity, call_contract=contract)
+
+    def project_vtables(self, binding):
+        if not binding.vtables:
+            return
+        for vtable in binding.vtables:
+            ops_name = vtable.name
+            if any(name == ops_name for _, name in self._state.declarations) or any(
+                item.name == ops_name for item in self._state.input_classes
+            ):
+                raise NativeImportError(f"conflicting vtables declaration '{ops_name}'")
+            selected = self._state.callback_exports.get(vtable.struct_name)
+            if isinstance(selected, NativeTypedef):
+                struct_native = NativeAlias(
+                    name=selected.name,
+                    underlying=selected.underlying,
+                    qualifiers=NativeQualifiers(nullability="unannotated"),
+                )
+                underlying = selected.underlying
+            elif isinstance(selected, NativeRecordDeclaration):
+                struct_native = selected.record_type
+                underlying = selected.record_type
+            else:
+                raise NativeImportError(f"vtables.{ops_name}: '{vtable.struct_name}' is not a selected C struct")
+            struct_record = self._types.unqualified_native(underlying)
+            struct_layout = (
+                self._state.layouts.get(struct_record.identity) if isinstance(struct_record, NativeRecordType) else None
+            )
+            if struct_layout is None or struct_layout.record_kind != "struct":
+                raise NativeImportError(
+                    f"vtables.{ops_name}: '{vtable.struct_name}' requires a complete selected C struct"
+                )
+            table_type_spelling = ""
+            if vtable.table_field:
+                struct_fields = {f.name: f for f in struct_layout.fields if not f.is_anonymous and not f.is_bitfield}
+                tf = struct_fields.get(vtable.table_field)
+                if tf is None:
+                    raise NativeImportError(
+                        f"vtables.{ops_name}: unknown table-field '{vtable.table_field}' on '{vtable.struct_name}'"
+                    )
+                table_ptr = self._types.unqualified_native(tf.field_type)
+                table_record = (
+                    self._types.unqualified_native(table_ptr.pointee) if isinstance(table_ptr, NativePointer) else None
+                )
+                table_layout = (
+                    self._state.layouts.get(table_record.identity)
+                    if isinstance(table_record, NativeRecordType)
+                    else None
+                )
+                if table_layout is None or table_layout.record_kind != "struct":
+                    raise NativeImportError(
+                        f"vtables.{ops_name}: indirect table '{vtable.table_field}' layout not loaded; "
+                        "select its struct in symbols or specify 'methods'"
+                    )
+                table_type_spelling = self._types.realtime_native_spelling(tf.field_type)
+            else:
+                table_layout = struct_layout
+
+            slot_map: dict[str, tuple[object, NativeFunctionType]] = {}
+            slot_order: list[str] = []
+            for field in table_layout.fields:
+                if field.is_anonymous or field.is_bitfield or not field.name:
+                    continue
+                ptr = self._types.unqualified_native(field.field_type)
+                if not isinstance(ptr, NativePointer):
+                    continue
+                sig = self._types.unqualified_native(ptr.pointee)
+                if not isinstance(sig, NativeFunctionType):
+                    continue
+                slot_map[field.name] = (field, sig)
+                slot_order.append(field.name)
+
+            if vtable.methods:
+                chosen_slots = list(vtable.methods)
+                for slot_name in chosen_slots:
+                    if slot_name not in slot_map:
+                        raise NativeImportError(f"vtables.{ops_name}: unknown function-pointer slot '{slot_name}'")
+            else:
+                if not slot_order:
+                    raise NativeImportError(
+                        f"vtables.{ops_name}: struct '{vtable.struct_name}' has no function-pointer fields"
+                    )
+                chosen_slots = slot_order
+
+            rt_set = set(vtable.realtime_safe)
+            for rt_slot in vtable.realtime_safe:
+                if rt_slot not in slot_map:
+                    raise NativeImportError(
+                        f"vtables.{ops_name}: realtime-safe names unknown function-pointer slot '{rt_slot}'"
+                    )
+            rename_map = dict(vtable.rename)
+            for src_slot in rename_map:
+                if src_slot not in slot_map:
+                    raise NativeImportError(
+                        f"vtables.{ops_name}: rename names unknown function-pointer slot '{src_slot}'"
+                    )
+
+            receiver_base = self._types.type(struct_native)
+            seen_method_names: set[str] = set()
+            class_methods = []
+            for slot_name in chosen_slots:
+                field, signature = slot_map[slot_name]
+                self._types.require_qualified_convention(signature)
+                if signature.variadic:
+                    raise NativeImportError(f"vtables.{ops_name}.{slot_name}: variadic vtable slots are not supported")
+                if self._types.call_nullability(signature.return_type) == "nonnull":
+                    raise NativeImportError(
+                        f"vtables.{ops_name}.{slot_name}: nonnull return contracts on vtable slots are not supported"
+                    )
+                method_name = rename_map.get(slot_name, slot_name)
+                if method_name in seen_method_names:
+                    raise NativeImportError(f"vtables.{ops_name}: duplicate projected method '{method_name}'")
+                seen_method_names.add(method_name)
+
+                self_is_void = False
+                self_is_const = True
+                if vtable.self_index >= 0:
+                    if vtable.self_index >= len(signature.parameters):
+                        raise NativeImportError(
+                            f"vtables.{ops_name}.{slot_name}: self-index {vtable.self_index} out of range"
+                        )
+                    self_native = signature.parameters[vtable.self_index]
+                    self_ptr = self._types.unqualified_native(self_native)
+                    if not isinstance(self_ptr, NativePointer):
+                        raise NativeImportError(
+                            f"vtables.{ops_name}.{slot_name}: self-index parameter must accept a pointer to '{vtable.struct_name}'"
+                        )
+                    self_pointee = self._types.unqualified_native(self_ptr.pointee)
+                    self_is_const = self._types.native_is_const(self_ptr.pointee)
+                    if isinstance(self_pointee, NativeBuiltin) and self_pointee.name == "void":
+                        self_is_void = True
+                    elif not (
+                        isinstance(self_pointee, NativeRecordType) and self_pointee.identity == struct_record.identity
+                    ):
+                        raise NativeImportError(
+                            f"vtables.{ops_name}.{slot_name}: self-index parameter must accept a pointer to '{vtable.struct_name}'"
+                        )
+
+                sem_names = self._types.parameter_names(field.callback_parameters)
+                visible_slots = [idx for idx in range(len(signature.parameters)) if idx != vtable.self_index]
+                visible_names = [sem_names[idx] for idx in visible_slots]
+                receiver_name = "instance"
+                while receiver_name in visible_names:
+                    receiver_name += "_"
+                receiver_type = replace(receiver_base, pointer_depth=1, is_const=self_is_const)
+
+                fn_params = [ast.Param(type=receiver_type, name=receiver_name)]
+                method_params = [ast.Param(type=receiver_type, name=receiver_name)]
+                nonnull_params = [False]
+                for idx in visible_slots:
+                    p_native = signature.parameters[idx]
+                    p_type = self._types.call_type(p_native, parameter=True)
+                    p_name = sem_names[idx]
+                    fn_params.append(ast.Param(type=p_type, name=p_name))
+                    method_params.append(ast.Param(type=p_type, name=p_name))
+                    nonnull_params.append(self._types.call_nullability(p_native) == "nonnull")
+
+                return_type = self._types.call_type(signature.return_type)
+                is_rt = slot_name in rt_set
+                internal_name = f"{ops_name}__vtable_{method_name}"
+                internal_decl = ast.FunctionDecl(
+                    name=internal_name,
+                    return_type=return_type,
+                    params=fn_params,
+                    body=None,
+                )
+                vtable_call = NativeVtableCall(
+                    ops_name=ops_name,
+                    slot_name=slot_name,
+                    table_field=vtable.table_field,
+                    table_type=table_type_spelling,
+                    self_index=vtable.self_index,
+                    self_is_void=self_is_void,
+                    self_is_const=self_is_const,
+                )
+                contract = NativeCallContract(
+                    nonnull_parameters=tuple(nonnull_params),
+                    nonnull_return=False,
+                    read_only_borrows=tuple(False for _ in fn_params),
+                    realtime_safe=is_rt,
+                    resource_parameters=tuple("" for _ in fn_params),
+                    transparent_parameters=tuple(False for _ in fn_params),
+                    vtable_call=vtable_call,
+                )
+                identity = (
+                    "vtable",
+                    ops_name,
+                    slot_name,
+                    vtable.struct_name,
+                    vtable.table_field,
+                    vtable.self_index,
+                    self._types.type_identity(signature),
+                    is_rt,
+                )
+                self._types.add(internal_name, internal_decl, identity, call_contract=contract)
+
+                call_expr = ast.CallExpr(
+                    callee=ast.Identifier(name=internal_name),
+                    args=[ast.Identifier(name=param.name) for param in method_params],
+                )
+                body_stmt = (
+                    ast.ExprStmt(expr=call_expr)
+                    if return_type.base == "void" and return_type.pointer_depth == 0
+                    else ast.ReturnStmt(value=call_expr)
+                )
+                class_methods.append(
+                    ast.MethodDecl(
+                        access="class",
+                        name=method_name,
+                        return_type=return_type,
+                        params=method_params,
+                        body=ast.Block(statements=[body_stmt]),
+                    )
+                )
+
+            self._state.input_classes.append(
+                ast.ClassDecl(
+                    name=ops_name,
+                    is_abstract=True,
+                    members=class_methods,
+                    source_file=NativeGeneratedSource(binding.module),
+                )
+            )

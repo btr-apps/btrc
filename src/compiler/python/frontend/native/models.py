@@ -524,6 +524,19 @@ class NativeSpanProjection:
 
 
 @dataclass(frozen=True)
+class NativeVtableCall:
+    """Checked indirect call through a C struct's function-pointer vtable slot."""
+
+    ops_name: str
+    slot_name: str
+    table_field: str = ""
+    table_type: str = ""
+    self_index: int = -1
+    self_is_void: bool = False
+    self_is_const: bool = False
+
+
+@dataclass(frozen=True)
 class NativeCallContract:
     """Checks at a native call boundary, including calls through function values."""
 
@@ -563,6 +576,7 @@ class NativeCallContract:
     error_outputs: tuple[int, ...] = ()
     span_parameters: tuple[NativeSpanProjection, ...] = ()
     native_callee: str = ""
+    vtable_call: NativeVtableCall | None = None
 
     @property
     def returns_owned(self):
@@ -601,6 +615,7 @@ class NativeCallContract:
             or any(self.transparent_parameters)
             or self.span_parameters
             or bool(self.native_callee)
+            or self.vtable_call is not None
             else name
         )
 

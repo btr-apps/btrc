@@ -730,6 +730,13 @@ class NativeTypeImporter {
 			if (a.parameterIndex != b.parameterIndex || a.lengthIndex != b.lengthIndex || a.lengthCType != b.lengthCType || a.lengthMax != b.lengthMax || a.isVoidPointer != b.isVoidPointer || a.isConst != b.isConst || a.nonnullData != b.nonnullData) { return false; }
 		}
 		if (left.nativeCallee != right.nativeCallee) { return false; }
+		if (left.vtableCall == null || right.vtableCall == null) {
+			if (left.vtableCall != right.vtableCall) { return false; }
+		} else {
+			var va = left.vtableCall;
+			var vb = right.vtableCall;
+			if (va.opsName != vb.opsName || va.slotName != vb.slotName || va.tableField != vb.tableField || va.tableType != vb.tableType || va.selfIndex != vb.selfIndex || va.selfIsVoid != vb.selfIsVoid || va.selfIsConst != vb.selfIsConst) { return false; }
+		}
 		if (left.recordInputs.length != right.recordInputs.length) { return false; }
 		if (left.recordTypes.length != right.recordTypes.length) { return false; }
 		for name in left.recordTypes.keys() {

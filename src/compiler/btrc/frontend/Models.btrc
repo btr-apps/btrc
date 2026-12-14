@@ -1015,6 +1015,25 @@ class FeNativeSpanProjection {
 	}
 }
 
+class FeNativeVtableCall {
+	public string opsName;
+	public string slotName;
+	public string tableField;
+	public string tableType;
+	public int selfIndex;
+	public bool selfIsVoid;
+	public bool selfIsConst;
+	public FeNativeVtableCall(string opsName, string slotName, string tableField = "", string tableType = "", int selfIndex = -1, bool selfIsVoid = false, bool selfIsConst = false) {
+		self.opsName = opsName;
+		self.slotName = slotName;
+		self.tableField = tableField;
+		self.tableType = tableType;
+		self.selfIndex = selfIndex;
+		self.selfIsVoid = selfIsVoid;
+		self.selfIsConst = selfIsConst;
+	}
+}
+
 class FeNativeCallContract {
 	/* Native parameter positions of an Objective-C method's NSError**
 	 * error-outputs; the BTRC method omits them (F1). */
@@ -1049,6 +1068,7 @@ class FeNativeCallContract {
 	public Map<string, FeNativeRecordInput> recordTypes;
 	public Vector<FeNativeSpanProjection> spanParameters = [];
 	public string nativeCallee = "";
+	public FeNativeVtableCall? vtableCall = null;
 	public FeNativeCallContract() {
 		self.nonnullParameters = [];
 		self.readOnlyBorrows = [];
@@ -1075,6 +1095,7 @@ class FeNativeCallContract {
 		if (self.transparentParameters.contains(true)) { return "__btrc_native_" + name; }
 		if (self.spanParameters.length > 0) { return "__btrc_native_" + name; }
 		if (!self.nativeCallee.isEmpty()) { return "__btrc_native_" + name; }
+		if (self.vtableCall != null) { return "__btrc_native_" + name; }
 		if (self.recordOutput != null || self.ownedOutput != null || self.copiedResult != null || self.copiedInput != null) { return "__btrc_native_" + name; }
 		if (self.callbacks.length > 0) { return "__btrc_native_" + name; }
 		if (!self.resourceResult.isEmpty()) { return "__btrc_native_" + name; }

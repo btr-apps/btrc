@@ -1581,6 +1581,203 @@ class CNativeImporter {
 		}
 	}
 
+	public void projectVtables(FeNativeBinding binding) {
+		if (binding.vtables.length == 0) { return; }
+		for vtable in binding.vtables {
+			string opsName = vtable.name;
+			for existing in self.state.declarations {
+				string existingName = existing.declaration.kind == NK_TYPEDEF_DECL ? existing.declaration.alias : existing.declaration.name;
+				if (existingName == opsName) { self.state.fail(f"conflicting vtables declaration '{opsName}'"); }
+			}
+			for existing in self.state.inputClasses {
+				if (existing.declaration.name == opsName) { self.state.fail(f"conflicting vtables declaration '{opsName}'"); }
+			}
+			if (!self.state.callbackExports.has(vtable.structName)) { self.state.fail(f"vtables.{opsName}: '{vtable.structName}' is not a selected C struct"); }
+			NativeNode selected = self.state.callbackExports.get(vtable.structName);
+			NativeNode structNative = NativeNode();
+			NativeNode underlying = NativeNode();
+			if (selected.kind == NNK_NATIVE_TYPEDEF) {
+				structNative.kind = NNK_NATIVE_ALIAS;
+				structNative.name = selected.name;
+				structNative.underlying = selected.underlying;
+				structNative.qualifiers = NativeNode();
+				structNative.qualifiers.kind = NNK_NATIVE_QUALIFIERS;
+				structNative.qualifiers.nullability = "unannotated";
+				underlying = selected.underlying;
+			} else if (selected.kind == NNK_NATIVE_RECORD_DECLARATION) {
+				structNative = selected.recordType;
+				underlying = selected.recordType;
+			} else {
+				self.state.fail(f"vtables.{opsName}: '{vtable.structName}' is not a selected C struct");
+			}
+			NativeNode structRecord = self.types.unqualifiedNative(underlying);
+			if (structRecord.kind != NNK_NATIVE_RECORD_TYPE || !self.state.layouts.has(structRecord.identity) || self.state.layouts.get(structRecord.identity).recordKind != "struct") {
+				self.state.fail(f"vtables.{opsName}: '{vtable.structName}' requires a complete selected C struct");
+			}
+			NativeNode structLayout = self.state.layouts.get(structRecord.identity);
+			NativeNode tableLayout = structLayout;
+			string tableTypeSpelling = "";
+			if (!vtable.tableField.isEmpty()) {
+				NativeNode? tf = null;
+				for field in structLayout.fields {
+					if (!field.isAnonymous && !field.isBitfield && field.name == vtable.tableField) { tf = field; break; }
+				}
+				if (tf == null) { self.state.fail(f"vtables.{opsName}: unknown table-field '{vtable.tableField}' on '{vtable.structName}'"); }
+				NativeNode tablePtr = self.types.unqualifiedNative(tf.fieldType);
+				if (tablePtr.kind != NNK_NATIVE_POINTER) { self.state.fail(f"vtables.{opsName}: indirect table '{vtable.tableField}' layout not loaded; select its struct in symbols or specify 'methods'"); }
+				NativeNode tableRecord = self.types.unqualifiedNative(tablePtr.pointee);
+				if (tableRecord.kind != NNK_NATIVE_RECORD_TYPE || !self.state.layouts.has(tableRecord.identity) || self.state.layouts.get(tableRecord.identity).recordKind != "struct") {
+					self.state.fail(f"vtables.{opsName}: indirect table '{vtable.tableField}' layout not loaded; select its struct in symbols or specify 'methods'");
+				}
+				tableLayout = self.state.layouts.get(tableRecord.identity);
+				tableTypeSpelling = self.types.realtimeNativeSpelling(tf.fieldType);
+			}
+			Map<string, NativeNode> slotFields = {};
+			Map<string, NativeNode> slotSignatures = {};
+			Vector<string> slotOrder = [];
+			for field in tableLayout.fields {
+				if (field.isAnonymous || field.isBitfield || field.name.isEmpty()) { continue; }
+				NativeNode ptr = self.types.unqualifiedNative(field.fieldType);
+				if (ptr.kind != NNK_NATIVE_POINTER) { continue; }
+				NativeNode sig = self.types.unqualifiedNative(ptr.pointee);
+				if (sig.kind != NNK_NATIVE_FUNCTION_TYPE) { continue; }
+				slotFields.put(field.name, field);
+				slotSignatures.put(field.name, sig);
+				slotOrder.push(field.name);
+			}
+			Vector<string> chosenSlots = [];
+			if (vtable.methods.length > 0) {
+				for slotName in vtable.methods {
+					if (!slotFields.has(slotName)) { self.state.fail(f"vtables.{opsName}: unknown function-pointer slot '{slotName}'"); }
+					chosenSlots.push(slotName);
+				}
+			} else {
+				if (slotOrder.length == 0) { self.state.fail(f"vtables.{opsName}: struct '{vtable.structName}' has no function-pointer fields"); }
+				chosenSlots = slotOrder;
+			}
+			for rtSlot in vtable.realtimeSafe {
+				if (!slotFields.has(rtSlot)) { self.state.fail(f"vtables.{opsName}: realtime-safe names unknown function-pointer slot '{rtSlot}'"); }
+			}
+			for srcSlot in vtable.rename.keys() {
+				if (!slotFields.has(srcSlot)) { self.state.fail(f"vtables.{opsName}: rename names unknown function-pointer slot '{srcSlot}'"); }
+			}
+			Node owner = self.types.node(NK_CLASS_DECL);
+			owner.name = opsName;
+			owner.isAbstract = true;
+			owner.sourceFile = binding.module;
+			Map<string, bool> seenMethodNames = {};
+			for slotName in chosenSlots {
+				NativeNode field = slotFields.get(slotName);
+				NativeNode signature = slotSignatures.get(slotName);
+				self.types.requireQualifiedConvention(signature);
+				if (signature.variadic) { self.state.fail(f"vtables.{opsName}.{slotName}: variadic vtable slots are not supported"); }
+				if (self.types.callNullability(signature.returnType) == "nonnull") { self.state.fail(f"vtables.{opsName}.{slotName}: nonnull return contracts on vtable slots are not supported"); }
+				string methodName = vtable.rename.has(slotName) ? vtable.rename.get(slotName) : slotName;
+				if (seenMethodNames.has(methodName)) { self.state.fail(f"vtables.{opsName}: duplicate projected method '{methodName}'"); }
+				seenMethodNames.put(methodName, true);
+				bool selfIsVoid = false;
+				bool selfIsConst = true;
+				if (vtable.selfIndex >= 0) {
+					if (vtable.selfIndex >= signature.parameters.length) { self.state.fail(f"vtables.{opsName}.{slotName}: self-index {vtable.selfIndex} out of range"); }
+					NativeNode selfNative = signature.parameters.get(vtable.selfIndex);
+					NativeNode selfPtr = self.types.unqualifiedNative(selfNative);
+					if (selfPtr.kind != NNK_NATIVE_POINTER) { self.state.fail(f"vtables.{opsName}.{slotName}: self-index parameter must accept a pointer to '{vtable.structName}'"); }
+					NativeNode selfPointee = self.types.unqualifiedNative(selfPtr.pointee);
+					selfIsConst = self.types.nativeIsConst(selfPtr.pointee);
+					if (selfPointee.kind == NNK_NATIVE_BUILTIN && selfPointee.name == "void") { selfIsVoid = true; }
+					else if (!(selfPointee.kind == NNK_NATIVE_RECORD_TYPE && selfPointee.identity == structRecord.identity)) {
+						self.state.fail(f"vtables.{opsName}.{slotName}: self-index parameter must accept a pointer to '{vtable.structName}'");
+					}
+				}
+				Vector<string> semNames = self.types.semanticNames(field.callbackParameters);
+				Vector<int> visibleSlots = [];
+				Vector<string> visibleNames = [];
+				for idx in range(signature.parameters.length) {
+					if (idx != vtable.selfIndex) {
+						visibleSlots.push(idx);
+						visibleNames.push(semNames.get(idx));
+					}
+				}
+				string receiverName = "instance";
+				while (visibleNames.contains(receiverName)) { receiverName = receiverName + "_"; }
+				Node fnReceiverType = self.types.type(structNative);
+				fnReceiverType.pointerDepth = 1;
+				fnReceiverType.isConst = selfIsConst;
+				Node methodReceiverType = self.types.type(structNative);
+				methodReceiverType.pointerDepth = 1;
+				methodReceiverType.isConst = selfIsConst;
+				string internalName = opsName + "__vtable_" + methodName;
+				Node internalDecl = self.types.node(NK_FUNCTION_DECL);
+				internalDecl.name = internalName;
+				Node returnType = self.types.callType(signature.returnType);
+				internalDecl.returnType = returnType;
+				Node methodDecl = self.types.node(NK_METHOD_DECL);
+				methodDecl.access = "class";
+				methodDecl.name = methodName;
+				methodDecl.returnType = self.types.callType(signature.returnType);
+				var contract = FeNativeCallContract();
+				bool isRt = vtable.realtimeSafe.contains(slotName);
+				contract.realtimeSafe = isRt;
+				contract.vtableCall = FeNativeVtableCall(opsName, slotName, vtable.tableField, tableTypeSpelling, vtable.selfIndex, selfIsVoid, selfIsConst);
+				Node fnRecvParam = self.types.node(NK_PARAM);
+				fnRecvParam.name = receiverName;
+				fnRecvParam.type = fnReceiverType;
+				internalDecl.paramsMut().push(fnRecvParam);
+				Node methodRecvParam = self.types.node(NK_PARAM);
+				methodRecvParam.name = receiverName;
+				methodRecvParam.type = methodReceiverType;
+				methodDecl.paramsMut().push(methodRecvParam);
+				contract.nonnullParameters.push(false);
+				contract.readOnlyBorrows.push(false);
+				contract.resourceParameters.push("");
+				contract.transparentParameters.push(false);
+				Node callExpr = self.types.node(NK_CALL_EXPR);
+				Node calleeId = self.types.node(NK_IDENTIFIER);
+				calleeId.name = internalName;
+				callExpr.callee = calleeId;
+				Node recvArg = self.types.node(NK_IDENTIFIER);
+				recvArg.name = receiverName;
+				callExpr.argsMut().push(recvArg);
+				for idx in visibleSlots {
+					NativeNode pNative = signature.parameters.get(idx);
+					string pName = semNames.get(idx);
+					Node fnParam = self.types.node(NK_PARAM);
+					fnParam.name = pName;
+					fnParam.type = self.types.callType(pNative, true);
+					internalDecl.paramsMut().push(fnParam);
+					Node methodParam = self.types.node(NK_PARAM);
+					methodParam.name = pName;
+					methodParam.type = self.types.callType(pNative, true);
+					methodDecl.paramsMut().push(methodParam);
+					contract.nonnullParameters.push(self.types.callNullability(pNative) == "nonnull");
+					contract.readOnlyBorrows.push(false);
+					contract.resourceParameters.push("");
+					contract.transparentParameters.push(false);
+					Node argId = self.types.node(NK_IDENTIFIER);
+					argId.name = pName;
+					callExpr.argsMut().push(argId);
+				}
+				string identity = f"vtable:{opsName}:{slotName}:{vtable.structName}:{vtable.tableField}:{vtable.selfIndex}:" + self.types.typeIdentity(signature) + f":{isRt}";
+				self.types.add(internalName, internalDecl, identity, "", false, contract);
+				Node bodyStmt = Node();
+				if (returnType.base == "void" && returnType.pointerDepth == 0) {
+					bodyStmt = self.types.node(NK_EXPR_STMT);
+					bodyStmt.expr = callExpr;
+				} else {
+					bodyStmt = self.types.node(NK_RETURN_STMT);
+					bodyStmt.valueNode = callExpr;
+				}
+				Node bodyBlock = self.types.node(NK_BLOCK);
+				bodyBlock.statementsMut().push(bodyStmt);
+				methodDecl.bodyNode = bodyBlock;
+				owner.membersMut().push(methodDecl);
+			}
+			var generated = FeNativeImportedDeclaration(owner, binding.module, binding.header);
+			generated.generatedInput = true;
+			self.state.inputClasses.push(generated);
+		}
+	}
+
 	private FeNativeImportedDeclaration selectedDeclaration(string module, string name) {
 		for imported in self.state.declarations {
 			if (imported.module == module && imported.declaration.name == name) { return imported; }

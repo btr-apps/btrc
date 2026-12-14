@@ -714,6 +714,7 @@ class NativeDeclarationImporter:
                     self._c.import_declaration(declaration)
                 self._c.project_enums(binding)
                 self._c.project_macro_wrappers(binding)
+                self._c.project_vtables(binding)
                 self._c.project_realtime_callbacks(binding)
                 self._c.project_callback_tables(binding)
                 self._com.project_com_interfaces(binding)
@@ -997,6 +998,13 @@ class NativeDeclarationImporter:
                         for resource in binding.resources
                         if resource.ownership == "com"
                         for slot in ("QueryInterface", "AddRef", "Release")
+                    }
+                    # An indirect vtable binding's listed slots load its table layout without exporting the table.
+                    | {
+                        f"{vtable.struct_name}.{vtable.table_field}.{slot}"
+                        for vtable in binding.vtables
+                        if vtable.table_field and vtable.methods
+                        for slot in vtable.methods
                     }
                 )
             ),
