@@ -1,7 +1,9 @@
 /* Real read-only snapshot budget, exact-read, replacement, mutation, and
  * lifecycle coverage. POSIX calls are confined to test setup and races. */
+import Library.Core.Time.Timer;
 import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileTree;
 import Library.System.FileSystem.IO;
 import Library.Testing.Expect;
 
@@ -89,6 +91,35 @@ int main() {
 	Expect.isTrue(snapshot.readExactAt(5LL, 1).error().kind() == FS_INVALID_ARGUMENT);
 	Expect.isFalse(snapshot.readExactAt(-1LL, 1).ok());
 
+#if !defined(_WIN32)
+	/* Pure st_ctime metadata updates (such as macOS FileProvider dataless
+	 * hydration, xattr updates, or same-mode chmod) must keep sameVersion,
+	 * cacheToken, FileRevision, openFileExact, and RegularFileSnapshot reads valid. */
+	FileSnapshot beforeCtime = snapshot.revision();
+	FileRevision beforeRevision = FileSystem.revision(beforeCtime);
+	FileSnapshot afterCtime = beforeCtime;
+	for (int attempt = 0; attempt < 200; attempt++) {
+		Timer.sleepMillis(10);
+		Expect.intEq(FileSystem.chmod(path, 0o600), 0);
+		FileSnapshotResult refreshed = FileSystem.inspectExact(path);
+		Expect.isTrue(refreshed.ok());
+		afterCtime = refreshed.value();
+		if (!beforeCtime.sameStatusVersion(afterCtime)) { break; }
+	}
+	Expect.isFalse(beforeCtime.sameStatusVersion(afterCtime));
+	Expect.isTrue(beforeCtime.statusCacheToken() != afterCtime.statusCacheToken());
+	Expect.isTrue(beforeCtime.sameVersion(afterCtime));
+	Expect.isTrue(beforeCtime.cacheToken() == afterCtime.cacheToken());
+	Expect.isTrue(FileSystem.revision(afterCtime) == beforeRevision);
+	ExactBytesRead afterHydration = snapshot.readExactAt(0LL, 5);
+	Expect.isTrue(afterHydration.ok());
+	Expect.isTrue(afterHydration.value() == content);
+	FileHandleOpen reopenedAfterCtime = FileSystem.openFileExact(path);
+	Expect.isTrue(reopenedAfterCtime.ok());
+	Expect.isTrue(reopenedAfterCtime.value().openedSnapshot().sameVersion(beforeCtime));
+	Expect.isTrue(reopenedAfterCtime.value().close().kind() == FS_CLOSED_NOW);
+#endif
+
 	/* Changing the held object's size invalidates the opened revision. */
 	int appender = open(path, (int)O_WRONLY | (int)O_APPEND | (int)O_CLOEXEC);
 	Expect.isTrue(appender >= 0);
@@ -99,6 +130,43 @@ int main() {
 	Expect.isFalse(mutated.ok());
 	Expect.isTrue(mutated.error().kind() == FS_CHANGED);
 	Expect.isTrue(snapshot.close().kind() == FS_CLOSED_NOW);
+
+#if !defined(_WIN32)
+	/* Same-size in-place content mutation (advancing mtime) still yields FS_CHANGED. */
+	string mtimePath = PathTools.join(root, "mtime-mutated.psarc");
+	writeBytes(mtimePath, content);
+	RegularFileSnapshotOpen mtimeOpen = FileSystem.openRegularFileSnapshot(mtimePath, 5LL);
+	Expect.isTrue(mtimeOpen.ok());
+	RegularFileSnapshot mtimeSnapshot = mtimeOpen.value();
+	FileSnapshot beforeMtime = mtimeSnapshot.revision();
+	for (int attempt = 0; attempt < 200; attempt++) {
+		Timer.sleepMillis(10);
+		int overwriter = open(mtimePath, (int)O_WRONLY | (int)O_CLOEXEC);
+		Expect.isTrue(overwriter >= 0);
+		Expect.intEq(write(overwriter, "Z", (size_t)1), (ssize_t)1);
+		Expect.intEq(fsync(overwriter), 0);
+		Expect.intEq(close(overwriter), 0);
+		FileSnapshotResult checkMtime = FileSystem.inspectExact(mtimePath);
+		Expect.isTrue(checkMtime.ok());
+		if (!beforeMtime.sameVersion(checkMtime.value())) { break; }
+	}
+	ExactBytesRead mtimeMutated = mtimeSnapshot.readExactAt(0LL, 5);
+	Expect.isFalse(mtimeMutated.ok());
+	Expect.isTrue(mtimeMutated.error().kind() == FS_CHANGED);
+	Expect.isTrue(mtimeSnapshot.close().kind() == FS_CLOSED_NOW);
+
+	/* Permission-mode change on the held object still yields FS_CHANGED. */
+	string modePath = PathTools.join(root, "mode-mutated.psarc");
+	writeBytes(modePath, content);
+	RegularFileSnapshotOpen modeOpen = FileSystem.openRegularFileSnapshot(modePath, 5LL);
+	Expect.isTrue(modeOpen.ok());
+	RegularFileSnapshot modeSnapshot = modeOpen.value();
+	Expect.intEq(FileSystem.chmod(modePath, 0o644), 0);
+	ExactBytesRead modeMutated = modeSnapshot.readExactAt(0LL, 5);
+	Expect.isFalse(modeMutated.ok());
+	Expect.isTrue(modeMutated.error().kind() == FS_CHANGED);
+	Expect.isTrue(modeSnapshot.close().kind() == FS_CLOSED_NOW);
+#endif
 
 	string mutatedPath = PathTools.join(root, "mutated.psarc");
 	Expect.intEq(rename(path, mutatedPath), 0);

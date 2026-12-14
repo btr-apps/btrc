@@ -171,8 +171,10 @@ enum FileKind {
 /// identity, mode and times.
 ///
 /// A snapshot never changes once made. `sameObject` compares identity, the device
-/// and inode. `sameVersion` also compares kind, size, mode and the modification
-/// and status-change times, so a file rewritten in place gets a new version.
+/// and inode. `sameVersion` also compares kind, size, mode and modification time,
+/// ignoring volatile status-change time (`st_ctime`) so cloud-storage hydration
+/// or harmless metadata updates do not look like content writes; use
+/// `sameStatusVersion` when inode metadata changes must also invalidate a check.
 ///
 /// @platform windows partial The device is the volume serial number and the
 /// inode the 64-bit file ID. The mode is made up from the attributes (`0666`, or
@@ -294,11 +296,23 @@ class FileSnapshot {
 	/// @returns false when `other` is null
 	public bool sameImmutableVersion(FileSnapshot other) { return other != null && self._kind == other._kind && self._size == other._size && self._mode == other._mode && self._modifiedSeconds == other._modifiedSeconds && self._modifiedNanoseconds == other._modifiedNanoseconds; }
 
-	/// Whether two snapshots describe the same object in the same state.
+	/// Whether two snapshots describe the same object with the same content metadata.
 	///
-	/// @returns true when `sameObject` holds and kind, size, mode, modification time
-	/// and change time are all equal; false when `other` is null
-	public bool sameVersion(FileSnapshot other) { return self.sameObject(other) && self._kind == other._kind && self._size == other._size && self._mode == other._mode && self._modifiedSeconds == other._modifiedSeconds && self._modifiedNanoseconds == other._modifiedNanoseconds && self._changedSeconds == other._changedSeconds && self._changedNanoseconds == other._changedNanoseconds; }
+	/// Ignores the status-change time (`st_ctime` / NTFS `ChangeTime`), which cloud
+	/// storage providers (macOS FileProvider dataless hydration, Windows Cloud
+	/// Files) and harmless metadata updates can advance without altering file bytes.
+	/// Use `sameStatusVersion` to include status-change time as well.
+	///
+	/// @returns true when `sameObject` holds and kind, size, mode and modification
+	/// time are all equal; false when `other` is null
+	public bool sameVersion(FileSnapshot other) { return self.sameObject(other) && self._kind == other._kind && self._size == other._size && self._mode == other._mode && self._modifiedSeconds == other._modifiedSeconds && self._modifiedNanoseconds == other._modifiedNanoseconds; }
+
+	/// Whether two snapshots describe the same object in the exact same inode state,
+	/// including status-change time (`st_ctime` / NTFS `ChangeTime`).
+	///
+	/// @returns true when `sameVersion` holds and the status-change time is also
+	/// equal; false when `other` is null
+	public bool sameStatusVersion(FileSnapshot other) { return self.sameVersion(other) && self._changedSeconds == other._changedSeconds && self._changedNanoseconds == other._changedNanoseconds; }
 
 	private void appendU64(Bytes bytes, unsigned long long value) {
 		for (int shift = 0; shift < 64; shift = shift + 8) {
@@ -306,11 +320,33 @@ class FileSnapshot {
 		}
 	}
 
-	/// The snapshot as bytes, for use in a cache key.
+	/// The snapshot's content-version identity as bytes, for use in a cache key.
 	///
-	/// @returns 73 bytes: a format byte (1), then the nine fields as little-endian
-	/// 64-bit values in constructor order
+	/// Excludes the status-change time (`st_ctime` / NTFS `ChangeTime`) so
+	/// cloud-storage hydration and harmless metadata updates keep cache keys stable.
+	/// Use `statusCacheToken` when inode metadata changes must invalidate the key.
+	///
+	/// @returns 57 bytes: a format byte (2), then kind, size, device, inode, mode
+	/// and modification time (seconds, nanoseconds) as little-endian 64-bit values
 	public Bytes cacheToken() {
+		Bytes token = Bytes();
+		token.append(2);
+		self.appendU64(token, (unsigned long long)self._kind);
+		self.appendU64(token, (unsigned long long)self._size);
+		self.appendU64(token, self._device);
+		self.appendU64(token, self._inode);
+		self.appendU64(token, self._mode);
+		self.appendU64(token, self._modifiedSeconds);
+		self.appendU64(token, self._modifiedNanoseconds);
+		return token;
+	}
+
+	/// The full snapshot including status-change time as bytes, for tamper-evident
+	/// receipts that must detect `utime`-restored writes or inode metadata changes.
+	///
+	/// @returns 73 bytes: a format byte (1), then all nine fields as little-endian
+	/// 64-bit values in constructor order
+	public Bytes statusCacheToken() {
 		Bytes token = Bytes();
 		token.append(1);
 		self.appendU64(token, (unsigned long long)self._kind);

@@ -736,9 +736,9 @@ class ExactFileSnapshot {
 /// version that was opened.
 ///
 /// Before and after every read, the file's current snapshot must be the same
-/// version as at the open: the same object, kind, size, mode and times. A read
-/// therefore never returns bytes of a file that changed, and the size is fixed
-/// at the open.
+/// version as at the open: the same object, kind, size, mode and modification
+/// time. A read therefore never returns bytes of a file that changed, and the
+/// size is fixed at the open.
 ///
 /// @example
 ///     import Library.System.FileSystem;
