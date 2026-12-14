@@ -170,6 +170,10 @@ void sanitize(Array<float> xs, int n) {
 	for (size_t i = 0; i < dst.length; i++) { dst[i] = dst[i] * gain + src[i]; }
 }
 
+@realtime void spanCastZeroInit(Span<float> dst, Span<const float> src) {
+	for (size_t i = (size_t)0; i < dst.length; i++) { dst[i] = dst[i] + src[i]; }
+}
+
 void spanShiftRead(Span<const int> src, Span<int> dst, size_t offset, size_t n) {
 	for (size_t i = 0; i < n; i++) { dst[i] = src[i + offset] * 2; }
 }
@@ -246,6 +250,7 @@ int main() {
 	float sdst[4] = {1.0f, 2.0f, 3.0f, 4.0f};
 	const float ssrc[4] = {0.5f, 0.5f, 0.5f, 0.5f};
 	spanGainMix(Span(sdst), Span(ssrc), 2.0f);
+	spanCastZeroInit(Span(sdst), Span(ssrc));
 	print(f"spanGain {sdst[0]} {sdst[3]}");
 	const int ssrcInt[4] = {1, 2, 3, 4};
 	int sdstInt[4] = {0, 0, 0, 0};
@@ -282,7 +287,7 @@ shrinking 3 global 6 caught -1990
 nested 15 calls 28.000000
 sanitize 0.000000 2.000000 -3.000000
 track 5.000000
-spanGain 2.500000 8.500000
+spanGain 3.000000 9.000000
 spanShift0 2 8
 spanShift1: Span index out of bounds last=8
 spanCompound 7 11
@@ -318,6 +323,7 @@ VERSIONED = {
     # Span<T> loops hoist data != NULL and bounds checks, without assuming
     # restrict on borrowed views.
     "spanGainMix": (True, False),
+    "spanCastZeroInit": (True, False),
     "spanShiftRead": (True, False),
     "spanCompound": (True, False),
     # Non-linear Span index refuses versioning.
