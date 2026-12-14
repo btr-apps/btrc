@@ -1039,7 +1039,7 @@ symbols = [
 	"-[NSClipView setPostsBoundsChangedNotifications:]", "-[NSClipView setPostsFrameChangedNotifications:]", "NSViewBoundsDidChangeNotification", "NSViewFrameDidChangeNotification",
 	"+[NSThread isMainThread]", "+[NSScrollView new]", "+[NSView new]",
 	"-[NSView frame]", "-[NSView setFrame:]",
-	"-[NSScrollView setBorderType:]", "NSNoBorder", "-[NSScrollView setDrawsBackground:]",
+	"-[NSScrollView setBorderType:]", "NSNoBorder", "-[NSScrollView setDrawsBackground:]", "-[NSScrollView setAutomaticallyAdjustsContentInsets:]",
 	"-[NSScrollView setHasVerticalScroller:]", "-[NSScrollView setHasHorizontalScroller:]",
 	"-[NSScrollView setAutohidesScrollers:]", "-[NSScrollView setScrollerStyle:]", "NSScrollerStyleOverlay", "NSScrollerStyleLegacy", "-[NSScrollView flashScrollers]",
 	"-[NSScrollView setDocumentView:]", "-[NSScrollView documentView]", "-[NSScrollView contentView]",

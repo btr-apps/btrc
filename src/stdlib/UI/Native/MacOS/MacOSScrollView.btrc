@@ -29,6 +29,7 @@ class MacOSScrollLayout implements IMacOSContainerLayout {
 		scroll.setHasVerticalScroller(true);
 		scroll.setHasHorizontalScroller(true);
 		scroll.setAutohidesScrollers(true);
+		scroll.setAutomaticallyAdjustsContentInsets(false);
 		scroll.setScrollerStyle(NSScrollerStyleOverlay);
 		scroll.setDocumentView(document);
 		self._scroll = scroll;
@@ -179,7 +180,10 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 		self._state.requireMutation(); self.check(); if (self._context == null) { throw "Scroll observation requires an application context"; } if (self._closed) { throw "Scroll observation is closed"; }
 		if (self._changes != null && self._changes.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing scroll observer first"; }
 		var channel = new ControlEventChannel<IScrollControlEventHandler, ScrollControlEvent>(self._state.events(), MacOSViewObservation(self._state), receiver, MacOSScrollObservation.deliver, owner, self._state.events().captureEnabled() ? CONTROL_CAPTURE_OBSERVER : CONTROL_CAPTURE_LEGACY);
-		self._state.ownChannel(channel); self._changes = channel; self.readBaseline(); self._pending = null; self._deferred = false; return channel;
+		self._state.ownChannel(channel); self._changes = channel;
+		self._mutations++;
+		try { self._layout.nativeControl().tile(); } finally { self._mutations--; }
+		self.readBaseline(); self._pending = null; self._deferred = false; return channel;
 	}
 
 	public void beginMutation() { self._mutations++; }

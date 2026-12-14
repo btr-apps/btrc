@@ -89,6 +89,17 @@ interface IImageGalleryZoomHandler {
 	void onViewerZoomChanged(int itemIndex, double zoom);
 }
 
+/// Optional host hook invoked when viewer dismissal begins, before measuring the dismiss target tile.
+///
+/// Hosts that collapse sidebars or adjust chrome in viewer mode can restore their grid layout and
+/// call `view.arrange(...)` synchronously here (calling `ImageGallery.noteDismissStageShift(...)`
+/// if the view's window-space origin shifted) so the fly-back lands directly on the final grid cell
+/// with zero post-dismiss shift.
+interface IImageGalleryDismissHandler {
+	/// Runs at the start of `dismissViewer()` before the target grid tile is measured.
+	void onViewerDismissStarting(ImageGallery gallery);
+}
+
 /// Forwards native pointer input to the image gallery.
 class ImageGalleryPointerAdapter implements IViewPointerHandler {
 	private ImageGallery _gallery;
@@ -223,6 +234,11 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private IImageGalleryPointerInterceptor? _pointerInterceptor = null;
 	private IImageGalleryGridPointerInterceptor? _gridPointerInterceptor = null;
 	private IImageGalleryZoomHandler? _zoomHandler = null;
+	private IImageGalleryDismissHandler? _dismissHandler = null;
+	private ImageGridTileRect? _lastDismissTargetRect = null;
+	private double _pendingDismissOriginShiftX = 0.0;
+	private double _pendingDismissOriginShiftY = 0.0;
+	private int _lastPublishedOrderCount = 0;
 	private double _lastNotifiedZoom = 1.0;
 	private int _lastNotifiedZoomItem = -1;
 	private int _viewerOverrideItem = -1;
@@ -328,6 +344,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		for (int i = 0; i < count; i++) { self._published.append(i); }
 		self._indexedOrder = self._published;
 		self._visibleOrder = self._published.items();
+		self._lastPublishedOrderCount = self._visibleOrder.length;
 
 		try {
 			view.onPointer(ImageGalleryPointerAdapter(self), scope);
@@ -405,6 +422,27 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Installs an observer for changes in viewer zoom.
 	public void setZoomHandler(IImageGalleryZoomHandler? handler) { self._zoomHandler = handler; }
+
+	/// Installs an optional hook invoked at the start of `dismissViewer()` before target tile measurement.
+	public void setDismissHandler(IImageGalleryDismissHandler? handler) { self._dismissHandler = handler; }
+
+	/// Reports the logical-point shift of the gallery GPU view's top-left origin applied during
+	/// `IImageGalleryDismissHandler.onViewerDismissStarting`.
+	///
+	/// Positive `deltaLogicalX` indicates the view moved right in window coordinates (for example
+	/// `+276.0` when restoring a 276 pt left sidebar); positive `deltaLogicalY` indicates it moved down.
+	public void noteDismissStageShift(double deltaLogicalX, double deltaLogicalY) {
+		self._pendingDismissOriginShiftX += deltaLogicalX;
+		self._pendingDismissOriginShiftY += deltaLogicalY;
+	}
+
+	/// Returns a copy of the most recent dismiss target tile rectangle in physical stage pixels,
+	/// or null if no dismiss target has been computed for the current viewer session.
+	public ImageGridTileRect? dismissTargetRect() {
+		var r = self._lastDismissTargetRect;
+		if (r == null) { return null; }
+		return ImageGridTileRect(r.itemIndex, r.x, r.y, r.width, r.height);
+	}
 
 	/// Installs an observer notified at most once per frame whenever `pageOffset()` or `pagerPhase()` changes.
 	public void onPagerChanged(IPagerStateHandler? handler) {
@@ -648,6 +686,17 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	private void publishOrder() {
 		var order = self._visibleOrder;
+		int prevCount = self._lastPublishedOrderCount;
+		self._lastPublishedOrderCount = order.length;
+		var micro = self._microAtlas;
+		var thumbs = self._thumbnailAtlas;
+		var previews = self._previewCache;
+		if (self._content == null && micro != null) {
+			micro.ensureCapacity(self._source.itemCount());
+		}
+		if (self._streamer == null && !self._closed && self._enableStreaming && micro != null && thumbs != null && previews != null) {
+			self.ensureStreamer(micro, thumbs, previews);
+		}
 		var streamer = self._streamer;
 		if (streamer != null) { streamer.resetQueues(); }
 		self._scrubber.setItemCount(order.length);
@@ -720,6 +769,9 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 				}
 				if (self._content != null && streamer != null) { self.requestViewerTiles(streamer, self.activeItemIndex); }
 			}
+		} else if (self._content == null && streamer != null && order.length > 0 && (prevCount == 0 || (streamer.totalSubmitted == 0 && streamer.totalUploaded == 0))) {
+			self.seedInitialTiles(streamer);
+			streamer.pumpDispatch();
 		}
 		self.markInteractive(200.0);
 	}
@@ -943,6 +995,50 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		return indexed != null ? indexed.positionOf(itemIndex) : self.legacyPositionMap().getOrDefault(itemIndex, -1);
 	}
 
+	private void ensureStreamer(ImageMicroAtlas micro, ImageThumbnailAtlas thumbs, ImagePreviewCache previews) {
+		if (self._closed || !self._enableStreaming || self._streamer != null) { return; }
+		self._streamer = ImageTileStreamer(self._source, micro, thumbs, previews, self._options.workerCount, 24);
+	}
+
+	private void seedInitialTiles(ImageTileStreamer streamer) {
+		int visible = self._visibleOrder.length;
+		if (visible <= 0) { return; }
+		int initBatch = visible < 36 ? visible : 36;
+		for (int i = initBatch - 1; i >= 0; i--) {
+			streamer.requestThumbnail(self._visibleOrder.get(i), true);
+		}
+		int backfillEnd = visible < 128 ? visible : 128;
+		for (int i = backfillEnd - 1; i >= initBatch; i--) {
+			streamer.requestMicro(self._visibleOrder.get(i));
+		}
+	}
+
+	private void applyResponsiveTileSize(ImageGrid g, float vw) {
+		if (g.layout == IMAGE_GRID_JUSTIFIED && !self._userPinchedGrid) {
+			float respH = vw * 0.20f;
+			float minH = (float)(128.0 * self._lastScale);
+			float maxH = (float)(256.0 * self._lastScale);
+			if (respH < minH) { respH = minH; }
+			if (respH > maxH) { respH = maxH; }
+			g.setTargetTileSize(respH);
+			self._zoomGrid.syncCellWidth((double)respH);
+		}
+	}
+
+	private void restoreGridScrollForActiveItem(ImageGrid g, float vw, float vh) {
+		bool sameItem = self.activeItemIndex == self._savedGridOpenItem && self._savedGridScrollY >= 0.0f;
+		if (sameItem) {
+			float maxY = g.maxScrollYFor(self._source, self._visibleOrder, vw, vh);
+			float restored = self._savedGridScrollY;
+			if (restored < 0.0f) { restored = 0.0f; }
+			if (restored > maxY) { restored = maxY; }
+			g.scrollY = restored;
+			g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, vw, vh);
+		} else {
+			g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, vw, vh);
+		}
+	}
+
 	@ui(allowBlocking)
 	private void initializeGPU(GPUSurfaceRenderer surface) {
 		GPUDevice device = surface.device();
@@ -1001,18 +1097,11 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (self._setupHook != null) {
 			self._setupHook.onGalleryGPUReady(self, device, micro, thumbs, previews);
 		}
-		if (!self._closed && self._enableStreaming && totalItems > 0) {
-			ImageTileStreamer streamer = ImageTileStreamer(self._source, micro, thumbs, previews, self._options.workerCount, 24);
-			self._streamer = streamer;
-			if (content != null) { return; }
-			int visible = self._visibleOrder.length;
-			int initBatch = visible < 36 ? visible : 36;
-			for (int i = initBatch - 1; i >= 0; i--) {
-				streamer.requestThumbnail(self._visibleOrder.get(i), true);
-			}
-			int backfillEnd = visible < 128 ? visible : 128;
-			for (int i = backfillEnd - 1; i >= initBatch; i--) {
-				streamer.requestMicro(self._visibleOrder.get(i));
+		if (!self._closed && self._enableStreaming) {
+			self.ensureStreamer(micro, thumbs, previews);
+			var streamer = self._streamer;
+			if (content == null && streamer != null && self._visibleOrder.length > 0) {
+				self.seedInitialTiles(streamer);
 			}
 		}
 	}
@@ -1067,10 +1156,19 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	private void updatePagerDismissTarget() {
 		var g = self._grid;
-		if (g == null) { return; }
+		if (g == null) {
+			self._lastDismissTargetRect = null;
+			return;
+		}
 		ImageGridTileRect? tileRect = g.screenRectForItem(self.activeItemIndex, self._source, self._visibleOrder, self._lastVw, self._lastVh);
+		self._lastDismissTargetRect = tileRect;
 		if (tileRect != null) {
 			self._pager.setDismissTargetRect((double)tileRect.x, (double)tileRect.y, (double)tileRect.width, (double)tileRect.height);
+			if (self._pager.closing) {
+				self._pager.retargetDismiss((double)self._lastVw, (double)self._lastVh);
+			}
+		} else {
+			self._pager.setDismissTargetRect(0.0, 0.0, 0.0, 0.0);
 		}
 	}
 
@@ -1165,6 +1263,9 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._savedGridOpenItem = itemIndex;
 		self._savedGridVw = self._lastVw;
 		self._restoreGridScrollPending = false;
+		self._lastDismissTargetRect = null;
+		self._pendingDismissOriginShiftX = 0.0;
+		self._pendingDismissOriginShiftY = 0.0;
 		self.mode = GALLERY_MODE_VIEWER;
 		int pos = self.visiblePositionOf(itemIndex);
 		self._pager.open(pos, self._visibleOrder.length, self.aspectForItem(itemIndex));
@@ -1179,6 +1280,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Starts dismissal of the single-image viewer.
 	public void dismissViewer() {
+		if (self.mode != GALLERY_MODE_VIEWER || self._pager.closing) { return; }
 		double now = self.nowMs();
 		self._dismissStartMs = now;
 		self._lastGridClickItem = -1;
@@ -1188,11 +1290,41 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._suppressGridScrollUntilMs = now + 500.0;
 		if (self._viewerSawMagnify) { self._suppressGridMagnifyUntilNewGesture = true; }
 		self._scrubber.collapseNow();
+		float oldVw = self._lastVw;
+		float oldVh = self._lastVh;
+		self._pendingDismissOriginShiftX = 0.0;
+		self._pendingDismissOriginShiftY = 0.0;
+		if (self._dismissHandler != null) {
+			self._dismissHandler.onViewerDismissStarting(self);
+		}
+		if (self._closed || self.mode != GALLERY_MODE_VIEWER) { return; }
+		float curVw = (float)self._view.pixelWidth();
+		float curVh = (float)self._view.pixelHeight();
+		double curScale = self._view.backingScale();
+		if (curScale < 1.0) { curScale = 1.0; }
+		bool sizeChanged = curVw > 0.0f && curVh > 0.0f && (curVw != oldVw || curVh != oldVh);
+		if (curVw > 0.0f && curVh > 0.0f) {
+			self._lastVw = curVw;
+			self._lastVh = curVh;
+		}
+		self._lastScale = curScale;
 		var g = self._grid;
+		if (g != null && sizeChanged) {
+			self.refreshDisplayCadence();
+			g.setGap((float)((double)self._options.gap * self._lastScale));
+			g.setCornerRadiusPx((float)((double)self._options.cornerRadius * self._lastScale));
+			self.applyResponsiveTileSize(g, self._lastVw);
+			g.invalidateLayout();
+		}
+		double shiftPxX = self._pendingDismissOriginShiftX * self._lastScale;
+		double shiftPxY = self._pendingDismissOriginShiftY * self._lastScale;
+		self._pendingDismissOriginShiftX = 0.0;
+		self._pendingDismissOriginShiftY = 0.0;
+		if (sizeChanged || shiftPxX != 0.0 || shiftPxY != 0.0) {
+			self._pager.remapForStageResize((double)oldVw, (double)oldVh, (double)self._lastVw, (double)self._lastVh, shiftPxX, shiftPxY);
+		}
 		if (g != null) {
-			if (self.activeItemIndex != self._savedGridOpenItem) {
-				g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, self._lastVw, self._lastVh);
-			}
+			self.restoreGridScrollForActiveItem(g, self._lastVw, self._lastVh);
 			self.updatePagerDismissTarget();
 		}
 		self._pager.beginDismiss((double)self._lastVw, (double)self._lastVh, now);
@@ -1223,15 +1355,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._restoreGridScrollPending = sameItem;
 		var g = self._grid;
 		if (g != null) {
-			if (sameItem) {
-				float maxY = g.maxScrollYFor(self._source, self._visibleOrder, self._lastVw, self._lastVh);
-				float restored = self._savedGridScrollY;
-				if (restored < 0.0f) { restored = 0.0f; }
-				if (restored > maxY) { restored = maxY; }
-				g.scrollY = restored;
-			} else {
-				g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, self._lastVw, self._lastVh);
-			}
+			self.restoreGridScrollForActiveItem(g, self._lastVw, self._lastVh);
 			if (self._thumbnailAtlas != null) {
 				g.prepareVisibleGrid(self._source, self._visibleOrder, self._thumbnailAtlas, self._lastVw, self._lastVh, self._microAtlas);
 			}
@@ -1664,6 +1788,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	private void syncViewportSize(ImageGrid g, float vw, float vh) {
 		if (vw <= 0.0f || vh <= 0.0f || (vw == self._lastVw && vh == self._lastVh)) { return; }
+		float prevVw = self._lastVw;
+		float prevVh = self._lastVh;
 		self._lastVw = vw;
 		self._lastVh = vh;
 		self._lastScale = self._view.backingScale();
@@ -1671,30 +1797,25 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self.refreshDisplayCadence();
 		g.setGap((float)((double)self._options.gap * self._lastScale));
 		g.setCornerRadiusPx((float)((double)self._options.cornerRadius * self._lastScale));
-		if (self.mode == GALLERY_MODE_GRID && g.layout == IMAGE_GRID_JUSTIFIED && !self._userPinchedGrid) {
-			float respH = vw * 0.20f;
-			float minH = (float)(128.0 * self._lastScale);
-			float maxH = (float)(256.0 * self._lastScale);
-			if (respH < minH) { respH = minH; }
-			if (respH > maxH) { respH = maxH; }
-			g.setTargetTileSize(respH);
-			self._zoomGrid.syncCellWidth((double)respH);
+		if (self.mode == GALLERY_MODE_GRID || self._pager.closing) {
+			self.applyResponsiveTileSize(g, vw);
 		}
-		self._pager.onResize((double)vw, (double)vh);
+		if (self.mode == GALLERY_MODE_VIEWER && (self._pager.closing || self._pager.isGestureActive())) {
+			self._pager.remapForStageResize((double)prevVw, (double)prevVh, (double)vw, (double)vh, 0.0, 0.0);
+		} else {
+			self._pager.onResize((double)vw, (double)vh);
+		}
 		g.invalidateLayout();
 		if (self.mode == GALLERY_MODE_VIEWER) {
-			if (self.activeItemIndex != self._savedGridOpenItem) {
+			if (self._pager.closing) {
+				self.restoreGridScrollForActiveItem(g, vw, vh);
+			} else if (self.activeItemIndex != self._savedGridOpenItem) {
 				g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, vw, vh);
 			}
 			self.updatePagerDismissTarget();
 		} else if (self._restoreGridScrollPending && self._savedGridScrollY >= 0.0f) {
 			self._restoreGridScrollPending = false;
-			float maxY = g.maxScrollYFor(self._source, self._visibleOrder, vw, vh);
-			float restored = self._savedGridScrollY;
-			if (restored < 0.0f) { restored = 0.0f; }
-			if (restored > maxY) { restored = maxY; }
-			g.scrollY = restored;
-			g.scrollItemIntoView(self.activeItemIndex, self._source, self._visibleOrder, vw, vh);
+			self.restoreGridScrollForActiveItem(g, vw, vh);
 		}
 	}
 
@@ -2001,6 +2122,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._pointerInterceptor = null;
 		self._gridPointerInterceptor = null;
 		self._zoomHandler = null;
+		self._dismissHandler = null;
+		self._lastDismissTargetRect = null;
 		self._viewerOverrideTex = null;
 		self._viewerOverrideItem = -1;
 		self.closeResources();

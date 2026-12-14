@@ -406,11 +406,13 @@ class ImageMicroAtlas {
 	public int totalSlots;
 	/// GPU texture holding the cached image data.
 	public GPUTexture2DArray texture;
+	private GPUDevice _device;
 	private Array<bool> _uploaded;
 	private int _uploadedCount = 0;
 
 	/// Allocates a GPU atlas with capacity for the source items at the requested cell size.
 	public ImageMicroAtlas(GPUDevice device, int itemCapacity, int pageSize = 4096, int cellSize = 32) {
+		self._device = device;
 		self.pageSize = pageSize;
 		self.cellSize = cellSize;
 		self.cellsPerRow = pageSize / cellSize;
@@ -424,6 +426,26 @@ class ImageMicroAtlas {
 		self._uploaded = flags;
 		self._uploadedCount = 0;
 		self.texture = GPUTexture2DArray.create(device, pageSize, pageSize, layers, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_STORAGE + GPU_TEXTURE_USE_COPY_SOURCE, true);
+	}
+
+	/// Grows the micro-thumbnail atlas texture array when catalog size exceeds `totalSlots`.
+	///
+	/// @param requiredSlots minimum number of item slots needed
+	/// @returns true when the backing texture array was reallocated to a larger layer count
+	public bool ensureCapacity(int requiredSlots) {
+		if (requiredSlots <= self.totalSlots) { return false; }
+		int layers = (requiredSlots + self.cellsPerLayer - 1) / self.cellsPerLayer;
+		if (layers <= self.layerCount) { return false; }
+		var nextTex = GPUTexture2DArray.create(self._device, self.pageSize, self.pageSize, layers, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_STORAGE + GPU_TEXTURE_USE_COPY_SOURCE, true);
+		if (self.texture != null && self.texture.isOpen()) { self.texture.close(); }
+		self.texture = nextTex;
+		self.layerCount = layers;
+		self.totalSlots = layers * self.cellsPerLayer;
+		Array<bool> flags = Array(self.totalSlots);
+		for (int i = 0; i < self.totalSlots; i++) { flags.set(i, false); }
+		self._uploaded = flags;
+		self._uploadedCount = 0;
+		return true;
 	}
 
 	/// Whether a cell has been uploaded, so the grid draws a placeholder and

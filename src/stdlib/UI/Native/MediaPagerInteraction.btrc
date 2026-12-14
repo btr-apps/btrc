@@ -370,6 +370,70 @@ class MediaPagerInteraction {
 		self.clampWithinPhoto(stageW, stageH);
 	}
 
+	/// Remaps the active photo's live `(zoom, x, y)` transform from `(oldStageW, oldStageH)` to
+	/// `(newStageW, newStageH)` with an optional stage-origin shift `(originShiftPxX, originShiftPxY)`
+	/// in physical pixels so the photo preserves its exact window-space rectangle with zero pop.
+	///
+	/// Positive `originShiftPxX` means the stage's left edge moved right in window coordinates (for
+	/// example when restoring a left sidebar); positive `originShiftPxY` means its top edge moved down.
+	public void remapForStageResize(double oldStageW, double oldStageH, double newStageW, double newStageH, double originShiftPxX = 0.0, double originShiftPxY = 0.0) {
+		if (oldStageW <= 1.0 || oldStageH <= 1.0 || newStageW <= 1.0 || newStageH <= 1.0) { return; }
+		PagerGeometry oldGeom = self.geometry(oldStageW, oldStageH);
+		PagerGeometry newFitted = self.geometry(newStageW, newStageH, 1.0);
+		double oldCenterX = oldStageW * 0.5 + self.x + self.page;
+		double oldCenterY = oldStageH * 0.5 + self.y + self.pull;
+		double newCenterX = oldCenterX - originShiftPxX;
+		double newCenterY = oldCenterY - originShiftPxY;
+		double nextZoom = newFitted.width > 1.0 ? (oldGeom.width / newFitted.width) : self.zoom;
+		if (nextZoom < 0.05) { nextZoom = 0.05; }
+		double nextX = newCenterX - newStageW * 0.5;
+		double nextY = newCenterY - newStageH * 0.5;
+		if (self.closing && self.animating) {
+			/* Also remap animation start values so in-flight dismiss stays continuous. */
+			PagerGeometry oldFrom = self.geometry(oldStageW, oldStageH, self._fromZoom);
+			double fromCenterX = (oldStageW * 0.5 + self._fromX + self._fromPage) - originShiftPxX;
+			double fromCenterY = (oldStageH * 0.5 + self._fromY + self._fromPull) - originShiftPxY;
+			double nextFromZoom = newFitted.width > 1.0 ? (oldFrom.width / newFitted.width) : self._fromZoom;
+			if (nextFromZoom < 0.05) { nextFromZoom = 0.05; }
+			self._fromZoom = nextFromZoom;
+			self._fromX = fromCenterX - newStageW * 0.5;
+			self._fromY = fromCenterY - newStageH * 0.5;
+			self._fromPage = 0.0;
+			self._fromPull = 0.0;
+		}
+		if (self._pullActive) {
+			double grabX = (oldStageW * 0.5 + self._pullGrabX) - originShiftPxX;
+			double grabY = (oldStageH * 0.5 + self._pullGrabY) - originShiftPxY;
+			double curX = (oldStageW * 0.5 + self._pullCursorX) - originShiftPxX;
+			double curY = (oldStageH * 0.5 + self._pullCursorY) - originShiftPxY;
+			self._pullGrabX = grabX - newStageW * 0.5;
+			self._pullGrabY = grabY - newStageH * 0.5;
+			self._pullCursorX = curX - newStageW * 0.5;
+			self._pullCursorY = curY - newStageH * 0.5;
+		}
+		self.zoom = nextZoom;
+		self.x = nextX;
+		self.y = nextY;
+		self.page = 0.0;
+		self.pull = 0.0;
+		self.updateShade(newStageH);
+	}
+
+	/// Updates the endpoint of an in-flight dismiss animation when the target tile rect changes mid-flight.
+	public void retargetDismiss(double stageW, double stageH) {
+		if (!self.closing || !self.animating || !self._hasDismissRect || stageW <= 1.0 || stageH <= 1.0) { return; }
+		PagerGeometry fittedGeom = self.geometry(stageW, stageH, 1.0);
+		double zx = fittedGeom.width > 1.0 ? (self._dismissW / fittedGeom.width) : 0.25;
+		double zy = fittedGeom.height > 1.0 ? (self._dismissH / fittedGeom.height) : 0.25;
+		double targetZ = zx < zy ? zx : zy;
+		if (targetZ < 0.05) { targetZ = 0.05; }
+		self._toZoom = targetZ;
+		self._toX = (self._dismissX + self._dismissW * 0.5) - stageW * 0.5;
+		self._toY = (self._dismissY + self._dismissH * 0.5) - stageH * 0.5;
+		self._toPage = 0.0;
+		self._toPull = 0.0;
+	}
+
 	/* Interrupted, an animation leaves its live state for the new gesture to pick up, except a page
 	 * turn: its index is committed, so it jumps to its end and the new gesture starts from there. */
 	private void cancelAnimation() {

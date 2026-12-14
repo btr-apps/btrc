@@ -17,7 +17,8 @@ def _run_btrc(native_project, native_compile, source_code: str) -> subprocess.Co
     source.write_text(source_code)
     plan = root / "Probe.link.json"
     compiled = native_compile(source, plan_path=plan)
-    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    if not compiled.successful:
+        raise AssertionError(f"compile failed: {compiled.failure} {compiled.diagnostics}")
     generated = root / "Probe.c"
     generated.write_text(compiled.c_source)
 
@@ -762,7 +763,8 @@ int main() {
     source.write_text(program, encoding="utf-8")
     plan = root / "Probe.link.json"
     compiled = native_compile(source, plan_path=plan)
-    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    if not compiled.successful:
+        raise AssertionError(f"compile failed: {compiled.failure} {compiled.diagnostics}")
     generated = root / "Probe.c"
     generated.write_text(compiled.c_source, encoding="utf-8")
 
@@ -788,3 +790,279 @@ int main() {
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "PASS_IMAGE_GALLERY_LIFECYCLE" in res.stdout, (res.stdout, res.stderr)
+
+
+def test_image_gallery_cold_start_streaming_and_zero_shift_dismiss(native_project, native_compile):
+    """Covers #352 (0 -> N cold-start streaming + micro-atlas growth) and #353 (pre-dismiss hook, stage-resize remap, and <=0.5 px landing)."""
+    source, _sdk, _triple = native_project
+    root = source.parent.parent
+    (root / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "imageGalleryColdStartDismissE2E"\n')
+    program = """import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Time.Timer;
+import Library.Media.Image;
+import Library.Testing;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.ImageGallery;
+import Library.UI.Native.ImageGrid;
+import Library.UI.Native.ImageTileCache;
+import Library.UI.Native.MediaPagerInteraction;
+
+class ColdStartSource implements IImageGridSource {
+	public int count = 0;
+
+	public ColdStartSource() {}
+
+	public int itemCount() { return self.count; }
+	public bool itemHasKnownAspectRatio(int index) { (void)index; return true; }
+	public float itemAspectRatio(int index) { return (index % 2 == 0) ? 1.5f : 0.75f; }
+	public bool itemDimmed(int index) { (void)index; return false; }
+	public bool itemFlagged(int index) { (void)index; return false; }
+
+	@blocking(io, gpuWait, threadWait, compute, spawn)
+	public Image decodeItem(int index, int maxEdge) {
+		int edge = maxEdge > 64 ? 64 : (maxEdge > 8 ? maxEdge : 8);
+		var img = Image(edge, edge);
+		img.fill(RGBA((index * 37) % 255, (index * 71) % 255, (index * 113) % 255, 255));
+		return img;
+	}
+
+	public void onAspectRatioResolved(int index, float aspectRatio) {
+		(void)index;
+		(void)aspectRatio;
+	}
+}
+
+class SidebarDismissHost implements IImageGallerySelectionHandler, IImageGalleryDismissHandler {
+	private IGPUView _view;
+	public bool sidebarVisible = true;
+	public int dismissStartCalls = 0;
+	public int gridModeCalls = 0;
+	public int viewerModeCalls = 0;
+
+	public SidebarDismissHost(IGPUView view) { self._view = view; }
+
+	public void onActiveItemChanged(ImageGallery gallery, int itemIndex) {
+		(void)gallery;
+		(void)itemIndex;
+	}
+
+	public void onModeChanged(ImageGallery gallery, ImageGalleryMode mode) {
+		(void)gallery;
+		if (mode == GALLERY_MODE_VIEWER) {
+			self.viewerModeCalls++;
+			self.sidebarVisible = false;
+			/* Collapse 276 pt left sidebar and add 22 pt viewer matte. */
+			self._view.arrange(0.0, 22.0, 1280.0, 778.0);
+		} else {
+			self.gridModeCalls++;
+			if (!self.sidebarVisible) {
+				self.sidebarVisible = true;
+				self._view.arrange(276.0, 0.0, 1004.0, 800.0);
+			}
+		}
+	}
+
+	public void onViewerDismissStarting(ImageGallery gallery) {
+		self.dismissStartCalls++;
+		if (!self.sidebarVisible) {
+			self.sidebarVisible = true;
+			/* Restore 276 pt left sidebar and remove 22 pt viewer matte before target measurement. */
+			self._view.arrange(276.0, 0.0, 1004.0, 800.0);
+			gallery.noteDismissStageShift(276.0, -22.0);
+		}
+	}
+}
+
+void expectNear(double a, double b, double tol, string label) {
+	double d = Math.absDouble(a - b);
+	Expect.isTrue(d <= tol, f"{label}: expected {b}, got {a} (diff={d} > {tol})");
+}
+
+void verifyPagerStageRemapMath() {
+	var pager = MediaPagerInteraction();
+	pager.open(0, 10, 1.5);
+	double oldW = 2560.0;
+	double oldH = 1556.0;
+	double newW = 2008.0;
+	double newH = 1600.0;
+	double shiftX = 552.0;   // +276 pt at 2x
+	double shiftY = -44.0;   // -22 pt at 2x
+	// Simulate an interactive pull-down shrink state right before dismiss.
+	pager.zoom = 0.62;
+	pager.x = -80.0;
+	pager.y = 140.0;
+	var beforeG = pager.geometry(oldW, oldH);
+	double beforeWinCenterX = 0.0 + oldW * 0.5 + pager.x;
+	double beforeWinCenterY = 44.0 + oldH * 0.5 + pager.y;
+	pager.remapForStageResize(oldW, oldH, newW, newH, shiftX, shiftY);
+	var afterG = pager.geometry(newW, newH);
+	double afterWinCenterX = shiftX + newW * 0.5 + pager.x;
+	double afterWinCenterY = (44.0 + shiftY) + newH * 0.5 + pager.y;
+	expectNear(afterG.width, beforeG.width, 0.001, "remapped photo width");
+	expectNear(afterG.height, beforeG.height, 0.001, "remapped photo height");
+	expectNear(afterWinCenterX, beforeWinCenterX, 0.001, "remapped photo window-space center X");
+	expectNear(afterWinCenterY, beforeWinCenterY, 0.001, "remapped photo window-space center Y");
+
+	// Also verify retargetDismiss updates endpoints when target rect shifts mid-flight.
+	pager.setDismissTargetRect(100.0, 200.0, 300.0, 200.0);
+	pager.beginDismiss(newW, newH, 1000.0);
+	pager.setDismissTargetRect(420.0, 310.0, 240.0, 160.0);
+	pager.retargetDismiss(newW, newH);
+	var done = pager.tick(1500.0, newW, newH);
+	Expect.isTrue(done.tag == PagerEvent.Dismissed, "retargeted dismiss completes cleanly");
+	expectNear(newW * 0.5 + pager.x, 420.0 + 120.0, 0.01, "retargeted dismiss landing X");
+	expectNear(newH * 0.5 + pager.y, 310.0 + 80.0, 0.01, "retargeted dismiss landing Y");
+}
+
+int main() {
+	verifyPagerStageRemapMath();
+
+	GUI.initialize();
+	var window = GUI.createWindow("Cold Start & Zero Shift Dismiss", 1280.0, 800.0);
+	var root = GUI.createContainer();
+	var view = GUI.createGPUView(false);
+	root.attach(view);
+	window.attachRoot(root);
+	view.arrange(276.0, 0.0, 1004.0, 800.0);
+	window.show();
+
+	var source = ColdStartSource();
+	var opts = ImageGridOptions();
+	opts.targetTileSize = 180.0f;
+	opts.workerCount = 2;
+	var gallery = ImageGallery(window, view, source, opts, true, false);
+	var host = SidebarDismissHost(view);
+	gallery.setSelectionHandler(host);
+	gallery.setDismissHandler(host);
+
+	// 1. Frame 0 with itemCount() == 0: GPU initializes and MUST still create ImageTileStreamer (#352).
+	for (int f = 0; f < 20 && gallery.grid() == null; f++) {
+		gallery.renderNow();
+		Timer.sleepMillis(5);
+	}
+	Expect.isTrue(gallery.grid() != null, "gallery initialized GPU grid on cold start");
+	Expect.isTrue(gallery.streamer() != null, "cold-start gallery created ImageTileStreamer when itemCount == 0");
+
+	// Verify ImageMicroAtlas.ensureCapacity grows safely past initial totalSlots.
+	var micro = gallery.microAtlas();
+	if (micro == null) { throw "micro atlas exists"; }
+	int initialSlots = micro.totalSlots;
+	Expect.isTrue(!micro.ensureCapacity(initialSlots), "ensureCapacity is no-op within capacity");
+	Expect.isTrue(micro.ensureCapacity(initialSlots + 100), "ensureCapacity grows beyond initial slots");
+	Expect.isTrue(micro.totalSlots >= initialSlots + 100, "micro atlas slot count grew");
+
+	// 2. Async catalog discovery arrives (0 -> 36 items) and calls setVisibleOrder (#352).
+	source.count = 36;
+	Vector<int> order = [];
+	for (int i = 0; i < 36; i++) { order.push(i); }
+	gallery.setVisibleOrder(order);
+
+	for (int f = 0; f < 160; f++) {
+		gallery.renderNow();
+		if (gallery.thumbUploadedCount() >= 8 && gallery.visibleThumbLoadedCount() >= 8) { break; }
+		Timer.sleepMillis(10);
+	}
+	Expect.isTrue(gallery.thumbUploadedCount() >= 8, f"cold-start 0->36 decoded and uploaded thumbnails (got {gallery.thumbUploadedCount()})");
+	Expect.isTrue(gallery.visibleThumbLoadedCount() >= 8, f"cold-start visible tiles resident (got {gallery.visibleThumbLoadedCount()})");
+
+	// 3. Test #353 interactive drag-to-dismiss with 276 pt sidebar collapse/restore + scroll restoration.
+	var grid = gallery.grid();
+	if (grid == null) { throw "grid available"; }
+	float gridVw = (float)view.pixelWidth();
+	float gridVh = (float)view.pixelHeight();
+	float maxScroll = grid.maxScrollYFor(source, order, gridVw, gridVh);
+	float savedScroll = maxScroll > 160.0f ? 160.0f : maxScroll * 0.5f;
+	grid.scrollY = savedScroll;
+	gallery.renderNow();
+	int targetItem = grid.lastVisibleRects.length > 0 ? grid.lastVisibleRects.get(grid.lastVisibleRects.length / 2).itemIndex : 8;
+
+	gallery.openViewer(targetItem);
+	Expect.isTrue(!host.sidebarVisible, "host collapsed sidebar on openViewer");
+	gallery.renderNow();
+
+	// Drive a pointer pull-down drag past dismiss threshold -> release triggers dismissViewer().
+	var noMods = AppKeyModifiers(false, false, false, false);
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 640.0, 220.0, noMods)), "pointer down");
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 640.0, 320.0, noMods)), "pointer drag 1");
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 640.0, 520.0, noMods)), "pointer drag 2");
+	Expect.isTrue(gallery.onPointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 640.0, 520.0, noMods)), "pointer release");
+
+	Expect.isTrue(host.dismissStartCalls == 1, f"onViewerDismissStarting called once on drag-to-dismiss (got {host.dismissStartCalls})");
+	Expect.isTrue(host.sidebarVisible, "sidebar restored before dismiss target measurement");
+	var dragTarget = gallery.dismissTargetRect();
+	if (dragTarget == null) { throw "dismissTargetRect populated on drag-to-dismiss"; }
+
+	// Complete dismiss and compare dismissTargetRect against final post-dismiss grid cell rect.
+	gallery.closeViewer();
+	gallery.renderNow();
+	var postDragRect = grid.screenRectForItem(targetItem, source, order, (float)view.pixelWidth(), (float)view.pixelHeight());
+	if (postDragRect == null) { throw "post-dismiss grid cell rect available"; }
+	expectNear((double)dragTarget.x, (double)postDragRect.x, 0.5, "drag-to-dismiss target X vs grid cell X");
+	expectNear((double)dragTarget.y, (double)postDragRect.y, 0.5, "drag-to-dismiss target Y vs grid cell Y");
+	expectNear((double)dragTarget.width, (double)postDragRect.width, 0.5, "drag-to-dismiss target W vs grid cell W");
+	expectNear((double)dragTarget.height, (double)postDragRect.height, 0.5, "drag-to-dismiss target H vs grid cell H");
+	expectNear((double)grid.scrollY, (double)savedScroll, 0.5, "grid scrollY restored after drag-to-dismiss");
+
+	// 4. Test #353 programmatic/Escape dismissViewer() with sidebar collapse/restore.
+	gallery.openViewer(targetItem);
+	Expect.isTrue(!host.sidebarVisible, "host collapsed sidebar on second openViewer");
+	gallery.renderNow();
+	gallery.dismissViewer();
+	// Second call while closing must be idempotent and not double-invoke onViewerDismissStarting.
+	gallery.dismissViewer();
+	Expect.isTrue(host.dismissStartCalls == 2, f"onViewerDismissStarting called once for programmatic dismiss (got {host.dismissStartCalls})");
+	var progTarget = gallery.dismissTargetRect();
+	if (progTarget == null) { throw "dismissTargetRect populated on programmatic dismiss"; }
+	gallery.closeViewer();
+	gallery.renderNow();
+	var postProgRect = grid.screenRectForItem(targetItem, source, order, (float)view.pixelWidth(), (float)view.pixelHeight());
+	if (postProgRect == null) { throw "post-programmatic-dismiss grid cell rect available"; }
+	expectNear((double)progTarget.x, (double)postProgRect.x, 0.5, "programmatic dismiss target X vs grid cell X");
+	expectNear((double)progTarget.y, (double)postProgRect.y, 0.5, "programmatic dismiss target Y vs grid cell Y");
+	expectNear((double)progTarget.width, (double)postProgRect.width, 0.5, "programmatic dismiss target W vs grid cell W");
+	expectNear((double)progTarget.height, (double)postProgRect.height, 0.5, "programmatic dismiss target H vs grid cell H");
+
+	gallery.close();
+	window.close();
+	GUI.close();
+	print(f"PASS_COLD_START_AND_ZERO_SHIFT_DISMISS (thumbs={gallery.thumbUploadedCount()}, target={dragTarget.x},{dragTarget.y},{dragTarget.width}x{dragTarget.height})\\n");
+	return 0;
+}
+"""
+    source.write_text(program, encoding="utf-8")
+    plan = root / "Probe.link.json"
+    compiled = native_compile(source, plan_path=plan)
+    if not compiled.successful:
+        raise AssertionError(f"compile failed: {compiled.failure} {compiled.diagnostics}")
+    generated = root / "Probe.c"
+    generated.write_text(compiled.c_source, encoding="utf-8")
+
+    def runner(command, **kwargs):
+        flags = ["-O2"] if Path(command[0]).name in {"clang", "clang++"} else []
+        return subprocess.run([command[0], *flags, *command[1:]], env=apple_environment(), **kwargs)
+
+    binary = root / "probe"
+    NativePlanBuilder(runner=runner).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=binary,
+        cc="/usr/bin/clang",
+        cxx="/usr/bin/clang++",
+    )
+    res = subprocess.run(
+        [str(binary)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "PASS_COLD_START_AND_ZERO_SHIFT_DISMISS" in res.stdout, (res.stdout, res.stderr)
+
