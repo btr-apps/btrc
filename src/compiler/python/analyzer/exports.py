@@ -45,18 +45,34 @@ class ExportAnalyzer:
         self.types = types
 
     @staticmethod
+    def _symbol_literal(decorator):
+        """Return the StringLiteral AST node naming the exported symbol, or None."""
+        if len(decorator.args) == 1 and not decorator.arg_names[0]:
+            return decorator.args[0]
+        if (
+            len(decorator.args) == 2
+            and not decorator.arg_names[0]
+            and decorator.arg_names[1] == "name"
+            and isinstance(decorator.args[0], StringLiteral)
+            and decorator.args[0].value == '"C"'
+        ):
+            return decorator.args[1]
+        return None
+
+    @staticmethod
     def symbol(decl: FunctionDecl) -> str:
         """The C symbol a checked ``@export`` function is exported under, or "".
 
         The check refused a ``StringConcat`` symbol, so only a ``StringLiteral`` is read here.
         """
         for decorator in decl.decorators:
-            if decorator.name == EXPORT_DECORATOR and len(decorator.args) == 1:
-                literal = decorator.args[0]
-                if isinstance(literal, StringLiteral):
-                    match = _SYMBOL.fullmatch(literal.value)
-                    if match is not None:
-                        return match.group(1)
+            if decorator.name != EXPORT_DECORATOR:
+                continue
+            literal = ExportAnalyzer._symbol_literal(decorator)
+            if isinstance(literal, StringLiteral):
+                match = _SYMBOL.fullmatch(literal.value)
+                if match is not None:
+                    return match.group(1)
         return ""
 
     @staticmethod
@@ -106,13 +122,20 @@ class ExportAnalyzer:
         if len(decorators) > 1:
             self.session.error(f"function '{decl.name}' is exported twice", decorators[1].line, decorators[1].col)
             return ""
-        literal = decorator.args[0] if len(decorator.args) == 1 else None
+        if len(decorator.args) == 2 and not decorator.arg_names[0] and decorator.arg_names[1] == "name":
+            abi = decorator.args[0]
+            if not isinstance(abi, StringLiteral) or abi.value != '"C"':
+                self.session.error('@export ABI must be "C"', abi.line, abi.col)
+                return ""
+            literal = decorator.args[1]
+        else:
+            literal = decorator.args[0] if len(decorator.args) == 1 and not decorator.arg_names[0] else None
         if isinstance(literal, StringConcat):
             self.session.error(
                 "@export symbol must be one string literal, not a concatenation", literal.line, literal.col
             )
             return ""
-        if not isinstance(literal, StringLiteral) or decorator.arg_names[0]:
+        if not isinstance(literal, StringLiteral):
             self.session.error("@export takes one string literal naming the C symbol", decorator.line, decorator.col)
             return ""
         match = _SYMBOL.fullmatch(literal.value)
@@ -140,7 +163,7 @@ class ExportAnalyzer:
                 f"@export function '{decl.name}' must be an ordinary function with a body", decl.line, decl.col
             )
             return ""
-        if not decl.is_nothrow:
+        if not decl.is_nothrow and not decl.is_realtime:
             self.session.error(
                 f"@export function '{decl.name}' must be @noThrow: an error cannot cross the C ABI",
                 decl.line,
