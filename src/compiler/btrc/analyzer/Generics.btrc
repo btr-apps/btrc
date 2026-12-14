@@ -176,6 +176,145 @@ class RealtimePayloadCheck {
 	}
 }
 
+/* One symbolic type use extracted once from a generic template. */
+class SymbolicTypeUse {
+	public string scopeKind;
+	public string scopeName;
+	public string memberMethod;
+	public Map<string, bool> unresolved;
+	public Node typeExpr;
+	public Node useExpr;
+	public bool referencesParams;
+
+	public SymbolicTypeUse(string scopeKind, string scopeName, string memberMethod, Map<string, bool> unresolved, Node typeExpr, Node useExpr, bool referencesParams) {
+		self.scopeKind = scopeKind;
+		self.scopeName = scopeName;
+		self.memberMethod = memberMethod;
+		self.unresolved = unresolved;
+		self.typeExpr = typeExpr;
+		self.useExpr = useExpr;
+		self.referencesParams = referencesParams;
+	}
+}
+
+/* One symbolic callable demand (method/get/set) extracted once from a template. */
+class SymbolicCallableDemand {
+	public string scopeKind;
+	public string scopeName;
+	public Node receiver;
+	public string kind;
+	public string name;
+	public Map<string, bool> unresolved;
+	public bool referencesParams;
+
+	public SymbolicCallableDemand(string scopeKind, string scopeName, Node receiver, string kind, string name, Map<string, bool> unresolved, bool referencesParams) {
+		self.scopeKind = scopeKind;
+		self.scopeName = scopeName;
+		self.receiver = receiver;
+		self.kind = kind;
+		self.name = name;
+		self.unresolved = unresolved;
+		self.referencesParams = referencesParams;
+	}
+}
+
+/* One symbolic operator demand whose operand mentions a template parameter. */
+class SymbolicOperatorDemand {
+	public string scopeKind;
+	public string scopeName;
+	public string op;
+	public bool isUnary;
+	public bool isCompound;
+	public Node? leftType;
+	public Node? rightType;
+	public Map<string, bool> unresolved;
+
+	public SymbolicOperatorDemand(string scopeKind, string scopeName, string op, bool isUnary, bool isCompound, Node? leftType, Node? rightType, Map<string, bool> unresolved) {
+		self.scopeKind = scopeKind;
+		self.scopeName = scopeName;
+		self.op = op;
+		self.isUnary = isUnary;
+		self.isCompound = isCompound;
+		self.leftType = leftType;
+		self.rightType = rightType;
+		self.unresolved = unresolved;
+	}
+}
+
+/* One symbolic conversion demand where expected type is a bare template parameter. */
+class SymbolicConversionDemand {
+	public string scopeKind;
+	public string scopeName;
+	public Node expectedType;
+	public Node valueType;
+	public Map<string, bool> unresolved;
+
+	public SymbolicConversionDemand(string scopeKind, string scopeName, Node expectedType, Node valueType, Map<string, bool> unresolved) {
+		self.scopeKind = scopeKind;
+		self.scopeName = scopeName;
+		self.expectedType = expectedType;
+		self.valueType = valueType;
+		self.unresolved = unresolved;
+	}
+}
+
+/* One symbolic for-in / parallel-for demand whose iterable mentions a template parameter. */
+class SymbolicForInDemand {
+	public string scopeKind;
+	public string scopeName;
+	public Node iterableType;
+	public bool hasVar2;
+	public bool isParallel;
+	public Map<string, bool> unresolved;
+
+	public SymbolicForInDemand(string scopeKind, string scopeName, Node iterableType, bool hasVar2, bool isParallel, Map<string, bool> unresolved) {
+		self.scopeKind = scopeKind;
+		self.scopeName = scopeName;
+		self.iterableType = iterableType;
+		self.hasVar2 = hasVar2;
+		self.isParallel = isParallel;
+		self.unresolved = unresolved;
+	}
+}
+
+/* One symbolic generic-method call inferred once in template parameters. */
+class SymbolicMethodCallDemand {
+	public string scopeKind;
+	public string scopeName;
+	public Node callNode;
+	public string classBase;
+	public string methodName;
+	public Vector<Node> classArgs;
+	public Vector<Node> methodArgs;
+
+	public SymbolicMethodCallDemand(string scopeKind, string scopeName, Node callNode, string classBase, string methodName, Vector<Node> classArgs, Vector<Node> methodArgs) {
+		self.scopeKind = scopeKind;
+		self.scopeName = scopeName;
+		self.callNode = callNode;
+		self.classBase = classBase;
+		self.methodName = methodName;
+		self.classArgs = classArgs;
+		self.methodArgs = methodArgs;
+	}
+}
+
+/* Precomputed symbolic demand list for one generic class or generic method template. */
+class TemplateDemand {
+	public Vector<SymbolicTypeUse> typeUses = [];
+	public Vector<SymbolicCallableDemand> callableDemands = [];
+	public Vector<SymbolicOperatorDemand> operatorDemands = [];
+	public Vector<SymbolicConversionDemand> conversionDemands = [];
+	public Vector<SymbolicForInDemand> forInDemands = [];
+	public Vector<SymbolicMethodCallDemand> methodCallDemands = [];
+	public Map<string, int> typeUseIndex = {};
+	public Map<string, bool> callableSeen = {};
+	public Map<string, bool> operatorSeen = {};
+	public Map<string, bool> conversionSeen = {};
+	public Map<string, bool> forInSeen = {};
+	public bool usesRecorded = false;
+	public bool needsConcreteFallback = false;
+}
+
 class GenericSpecializer implements IParallelBodyTask {
 	private Vector<RealtimePayloadCheck> realtimeChecks;
 	private Analyzed analyzed;
@@ -242,6 +381,19 @@ class GenericSpecializer implements IParallelBodyTask {
 	private Vector<Node> varScopePrev = [];
 	private Vector<bool> varScopeHadPrev = [];
 	private Vector<int> varScopeMarks = [];
+	/* Cached symbolic demand plans per template (separate before/after validation). */
+	private Map<string, TemplateDemand> preClassDemands = {};
+	private Map<string, TemplateDemand> postClassDemands = {};
+	private Map<string, TemplateDemand> preMethodDemands = {};
+	private Map<string, TemplateDemand> postMethodDemands = {};
+	/* Next genericInstances index not yet scanned by registerTransitiveGenericInstances. */
+	private int transitiveMemberIndex = 0;
+	/* Active state during one-time symbolic template demand extraction. */
+	private string symbolicScopeKind = "";
+	private string symbolicScopeName = "";
+	private string symbolicMemberMethod = "";
+	private bool symbolicSkipGenericMethodCalls = false;
+	private Node? symbolicReturnType = null;
 
 	private Map<string, Node> beginGlobalVarScope(Analyzed analyzed) {
 		Map<string, Node>? vars = self.scopedVars;
@@ -366,35 +518,61 @@ class GenericSpecializer implements IParallelBodyTask {
 
 	public void reopenDirtyInstances(Map<string, bool> changedClasses) {
 		if (changedClasses.length == 0) { return; }
+		for name in changedClasses.keys() {
+			Node? changedDecl = self.analyzed.genericClassTable.has(name) ? self.analyzed.genericClassTable.get(name) : (self.analyzed.classTable.has(name) ? self.analyzed.classTable.get(name) : null);
+			if (changedDecl != null) {
+				for member in changedDecl.members() { self.realtimeMemberTypeExprs.remove(member); }
+			}
+		}
+		Vector<string> dirtyClassPlans = [];
+		for base in self.preClassDemands.keys() {
+			if (self.hierarchyIntersects(base, changedClasses)) { dirtyClassPlans.push(base); }
+		}
+		for base in dirtyClassPlans { self.preClassDemands.remove(base); }
+		dirtyClassPlans = [];
+		for base in self.postClassDemands.keys() {
+			if (self.hierarchyIntersects(base, changedClasses)) { dirtyClassPlans.push(base); }
+		}
+		for base in dirtyClassPlans { self.postClassDemands.remove(base); }
+		Vector<string> dirtyMethodPlans = [];
+		for key in self.preMethodDemands.keys() {
+			int dot = key.indexOf(".");
+			string owner = dot >= 0 ? key.substring(0, dot) : key;
+			if (self.hierarchyIntersects(owner, changedClasses)) { dirtyMethodPlans.push(key); }
+		}
+		for key in dirtyMethodPlans { self.preMethodDemands.remove(key); }
+		dirtyMethodPlans = [];
+		for key in self.postMethodDemands.keys() {
+			int dot = key.indexOf(".");
+			string owner = dot >= 0 ? key.substring(0, dot) : key;
+			if (self.hierarchyIntersects(owner, changedClasses)) { dirtyMethodPlans.push(key); }
+		}
+		for key in dirtyMethodPlans { self.postMethodDemands.remove(key); }
 		for instance in self.analyzed.genericInstances {
 			if (!self.closedClassInstances.has(instance.mangled)) { continue; }
-			string cur = instance.base;
-			Map<string, bool> seen = {};
-			while (cur != "" && !seen.has(cur)) {
-				if (changedClasses.has(cur)) {
-					self.closedClassInstances.remove(instance.mangled);
-					break;
-				}
-				seen.put(cur, true);
-				Node? decl = self.analyzed.genericClassTable.has(cur) ? self.analyzed.genericClassTable.get(cur) : (self.analyzed.classTable.has(cur) ? self.analyzed.classTable.get(cur) : null);
-				cur = decl != null ? DeclarationRegistry.parentName(decl) : "";
+			if (self.hierarchyIntersects(instance.base, changedClasses)) {
+				self.closedClassInstances.remove(instance.mangled);
 			}
 		}
 		for instance in self.analyzed.methodGenInstances {
 			string key = TypeIdentity.methodInstanceKey(instance.classBase, instance.classArgs, instance.methodName, instance.methodArgs);
 			if (!self.closedMethodInstances.has(key)) { continue; }
-			string cur = instance.classBase;
-			Map<string, bool> seen = {};
-			while (cur != "" && !seen.has(cur)) {
-				if (changedClasses.has(cur)) {
-					self.closedMethodInstances.remove(key);
-					break;
-				}
-				seen.put(cur, true);
-				Node? decl = self.analyzed.genericClassTable.has(cur) ? self.analyzed.genericClassTable.get(cur) : (self.analyzed.classTable.has(cur) ? self.analyzed.classTable.get(cur) : null);
-				cur = decl != null ? DeclarationRegistry.parentName(decl) : "";
+			if (self.hierarchyIntersects(instance.classBase, changedClasses)) {
+				self.closedMethodInstances.remove(key);
 			}
 		}
+	}
+
+	private bool hierarchyIntersects(string startClass, Map<string, bool> changedClasses) {
+		string cur = startClass;
+		Map<string, bool> seen = {};
+		while (cur != "" && !seen.has(cur)) {
+			if (changedClasses.has(cur)) { return true; }
+			seen.put(cur, true);
+			Node? decl = self.analyzed.genericClassTable.has(cur) ? self.analyzed.genericClassTable.get(cur) : (self.analyzed.classTable.has(cur) ? self.analyzed.classTable.get(cur) : null);
+			cur = decl != null ? DeclarationRegistry.parentName(decl) : "";
+		}
+		return false;
 	}
 
 	/* After validation, newly reached bodies need template discovery, but
@@ -1687,12 +1865,10 @@ class GenericSpecializer implements IParallelBodyTask {
 	private Map<Node, Vector<Node>> realtimeMemberTypeExprs = {};
 
 	private void validateRealtimeChecks() {
-		self.realtimeMemberTypeExprs.clear();
 		for check in self.realtimeChecks {
 			self.validateRealtimePayloads(check.siteName, check.members, check.substitutions, check.site, self.analyzed);
 		}
 		self.realtimeChecks.clear();
-		self.realtimeMemberTypeExprs.clear();
 	}
 
 	private Vector<Node> realtimeMemberTypes(Node member, Analyzed a) {
@@ -1829,7 +2005,7 @@ class GenericSpecializer implements IParallelBodyTask {
      * type map and register any resolved generic-class type. Repeats until the
      * instance set stops growing (new instances can imply further ones). */
 	private void registerTransitiveGenericInstances(Analyzed a, OperatorSemantics operators) {
-		int idx = 0;
+		int idx = self.transitiveMemberIndex;
 		/* One pass closes this fixed point. Instances are only ever appended, and
 		 * re-reading .len each step walks the ones the pass itself adds, so no
 		 * instance is left unprocessed when it ends. What an instance implies
@@ -1885,6 +2061,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			self.scopeMethod = previousMethod;
 			idx = idx + 1;
 		}
+		self.transitiveMemberIndex = idx;
 		BtrccPhaseTimer.mark("g-members");
 		self.closeGenericInstanceGraph(a, operators);
 	}
@@ -3065,6 +3242,995 @@ class GenericSpecializer implements IParallelBodyTask {
 		self.leaveVarScope(variables);
 	}
 
+	/* --- Symbolic template demand extraction & substitution closure (M3). ---
+	 * Extracts each generic class or generic method template's demand list once
+	 * over its symbolic type parameters, then closes every concrete instance by
+	 * substituting into that compact list instead of re-walking the template AST
+	 * or replaying per-instance disk journals. Templates that access members,
+	 * indices, or uninferrable calls directly on a bare type parameter fall back
+	 * to concrete scanning so duck-typed templates remain 100% exact. */
+
+	private bool isBareTemplateParam(Node? typeExpr, Map<string, bool> templateParams) { return typeExpr != null && typeExpr.genericArgs().length == 0 && templateParams.has(typeExpr.base); }
+
+	private bool isLiteralOrTernary(Node? expr) {
+		if (expr == null) { return false; }
+		return expr.kind == NK_LIST_LITERAL || expr.kind == NK_MAP_LITERAL || expr.kind == NK_BRACE_INITIALIZER || expr.kind == NK_TUPLE_LITERAL || expr.kind == NK_TERNARY_EXPR;
+	}
+
+	private string unresolvedKey(Map<string, bool> unresolved) {
+		if (unresolved.length == 0) { return ""; }
+		Vector<string> names = unresolved.keys();
+		names.sort();
+		return Strings.join(names, ",");
+	}
+
+	private void symbolicRecordType(TemplateDemand plan, Node? typeExpr, Node? useExpr, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Analyzed analyzed) {
+		if (typeExpr == null || GpuCallTypes.isRefinement(typeExpr, analyzed.classTable)) { return; }
+		Node resolved = substitutions.length > 0 ? SemanticTypeSystem.resolveGenericType(typeExpr, substitutions, analyzed) : typeExpr;
+		bool refsParams = TypeIdentity.referencesNames(resolved, templateParams);
+		if (!refsParams && resolved.genericArgs().length == 0) { return; }
+		Node effectiveUse = useExpr != null ? useExpr : typeExpr;
+		if (TypeIdentity.encodable(resolved)) {
+			/* Before validation, callableScope is ignored; after validation, it
+			 * only matters when the resolved type can trigger interface-method
+			 * callable demands (a bare template parameter or a generic class
+			 * implementing an interface). */
+			bool scopeSensitive = self.validated && (templateParams.has(resolved.base) || (analyzed.isGenericClass(resolved.base) && self.interfaceCallableNames(resolved.base).length > 0));
+			string scopeTag = scopeSensitive ? (self.symbolicScopeKind + "|" + self.symbolicScopeName) : "";
+			string key = scopeTag + "|" + self.symbolicMemberMethod + "|" + self.unresolvedKey(unresolved) + "|" + TypeIdentity.encode(resolved);
+			if (plan.typeUseIndex.has(key)) {
+				SymbolicTypeUse existing = plan.typeUses.get(plan.typeUseIndex.get(key));
+				if (existing.useExpr.line == 0 && existing.useExpr.col == 0 && (effectiveUse.line != 0 || effectiveUse.col != 0)) {
+					existing.useExpr = effectiveUse;
+					existing.typeExpr = resolved;
+				}
+				return;
+			}
+			plan.typeUseIndex.put(key, plan.typeUses.length);
+		}
+		plan.typeUses.push(SymbolicTypeUse(self.symbolicScopeKind, self.symbolicScopeName, self.symbolicMemberMethod, unresolved, resolved, effectiveUse, refsParams));
+	}
+
+	private void symbolicDemandCallable(TemplateDemand plan, Node? receiver, string kind, string name, Map<string, bool> templateParams, Map<string, bool> unresolved) {
+		if (!self.validated || receiver == null || receiver.isArray || TypeIdentity.referencesNames(receiver, unresolved)) { return; }
+		bool baseIsParam = templateParams.has(receiver.base);
+		if (!baseIsParam) {
+			if (receiver.genericArgs().length == 0 || !self.analyzed.isGenericClass(receiver.base)) { return; }
+			Node? member = kind == "method" ? self.analyzed.genericClassMethod(receiver.base, name) : SemanticTypeSystem.genericMember(self.analyzed, receiver.base, name);
+			if (member == null) { return; }
+			if (kind == "method" && (member.kind != NK_METHOD_DECL || member.genericParams().length > 0)) { return; }
+			if (kind == "get" && (member.kind != NK_PROPERTY_DECL || !member.hasGetter)) { return; }
+			if (kind == "set" && (member.kind != NK_PROPERTY_DECL || !member.hasSetter)) { return; }
+		}
+		bool refsParams = baseIsParam || TypeIdentity.referencesNames(receiver, templateParams);
+		if (TypeIdentity.encodable(receiver)) {
+			string key = self.symbolicScopeKind + "|" + self.symbolicScopeName + "|" + kind + "|" + name + "|" + self.unresolvedKey(unresolved) + "|" + TypeIdentity.encode(receiver);
+			if (plan.callableSeen.has(key)) { return; }
+			plan.callableSeen.put(key, true);
+		}
+		plan.callableDemands.push(SymbolicCallableDemand(self.symbolicScopeKind, self.symbolicScopeName, receiver, kind, name, unresolved, refsParams));
+	}
+
+	private void symbolicAddOperatorDemand(TemplateDemand plan, string op, bool isUnary, bool isCompound, Node? leftType, Node? rightType, Map<string, bool> unresolved) {
+		string lk = leftType != null && TypeIdentity.encodable(leftType) ? TypeIdentity.encode(leftType) : "";
+		string rk = rightType != null && TypeIdentity.encodable(rightType) ? TypeIdentity.encode(rightType) : "";
+		if ((leftType == null || !lk.isEmpty()) && (rightType == null || !rk.isEmpty())) {
+			string key = self.symbolicScopeKind + "|" + self.symbolicScopeName + "|" + op + "|" + (isUnary ? "u" : "b") + (isCompound ? "c" : "n") + "|" + self.unresolvedKey(unresolved) + "|" + lk + "|" + rk;
+			if (plan.operatorSeen.has(key)) { return; }
+			plan.operatorSeen.put(key, true);
+		}
+		plan.operatorDemands.push(SymbolicOperatorDemand(self.symbolicScopeKind, self.symbolicScopeName, op, isUnary, isCompound, leftType, rightType, unresolved));
+	}
+
+	private void symbolicAddConversionDemand(TemplateDemand plan, Node expectedType, Node? valueType, Map<string, bool> templateParams, Map<string, bool> unresolved) {
+		if (valueType == null) { return; }
+		/* When expected and value are the exact same bare type parameter,
+		 * substituting string yields string on both sides (not a generic class),
+		 * so toString callable demand on a generic class can never fire. */
+		if (self.isBareTemplateParam(expectedType, templateParams) && self.isBareTemplateParam(valueType, templateParams) && expectedType.base == valueType.base && expectedType.pointerDepth == 0 && valueType.pointerDepth == 0 && !expectedType.isArray && !valueType.isArray) {
+			return;
+		}
+		if (TypeIdentity.encodable(expectedType) && TypeIdentity.encodable(valueType)) {
+			string key = self.symbolicScopeKind + "|" + self.symbolicScopeName + "|" + self.unresolvedKey(unresolved) + "|" + TypeIdentity.encode(expectedType) + "|" + TypeIdentity.encode(valueType);
+			if (plan.conversionSeen.has(key)) { return; }
+			plan.conversionSeen.put(key, true);
+		}
+		plan.conversionDemands.push(SymbolicConversionDemand(self.symbolicScopeKind, self.symbolicScopeName, expectedType, valueType, unresolved));
+	}
+
+	private void symbolicAddForInDemand(TemplateDemand plan, Node iterableType, bool hasVar2, bool isParallel, Map<string, bool> unresolved) {
+		if (TypeIdentity.encodable(iterableType)) {
+			string key = self.symbolicScopeKind + "|" + self.symbolicScopeName + "|" + (hasVar2 ? "2" : "1") + (isParallel ? "p" : "s") + "|" + self.unresolvedKey(unresolved) + "|" + TypeIdentity.encode(iterableType);
+			if (plan.forInSeen.has(key)) { return; }
+			plan.forInSeen.put(key, true);
+		}
+		plan.forInDemands.push(SymbolicForInDemand(self.symbolicScopeKind, self.symbolicScopeName, iterableType, hasVar2, isParallel, unresolved));
+	}
+
+	private void symbolicDemandConversion(TemplateDemand plan, Node? expected, Node? value, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Map<string, Node> variables) {
+		if (!self.validated || expected == null || value == null || plan.needsConcreteFallback) { return; }
+		Node resolvedExpected = substitutions.length > 0 ? SemanticTypeSystem.resolveGenericType(expected, substitutions, self.analyzed) : expected;
+		Node? canonical = SemanticTypeSystem.resolveOuterTypedefType(resolvedExpected, self.analyzed.typedefTable);
+		if (canonical == null) { return; }
+		Node target = canonical;
+		if (value.kind == NK_TERNARY_EXPR) {
+			self.symbolicDemandConversion(plan, target, value.trueExpr, substitutions, templateParams, unresolved, variables);
+			self.symbolicDemandConversion(plan, target, value.falseExpr, substitutions, templateParams, unresolved, variables);
+			return;
+		}
+		if (self.isBareTemplateParam(target, templateParams)) {
+			if (self.isLiteralOrTernary(value)) {
+				plan.needsConcreteFallback = true;
+				return;
+			}
+			Node? valueType = self.genericClosureExpressionType(value, substitutions, self.analyzed, self.operators, variables);
+			self.symbolicAddConversionDemand(plan, target, valueType, templateParams, unresolved);
+			return;
+		}
+		if (TypeComposition.isSemanticScalarString(target)) {
+			Node? valueType = self.genericClosureExpressionType(value, substitutions, self.analyzed, self.operators, variables);
+			self.symbolicDemandCallable(plan, valueType, "method", "toString", templateParams, unresolved);
+			return;
+		}
+		if (value.kind == NK_MAP_LITERAL && target.base == "Map" && target.genericArgs().length == 2) {
+			self.symbolicRecordType(plan, target, target, {}, templateParams, unresolved, self.analyzed);
+			if (value.entries().length > 0) { self.symbolicDemandCallable(plan, target, "method", "put", templateParams, unresolved); }
+			for entry in value.entries() {
+				self.symbolicDemandConversion(plan, target.genericArgs().get(0), entry.key, substitutions, templateParams, unresolved, variables);
+				self.symbolicDemandConversion(plan, target.genericArgs().get(1), entry.valueNode, substitutions, templateParams, unresolved, variables);
+			}
+			return;
+		}
+		if (value.kind != NK_LIST_LITERAL && value.kind != NK_BRACE_INITIALIZER && value.kind != NK_TUPLE_LITERAL) { return; }
+		if (target.isArray) {
+			Node elementType = TypeShape.withoutOuterArray(target);
+			for element in value.elements() { self.symbolicDemandConversion(plan, elementType, element, substitutions, templateParams, unresolved, variables); }
+		} else if (target.base == "Tuple") {
+			for (int index = 0; index < value.elements().length && index < target.genericArgs().length; index++) {
+				self.symbolicDemandConversion(plan, target.genericArgs().get(index), value.elements().get(index), substitutions, templateParams, unresolved, variables);
+			}
+		} else if (target.genericArgs().length == 1 && (target.base == "Array" || target.base == "List" || target.base == "Set" || target.base == "Vector")) {
+			self.symbolicRecordType(plan, target, target, {}, templateParams, unresolved, self.analyzed);
+			if (value.elements().length > 0) { self.symbolicDemandCallable(plan, target, "method", "push", templateParams, unresolved); }
+			for element in value.elements() { self.symbolicDemandConversion(plan, target.genericArgs().get(0), element, substitutions, templateParams, unresolved, variables); }
+		} else if (self.analyzed.structTable.has(target.base)) {
+			for slot in SemanticTypeSystem.initializerSlots(self.analyzed.structTable.get(target.base), value, self.analyzed).slots {
+				self.symbolicDemandConversion(plan, slot.type, slot.element, substitutions, templateParams, unresolved, variables);
+			}
+		}
+	}
+
+	private void symbolicDemandOperatorConversion(TemplateDemand plan, Node? receiver, string name, Node? value, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Map<string, Node> variables) {
+		Node? expected = receiver;
+		Node? method = null;
+		Map<string, Node> bindings = substitutions;
+		if (receiver != null && self.analyzed.isGenericClass(receiver.base)) {
+			method = self.analyzed.genericClassMethod(receiver.base, name);
+			bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, receiver, name);
+		} else if (receiver != null && self.analyzed.isClass(receiver.base)) {
+			method = self.analyzed.classMethod(receiver.base, name);
+			bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, receiver, name);
+		}
+		if (method != null && method.params().length > 0) { expected = SemanticTypeSystem.resolveGenericType(method.params().get(0).type, bindings, self.analyzed); }
+		self.symbolicDemandConversion(plan, expected, value, substitutions, templateParams, unresolved, variables);
+	}
+
+	private void symbolicDemandCallConversions(TemplateDemand plan, Node call, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Map<string, Node> variables) {
+		Node? callee = call.callee;
+		Node? declaration = null;
+		Map<string, Node> bindings = {};
+		if (callee != null && callee.kind == NK_IDENTIFIER && !variables.has(callee.name) && self.analyzed.funcTable.has(callee.name)) {
+			declaration = self.analyzed.funcTable.get(callee.name);
+		} else if (callee != null && callee.kind == NK_FIELD_ACCESS_EXPR) {
+			if (callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && self.analyzed.isGenericClass(callee.obj.type.base)) {
+				Node resolvedOwner = SemanticTypeSystem.resolveGenericType(callee.obj.type, substitutions, self.analyzed);
+				declaration = self.analyzed.genericClassMethod(resolvedOwner.base, callee.field);
+				bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, resolvedOwner, callee.field);
+			} else if (callee.obj != null && callee.obj.kind == NK_IDENTIFIER && !variables.has(callee.obj.name) && self.analyzed.isClass(callee.obj.name)) {
+				declaration = self.analyzed.classMethod(callee.obj.name, callee.field);
+				bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, SemanticTypeSystem.namedClass(callee.obj.name), callee.field);
+			} else {
+				Node? receiver = self.genericClosureExpressionType(callee.obj, substitutions, self.analyzed, self.operators, variables);
+				if (self.isBareTemplateParam(receiver, templateParams)) { plan.needsConcreteFallback = true; return; }
+				if (receiver != null && self.analyzed.isGenericClass(receiver.base)) {
+					declaration = self.analyzed.genericClassMethod(receiver.base, callee.field);
+					bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, receiver, callee.field);
+				} else if (receiver != null && self.analyzed.isClass(receiver.base)) {
+					declaration = self.analyzed.classMethod(receiver.base, callee.field);
+					bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, receiver, callee.field);
+				}
+			}
+		} else if (callee != null && callee.kind == NK_SUPER_EXPR && variables.has("self")) {
+			Node selfType = SemanticTypeSystem.resolveGenericType(variables.get("self"), substitutions, self.analyzed);
+			Node? selfDecl = self.analyzed.classDecl(selfType.base);
+			if (selfDecl != null && selfDecl.parent != null && selfDecl.parent != "") {
+				string parentName = selfDecl.parent;
+				Vector<Node> parentArgs = SemanticTypeSystem.parentArgumentsOf(self.analyzed, selfType.base, selfType.genericArgs());
+				if (self.analyzed.isGenericClass(parentName)) {
+					declaration = self.analyzed.genericClassConstructor(parentName);
+					Node parentType = SemanticTypeSystem.namedClass(parentName);
+					parentType.genericArgsStorage = parentArgs;
+					bindings = SemanticTypeSystem.genericTypeMap(self.analyzed, parentType);
+				} else if (self.analyzed.isClass(parentName)) {
+					declaration = self.analyzed.classConstructor(parentName);
+				}
+			}
+		}
+		if (declaration == null && (call.kind == NK_NEW_EXPR || (callee != null && (callee.kind == NK_IDENTIFIER && (self.analyzed.isGenericClass(callee.name) || self.analyzed.isClass(callee.name)))))) {
+			Node? receiver = self.genericClosureExpressionType(call, substitutions, self.analyzed, self.operators, variables);
+			if (receiver != null && self.analyzed.isGenericClass(receiver.base)) {
+				declaration = self.analyzed.genericClassConstructor(receiver.base);
+				bindings = SemanticTypeSystem.genericTypeMap(self.analyzed, receiver);
+			} else if (receiver != null && self.analyzed.isClass(receiver.base)) { declaration = self.analyzed.classConstructor(receiver.base); }
+		}
+		if (declaration == null) { return; }
+		bindings = SemanticTypeSystem.methodCallTypeMap(self.analyzed, call, declaration, bindings);
+		for (int index = 0; index < call.args().length; index++) {
+			int parameter = index;
+			if (index < call.argNames().length && !call.argNames().get(index).isEmpty()) {
+				parameter = -1;
+				for (int candidate = 0; candidate < declaration.params().length; candidate++) {
+					if (declaration.params().get(candidate).name == call.argNames().get(index)) { parameter = candidate; break; }
+				}
+			}
+			if (parameter >= 0 && parameter < declaration.params().length) {
+				Node expected = SemanticTypeSystem.resolveGenericType(declaration.params().get(parameter).type, bindings, self.analyzed);
+				self.symbolicDemandConversion(plan, expected, call.args().get(index), substitutions, templateParams, unresolved, variables);
+			}
+		}
+	}
+
+	private void symbolicDemandGpuHandles(TemplateDemand plan, Node call, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Map<string, Node> variables) {
+		Node? callee = call.callee;
+		if (callee == null) { return; }
+		Node? declaration = null;
+		if (callee.kind == NK_IDENTIFIER && !variables.has(callee.name) && self.analyzed.funcTable.has(callee.name)) {
+			declaration = self.analyzed.funcTable.get(callee.name);
+		} else if (callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj != null && callee.obj.kind == NK_IDENTIFIER && !variables.has(callee.obj.name) && self.analyzed.isClass(callee.obj.name)) {
+			declaration = self.analyzed.classMethod(callee.obj.name, callee.field);
+		} else if (callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && self.analyzed.isGenericClass(callee.obj.type.base)) {
+			declaration = self.analyzed.genericClassMethod(callee.obj.type.base, callee.field);
+		} else if (callee.kind == NK_FIELD_ACCESS_EXPR) {
+			Node? receiver = self.genericClosureExpressionType(callee.obj, substitutions, self.analyzed, self.operators, variables);
+			if (self.isBareTemplateParam(receiver, templateParams)) { plan.needsConcreteFallback = true; return; }
+			if (receiver != null && self.analyzed.isGenericClass(receiver.base)) { declaration = self.analyzed.genericClassMethod(receiver.base, callee.field); }
+			else if (receiver != null && self.analyzed.isClass(receiver.base)) { declaration = self.analyzed.classMethod(receiver.base, callee.field); }
+		}
+		if (declaration == null || (declaration.kind != NK_FUNCTION_DECL && declaration.kind != NK_METHOD_DECL)) { return; }
+		Vector<Node> params = declaration.params();
+		if (!GpuTypedCalls.isTypedCallee(params) || call.args().length < params.length - 1) { return; }
+		Vector<GpuCallArgument> arguments = [];
+		for argument in call.args() {
+			Node? argType = self.genericClosureExpressionType(argument, substitutions, self.analyzed, self.operators, variables);
+			if (self.isBareTemplateParam(argType, templateParams)) { plan.needsConcreteFallback = true; return; }
+			arguments.push(GpuCallArgument(argument, argType));
+		}
+		if (GpuTypedCalls.isForwarding(params, arguments)) { return; }
+		for (int index = params.length - 1; index < arguments.length; index++) {
+			Node? receiver = SemanticTypeSystem.resolveTypedefType(arguments.get(index).type, self.analyzed.typedefTable);
+			for method in GpuTypedCalls.handleMethods() { self.symbolicDemandCallable(plan, receiver, "method", method, templateParams, unresolved); }
+		}
+	}
+
+	private void symbolicDemandExpressionCallable(TemplateDemand plan, Node node, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Map<string, Node> variables, bool write, bool read) {
+		Node? receiver = null;
+		if (node.obj != null && node.obj.kind == NK_GENERIC_TYPE_REF && node.obj.type != null) {
+			receiver = SemanticTypeSystem.resolveGenericType(node.obj.type, substitutions, self.analyzed);
+		} else {
+			receiver = self.genericClosureExpressionType(node.obj, substitutions, self.analyzed, self.operators, variables);
+		}
+		if (node.kind == NK_FIELD_ACCESS_EXPR) {
+			if (write) { self.symbolicDemandCallable(plan, receiver, "set", node.field, templateParams, unresolved); }
+			if (read) {
+				self.symbolicDemandCallable(plan, receiver, "get", node.field, templateParams, unresolved);
+				self.symbolicDemandCallable(plan, receiver, "method", node.field, templateParams, unresolved);
+			}
+		} else if (node.kind == NK_INDEX_EXPR) {
+			if (write) { self.symbolicDemandCallable(plan, receiver, "method", "set", templateParams, unresolved); }
+			if (read) { self.symbolicDemandCallable(plan, receiver, "method", "get", templateParams, unresolved); }
+		}
+	}
+
+	/* Symbolically analyze a potential generic-method call inside a template.
+	 * Returns true when a generic-method call in a non-lifecycle class callable
+	 * is deferred/skipped (matching collectMethodGenericCall's return value). */
+	private bool symbolicCollectMethodGenericCall(TemplateDemand plan, Node call, Analyzed a, OperatorSemantics operators, Map<string, Node> vt, Map<string, Node> activeSubs, Map<string, bool> templateParams) {
+		Node callee = call.callee;
+		if (callee == null || callee.kind != NK_FIELD_ACCESS_EXPR) { return false; }
+		Node objNode = callee.obj;
+		string method = callee.field;
+		Node? ot = null;
+		if (objNode != null && objNode.kind == NK_IDENTIFIER && a.isClass(objNode.name)) {
+			Node? staticMethod = a.classMethod(objNode.name, method);
+			if (vt.has(objNode.name) || staticMethod == null || staticMethod.kind != NK_METHOD_DECL || staticMethod.genericParams().length == 0) { return false; }
+			ot = SemanticTypeSystem.namedClass(objNode.name);
+		} else if (objNode != null && objNode.kind == NK_GENERIC_TYPE_REF && objNode.type != null && a.isGenericClass(objNode.type.base)) {
+			Node? staticMethod = a.genericClassMethod(objNode.type.base, method);
+			if (staticMethod == null || staticMethod.kind != NK_METHOD_DECL || staticMethod.genericParams().length == 0) { return false; }
+			ot = activeSubs.length > 0 ? SemanticTypeSystem.resolveGenericType(objNode.type, activeSubs, a) : objNode.type;
+		} else {
+			ot = self.expressions.inferSpecialization(objNode, vt);
+			if (ot != null && activeSubs.length > 0) {
+				ot = SemanticTypeSystem.resolveGenericType(ot, activeSubs, a);
+			}
+			if (self.isBareTemplateParam(ot, templateParams)) {
+				plan.needsConcreteFallback = true;
+				return false;
+			}
+		}
+		if (ot == null) { return false; }
+		Node? methodDecl = null;
+		string classBase = "";
+		Vector<Node> classArgs = [];
+		bool ownerGeneric = ot.genericArgs().length > 0 && a.isGenericClass(ot.base);
+		if (ownerGeneric) {
+			methodDecl = a.genericClassMethod(ot.base, method);
+			classBase = ot.base;
+			int ca = 0;
+			while (ca < ot.genericArgs().length) { classArgs.push(ot.genericArgs().get(ca)); ca = ca + 1; }
+		} else if (a.isClass(ot.base)) {
+			methodDecl = a.classMethod(ot.base, method);
+			classBase = ot.base;
+		} else {
+			return false;
+		}
+		if (methodDecl == null || methodDecl.kind != NK_METHOD_DECL || methodDecl.genericParams().length == 0) { return false; }
+		for name in methodDecl.genericParams() {
+			if (templateParams.has(name)) {
+				plan.needsConcreteFallback = true;
+				return false;
+			}
+		}
+		Map<string, Node> classSubs = SemanticTypeSystem.methodTypeMap(a, ot, method);
+		for methodParam in methodDecl.genericParams() {
+			if (classSubs.has(methodParam)) { classSubs.remove(methodParam); }
+		}
+		Map<string, Node> methodSubs = {};
+		self.inferMethodTypeArgs(call, methodDecl, classSubs, a, operators, vt, activeSubs, methodSubs);
+		Map<string, bool> tparams = SemanticTypeSystem.genericParameterSet(methodDecl.genericParams());
+		Vector<Node> methodArgs = [];
+		bool ok = true;
+		for gp in methodDecl.genericParams() {
+			if (!methodSubs.has(gp)) { ok = false; break; }
+			Node arg = methodSubs.get(gp);
+			if (TypeIdentity.referencesNames(arg, tparams)) { ok = false; break; }
+			methodArgs.push(arg);
+		}
+		if (!ok) {
+			plan.needsConcreteFallback = true;
+			return false;
+		}
+		if (!self.symbolicScopeKind.isEmpty()) {
+			if (self.validated) {
+				plan.methodCallDemands.push(SymbolicMethodCallDemand(self.symbolicScopeKind, self.symbolicScopeName, call, classBase, method, classArgs, methodArgs));
+			}
+			return true;
+		}
+		plan.methodCallDemands.push(SymbolicMethodCallDemand("", "", call, classBase, method, classArgs, methodArgs));
+		return false;
+	}
+
+	private void symbolicWalkLambda(TemplateDemand plan, Node lambda, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Analyzed analyzed, OperatorSemantics operators, Map<string, Node> variables) {
+		self.enterVarScope();
+		Node? previousReturn = self.symbolicReturnType;
+		self.symbolicReturnType = lambda.returnType == null ? null : SemanticTypeSystem.resolveGenericType(lambda.returnType, substitutions, analyzed);
+		self.symbolicRecordType(plan, lambda.returnType, lambda.returnType, substitutions, templateParams, unresolved, analyzed);
+		for value in lambda.params() {
+			if (value.type != null) {
+				Node resolved = SemanticTypeSystem.resolveGenericType(value.type, substitutions, analyzed);
+				self.symbolicRecordType(plan, value.type, value.type, substitutions, templateParams, unresolved, analyzed);
+				self.bindVar(variables, value.name, resolved);
+				self.symbolicDemandConversion(plan, resolved, value.default_, substitutions, templateParams, unresolved, variables);
+			}
+			self.symbolicWalkNode(plan, value.default_, substitutions, templateParams, unresolved, analyzed, operators, variables);
+		}
+		for value in lambda.captures() {
+			if (value.type != null) {
+				Node resolved = SemanticTypeSystem.resolveGenericType(value.type, substitutions, analyzed);
+				self.symbolicRecordType(plan, value.type, value.type, substitutions, templateParams, unresolved, analyzed);
+				self.bindVar(variables, value.name, resolved);
+			}
+		}
+		if (lambda.bodyNode != null && lambda.bodyNode.kind == NK_LAMBDA_EXPR_BODY) {
+			self.symbolicDemandConversion(plan, self.symbolicReturnType, lambda.bodyNode.expression, substitutions, templateParams, unresolved, variables);
+		}
+		self.symbolicWalkNode(plan, lambda.bodyNode, substitutions, templateParams, unresolved, analyzed, operators, variables);
+		self.symbolicDemandConversion(plan, self.symbolicReturnType, lambda.expression, substitutions, templateParams, unresolved, variables);
+		self.symbolicWalkNode(plan, lambda.expression, substitutions, templateParams, unresolved, analyzed, operators, variables);
+		self.symbolicReturnType = previousReturn;
+		self.leaveVarScope(variables);
+	}
+
+	private void symbolicWalkNode(TemplateDemand plan, Node? root, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Analyzed analyzed, OperatorSemantics operators, Map<string, Node> variables) {
+		if (root == null || plan.needsConcreteFallback) { return; }
+		Vector<Node> pending = [root];
+		while (pending.length > 0 && !plan.needsConcreteFallback) {
+			Node node = pending.pop();
+			if (!analyzed.bodyReached(node)) { continue; }
+			if (node.kind == NK_TYPE_EXPR) {
+				self.symbolicRecordType(plan, node, node, substitutions, templateParams, unresolved, analyzed);
+				if (node.arraySize != null) { pending.push(node.arraySize); }
+				continue;
+			}
+			if (node.kind == NK_FIELD_ACCESS_EXPR && node.obj != null && node.obj.kind != NK_GENERIC_TYPE_REF) {
+				Node? objType = self.genericClosureExpressionType(node.obj, substitutions, analyzed, operators, variables);
+				if (self.isBareTemplateParam(objType, templateParams)) {
+					plan.needsConcreteFallback = true;
+					return;
+				}
+			}
+			if (node.kind == NK_INDEX_EXPR && node.obj != null) {
+				Node? objType = self.genericClosureExpressionType(node.obj, substitutions, analyzed, operators, variables);
+				if (objType != null && self.isBareTemplateParam(objType, templateParams) && !objType.isArray && objType.pointerDepth == 0) {
+					plan.needsConcreteFallback = true;
+					return;
+				}
+			}
+			if (self.genericClosureExpressionKind(node.kind)) {
+				bool deferredCall = false;
+				if (node.kind == NK_CALL_EXPR) {
+					if (node.callee != null && node.callee.kind == NK_IDENTIFIER) {
+						if (node.callee.name == "Span" && node.args().length > 0) {
+							Node? backing = self.genericClosureExpressionType(node.args().get(0), substitutions, analyzed, operators, variables);
+							if (self.isBareTemplateParam(backing, templateParams)) { plan.needsConcreteFallback = true; return; }
+						} else if (variables.has(node.callee.name) && self.isBareTemplateParam(variables.get(node.callee.name), templateParams)) {
+							plan.needsConcreteFallback = true;
+							return;
+						}
+					}
+					if (!self.symbolicSkipGenericMethodCalls) {
+						deferredCall = self.symbolicCollectMethodGenericCall(plan, node, analyzed, operators, variables, substitutions, templateParams);
+						if (plan.needsConcreteFallback) { return; }
+					}
+				}
+				if (!deferredCall) {
+					Node? inferred = self.genericClosureExpressionType(node, substitutions, analyzed, operators, variables);
+					if (inferred == null && node.kind == NK_CALL_EXPR && node.callee != null && node.callee.kind == NK_IDENTIFIER && analyzed.isGenericClass(node.callee.name)) {
+						plan.needsConcreteFallback = true;
+						return;
+					}
+					self.symbolicRecordType(plan, inferred, inferred, {}, templateParams, unresolved, analyzed);
+				}
+			}
+			if (self.validated) {
+				if (node.kind == NK_CALL_EXPR || node.kind == NK_NEW_EXPR) { self.symbolicDemandCallConversions(plan, node, substitutions, templateParams, unresolved, variables); }
+				if (node.kind == NK_CALL_EXPR) { self.symbolicDemandGpuHandles(plan, node, substitutions, templateParams, unresolved, variables); }
+				if (plan.needsConcreteFallback) { return; }
+				if (node.kind == NK_RETURN_STMT) { self.symbolicDemandConversion(plan, self.symbolicReturnType, node.valueNode, substitutions, templateParams, unresolved, variables); }
+				if (node.kind == NK_FIELD_ACCESS_EXPR || node.kind == NK_INDEX_EXPR) { self.symbolicDemandExpressionCallable(plan, node, substitutions, templateParams, unresolved, variables, false, true); }
+				if (node.kind == NK_BINARY_EXPR || node.kind == NK_UNARY_EXPR) {
+					Node? receiver = self.genericClosureExpressionType(node.kind == NK_BINARY_EXPR ? node.left : node.operand, substitutions, analyzed, operators, variables);
+					Node? rightType = node.kind == NK_BINARY_EXPR ? self.genericClosureExpressionType(node.right, substitutions, analyzed, operators, variables) : null;
+					bool leftHasParam = receiver != null && TypeIdentity.referencesNames(receiver, templateParams);
+					bool rightHasParam = rightType != null && TypeIdentity.referencesNames(rightType, templateParams);
+					if (leftHasParam || rightHasParam) {
+						if (node.kind == NK_BINARY_EXPR && self.isBareTemplateParam(receiver, templateParams) && self.isLiteralOrTernary(node.right)) {
+							plan.needsConcreteFallback = true;
+							return;
+						}
+						self.symbolicAddOperatorDemand(plan, node.op, node.kind == NK_UNARY_EXPR, false, receiver, rightType, unresolved);
+					} else {
+						Node? opMethod = operators.operatorMethod(receiver, node.op, node.kind == NK_UNARY_EXPR, rightType);
+						if (opMethod != null) {
+							self.symbolicDemandCallable(plan, receiver, "method", opMethod.name, templateParams, unresolved);
+							if (node.kind == NK_BINARY_EXPR) { self.symbolicDemandOperatorConversion(plan, receiver, opMethod.name, node.right, substitutions, templateParams, unresolved, variables); }
+						} else if (node.kind == NK_BINARY_EXPR) {
+							Node? revMethod = operators.reverseOperatorMethod(receiver, rightType, node.op);
+							if (revMethod != null) { self.symbolicDemandCallable(plan, rightType, "method", revMethod.name, templateParams, unresolved); }
+						}
+					}
+				}
+				if (node.kind == NK_LIST_LITERAL || node.kind == NK_MAP_LITERAL) {
+					Node? receiver = self.genericClosureExpressionType(node, substitutions, analyzed, operators, variables);
+					if (node.elements().length > 0 || node.entries().length > 0) { self.symbolicDemandCallable(plan, receiver, "method", node.kind == NK_LIST_LITERAL ? "push" : "put", templateParams, unresolved); }
+				}
+				if (node.kind == NK_F_STRING_EXPR) { self.symbolicDemandCallable(plan, self.genericClosureExpressionType(node.expression, substitutions, analyzed, operators, variables), "method", "toString", templateParams, unresolved); }
+			}
+			if (node.kind == NK_ASSIGN_EXPR || (node.kind == NK_UNARY_EXPR && (node.op == "++" || node.op == "--"))) {
+				Node? target = node.kind == NK_ASSIGN_EXPR ? node.target : node.operand;
+				bool read = node.kind == NK_UNARY_EXPR || node.op != "=";
+				if (target != null && (target.kind == NK_FIELD_ACCESS_EXPR || target.kind == NK_INDEX_EXPR)) {
+					Node? targetObjType = target.obj != null && target.obj.kind != NK_GENERIC_TYPE_REF ? self.genericClosureExpressionType(target.obj, substitutions, analyzed, operators, variables) : null;
+					if (target.kind == NK_FIELD_ACCESS_EXPR && self.isBareTemplateParam(targetObjType, templateParams)) { plan.needsConcreteFallback = true; return; }
+					if (target.kind == NK_INDEX_EXPR && targetObjType != null && self.isBareTemplateParam(targetObjType, templateParams) && !targetObjType.isArray && targetObjType.pointerDepth == 0) { plan.needsConcreteFallback = true; return; }
+					if (self.validated) { self.symbolicDemandExpressionCallable(plan, target, substitutions, templateParams, unresolved, variables, true, read); }
+					self.symbolicWalkNode(plan, target.obj, substitutions, templateParams, unresolved, analyzed, operators, variables);
+					self.symbolicWalkNode(plan, target.index, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				} else { self.symbolicWalkNode(plan, target, substitutions, templateParams, unresolved, analyzed, operators, variables); }
+				if (plan.needsConcreteFallback) { return; }
+				Node? receiver = self.genericClosureExpressionType(target, substitutions, analyzed, operators, variables);
+				if (read && node.kind == NK_ASSIGN_EXPR) {
+					if (self.validated) {
+						Node? rhsType = self.genericClosureExpressionType(node.valueNode, substitutions, analyzed, operators, variables);
+						string compoundOp = node.op.substring(0, node.op.length - 1);
+						bool leftHasParam = receiver != null && TypeIdentity.referencesNames(receiver, templateParams);
+						bool rightHasParam = rhsType != null && TypeIdentity.referencesNames(rhsType, templateParams);
+						if (leftHasParam || rightHasParam) {
+							if (self.isBareTemplateParam(receiver, templateParams) && self.isLiteralOrTernary(node.valueNode)) { plan.needsConcreteFallback = true; return; }
+							self.symbolicAddOperatorDemand(plan, compoundOp, false, true, receiver, rhsType, unresolved);
+						} else {
+							Node? opMethod = operators.operatorMethod(receiver, compoundOp, false, rhsType);
+							if (opMethod != null) {
+								self.symbolicDemandCallable(plan, receiver, "method", opMethod.name, templateParams, unresolved);
+								self.symbolicDemandOperatorConversion(plan, receiver, opMethod.name, node.valueNode, substitutions, templateParams, unresolved, variables);
+							}
+						}
+					}
+				} else { self.symbolicDemandConversion(plan, receiver, node.valueNode, substitutions, templateParams, unresolved, variables); }
+				if (node.valueNode != null) { pending.push(node.valueNode); }
+				continue;
+			}
+			if (node.kind == NK_VAR_DECL_STMT) {
+				self.symbolicWalkNode(plan, node.initializer, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				if (plan.needsConcreteFallback) { return; }
+				Node? declared = null;
+				if (node.type != null) {
+					declared = SemanticTypeSystem.resolveGenericType(node.type, substitutions, analyzed);
+				} else {
+					declared = self.genericClosureExpressionType(node.initializer, substitutions, analyzed, operators, variables);
+					if (declared == null && node.initializer != null) {
+						plan.needsConcreteFallback = true;
+						return;
+					}
+					if (node.initializer != null && (node.initializer.kind == NK_BINARY_EXPR || node.initializer.kind == NK_UNARY_EXPR) && self.isBareTemplateParam(declared, templateParams)) {
+						plan.needsConcreteFallback = true;
+						return;
+					}
+				}
+				self.symbolicDemandConversion(plan, declared, node.initializer, substitutions, templateParams, unresolved, variables);
+				if (node.type != null) {
+					self.symbolicRecordType(plan, node.type, node.type, substitutions, templateParams, unresolved, analyzed);
+				} else {
+					self.symbolicRecordType(plan, declared, declared, {}, templateParams, unresolved, analyzed);
+				}
+				if (declared != null) { self.bindVar(variables, node.name, declared); }
+				continue;
+			}
+			if (node.kind == NK_FOR_IN_STMT || node.kind == NK_PARALLEL_FOR_STMT) {
+				self.symbolicWalkNode(plan, node.iterable, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				if (plan.needsConcreteFallback) { return; }
+				Node? iterableType = self.genericClosureExpressionType(node.iterable, substitutions, analyzed, operators, variables);
+				if (iterableType == null || self.isBareTemplateParam(iterableType, templateParams)) {
+					plan.needsConcreteFallback = true;
+					return;
+				}
+				if (self.validated) {
+					if (TypeIdentity.referencesNames(iterableType, templateParams)) {
+						self.symbolicAddForInDemand(plan, iterableType, node.varName2 != null, node.kind == NK_PARALLEL_FOR_STMT, unresolved);
+					} else if (node.kind != NK_FOR_IN_STMT || !GenericSpecializer.isDirectStdlibForIn(iterableType, analyzed)) {
+						self.symbolicDemandCallable(plan, iterableType, "method", "iterLen", templateParams, unresolved);
+						self.symbolicDemandCallable(plan, iterableType, "method", "iterGet", templateParams, unresolved);
+						if (node.varName2 != null) { self.symbolicDemandCallable(plan, iterableType, "method", "iterValueAt", templateParams, unresolved); }
+					}
+				}
+				Node? elementType = self.genericClosureIterationType(iterableType, analyzed);
+				self.enterVarScope();
+				if (elementType != null) { self.bindVar(variables, node.varName, elementType); }
+				string? valueName = node.varName2;
+				if (valueName != null && iterableType.genericArgs().length > 1) {
+					self.bindVar(variables, valueName, iterableType.genericArgs().get(1));
+				}
+				self.symbolicWalkNode(plan, node.bodyNode, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				self.leaveVarScope(variables);
+				continue;
+			}
+			if (node.kind == NK_TRY_CATCH_STMT) {
+				self.symbolicWalkNode(plan, node.tryBlock, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				self.enterVarScope();
+				if (node.catchType != null) {
+					Node catchType = SemanticTypeSystem.resolveGenericType(node.catchType, substitutions, analyzed);
+					self.symbolicRecordType(plan, catchType, catchType, {}, templateParams, unresolved, analyzed);
+					if (node.catchVar != "") { self.bindVar(variables, node.catchVar, catchType); }
+				}
+				self.symbolicWalkNode(plan, node.catchBlock, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				self.leaveVarScope(variables);
+				self.symbolicWalkNode(plan, node.finallyBlock, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				continue;
+			}
+			if (node.kind == NK_LAMBDA_EXPR) {
+				self.symbolicWalkLambda(plan, node, substitutions, templateParams, unresolved, analyzed, operators, variables);
+				continue;
+			}
+
+			/* Keep generic discovery in its original field and list order. */
+			if (node.capturesStorage != null) { AstStructure.pushReversed(pending, node.capturesStorage); }
+			if (node.partsStorage != null) { AstStructure.pushReversed(pending, node.partsStorage); }
+			if (node.entriesStorage != null) { AstStructure.pushReversed(pending, node.entriesStorage); }
+			if (node.elementsStorage != null) { AstStructure.pushReversed(pending, node.elementsStorage); }
+			if (node.argsStorage != null) { AstStructure.pushReversed(pending, node.argsStorage); }
+			if (node.bodyNodeListStorage != null) { AstStructure.pushReversed(pending, node.bodyNodeListStorage); }
+			if (node.casesStorage != null) { AstStructure.pushReversed(pending, node.casesStorage); }
+			if (node.statementsStorage != null) { AstStructure.pushReversed(pending, node.statementsStorage); }
+			if (node.paramsStorage != null) { AstStructure.pushReversed(pending, node.paramsStorage); }
+			if (node.declarationsStorage != null) { AstStructure.pushReversed(pending, node.declarationsStorage); }
+			if (node.arraySize != null) { pending.push(node.arraySize); }
+			if (node.key != null) { pending.push(node.key); }
+			if (node.fn != null) { pending.push(node.fn); }
+			if (node.target != null) { pending.push(node.target); }
+			if (node.falseExpr != null) { pending.push(node.falseExpr); }
+			if (node.trueExpr != null) { pending.push(node.trueExpr); }
+			if (node.targetType != null) { pending.push(node.targetType); }
+			if (node.index != null) { pending.push(node.index); }
+			if (node.obj != null) { pending.push(node.obj); }
+			if (node.callee != null) { pending.push(node.callee); }
+			if (node.operand != null) { pending.push(node.operand); }
+			if (node.right != null) { pending.push(node.right); }
+			if (node.left != null) { pending.push(node.left); }
+			if (node.expression != null) { pending.push(node.expression); }
+			if (node.ifStmt != null) { pending.push(node.ifStmt); }
+			if (node.expr != null) { pending.push(node.expr); }
+			if (node.update != null) { pending.push(node.update); }
+			if (node.init != null) { pending.push(node.init); }
+			if (node.iterable != null) { pending.push(node.iterable); }
+			if (node.elseBlock != null) { pending.push(node.elseBlock); }
+			if (node.thenBlock != null) { pending.push(node.thenBlock); }
+			if (node.condition != null) { pending.push(node.condition); }
+			if (node.valueNode != null) { pending.push(node.valueNode); }
+			if (node.setterBody != null) { pending.push(node.setterBody); }
+			if (node.getterBody != null) { pending.push(node.getterBody); }
+			if (node.initializer != null) { pending.push(node.initializer); }
+			if (node.default_ != null) { pending.push(node.default_); }
+			if (node.type != null) { pending.push(node.type); }
+			if (node.bodyNode != null) { pending.push(node.bodyNode); }
+			if (node.returnType != null) { pending.push(node.returnType); }
+		}
+	}
+
+	private void symbolicSeedParameters(TemplateDemand plan, Node method, Map<string, Node> substitutions, Map<string, bool> templateParams, Map<string, bool> unresolved, Analyzed analyzed, OperatorSemantics operators, Map<string, Node> variables) {
+		self.symbolicReturnType = method.returnType == null ? null : SemanticTypeSystem.resolveGenericType(method.returnType, substitutions, analyzed);
+		self.symbolicRecordType(plan, method.returnType, method.returnType, substitutions, templateParams, unresolved, analyzed);
+		for parameter in method.params() {
+			Node resolved = SemanticTypeSystem.resolveGenericType(parameter.type, substitutions, analyzed);
+			self.symbolicRecordType(plan, parameter.type, parameter.type, substitutions, templateParams, unresolved, analyzed);
+			self.bindVar(variables, parameter.name, resolved);
+			self.symbolicDemandConversion(plan, resolved, parameter.default_, substitutions, templateParams, unresolved, variables);
+			self.symbolicWalkNode(plan, parameter.default_, substitutions, templateParams, unresolved, analyzed, operators, variables);
+		}
+	}
+
+	private void symbolicScanProperty(TemplateDemand plan, Node property, Map<string, Node> substitutions, Map<string, bool> templateParams, Analyzed analyzed, OperatorSemantics operators, Map<string, Node> baseVariables) {
+		Map<string, bool> unresolved = {};
+		self.symbolicRecordType(plan, property.type, property.type, substitutions, templateParams, unresolved, analyzed);
+		string previousKind = self.symbolicScopeKind;
+		string previousName = self.symbolicScopeName;
+		self.symbolicReturnType = SemanticTypeSystem.resolveGenericType(property.type, substitutions, analyzed);
+		self.symbolicScopeKind = "get";
+		self.symbolicScopeName = property.name;
+		self.enterVarScope();
+		if (property.access == "class") { self.unbindVar(baseVariables, "self"); }
+		self.symbolicWalkNode(plan, property.getterBody, substitutions, templateParams, unresolved, analyzed, operators, baseVariables);
+		self.leaveVarScope(baseVariables);
+		self.symbolicReturnType = null;
+		self.symbolicScopeKind = "set";
+		self.symbolicScopeName = property.name;
+		self.enterVarScope();
+		if (property.access == "class") { self.unbindVar(baseVariables, "self"); }
+		self.bindVar(baseVariables, "value", SemanticTypeSystem.resolveGenericType(property.type, substitutions, analyzed));
+		self.symbolicWalkNode(plan, property.setterBody, substitutions, templateParams, unresolved, analyzed, operators, baseVariables);
+		self.leaveVarScope(baseVariables);
+		self.symbolicScopeKind = previousKind;
+		self.symbolicScopeName = previousName;
+	}
+
+	private void symbolicScanMembers(TemplateDemand plan, Node declaration, Map<string, Node> substitutions, Map<string, bool> templateParams, Analyzed analyzed, OperatorSemantics operators, Map<string, Node> baseVariables, bool includeConstructor) {
+		for member in declaration.members() {
+			if (plan.needsConcreteFallback) { return; }
+			if (member.kind == NK_FIELD_DECL) {
+				if (!includeConstructor && member.access == "class") { continue; }
+				Map<string, bool> unresolved = {};
+				self.symbolicScopeKind = "";
+				self.symbolicScopeName = "";
+				self.symbolicMemberMethod = "";
+				self.symbolicRecordType(plan, member.type, member.type, substitutions, templateParams, unresolved, analyzed);
+				self.enterVarScope();
+				if (member.access == "class") { self.unbindVar(baseVariables, "self"); }
+				self.symbolicDemandConversion(plan, member.type, member.initializer, substitutions, templateParams, unresolved, baseVariables);
+				self.symbolicWalkNode(plan, member.initializer, substitutions, templateParams, unresolved, analyzed, operators, baseVariables);
+				self.leaveVarScope(baseVariables);
+			} else if (member.kind == NK_PROPERTY_DECL) {
+				if (!includeConstructor && member.access == "class") { continue; }
+				self.symbolicScopeKind = "";
+				self.symbolicScopeName = "";
+				self.symbolicMemberMethod = "";
+				self.symbolicScanProperty(plan, member, substitutions, templateParams, analyzed, operators, baseVariables);
+			} else if (member.kind == NK_METHOD_DECL) {
+				if (includeConstructor || !member.isConstructor) {
+					Map<string, bool> unresolved = SemanticTypeSystem.genericParameterSet(member.genericParams());
+					string previousMember = self.symbolicMemberMethod;
+					string previousKind = self.symbolicScopeKind;
+					string previousName = self.symbolicScopeName;
+					bool previousSkipCalls = self.symbolicSkipGenericMethodCalls;
+					self.symbolicMemberMethod = member.genericParams().length > 0 ? member.name : "";
+					if (member.isConstructor || member.name == "__del__") {
+						self.symbolicScopeKind = "";
+						self.symbolicScopeName = "";
+					} else {
+						self.symbolicScopeKind = "method";
+						self.symbolicScopeName = member.name;
+					}
+					self.symbolicSkipGenericMethodCalls = member.genericParams().length > 0;
+					self.enterVarScope();
+					if (member.access == "class") { self.unbindVar(baseVariables, "self"); }
+					self.symbolicSeedParameters(plan, member, substitutions, templateParams, unresolved, analyzed, operators, baseVariables);
+					self.symbolicWalkNode(plan, member.bodyNode, substitutions, templateParams, unresolved, analyzed, operators, baseVariables);
+					self.leaveVarScope(baseVariables);
+					self.symbolicSkipGenericMethodCalls = previousSkipCalls;
+					self.symbolicScopeKind = previousKind;
+					self.symbolicScopeName = previousName;
+					self.symbolicMemberMethod = previousMember;
+				}
+			}
+		}
+	}
+
+	private void symbolicScanHierarchy(TemplateDemand plan, Node declaration, Vector<Node> arguments, Map<string, Node> substitutions, Map<string, bool> templateParams, Analyzed analyzed, OperatorSemantics operators, Map<string, Node> baseVariables, Map<string, bool> visited, bool includeConstructor) {
+		if (visited.has(declaration.name) || plan.needsConcreteFallback) { return; }
+		visited.put(declaration.name, true);
+		string parent = DeclarationRegistry.parentName(declaration);
+		Node? parentDeclaration = null;
+		if (analyzed.genericClassTable.has(parent)) {
+			parentDeclaration = analyzed.genericClassTable.get(parent);
+		} else if (analyzed.classTable.has(parent)) {
+			parentDeclaration = analyzed.classTable.get(parent);
+		}
+		if (parentDeclaration != null) {
+			Vector<Node> parentArgs = SemanticTypeSystem.parentArgumentsOf(analyzed, declaration.name, arguments);
+			if (parentArgs.length > 0 && analyzed.isGenericClass(parent)) {
+				Node parentType = SemanticTypeSystem.namedClass(parent);
+				parentType.genericArgsStorage = declaration.parentGenericArgs();
+				parentType.line = declaration.line;
+				parentType.col = declaration.col;
+				Map<string, bool> none = {};
+				self.symbolicScopeKind = "";
+				self.symbolicScopeName = "";
+				self.symbolicMemberMethod = "";
+				self.symbolicRecordType(plan, parentType, parentType, substitutions, templateParams, none, analyzed);
+			}
+			Map<string, Node> parentSubstitutions = self.genericClosureClassMap(parentDeclaration, parentArgs);
+			self.symbolicScanHierarchy(plan, parentDeclaration, parentArgs, parentSubstitutions, templateParams, analyzed, operators, baseVariables, visited, false);
+		}
+		if (!plan.needsConcreteFallback) {
+			self.symbolicScanMembers(plan, declaration, substitutions, templateParams, analyzed, operators, baseVariables, includeConstructor);
+		}
+	}
+
+	private TemplateDemand classTemplateDemand(string base, Analyzed analyzed, OperatorSemantics operators) {
+		Map<string, TemplateDemand> cache = self.validated ? self.postClassDemands : self.preClassDemands;
+		if (cache.has(base)) { return cache.get(base); }
+		TemplateDemand plan = TemplateDemand();
+		if (!analyzed.genericClassTable.has(base)) {
+			cache.put(base, plan);
+			return plan;
+		}
+		Node declaration = analyzed.genericClassTable.get(base);
+		Vector<Node> symbolicArgs = [];
+		for name in declaration.genericParams() {
+			Node p = Node();
+			p.kind = NK_TYPE_EXPR;
+			p.base = name;
+			symbolicArgs.push(p);
+		}
+		Map<string, bool> templateParams = SemanticTypeSystem.genericParameterSet(declaration.genericParams());
+		Map<string, Node> emptySubs = {};
+		Map<string, Node> baseVariables = self.beginGlobalVarScope(analyzed);
+		self.bindVar(baseVariables, "self", self.genericClosureSelfType(base, symbolicArgs));
+		Map<string, bool> visited = {};
+		bool ownsMemo = self.expressions.beginScopedMemo();
+		self.symbolicScopeKind = "";
+		self.symbolicScopeName = "";
+		self.symbolicMemberMethod = "";
+		self.symbolicSkipGenericMethodCalls = false;
+		self.symbolicReturnType = null;
+		self.symbolicScanHierarchy(plan, declaration, symbolicArgs, emptySubs, templateParams, analyzed, operators, baseVariables, visited, true);
+		self.expressions.endScopedMemo(ownsMemo);
+		self.leaveVarScope(baseVariables);
+		cache.put(base, plan);
+		return plan;
+	}
+
+	private TemplateDemand methodTemplateDemand(MethodGenInstance instance, Analyzed analyzed, OperatorSemantics operators) {
+		string key = instance.classBase + "." + instance.methodName;
+		Map<string, TemplateDemand> cache = self.validated ? self.postMethodDemands : self.preMethodDemands;
+		if (cache.has(key)) { return cache.get(key); }
+		TemplateDemand plan = TemplateDemand();
+		Node? declaration = self.genericClosureOwnerDeclaration(instance, analyzed);
+		Node? method = self.genericClosureMethodDeclaration(instance, analyzed);
+		if (declaration == null || method == null) {
+			cache.put(key, plan);
+			return plan;
+		}
+		Map<string, bool> classParamSet = SemanticTypeSystem.genericParameterSet(declaration.genericParams());
+		for mParam in method.genericParams() {
+			if (classParamSet.has(mParam)) {
+				plan.needsConcreteFallback = true;
+				cache.put(key, plan);
+				return plan;
+			}
+		}
+		Vector<Node> symbolicClassArgs = [];
+		for name in declaration.genericParams() {
+			Node p = Node();
+			p.kind = NK_TYPE_EXPR;
+			p.base = name;
+			symbolicClassArgs.push(p);
+		}
+		Map<string, bool> templateParams = self.mergeTypeParameterSets(classParamSet, method.genericParams());
+		string definingOwner = analyzed.methodOwner(instance.classBase, instance.methodName);
+		Map<string, Node> substitutions = definingOwner != "" && definingOwner != instance.classBase ? SemanticTypeSystem.ancestorTypeMap(analyzed, instance.classBase, symbolicClassArgs, definingOwner) : {};
+		Map<string, bool> unresolved = {};
+		Map<string, Node> variables = self.beginGlobalVarScope(analyzed);
+		if (method.access != "class") {
+			self.bindVar(variables, "self", self.genericClosureSelfType(instance.classBase, symbolicClassArgs));
+		}
+		bool ownsMemo = self.expressions.beginScopedMemo();
+		self.symbolicScopeKind = "";
+		self.symbolicScopeName = "";
+		self.symbolicMemberMethod = "";
+		self.symbolicSkipGenericMethodCalls = false;
+		self.symbolicReturnType = null;
+		self.symbolicSeedParameters(plan, method, substitutions, templateParams, unresolved, analyzed, operators, variables);
+		self.symbolicWalkNode(plan, method.bodyNode, substitutions, templateParams, unresolved, analyzed, operators, variables);
+		self.expressions.endScopedMemo(ownsMemo);
+		self.leaveVarScope(variables);
+		cache.put(key, plan);
+		return plan;
+	}
+
+	private string resolveScopeCached(Node? selfType, string scopeKind, string scopeName, Map<string, string> scopeCache) {
+		if (scopeKind.isEmpty() || selfType == null) { return "root"; }
+		string cacheKey = scopeKind + "|" + scopeName;
+		if (scopeCache.has(cacheKey)) { return scopeCache.get(cacheKey); }
+		string resolved = TypeIdentity.classCallableKey(selfType, scopeKind, scopeName);
+		scopeCache.put(cacheKey, resolved);
+		return resolved;
+	}
+
+	private void applyTemplateDemand(TemplateDemand demand, Node? selfType, string ownerName, string methodName, Map<string, Node> substitutions, Analyzed analyzed, OperatorSemantics operators) {
+		string previousScope = self.callableScope;
+		string previousMemberOwner = self.memberOwner;
+		string previousMemberMethod = self.memberMethod;
+		Map<string, string> scopeCache = {};
+		Map<Node, Node> resolvedTypeCache = {};
+		bool recordUseGraph = !demand.usesRecorded;
+		for use in demand.typeUses {
+			self.callableScope = self.resolveScopeCached(selfType, use.scopeKind, use.scopeName, scopeCache);
+			self.memberOwner = ownerName;
+			self.memberMethod = use.memberMethod;
+			Node resolved = use.typeExpr;
+			if (use.referencesParams) {
+				if (resolvedTypeCache.has(use.typeExpr)) {
+					resolved = resolvedTypeCache.get(use.typeExpr);
+				} else {
+					resolved = SemanticTypeSystem.resolveGenericType(use.typeExpr, substitutions, analyzed);
+					resolvedTypeCache.put(use.typeExpr, resolved);
+				}
+			}
+			if (resolved.genericArgs().length > 0) {
+				self.validateSpecializedContracts(resolved, analyzed);
+				if (recordUseGraph) { self.recordUses(use.useExpr); }
+				self.registerGenericInstanceWithUnresolved(resolved, analyzed, use.unresolved);
+			}
+		}
+		if (recordUseGraph) { demand.usesRecorded = true; }
+		self.memberOwner = previousMemberOwner;
+		self.memberMethod = previousMemberMethod;
+		for callDemand in demand.methodCallDemands {
+			Vector<Node> subClassArgs = [];
+			for arg in callDemand.classArgs { subClassArgs.push(SemanticTypeSystem.resolveGenericType(arg, substitutions, analyzed)); }
+			Vector<Node> subMethodArgs = [];
+			for arg in callDemand.methodArgs { subMethodArgs.push(SemanticTypeSystem.resolveGenericType(arg, substitutions, analyzed)); }
+			if (!callDemand.scopeKind.isEmpty()) {
+				if (self.validated) {
+					string scope = self.resolveScopeCached(selfType, callDemand.scopeKind, callDemand.scopeName, scopeCache);
+					self.addDeferredMethodCall(DeferredCallableMethodCall(scope, analyzed.activeInstance, ownerName, callDemand.callNode, callDemand.classBase, callDemand.methodName, subClassArgs, subMethodArgs));
+				}
+			} else {
+				self.registerMethodGenericInstance(callDemand.callNode, callDemand.classBase, callDemand.methodName, subClassArgs, subMethodArgs, analyzed);
+			}
+		}
+		if (self.validated) {
+			for cd in demand.callableDemands {
+				self.callableScope = self.resolveScopeCached(selfType, cd.scopeKind, cd.scopeName, scopeCache);
+				Node receiver = cd.receiver;
+				if (cd.referencesParams) {
+					if (resolvedTypeCache.has(cd.receiver)) {
+						receiver = resolvedTypeCache.get(cd.receiver);
+					} else {
+						receiver = SemanticTypeSystem.resolveGenericType(cd.receiver, substitutions, analyzed);
+						resolvedTypeCache.put(cd.receiver, receiver);
+					}
+				}
+				self.demandCallable(receiver, cd.kind, cd.name, cd.unresolved);
+			}
+			for od in demand.operatorDemands {
+				self.callableScope = self.resolveScopeCached(selfType, od.scopeKind, od.scopeName, scopeCache);
+				Node? left = od.leftType == null ? null : SemanticTypeSystem.resolveGenericType(od.leftType, substitutions, analyzed);
+				Node? right = od.rightType == null ? null : SemanticTypeSystem.resolveGenericType(od.rightType, substitutions, analyzed);
+				Node? opMethod = operators.operatorMethod(left, od.op, od.isUnary, right);
+				if (opMethod != null) {
+					self.demandCallable(left, "method", opMethod.name, od.unresolved);
+					if (!od.isUnary && right != null && opMethod.params().length > 0 && left != null) {
+						Map<string, Node> bindings = SemanticTypeSystem.methodTypeMap(analyzed, left, opMethod.name);
+						Node? expected = SemanticTypeSystem.resolveOuterTypedefType(SemanticTypeSystem.resolveGenericType(opMethod.params().get(0).type, bindings, analyzed), analyzed.typedefTable);
+						if (expected != null && TypeComposition.isSemanticScalarString(expected)) {
+							self.demandCallable(right, "method", "toString", od.unresolved);
+						}
+					}
+					if (opMethod.returnType != null && left != null) {
+						Map<string, Node> retBindings = SemanticTypeSystem.methodTypeMap(analyzed, left, opMethod.name);
+						Node retResolved = SemanticTypeSystem.resolveGenericType(opMethod.returnType, retBindings, analyzed);
+						if (retResolved.genericArgs().length > 0) {
+							self.validateSpecializedContracts(retResolved, analyzed);
+							self.registerGenericInstanceWithUnresolved(retResolved, analyzed, od.unresolved);
+						}
+					}
+				} else if (!od.isUnary && !od.isCompound) {
+					Node? revMethod = operators.reverseOperatorMethod(left, right, od.op);
+					if (revMethod != null) { self.demandCallable(right, "method", revMethod.name, od.unresolved); }
+				}
+			}
+			for conv in demand.conversionDemands {
+				self.callableScope = self.resolveScopeCached(selfType, conv.scopeKind, conv.scopeName, scopeCache);
+				Node? expected = SemanticTypeSystem.resolveOuterTypedefType(SemanticTypeSystem.resolveGenericType(conv.expectedType, substitutions, analyzed), analyzed.typedefTable);
+				if (expected != null && TypeComposition.isSemanticScalarString(expected)) {
+					Node valueType = SemanticTypeSystem.resolveGenericType(conv.valueType, substitutions, analyzed);
+					self.demandCallable(valueType, "method", "toString", conv.unresolved);
+				}
+			}
+			for fi in demand.forInDemands {
+				self.callableScope = self.resolveScopeCached(selfType, fi.scopeKind, fi.scopeName, scopeCache);
+				Node iterType = SemanticTypeSystem.resolveGenericType(fi.iterableType, substitutions, analyzed);
+				if (fi.isParallel || !GenericSpecializer.isDirectStdlibForIn(iterType, analyzed)) {
+					self.demandCallable(iterType, "method", "iterLen", fi.unresolved);
+					self.demandCallable(iterType, "method", "iterGet", fi.unresolved);
+					if (fi.hasVar2) { self.demandCallable(iterType, "method", "iterValueAt", fi.unresolved); }
+				}
+			}
+		}
+		self.callableScope = previousScope;
+	}
+
+	private bool applyClassTemplateDemand(GenInstance instance, Analyzed analyzed, OperatorSemantics operators) {
+		if (!analyzed.genericClassTable.has(instance.base)) { return true; }
+		TemplateDemand demand = self.classTemplateDemand(instance.base, analyzed, operators);
+		if (demand.needsConcreteFallback) { return false; }
+		Node declaration = analyzed.genericClassTable.get(instance.base);
+		Map<string, Node> substitutions = self.genericClosureClassMap(declaration, instance.args);
+		Node selfType = self.genericClosureSelfType(instance.base, instance.args);
+		string previous = analyzed.beginInstance(GenericSpecializer.classInstanceContext(instance));
+		string previousOwner = self.scopeOwner;
+		string previousMethod = self.scopeMethod;
+		self.enterScope(instance.base, "");
+		self.applyTemplateDemand(demand, selfType, instance.base, "", substitutions, analyzed, operators);
+		self.scopeOwner = previousOwner;
+		self.scopeMethod = previousMethod;
+		analyzed.endInstance(previous);
+		return true;
+	}
+
+	private bool applyMethodTemplateDemand(MethodGenInstance instance, Analyzed analyzed, OperatorSemantics operators) {
+		Node? declaration = self.genericClosureOwnerDeclaration(instance, analyzed);
+		Node? method = self.genericClosureMethodDeclaration(instance, analyzed);
+		if (declaration == null || method == null) { return true; }
+		TemplateDemand demand = self.methodTemplateDemand(instance, analyzed, operators);
+		if (demand.needsConcreteFallback) { return false; }
+		Map<string, Node> substitutions = self.genericClosureClassMap(declaration, instance.classArgs);
+		int mi = 0;
+		while (mi < method.genericParams().length && mi < instance.methodArgs.length) {
+			substitutions.put(method.genericParams().get(mi), instance.methodArgs.get(mi));
+			mi = mi + 1;
+		}
+		string previous = analyzed.beginInstance(GenericSpecializer.methodInstanceContext(instance));
+		string previousOwner = self.scopeOwner;
+		string previousMethod = self.scopeMethod;
+		self.enterScope(instance.classBase, instance.methodName);
+		self.applyTemplateDemand(demand, null, instance.classBase, instance.methodName, substitutions, analyzed, operators);
+		self.scopeOwner = previousOwner;
+		self.scopeMethod = previousMethod;
+		analyzed.endInstance(previous);
+		return true;
+	}
+
 	private void closeGenericInstanceGraph(Analyzed analyzed, OperatorSemantics operators) {
 		Map<string, bool> processedClasses = self.closedClassInstances;
 		Map<string, bool> processedMethods = self.closedMethodInstances;
@@ -3074,108 +4240,16 @@ class GenericSpecializer implements IParallelBodyTask {
 		int replayedClasses = 0;
 		int scannedMethods = 0;
 		int replayedMethods = 0;
-		IParallelBodyRunner? runner = self.parallelRunner;
-		Node? fullProgram = self.activeProgram;
 		while (classIndex < analyzed.genericInstances.length || methodIndex < analyzed.methodGenInstances.length) {
-			if (runner != null && fullProgram != null && !self.growthFound && analyzed.genericInstances.length - classIndex >= 16) {
-				int waveEnd = analyzed.genericInstances.length;
-				Vector<int> waveIndices = [];
-				Vector<Node?> waveTemplates = [];
-				Vector<string> waveContexts = [];
-				Vector<Vector<ValidationFact>?> wavePreloaded = [];
-				Vector<int> declIndices = [];
-				Vector<int> memberStarts = [];
-				Vector<int> memberEnds = [];
-				Vector<int> weights = [];
-				Map<int, int> taskForWave = {};
-				IValidationRecords? records = self.records;
-				for (int idx = classIndex; idx < waveEnd; idx++) {
-					GenInstance instance = analyzed.genericInstances.get(idx);
-					if (processedClasses.has(instance.mangled)) { continue; }
-					processedClasses.put(instance.mangled, true);
-					Node? template = analyzed.genericClassTable.has(instance.base) ? analyzed.genericClassTable.get(instance.base) : null;
-					string context = GenericSpecializer.classInstanceContext(instance);
-					Vector<ValidationFact>? rec = (records != null && template != null) ? records.recordedInstance(template, self.instanceSection(context)) : null;
-					int wavePos = waveIndices.length;
-					waveIndices.push(idx);
-					waveTemplates.push(template);
-					waveContexts.push(context);
-					wavePreloaded.push(rec);
-					if (rec == null && template != null && self.programDeclIndex.has(template)) {
-						taskForWave.put(wavePos, declIndices.length);
-						declIndices.push(self.programDeclIndex.get(template));
-						memberStarts.push(idx);
-						memberEnds.push(-2);
-						weights.push(template.members().length + 1);
-					}
-				}
-				classIndex = waveEnd;
-				Vector<ParallelBodyOutcome> outcomes = [];
-				bool ranParallel = false;
-				if (declIndices.length >= 16) {
-					outcomes = runner.run(fullProgram, declIndices, memberStarts, memberEnds, weights, self);
-					ranParallel = outcomes.length == declIndices.length;
-				}
-				for (int wavePos = 0; wavePos < waveIndices.length; wavePos++) {
-					GenInstance instance = analyzed.genericInstances.get(waveIndices.get(wavePos));
-					Node? template = waveTemplates.get(wavePos);
-					string context = waveContexts.get(wavePos);
-					Vector<ValidationFact>? preloaded = wavePreloaded.get(wavePos);
-					if (preloaded != null && template != null) {
-						string previous = analyzed.beginInstance(context);
-						string previousReplayOwner = self.replayScopeOwner;
-						self.replayScopeOwner = template.name;
-						self.replayDemand(preloaded);
-						self.replayScopeOwner = previousReplayOwner;
-						analyzed.endInstance(previous);
-						replayedClasses = replayedClasses + 1;
-						continue;
-					}
-					if (ranParallel && taskForWave.has(wavePos)) {
-						ParallelBodyOutcome outcome = outcomes.get(taskForWave.get(wavePos));
-						if (outcome.status == 2) {
-							fprintf(stderr, "%s\n", outcome.error);
-							exit(1);
-						}
-						if (outcome.status == 0 && template != null) {
-							string previous = analyzed.beginInstance(context);
-							string previousReplayOwner = self.replayScopeOwner;
-							self.replayScopeOwner = template.name;
-							self.replayDemand(outcome.facts);
-							self.replayScopeOwner = previousReplayOwner;
-							analyzed.endInstance(previous);
-							if (records != null && records.journalsInstance(template)) {
-								if (!records.finishInstanceEncoded(template, self.instanceSection(context), outcome.encodedText, outcome.foreignFiles)) {
-									ValidationJournal combined = ValidationJournal();
-									combined.facts = outcome.facts;
-									if (!records.finishInstance(template, self.instanceSection(context), combined)) {
-										throw f"error: generic instance record disagrees with live analysis for {context}";
-									}
-								}
-							}
-							scannedClasses = scannedClasses + 1;
-							continue;
-						}
-					}
-					ValidationJournal? journal = self.beginInstanceJournal(template);
-					self.genericClosureScanClassInstance(instance, analyzed, operators);
-					self.endInstanceJournal(template, context, journal);
-					scannedClasses = scannedClasses + 1;
-				}
-			}
 			while (classIndex < analyzed.genericInstances.length) {
 				GenInstance instance = analyzed.genericInstances.get(classIndex);
 				classIndex = classIndex + 1;
 				if (!processedClasses.has(instance.mangled)) {
 					processedClasses.put(instance.mangled, true);
-					Node? template = analyzed.genericClassTable.has(instance.base) ? analyzed.genericClassTable.get(instance.base) : null;
-					string context = GenericSpecializer.classInstanceContext(instance);
-					if (self.replayInstance(template, context)) {
+					if (self.applyClassTemplateDemand(instance, analyzed, operators)) {
 						replayedClasses = replayedClasses + 1;
 					} else {
-						ValidationJournal? journal = self.beginInstanceJournal(template);
 						self.genericClosureScanClassInstance(instance, analyzed, operators);
-						self.endInstanceJournal(template, context, journal);
 						scannedClasses = scannedClasses + 1;
 					}
 				}
@@ -3186,14 +4260,10 @@ class GenericSpecializer implements IParallelBodyTask {
 				string key = TypeIdentity.methodInstanceKey(instance.classBase, instance.classArgs, instance.methodName, instance.methodArgs);
 				if (!processedMethods.has(key)) {
 					processedMethods.put(key, true);
-					Node? template = self.genericClosureOwnerDeclaration(instance, analyzed);
-					string context = GenericSpecializer.methodInstanceContext(instance);
-					if (self.replayInstance(template, context)) {
+					if (self.applyMethodTemplateDemand(instance, analyzed, operators)) {
 						replayedMethods = replayedMethods + 1;
 					} else {
-						ValidationJournal? journal = self.beginInstanceJournal(template);
 						self.genericClosureScanMethodInstance(instance, analyzed, operators);
-						self.endInstanceJournal(template, context, journal);
 						scannedMethods = scannedMethods + 1;
 					}
 				}

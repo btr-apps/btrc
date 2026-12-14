@@ -115,6 +115,9 @@ class GenericAnalyzer:
         self._growth_found = False
         self._expansion_refused = False
         self._realtime_checks: list[RealtimePayloadCheck] = []
+        self._scan_plans: dict[tuple[int, frozenset[str], int], GenericSpecializationScanPlan] = {}
+        self._realtime_type_exprs: dict[int, tuple[tuple[TypeExpr, frozenset[str]], ...]] = {}
+        self._own_members_cache: dict[str, tuple] = {}
 
     def type_of(self, expression):
         """Read a type fact produced by ExpressionAnalyzer."""
@@ -282,7 +285,7 @@ class GenericAnalyzer:
         """
         processed_classes: set[tuple] = set()
         processed_methods: set[tuple] = set()
-        scan_plans: dict[int, GenericSpecializationScanPlan] = {}
+        scan_plans = self._scan_plans
         saved_class = self.session.current_class
         saved_method = self.session.current_method
         self.session.current_class = None
@@ -702,10 +705,11 @@ class GenericAnalyzer:
         )
 
     def _scan_value(self, value, substitutions, unresolved, scan_plans) -> None:
-        key = id(value)
+        param_names = frozenset(substitutions.keys())
+        key = (id(value), param_names, len(self.session.unreached_stdlib_bodies))
         plan = scan_plans.get(key)
         if plan is None:
-            plan = self._build_scan_plan(value)
+            plan = self._build_scan_plan(value, param_names)
             scan_plans[key] = plan
         substitution_names = substitutions.keys()
         for type_expr, referenced_names in plan.type_uses:
@@ -763,9 +767,10 @@ class GenericAnalyzer:
         resolved = self.types.substitute_type(type_expr, substitutions) if substitutions else type_expr
         return self.types.canonical_type(resolved)
 
-    def _build_scan_plan(self, root):
-        """Index type-bearing nodes once for every reused template subtree."""
+    def _build_scan_plan(self, root, param_names: frozenset[str] = frozenset()):
+        """Index symbolic type-bearing nodes once for every reused template subtree."""
         plan: list[tuple[TypeExpr, frozenset[str]]] = []
+        plan_index: dict[tuple, int] = {}
         binary_operations: list[AssignExpr | BinaryExpr] = []
         seen_values: set[int] = set()
         seen_types: set[int] = set()
@@ -774,7 +779,20 @@ class GenericAnalyzer:
             if type_expr is None or id(type_expr) in seen_types:
                 return
             seen_types.add(id(type_expr))
-            plan.append((type_expr, self._substitution_names(type_expr)))
+            referenced = self._substitution_names(type_expr)
+            # Types without generic args and untouched by template substitution
+            # can never produce a generic specialization during closure.
+            if not type_expr.generic_args and referenced.isdisjoint(param_names):
+                return
+            shape = self.types.type_shape_key(type_expr)
+            existing_index = plan_index.get(shape)
+            if existing_index is not None:
+                existing_expr, _ = plan[existing_index]
+                if existing_expr.line == 0 and existing_expr.col == 0 and (type_expr.line != 0 or type_expr.col != 0):
+                    plan[existing_index] = (type_expr, referenced)
+                return
+            plan_index[shape] = len(plan)
+            plan.append((type_expr, referenced))
 
         def visit(value):
             if value is None or id(value) in self.session.unreached_stdlib_bodies:
@@ -795,7 +813,19 @@ class GenericAnalyzer:
                 return
             seen_values.add(id(value))
             if isinstance(value, BinaryExpr) or (isinstance(value, AssignExpr) and value.op != "="):
-                binary_operations.append(value)
+                compound = isinstance(value, AssignExpr)
+                left_type = self.session.node_types.get(id(value.target if compound else value.left))
+                right_type = self.session.node_types.get(id(value.value if compound else value.right))
+                if left_type is not None and right_type is not None:
+                    left_refs = self._substitution_names(left_type)
+                    right_refs = self._substitution_names(right_type)
+                    if (
+                        not left_refs.isdisjoint(param_names)
+                        or not right_refs.isdisjoint(param_names)
+                        or bool(left_type.generic_args)
+                        or bool(right_type.generic_args)
+                    ):
+                        binary_operations.append(value)
             add_type(self.session.node_types.get(id(value)))
             for field in fields(value):
                 visit(getattr(value, field.name))
@@ -1344,11 +1374,14 @@ class GenericAnalyzer:
             self.session.error(f"Generic specialization '{site_name}' is invalid: {min(problems)}", line, col)
 
     def _realtime_template_problems(self, members, substitutions, visiting, problems) -> None:
+        if not substitutions:
+            return
+        sub_names = substitutions.keys()
         for member in members:
-            unresolved = frozenset(getattr(member, "generic_params", None) or ()) - substitutions.keys()
-            for type_expr in self._template_type_expressions(member):
+            unresolved = frozenset(getattr(member, "generic_params", None) or ()) - sub_names
+            for type_expr, referenced in self._cached_template_type_expressions(member):
                 # A type no argument reaches was checked where it is declared.
-                if not self.types.type_references_names(type_expr, substitutions.keys()):
+                if referenced.isdisjoint(sub_names):
                     continue
                 resolved = self.types.substitute_type_quietly(type_expr, substitutions)
                 self._realtime_type_problems(resolved, unresolved, visiting, problems)
@@ -1388,9 +1421,11 @@ class GenericAnalyzer:
         for argument in shape.generic_args or ():
             self._realtime_type_problems(argument, unresolved, visiting, problems)
 
-    @staticmethod
-    def _own_template_members(cls, base) -> list:
+    def _own_template_members(self, cls, base) -> tuple:
         """The members a class template declares itself, which its arguments specialize."""
+        cached = self._own_members_cache.get(base)
+        if cached is not None:
+            return cached
         members = [field for name, field in cls.fields.items() if cls.field_owners.get(name, base) == base]
         members.extend(field for name, field in cls.static_fields.items() if cls.field_owners.get(name, base) == base)
         members.extend(prop for name, prop in cls.properties.items() if cls.property_owners.get(name, base) == base)
@@ -1398,7 +1433,26 @@ class GenericAnalyzer:
             prop for name, prop in cls.static_properties.items() if cls.property_owners.get(name, base) == base
         )
         members.extend(method for name, method in cls.methods.items() if cls.method_owners.get(name, base) == base)
-        return members
+        result = tuple(members)
+        self._own_members_cache[base] = result
+        return result
+
+    def _cached_template_type_expressions(self, root) -> tuple[tuple[TypeExpr, frozenset[str]], ...]:
+        key = id(root)
+        cached = self._realtime_type_exprs.get(key)
+        if cached is not None:
+            return cached
+        deduped: list[tuple[TypeExpr, frozenset[str]]] = []
+        seen_shapes: set[tuple] = set()
+        for type_expr in self._template_type_expressions(root):
+            shape = self.types.type_shape_key(type_expr)
+            if shape in seen_shapes:
+                continue
+            seen_shapes.add(shape)
+            deduped.append((type_expr, self._substitution_names(type_expr)))
+        result = tuple(deduped)
+        self._realtime_type_exprs[key] = result
+        return result
 
     @staticmethod
     def _template_type_expressions(root) -> list[TypeExpr]:
