@@ -1699,6 +1699,7 @@ class _PreludeAccelerator:
     _SYSTEM = re.compile(r"#define _[A-Z0-9_]+|#include <[^<>\n]+>")
     _GUARD = re.compile(r"#ifndef (BTRC_INCLUDE_[0-9A-F]{16})")
     _QUOTED = re.compile(r'#include "([^"\n]+)"')
+    _MODULAR_PREFIXES = ("unit-", "pkg-", "inst-")
     # Only a unit's first lines are read for its prologue.
     _PROLOGUE_LINES = 512
 
@@ -1713,6 +1714,29 @@ class _PreludeAccelerator:
         self._stdlib_store = stdlib_store
         self.status = "none"
         self.seconds = 0.0
+
+    @classmethod
+    def _is_modular_header(cls, header: str) -> bool:
+        """Whether `header` is a compiler-emitted modular or stdlib archive header."""
+        return (
+            "/" not in header
+            and "\\" not in header
+            and header.endswith(".h")
+            and (header == "btrc_stdlib.h" or header.startswith(cls._MODULAR_PREFIXES))
+        )
+
+    @classmethod
+    def _has_local_modular_include(cls, prologue: tuple[str, ...]) -> bool:
+        """Whether `prologue` includes any per-output relative modular header (`unit-*`, `pkg-*`, `inst-*`)."""
+        for line in prologue:
+            quoted = cls._QUOTED.fullmatch(line)
+            if quoted and quoted.group(1).startswith(cls._MODULAR_PREFIXES):
+                return True
+        return False
+
+    @classmethod
+    def _header_dir_for(cls, source: Path, prologue: tuple[str, ...]) -> str:
+        return str(source.parent.resolve()) if cls._has_local_modular_include(prologue) else ""
 
     @classmethod
     def _parse_prologue_lines(cls, lines: list[str]) -> tuple[str, ...]:
@@ -1731,7 +1755,7 @@ class _PreludeAccelerator:
                 and quoted
                 and block[1] == f"#define {guard.group(1)}"
                 and block[3] == "#endif"
-                and (os.path.isabs(quoted.group(1)) or quoted.group(1) == "btrc_stdlib.h")
+                and (os.path.isabs(quoted.group(1)) or cls._is_modular_header(quoted.group(1)))
             ):
                 break
             prologue.extend(block)
@@ -1782,7 +1806,7 @@ class _PreludeAccelerator:
 
     @classmethod
     def _system_prefix(cls, prologue: tuple[str, ...]) -> tuple[str, ...]:
-        """A prologue's leading feature macros, system includes, and btrc_stdlib.h."""
+        """A prologue's leading feature macros, system includes, btrc_stdlib.h, and unit-runtime.h."""
         length = 0
         while length < len(prologue):
             if cls._SYSTEM.fullmatch(prologue[length]):
@@ -1790,7 +1814,25 @@ class _PreludeAccelerator:
                 continue
             block = prologue[length : length + 4]
             quoted = cls._QUOTED.fullmatch(block[2]) if len(block) == 4 else None
-            if quoted and quoted.group(1) == "btrc_stdlib.h":
+            if quoted and quoted.group(1) in ("btrc_stdlib.h", "unit-runtime.h"):
+                length += 4
+                continue
+            break
+        return prologue[:length]
+
+    @classmethod
+    def _package_prefix(cls, prologue: tuple[str, ...]) -> tuple[str, ...]:
+        """A prologue's leading feature macros, system includes, runtime header, and upstream pkg-*.h headers."""
+        length = 0
+        while length < len(prologue):
+            if cls._SYSTEM.fullmatch(prologue[length]):
+                length += 1
+                continue
+            block = prologue[length : length + 4]
+            quoted = cls._QUOTED.fullmatch(block[2]) if len(block) == 4 else None
+            if quoted and (
+                quoted.group(1) in ("btrc_stdlib.h", "unit-runtime.h") or quoted.group(1).startswith("pkg-")
+            ):
                 length += 4
                 continue
             break
@@ -1805,8 +1847,10 @@ class _PreludeAccelerator:
         """The extra compile arguments for each unit a prelude serves.
 
         `commands` are the C compiles that will run. Every prologue at least
-        MINIMUM_UNITS of them share is a prelude, and so is the system prefix
-        that enough of the rest share."""
+        MINIMUM_UNITS of them share is a prelude, followed by shared upstream
+        package-header prefixes (`unit-runtime.h` + `pkg-*.h`) and shared
+        system/runtime prefixes among the rest. Supports both Clang (`-include-pch`)
+        and GCC (`.h.gch` + `-include`)."""
         prologues = {
             source: (
                 precomputed_prologues[source]
@@ -1815,33 +1859,59 @@ class _PreludeAccelerator:
             )
             for _, source in commands
         }
-        counts = Counter(prologue for prologue in prologues.values() if prologue)
-        candidates = {prologue for prologue, count in counts.items() if count >= self.MINIMUM_UNITS}
-        prefixes = Counter(
-            self._system_prefix(prologue) for prologue in prologues.values() if prologue not in candidates
+        source_dirs = {source: str(source.parent.resolve()) for source in prologues}
+        counts = Counter(
+            (self._header_dir_for(source, prologue), prologue) for source, prologue in prologues.items() if prologue
         )
-        candidates |= {prefix for prefix, count in prefixes.items() if prefix and count >= self.MINIMUM_UNITS}
+        candidates: set[tuple[str, tuple[str, ...]]] = {
+            key for key, count in counts.items() if count >= self.MINIMUM_UNITS
+        }
+        pkg_counts: Counter[tuple[str, tuple[str, ...]]] = Counter()
+        for source, prologue in prologues.items():
+            if not prologue or (self._header_dir_for(source, prologue), prologue) in candidates:
+                continue
+            pkg_pref = self._package_prefix(prologue)
+            if pkg_pref:
+                pkg_counts[(self._header_dir_for(source, pkg_pref), pkg_pref)] += 1
+        candidates |= {key for key, count in pkg_counts.items() if count >= self.MINIMUM_UNITS}
+        sys_counts: Counter[tuple[str, tuple[str, ...]]] = Counter()
+        for source, prologue in prologues.items():
+            if not prologue:
+                continue
+            sdir = source_dirs[source]
+            if any((not cdir or cdir == sdir) and prologue[: len(cpro)] == cpro for cdir, cpro in candidates):
+                continue
+            sys_pref = self._system_prefix(prologue)
+            if sys_pref:
+                sys_counts[(self._header_dir_for(source, sys_pref), sys_pref)] += 1
+        candidates |= {key for key, count in sys_counts.items() if count >= self.MINIMUM_UNITS}
         if not candidates:
             self.status = "too-few-units"
             return {}
-        chosen: dict[Path, tuple[str, ...]] = {}
+        chosen: dict[Path, tuple[str, tuple[str, ...]]] = {}
         for source, prologue in prologues.items():
-            served = [candidate for candidate in candidates if prologue[: len(candidate)] == candidate]
+            sdir = source_dirs[source]
+            served = [
+                candidate
+                for candidate in candidates
+                if (not candidate[0] or candidate[0] == sdir) and prologue[: len(candidate[1])] == candidate[1]
+            ]
             if served:
-                chosen[source] = max(served, key=len)
+                chosen[source] = max(served, key=lambda item: len(item[1]))
         preludes = sorted(set(chosen.values()))
         command = next(iter(commands))[0]
         started = time.perf_counter()
-        headers: dict[tuple[str, ...], Path | None] = {}
-        to_build: list[tuple[int, tuple[str, ...]]] = []
-        for index, prologue in enumerate(preludes):
-            cached = self._lookup_cached_pch(command, prologue)
+        headers: dict[tuple[str, tuple[str, ...]], tuple[str, Path] | None] = {}
+        to_build: list[tuple[int, str, tuple[str, ...]]] = []
+        for index, (header_dir, prologue) in enumerate(preludes):
+            cached = None if header_dir else self._lookup_cached_pch(command, prologue)
             if cached is not None:
-                headers[prologue] = cached
+                headers[(header_dir, prologue)] = ("-include-pch", cached)
             else:
-                to_build.append((index, prologue))
+                to_build.append((index, header_dir, prologue))
         if to_build:
-            if not self._clang(command[0]):
+            driver_kind = self._driver_kind(command[0])
+            if not driver_kind:
                 self.status = "unsupported-driver"
                 return {}
             from concurrent.futures import ThreadPoolExecutor
@@ -1849,8 +1919,8 @@ class _PreludeAccelerator:
             with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(to_build)))) as pool:
                 built_map = dict(
                     zip(
-                        (item[1] for item in to_build),
-                        pool.map(lambda item: self._build(command, *item), to_build),
+                        ((item[1], item[2]) for item in to_build),
+                        pool.map(lambda item: self._build(command, item[0], item[1], item[2], driver_kind), to_build),
                         strict=True,
                     )
                 )
@@ -1859,9 +1929,9 @@ class _PreludeAccelerator:
         built = sum(header is not None for header in headers.values())
         self.status = f"built-{built}" if built == len(preludes) else f"built-{built}-of-{len(preludes)}"
         return {
-            source: ["-include-pch", str(headers[prelude])]
+            source: [entry[0], str(entry[1])]
             for source, prelude in chosen.items()
-            if headers[prelude] is not None
+            if (entry := headers[prelude]) is not None
         }
 
     def _prologue_text(self, prologue: tuple[str, ...]) -> str:
@@ -1900,7 +1970,7 @@ class _PreludeAccelerator:
         cached = store.directory / f"pch-{key}.pch"
         return cached if cached.is_file() else None
 
-    def _clang(self, driver: str) -> bool:
+    def _driver_kind(self, driver: str) -> str:
         with tempfile.TemporaryDirectory(prefix="btrc-version-probe-") as probe_dir:
             version = self._runner(
                 [driver, "--version"],
@@ -1910,15 +1980,36 @@ class _PreludeAccelerator:
                 shell=False,
                 cwd=probe_dir,
             )
-        return version.returncode == 0 and "clang" in version.stdout.lower()
+        if version.returncode != 0:
+            return ""
+        lower = version.stdout.lower()
+        if "clang" in lower:
+            return "clang"
+        if "gcc" in lower or "free software foundation" in lower:
+            return "gcc"
+        return ""
 
-    def _build(self, command: list[str], index: int, prologue: tuple[str, ...]) -> Path | None:
+    def _clang(self, driver: str) -> bool:
+        return self._driver_kind(driver) == "clang"
+
+    def _build(
+        self,
+        command: list[str],
+        index: int,
+        header_dir: str,
+        prologue: tuple[str, ...],
+        driver_kind: str = "clang",
+    ) -> tuple[str, Path] | None:
         pch_text = self._prologue_text(prologue)
         arguments = self._pch_arguments(command)
+        if header_dir:
+            arguments = ["-iquote", header_dir, *arguments]
         store = self._stdlib_store
         populate_key = (
             store.pch_key(command[0], arguments, pch_text)
-            if store is not None
+            if driver_kind == "clang"
+            and not header_dir
+            and store is not None
             and os.environ.get("BTRC_POPULATE_STDLIB_OBJECTS") == "1"
             and self._is_stdlib_only_prologue(prologue)
             else None
@@ -1937,22 +2028,28 @@ class _PreludeAccelerator:
             if built.returncode == 0:
                 try:
                     os.replace(temp_header, final_header)
-                    return final_header
+                    return ("-include-pch", final_header)
                 except OSError:
                     temp_header.unlink(missing_ok=True)
             else:
                 temp_header.unlink(missing_ok=True)
             return None
         source = self._directory / f"prelude-{index}.h"
-        header = self._directory / f"prelude-{index}.pch"
         source.write_text(pch_text, encoding="utf-8")
-        pch_command = [command[0], "-x", "c-header", *arguments, str(source), "-o", str(header)]
+        if driver_kind == "gcc":
+            gch_out = self._directory / f"prelude-{index}.h.gch"
+            pch_command = [command[0], "-x", "c-header", *arguments, str(source), "-o", str(gch_out)]
+            consume = ("-include", source)
+        else:
+            header = self._directory / f"prelude-{index}.pch"
+            pch_command = [command[0], "-x", "c-header", *arguments, str(source), "-o", str(header)]
+            consume = ("-include-pch", header)
         run_kwargs = {"capture_output": True, "text": True, "check": False, "shell": False}
         env = TargetToolchain.compile_environment(pch_command)
         if env is not None:
             run_kwargs["env"] = env
         built = self._runner(pch_command, **run_kwargs)
-        return header if built.returncode == 0 else None
+        return consume if built.returncode == 0 else None
 
 
 class _RetainedGenerations:
@@ -6071,8 +6168,15 @@ class _ObjectCache:
                 source,
             )
             if prelude:
-                built = Path(prelude[prelude.index("-include-pch") + 1]).absolute()
-                dependencies = [path for path in dependencies if path not in (built, built.with_suffix(".h"))]
+                if "-include-pch" in prelude:
+                    built = Path(prelude[prelude.index("-include-pch") + 1]).absolute()
+                    drop = {built, built.with_suffix(".h")}
+                elif "-include" in prelude:
+                    hdr = Path(prelude[prelude.index("-include") + 1]).absolute()
+                    drop = {hdr, Path(f"{hdr}.gch")}
+                else:
+                    drop = set()
+                dependencies = [path for path in dependencies if path not in drop]
             if source.absolute() not in dependencies:
                 return None, "invalid-dependencies"
             if any(self._has_gch(path) for path in dependencies):
