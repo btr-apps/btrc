@@ -119,6 +119,7 @@ struct BtrcDmaBufReceiver {
     bool explicitStream;
     pid_t producer;
     bool holding;
+    bool skipped;
     BtrcDmaBufFrame held;
     uint32_t heldSyncobj;
     int heldEvent;
@@ -396,13 +397,18 @@ static int await(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame, uint32_t 
 }
 
 /* Count a frame on its way out: 1 delivered, or refused and released. */
-static int deliver(BtrcDmaBufFrame* frame, bool valid, bool acquired) {
+static int deliver(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame, bool valid, bool acquired) {
     if (valid && acquired) { valid = completedFrame(frame); }
     if (!valid) {
         if (!acquired) { statistics.unacquired++; }
         btrcDmaBufRelease(frame);
+        receiver->skipped = true;
         return -1;
     }
+    /* A refused packet may have been the producer's previous successful send.
+     * Clear the incremental damage hint on the next accepted packet. */
+    if (receiver->skipped) { frame->header.damageCount = 0; }
+    receiver->skipped = false;
     switch (frame->wait) {
     case BTRC_DMABUF_IMPLICIT: statistics.implicit++; break;
     case BTRC_DMABUF_SIGNALED: statistics.signaled++; break;
@@ -420,7 +426,7 @@ static int takeHeld(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     if (state == 0 && milliseconds() < receiver->heldDeadline) { return 0; }
     *frame = receiver->held;
     unhold(receiver);
-    return deliver(frame, true, state == 1);
+    return deliver(receiver, frame, true, state == 1);
 }
 
 bool btrcDmaBufReceive(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
@@ -433,7 +439,7 @@ static bool version(const BtrcDmaBufHeader* header, size_t* extension, uint32_t*
     if (!memcmp(&header->magic, "BTF1", 4)) { *extension = 0; *syncBits = 0; *hasDamage = false; return true; }
     if (!memcmp(&header->magic, "BTF2", 4)) { *extension = offsetof(BtrcDmaBufExtension, releasePoint); *syncBits = BTRC_DMABUF_ACQUIRE; *hasDamage = false; return true; }
     if (!memcmp(&header->magic, "BTF3", 4)) { *extension = sizeof(BtrcDmaBufExtension); *syncBits = BTRC_DMABUF_ACQUIRE | BTRC_DMABUF_RELEASE; *hasDamage = false; return true; }
-    if (!memcmp(&header->magic, "BTF4", 4)) { *extension = sizeof(BtrcDmaBufExtension); *syncBits = BTRC_DMABUF_ACQUIRE | BTRC_DMABUF_RELEASE; *hasDamage = true; return true; }
+    if (!memcmp(&header->magic, "BTF4", 4)) { *extension = sizeof(BtrcDmaBufExtension); *syncBits = 0; *hasDamage = true; return true; }
     return false;
 }
 
@@ -501,7 +507,8 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     size_t syncobjs = (size_t)acquires + (size_t)releases;
     bool damageOk = hasDamage ? (h->damageCount >= 1u && h->damageCount <= BTRC_DMABUF_MAX_DAMAGE) : (h->damageCount == 0u);
     size_t damageBytes = hasDamage ? (size_t)h->damageCount * sizeof *frame->damage : 0u;
-    bool valid = authorized && known && damageOk && (size_t)size == sizeof *h + extended + damageBytes
+    bool damageExtensionOk = !hasDamage || (e->encoding == 0u && e->range == 0u && e->sync == 0u && e->reserved == 0u && e->acquirePoint == 0u && e->releasePoint == 0u);
+    bool valid = authorized && known && damageOk && damageExtensionOk && (size_t)size == sizeof *h + extended + damageBytes
         && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && h->fourcc &&
         h->width && h->width <= 32768 && h->height && h->height <= 32768 &&
         e->encoding <= BTRC_DMABUF_BT2020 && e->range <= BTRC_DMABUF_FULL &&
@@ -518,6 +525,7 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     }
     if (!valid) {
         for (size_t i = 0; i < DESCRIPTOR_LIMIT; ++i) { if (fds[i] >= 0) { close(fds[i]); } }
+        receiver->skipped = true;
         return -1;
     }
     for (size_t i = 0; i < 4; ++i) { frame->fd[i] = i < h->planes ? fds[i] : -1; }
@@ -551,13 +559,13 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     }
     if (!valid) {
         destroySyncobj(acquire);
-        return deliver(frame, false, true);
+        return deliver(receiver, frame, false, true);
     }
-    if (!acquire) { return deliver(frame, true, true); }
+    if (!acquire) { return deliver(receiver, frame, true, true); }
     int acquired = await(receiver, frame, acquire);
     if (acquired == 0) {
         emptyFrame(frame);
         return 0;
     }
-    return deliver(frame, true, acquired == 1);
+    return deliver(receiver, frame, true, acquired == 1);
 }

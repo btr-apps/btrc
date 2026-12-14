@@ -9,6 +9,7 @@ broken image, not an absent capability."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -135,7 +136,7 @@ def test_wayland_session_has_the_screen_the_x11_session_has():
         timeout=TIMEOUT,
     )
     assert result.returncode == 0, result.stderr
-    assert "1280x1024 px (current)" in result.stdout, result.stdout
+    assert re.search(r"1280x1024 px(?:,\s*[\d.]+\s*Hz)?\s*\(current\)", result.stdout), result.stdout
 
 
 def test_wayland_session_offers_a_compositor_and_the_accessibility_bus():

@@ -45,6 +45,7 @@ lifetime = "instantiated"
 scope = "process"
 failure = "abort"
 executor = "caller"
+blocking = "io"
 methods = ["-[UIApplicationDelegate applicationDidFinishLaunching:]", "-[UIApplicationDelegate applicationDidBecomeActive:]"]
 [[native.frameworks]]
 name = "UIKit"
@@ -524,6 +525,7 @@ lifetime = "instantiated"
 scope = "process"
 failure = "abort"
 executor = "caller"
+blocking = "io"
 methods = ["-[UIApplicationDelegate applicationDidFinishLaunching:]", "-[UIApplicationDelegate application:configurationForConnectingSceneSession:options:]"]
 [native.bindings.callbacks."-[UISceneConfiguration setDelegateClass:].delegateClass"]
 interface = "ISceneDelegate"
@@ -531,6 +533,7 @@ lifetime = "instantiated"
 scope = "instance"
 failure = "abort"
 executor = "caller"
+blocking = "io"
 methods = ["-[UISceneDelegate scene:willConnectToSession:options:]", "-[UISceneDelegate sceneDidBecomeActive:]", "-[UISceneDelegate sceneDidDisconnect:]"]
 terminal = "-[UISceneDelegate sceneDidDisconnect:]"
 [[native.frameworks]]
@@ -770,6 +773,7 @@ interface = "IStartTimer"
 lifetime = "stored"
 failure = "abort"
 executor = "caller"
+blocking = ["io", "threadWait"]
 unregister = "-[NSTimer invalidate]"
 activation-failure = "abort"
 cancellation = "entry-barrier"
