@@ -53,6 +53,21 @@ static void push(BtrcShimWindow* window, unsigned int control, unsigned int type
 	btrcWinPush(&event, text);
 }
 
+static void pushFrame(BtrcShimWindow* window, unsigned int control, int part, int exposed, double width, double height, double originX, double originY) {
+	BtrcShimEvent event;
+	memset(&event, 0, sizeof event);
+	event.type = BTRC_SHIM_EVENT_HOST_RESIZED;
+	event.window = window == NULL ? 0u : window->id;
+	event.control = control;
+	event.data1 = part;
+	event.data2 = exposed;
+	event.x = (float)width;
+	event.y = (float)height;
+	event.wheelX = (float)originX;
+	event.wheelY = (float)originY;
+	btrcWinPush(&event, NULL);
+}
+
 static int pixels(HWND handle, double points) { return (int)(points * btrcWinScale(handle) + 0.5); }
 
 static COLORREF textColour(void) { return btrcWinIsDark() ? RGB(240, 240, 240) : GetSysColor(COLOR_BTNTEXT); }
@@ -236,9 +251,13 @@ typedef struct Host {
 	/* The view the host belongs to, and its pane or tab. */
 	unsigned int view;
 	int part;
-	/* The size last reported, in pixels, and the holes last cut out. */
+	/* The size, origin and exposure last reported, and the holes last cut out. */
 	int width;
 	int height;
+	double frameX;
+	double frameY;
+	int exposed;
+	bool reported;
 	unsigned long holes;
 	/* A popover: its window, its size in points, where it shows, and
 	 * whether it is shown. */
@@ -252,9 +271,15 @@ typedef struct Host {
 
 static Host* hostOf(BtrcShimControl* control) { return (Host*)viewOfControl(control, VIEW_HOST); }
 
+static bool hostResolveFrame(Host* host, int width, int height, HWND* reference, int* exposed);
+static void hostReportFrame(Host* host);
+
 static void hostAdopt(BtrcShimControl* control, BtrcShimWindow* window) {
 	Host* host = hostOf(control);
-	if (host != NULL) { btrcWinPlacementAdopt(&host->placement, window); }
+	if (host == NULL) { return; }
+	btrcWinPlacementAdopt(&host->placement, window);
+	if (window == NULL) { host->reported = false; return; }
+	hostReportFrame(host);
 }
 
 static void hostRelease(void* extension) {
@@ -296,15 +321,33 @@ static BtrcShimControl* hostNew(unsigned int id, unsigned int view, int part) {
 	return control;
 }
 
-static void hostResized(Host* host) {
+static void hostReportFrame(Host* host) {
+	if (host == NULL || host->placement.window == NULL) { return; }
 	HWND handle = host->placement.parent;
 	RECT client;
-	GetClientRect(handle, &client);
-	if (client.right == host->width && client.bottom == host->height) { return; }
-	host->width = client.right;
-	host->height = client.bottom;
+	if (!GetClientRect(handle, &client)) { return; }
+	int width = client.right;
+	int height = client.bottom;
 	double scale = btrcWinScale(handle);
-	push(host->placement.window, host->view, BTRC_SHIM_EVENT_HOST_RESIZED, host->part, 0, (double)client.right / scale, (double)client.bottom / scale, 0, NULL);
+	if (!(scale > 0.0)) { scale = 1.0; }
+	HWND reference = NULL;
+	int exposed = 0;
+	double originX = 0.0;
+	double originY = 0.0;
+	if (hostResolveFrame(host, width, height, &reference, &exposed) && exposed == 1 && reference != NULL) {
+		POINT origin = {0, 0};
+		MapWindowPoints(handle, reference, &origin, 1u);
+		originX = (double)origin.x / scale;
+		originY = (double)origin.y / scale;
+	}
+	if (host->reported && host->width == width && host->height == height && host->frameX == originX && host->frameY == originY && host->exposed == exposed) { return; }
+	host->width = width;
+	host->height = height;
+	host->frameX = originX;
+	host->frameY = originY;
+	host->exposed = exposed;
+	host->reported = true;
+	pushFrame(host->placement.window, host->view, host->part, exposed, (double)width / scale, (double)height / scale, originX, originY);
 }
 
 static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value) {
@@ -318,7 +361,9 @@ static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LP
 		return 1;
 	}
 	case WM_SIZE:
-		if (host != NULL) { hostResized(host); }
+	case WM_MOVE:
+	case WM_SHOWWINDOW:
+		if (host != NULL) { hostReportFrame(host); }
 		break;
 	default: break;
 	}
@@ -411,6 +456,10 @@ static Toolbar* toolbarOf(BtrcShimControl* control) { return (Toolbar*)viewOfCon
 
 static HWND controlHandle(BtrcShimControl* control) { return control == NULL ? NULL : btrcWinControlHandle(control); }
 
+typedef struct Split Split;
+static Split* splitOf(BtrcShimControl* control);
+static void splitLayout(Split* split);
+
 static void toolbarLayout(Toolbar* toolbar) {
 	HWND container = controlHandle(toolbar->head.control);
 	if (toolbar->window == NULL || container == NULL) { return; }
@@ -443,6 +492,7 @@ static void toolbarLayout(Toolbar* toolbar) {
 	int barHeight = HIWORD(size);
 	int fieldHeight = pixels(container, 30.0);
 	int height = (barHeight > fieldHeight ? barHeight : fieldHeight) + 2 * pad;
+	bool heightChanged = height != toolbar->height;
 	toolbar->height = height;
 	SetWindowPos(container, HWND_TOP, 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 	SetWindowPos(toolbar->bar, NULL, pad, (height - barHeight) / 2, width - 2 * pad, barHeight, SWP_NOACTIVATE | SWP_NOZORDER);
@@ -452,6 +502,10 @@ static void toolbarLayout(Toolbar* toolbar) {
 		if (search == NULL || !SendMessageW(toolbar->bar, TB_GETITEMRECT, (WPARAM)index, (LPARAM)&item)) { continue; }
 		MapWindowPoints(toolbar->bar, container, (POINT*)&item, 2u);
 		SetWindowPos(search, HWND_TOP, item.left, (height - fieldHeight) / 2, item.right - item.left, fieldHeight, SWP_NOACTIVATE);
+	}
+	if (heightChanged && toolbar->window->split != NULL) {
+		Split* split = splitOf(toolbar->window->split);
+		if (split != NULL) { splitLayout(split); }
 	}
 }
 
@@ -746,7 +800,7 @@ typedef struct SplitItem {
 	HTREEITEM node;
 } SplitItem;
 
-typedef struct Split {
+struct Split {
 	View head;
 	BtrcShimWindow* window;
 	int panes;
@@ -760,7 +814,7 @@ typedef struct Split {
 	int dragging;
 	/* The dividers' left edges in pixels, -1 when not shown. */
 	int divider[3];
-} Split;
+};
 
 static Split* splitOf(BtrcShimControl* control) { return (Split*)viewOfControl(control, VIEW_SPLIT); }
 
@@ -812,6 +866,7 @@ static void splitLayout(Split* split) {
 	for (int pane = 0; pane < split->panes; pane++) {
 		HWND host = controlHandle(split->pane[pane].host);
 		if (host != NULL) { btrcWinReshapeAbove(host); }
+		hostReportFrame(hostOf(split->pane[pane].host));
 	}
 	InvalidateRect(container, NULL, TRUE);
 }
@@ -1930,6 +1985,9 @@ static void tabsShowSelected(Tabs* tabs) {
 		HWND host = controlHandle(tabs->tabs[index].host);
 		ShowWindow(host, index == tabs->selected ? SW_SHOWNA : SW_HIDE);
 	}
+	for (int index = 0; index < tabs->count; index++) {
+		hostReportFrame(hostOf(tabs->tabs[index].host));
+	}
 	btrcWinReshapeAbove(controlHandle(tabs->head.control));
 }
 
@@ -2247,6 +2305,31 @@ static bool tabsMessage(Tabs* tabs, HWND handle, UINT message, WPARAM wide, LPAR
 		return false;
 	default: return false;
 	}
+}
+
+static bool hostResolveFrame(Host* host, int width, int height, HWND* reference, int* exposed) {
+	HWND handle = host->placement.parent;
+	HWND parent = GetParent(handle);
+	View* owner = viewOf(parent);
+	if (owner == NULL) { return false; }
+	if (owner->kind == VIEW_SPLIT) {
+		Split* split = (Split*)owner;
+		*reference = split->window != NULL ? split->window->handle : NULL;
+		bool visible = (GetWindowLongPtrW(handle, GWL_STYLE) & WS_VISIBLE) != 0;
+		bool shown = visible && !(host->part == 0 && split->list != NULL) && width > 0 && height > 0 && *reference != NULL;
+		*exposed = shown ? 1 : -1;
+		return true;
+	}
+	if (owner->kind == VIEW_TABS) {
+		Tabs* tabs = (Tabs*)owner;
+		*reference = controlHandle(tabs->head.control);
+		bool current = tabs->selected >= 0 && tabs->selected < tabs->count && tabs->tabs[tabs->selected].host == host->head.control;
+		bool visible = (GetWindowLongPtrW(handle, GWL_STYLE) & WS_VISIBLE) != 0;
+		bool shown = current && visible && width > 0 && height > 0 && *reference != NULL;
+		*exposed = shown ? 1 : -1;
+		return true;
+	}
+	return false;
 }
 
 /* ---- Backdrop ----------------------------------------------------------- */

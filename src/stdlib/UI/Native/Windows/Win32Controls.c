@@ -109,6 +109,7 @@ struct BtrcShimControl {
 	bool* enabledItems;
 	int itemCount;
 	bool closing;
+	bool escapePressed;
 	/* A picture: RGBA rows and optional normalized crop rect. */
 	unsigned char* pixels;
 	int pixelWidth;
@@ -460,15 +461,18 @@ bool btrcWinControlMessage(BtrcShimWindow* window, HWND handle, UINT message, WP
 		} else if (control->kind == BTRC_WIN_SELECT) {
 			int current = (int)SendMessageW(control->handle, CB_GETCURSEL, 0u, 0);
 			bool open = SendMessageW(control->handle, CB_GETDROPPEDSTATE, 0u, 0) != 0;
-			if (code == CBN_DROPDOWN) { control->closing = false; btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0, 0.0, NULL); }
+			if (code == CBN_DROPDOWN) { control->closing = false; control->escapePressed = false; btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0, 0.0, NULL); }
 			else if (code == CBN_SELENDOK) {
 				control->closing = true;
+				control->escapePressed = false;
 				bool allowed = current >= 0 && current < control->itemCount && control->enabledItems[current];
 				btrcWinControlPush(control, allowed ? BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN : BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, allowed ? current : 0, 0.0, NULL);
 			} else if (code == CBN_SELENDCANCEL) {
 				control->closing = true;
-				btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, GetKeyState(VK_ESCAPE) < 0 ? 1 : 0, 0.0, NULL);
-			} else if (code == CBN_CLOSEUP) { btrcWinSelectRestore(control); }
+				bool byEscape = control->escapePressed || GetKeyState(VK_ESCAPE) < 0;
+				control->escapePressed = false;
+				btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, byEscape ? 1 : 0, 0.0, NULL);
+			} else if (code == CBN_CLOSEUP) { control->escapePressed = false; btrcWinSelectRestore(control); }
 			else if (code == CBN_SELCHANGE) {
 				if (open && !control->closing) { btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, current, 0.0, NULL); }
 				else if (!control->closing) {
@@ -700,6 +704,7 @@ static LRESULT CALLBACK btrcWinControlProcedure(HWND handle, UINT message, WPARA
 		control->in->stackChanged = true;
 	}
 	if (control->kind == BTRC_WIN_SELECT && (message == WM_SETFONT || message == WM_THEMECHANGED)) { control->selectMetricsChanged = true; }
+	if (control->kind == BTRC_WIN_SELECT && message == WM_KEYDOWN && wide == VK_ESCAPE) { control->escapePressed = true; }
 	/* A control in a popover or a dialog is not over the window's content. */
 	if (control->window != NULL && IsChild(control->window->handle, handle)) { btrcWinObserve(control->window, handle, message, wide, value); }
 	switch (message) {
@@ -1334,8 +1339,9 @@ static bool btrcWinPositionControls(BtrcWinPlacement* placement, bool restack, H
 		int width = control->frame.right - control->frame.left;
 		int height = control->frame.bottom - control->frame.top;
 		if (control->kind == BTRC_WIN_SELECT && !(flags & SWP_NOSIZE)) {
-			/* The button fills the frame. The list can open below it. */
-			btrcWinSelectApplyHeight(control, height);
+			/* The list can open below the button; the closed selection field
+			 * height is applied after SetWindowPos/EndDeferWindowPos so themed
+			 * sizing does not reset CB_SETITEMHEIGHT. */
 			height += (int)(240.0 * placement->scale);
 		}
 		if (batch != NULL) {
@@ -1398,13 +1404,22 @@ void btrcWinPlacementEnd(BtrcWinPlacement* placement) {
 			return;
 		}
 	}
-	placement->stackChanged = false;
 	for (BtrcShimControl* control = placement->ordered; control != NULL; control = control->below) {
+		if (control->kind == BTRC_WIN_SELECT) {
+			int width = control->frame.right - control->frame.left;
+			int height = control->frame.bottom - control->frame.top;
+			int oldWidth = control->shownFrame.right - control->shownFrame.left;
+			int oldHeight = control->shownFrame.bottom - control->shownFrame.top;
+			if (!control->shownOnce || control->selectMetricsChanged || width != oldWidth || height != oldHeight) {
+				btrcWinSelectApplyHeight(control, height);
+			}
+		}
 		control->shownFrame = control->frame;
 		control->selectMetricsChanged = false;
 		btrcWinShape(placement, control);
 		if (!control->shownOnce) { control->shownOnce = true; ShowWindow(control->handle, SW_SHOWNA); }
 	}
+	placement->stackChanged = false;
 	placement->ordered = NULL;
 	BtrcShimWindow* window = placement->window;
 	if (hostsMoved && (window == NULL || placement->parent != window->handle)) { btrcWinReshapeAbove(placement->parent); }
