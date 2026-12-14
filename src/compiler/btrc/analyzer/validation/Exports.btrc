@@ -64,13 +64,23 @@ class ExportValidator {
 		if (decorators.length > 1) {
 			TypeValidator.fail(f"function '{decl.name}' is exported twice", decorators.get(1));
 		}
-		if (decorator.args().length == 1 && decorator.args().get(0).kind == NK_STRING_CONCAT) {
-			TypeValidator.fail("@export symbol must be one string literal, not a concatenation", decorator.args().get(0));
+		Node? literal = null;
+		if (decorator.args().length == 2 && decorator.argNames().get(0).isEmpty() && decorator.argNames().get(1) == "name") {
+			Node abi = decorator.args().get(0);
+			if (abi.kind != NK_STRING_LITERAL || abi.valueString != "\"C\"") {
+				TypeValidator.fail("@export ABI must be \"C\"", abi);
+			}
+			literal = decorator.args().get(1);
+		} else if (decorator.args().length == 1 && decorator.argNames().get(0).isEmpty()) {
+			literal = decorator.args().get(0);
 		}
-		if (decorator.args().length != 1 || decorator.args().get(0).kind != NK_STRING_LITERAL || !decorator.argNames().get(0).isEmpty()) {
+		if (literal != null && literal.kind == NK_STRING_CONCAT) {
+			TypeValidator.fail("@export symbol must be one string literal, not a concatenation", literal);
+		}
+		if (literal == null || literal.kind != NK_STRING_LITERAL) {
 			TypeValidator.fail("@export takes one string literal naming the C symbol", decorator);
 		}
-		string quoted = decorator.args().get(0).valueString;
+		string quoted = literal.valueString;
 		if (!ExportSymbols.quotedIdentifier(quoted)) {
 			TypeValidator.fail(f"@export symbol {quoted} is not a plain C identifier", decorator);
 		}
@@ -87,7 +97,7 @@ class ExportValidator {
 		if (decl.name == "main" || decl.gpu != null || decl.bodyNode == null) {
 			TypeValidator.fail(f"@export function '{decl.name}' must be an ordinary function with a body", decl);
 		}
-		if (!decl.isNothrow) {
+		if (!decl.isNothrow && !decl.isRealtime) {
 			TypeValidator.fail(f"@export function '{decl.name}' must be @noThrow: an error cannot cross the C ABI", decl);
 		}
 		for parameter in decl.params() {

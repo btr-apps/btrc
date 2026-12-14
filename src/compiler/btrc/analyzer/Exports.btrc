@@ -12,9 +12,17 @@ class ExportSymbols {
 	/// The check refused an NK_STRING_CONCAT symbol, so only a literal is read here.
 	class string symbol(Node decl) {
 		for decorator in decl.decorators() {
-			if (decorator.name != "export" || decorator.args().length != 1) { continue; }
-			Node literal = decorator.args().get(0);
-			if (literal.kind == NK_STRING_LITERAL && ExportSymbols.quotedIdentifier(literal.valueString)) {
+			if (decorator.name != "export") { continue; }
+			Node? literal = null;
+			if (decorator.args().length == 1 && decorator.argNames().get(0).isEmpty()) {
+				literal = decorator.args().get(0);
+			} else if (decorator.args().length == 2 && decorator.argNames().get(0).isEmpty() && decorator.argNames().get(1) == "name") {
+				Node abi = decorator.args().get(0);
+				if (abi.kind == NK_STRING_LITERAL && abi.valueString == "\"C\"") {
+					literal = decorator.args().get(1);
+				}
+			}
+			if (literal != null && literal.kind == NK_STRING_LITERAL && ExportSymbols.quotedIdentifier(literal.valueString)) {
 				return literal.valueString.substring(1, literal.valueString.length - 2);
 			}
 		}
