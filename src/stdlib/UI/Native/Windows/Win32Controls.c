@@ -678,6 +678,14 @@ bool btrcWinControlMessage(BtrcShimWindow* window, HWND handle, UINT message, WP
 	}
 }
 
+static void btrcWinSelectApplyHeight(BtrcShimControl* control, int height) {
+	int edges = (int)SendMessageW(control->handle, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
+	RECT button;
+	edges = GetWindowRect(control->handle, &button) ? button.bottom - button.top - edges : 6;
+	if (edges < 0 || edges > 16) { edges = 6; }
+	if (height > edges) { SendMessageW(control->handle, CB_SETITEMHEIGHT, (WPARAM)-1, height - edges); }
+}
+
 /* Every control's messages. */
 static LRESULT CALLBACK btrcWinControlProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data) {
 	BtrcShimControl* control = (BtrcShimControl*)data;
@@ -798,6 +806,10 @@ static LRESULT CALLBACK btrcWinControlProcedure(HWND handle, UINT message, WPARA
 		return 1;
 	}
 	LRESULT result = DefSubclassProc(handle, message, wide, value);
+	if (control->kind == BTRC_WIN_SELECT && (message == WM_SETFONT || message == WM_THEMECHANGED) && control->shownOnce && control->placed) {
+		int height = control->frame.bottom - control->frame.top;
+		if (height > 0) { btrcWinSelectApplyHeight(control, height); }
+	}
 	if (control->kind == BTRC_WIN_BUTTON && control->chosen && (message == WM_LBUTTONUP || message == WM_KEYUP || message == WM_KILLFOCUS || message == WM_MOUSELEAVE || message == WM_CAPTURECHANGED)) {
 		SendMessageW(handle, BM_SETSTATE, TRUE, 0);
 	}
@@ -1323,11 +1335,7 @@ static bool btrcWinPositionControls(BtrcWinPlacement* placement, bool restack, H
 		int height = control->frame.bottom - control->frame.top;
 		if (control->kind == BTRC_WIN_SELECT && !(flags & SWP_NOSIZE)) {
 			/* The button fills the frame. The list can open below it. */
-			int edges = (int)SendMessageW(control->handle, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
-			RECT button;
-			edges = GetWindowRect(control->handle, &button) ? button.bottom - button.top - edges : 6;
-			if (edges < 0 || edges > 16) { edges = 6; }
-			if (height > edges) { SendMessageW(control->handle, CB_SETITEMHEIGHT, (WPARAM)-1, height - edges); }
+			btrcWinSelectApplyHeight(control, height);
 			height += (int)(240.0 * placement->scale);
 		}
 		if (batch != NULL) {
@@ -1423,26 +1431,97 @@ void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) {
 	}
 }
 
+static bool btrcWinWindowControlFrame(BtrcShimWindow* window, BtrcShimControl* control, RECT* outFrame, RECT* outVisible) {
+	if (window == NULL || control == NULL || control->handle == NULL || !IsWindowVisible(control->handle)) { return false; }
+	RECT frame;
+	RECT client;
+	if (!GetWindowRect(control->handle, &frame) || !GetClientRect(window->handle, &client)) { return false; }
+	MapWindowPoints(NULL, window->handle, (POINT*)&frame, 2u);
+	if (frame.right <= frame.left || frame.bottom <= frame.top) { return false; }
+	if (!IntersectRect(outVisible, &frame, &client)) { return false; }
+	*outFrame = frame;
+	return true;
+}
+
+static bool btrcWinYieldControl(HWND handle, const RECT* frame, const RECT* visible, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context) {
+	HRGN region = CreateRectRgn(0, 0, 0, 0);
+	int kind = region == NULL ? ERROR : GetWindowRgn(handle, region);
+	bool going = true;
+	if (kind != NULLREGION) { going = each(context, handle, frame, visible, kind == ERROR ? NULL : region); }
+	if (region != NULL) { DeleteObject(region); }
+	return going;
+}
+
 bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context) {
 	int count = window->placement.placedCount;
-	if (count <= 0) { return true; }
-	BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
-	if (ordered == NULL) { return false; }
-	for (BtrcShimControl* control = window->placement.placed; control != NULL; control = control->nextPlaced) {
-		if (control->placed && control->order >= 0 && control->order < count) { ordered[control->order] = control; }
-	}
 	bool going = true;
-	for (int index = 0; going && index < count; index++) {
-		BtrcShimControl* control = ordered[index];
-		RECT visible;
-		if (control == NULL || control->frame.right <= control->frame.left || control->frame.bottom <= control->frame.top || !IntersectRect(&visible, &control->frame, &control->clip)) { continue; }
-		HRGN region = CreateRectRgn(0, 0, 0, 0);
-		int kind = region == NULL ? ERROR : GetWindowRgn(control->handle, region);
-		if (kind != NULLREGION) { going = each(context, control->handle, &control->frame, &visible, kind == ERROR ? NULL : region); }
-		if (region != NULL) { DeleteObject(region); }
+	RECT frame;
+	RECT visible;
+	if (window->split != NULL && btrcWinWindowControlFrame(window, window->split, &frame, &visible)) {
+		going = btrcWinYieldControl(window->split->handle, &frame, &visible, each, context);
 	}
-	free(ordered);
+	if (going && count > 0) {
+		BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
+		if (ordered == NULL) { return false; }
+		for (BtrcShimControl* control = window->placement.placed; control != NULL; control = control->nextPlaced) {
+			if (control->placed && control->order >= 0 && control->order < count) { ordered[control->order] = control; }
+		}
+		for (int index = 0; going && index < count; index++) {
+			BtrcShimControl* control = ordered[index];
+			if (control == NULL || control->frame.right <= control->frame.left || control->frame.bottom <= control->frame.top || !IntersectRect(&visible, &control->frame, &control->clip)) { continue; }
+			going = btrcWinYieldControl(control->handle, &control->frame, &visible, each, context);
+		}
+		free(ordered);
+	}
+	if (going && window->toolbar != NULL && btrcWinWindowControlFrame(window, window->toolbar, &frame, &visible)) {
+		going = btrcWinYieldControl(window->toolbar->handle, &frame, &visible, each, context);
+	}
 	return going;
+}
+
+static bool btrcWinPrintControl(HDC drawing, HWND handle, const RECT* frame, const RECT* visible, unsigned char* pixels, int pixelWidth, int pixelHeight) {
+	int width = frame->right - frame->left;
+	int height = frame->bottom - frame->top;
+	if (width <= 0 || height <= 0) { return true; }
+	BITMAPINFO info;
+	memset(&info, 0, sizeof info);
+	info.bmiHeader.biSize = sizeof info.bmiHeader;
+	info.bmiHeader.biWidth = width;
+	info.bmiHeader.biHeight = -height;
+	info.bmiHeader.biPlanes = 1;
+	info.bmiHeader.biBitCount = 32;
+	info.bmiHeader.biCompression = BI_RGB;
+	void* bits = NULL;
+	HBITMAP bitmap = CreateDIBSection(drawing, &info, DIB_RGB_COLORS, &bits, NULL, 0u);
+	if (bitmap == NULL || bits == NULL) { return false; }
+	HGDIOBJ previous = SelectObject(drawing, bitmap);
+	RECT whole = {0, 0, width, height};
+	FillRect(drawing, &whole, btrcWinBackgroundBrush());
+	SendMessageW(handle, WM_PRINT, (WPARAM)drawing, PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CHILDREN);
+	GdiFlush();
+	HRGN region = CreateRectRgn(0, 0, 0, 0);
+	int kind = GetWindowRgn(handle, region);
+	const unsigned char* rows = bits;
+	for (int y = visible->top; y < visible->bottom; y++) {
+		if (y < 0 || y >= pixelHeight) { continue; }
+		for (int x = visible->left; x < visible->right; x++) {
+			if (x < 0 || x >= pixelWidth) { continue; }
+			int localX = x - frame->left;
+			int localY = y - frame->top;
+			if (kind != ERROR && kind != NULLREGION && !PtInRegion(region, localX, localY)) { continue; }
+			if (kind == NULLREGION) { continue; }
+			const unsigned char* source = rows + ((size_t)localY * (size_t)width + (size_t)localX) * 4u;
+			unsigned char* target = pixels + ((size_t)y * (size_t)pixelWidth + (size_t)x) * 4u;
+			target[0] = source[2];
+			target[1] = source[1];
+			target[2] = source[0];
+			target[3] = 255u;
+		}
+	}
+	DeleteObject(region);
+	SelectObject(drawing, previous);
+	DeleteObject(bitmap);
+	return true;
 }
 
 /* The controls as the system draws them, over a picture of the content:
@@ -1451,60 +1530,31 @@ bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context
 bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
 	if (pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
 	int count = window->placement.placedCount;
-	if (count <= 0) { return true; }
-	BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
-	if (ordered == NULL) { return false; }
-	for (BtrcShimControl* control = window->placement.placed; control != NULL; control = control->nextPlaced) {
-		if (control->placed && control->order >= 0 && control->order < count) { ordered[control->order] = control; }
+	if (count <= 0 && window->split == NULL && window->toolbar == NULL) { return true; }
+	BtrcShimControl** ordered = NULL;
+	if (count > 0) {
+		ordered = calloc((size_t)count, sizeof *ordered);
+		if (ordered == NULL) { return false; }
+		for (BtrcShimControl* control = window->placement.placed; control != NULL; control = control->nextPlaced) {
+			if (control->placed && control->order >= 0 && control->order < count) { ordered[control->order] = control; }
+		}
 	}
 	HDC screen = GetDC(NULL);
 	HDC drawing = CreateCompatibleDC(screen);
 	bool drawn = drawing != NULL;
+	RECT frame;
+	RECT visible;
+	if (drawn && window->split != NULL && btrcWinWindowControlFrame(window, window->split, &frame, &visible)) {
+		drawn = btrcWinPrintControl(drawing, window->split->handle, &frame, &visible, pixels, pixelWidth, pixelHeight);
+	}
 	for (int index = 0; drawn && index < count; index++) {
 		BtrcShimControl* control = ordered[index];
 		if (control == NULL || (control->kind == BTRC_WIN_BUTTON && control->transparent)) { continue; }
-		int width = control->frame.right - control->frame.left;
-		int height = control->frame.bottom - control->frame.top;
-		RECT visible;
-		if (width <= 0 || height <= 0 || !IntersectRect(&visible, &control->frame, &control->clip)) { continue; }
-		BITMAPINFO info;
-		memset(&info, 0, sizeof info);
-		info.bmiHeader.biSize = sizeof info.bmiHeader;
-		info.bmiHeader.biWidth = width;
-		info.bmiHeader.biHeight = -height;
-		info.bmiHeader.biPlanes = 1;
-		info.bmiHeader.biBitCount = 32;
-		info.bmiHeader.biCompression = BI_RGB;
-		void* bits = NULL;
-		HBITMAP bitmap = CreateDIBSection(drawing, &info, DIB_RGB_COLORS, &bits, NULL, 0u);
-		if (bitmap == NULL || bits == NULL) { drawn = false; break; }
-		HGDIOBJ previous = SelectObject(drawing, bitmap);
-		RECT whole = {0, 0, width, height};
-		FillRect(drawing, &whole, btrcWinBackgroundBrush());
-		SendMessageW(control->handle, WM_PRINT, (WPARAM)drawing, PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CHILDREN);
-		GdiFlush();
-		HRGN region = CreateRectRgn(0, 0, 0, 0);
-		int kind = GetWindowRgn(control->handle, region);
-		const unsigned char* rows = bits;
-		for (int y = visible.top; y < visible.bottom; y++) {
-			if (y < 0 || y >= pixelHeight) { continue; }
-			for (int x = visible.left; x < visible.right; x++) {
-				if (x < 0 || x >= pixelWidth) { continue; }
-				int localX = x - control->frame.left;
-				int localY = y - control->frame.top;
-				if (kind != ERROR && kind != NULLREGION && !PtInRegion(region, localX, localY)) { continue; }
-				if (kind == NULLREGION) { continue; }
-				const unsigned char* source = rows + ((size_t)localY * (size_t)width + (size_t)localX) * 4u;
-				unsigned char* target = pixels + ((size_t)y * (size_t)pixelWidth + (size_t)x) * 4u;
-				target[0] = source[2];
-				target[1] = source[1];
-				target[2] = source[0];
-				target[3] = 255u;
-			}
-		}
-		DeleteObject(region);
-		SelectObject(drawing, previous);
-		DeleteObject(bitmap);
+		if (control->frame.right <= control->frame.left || control->frame.bottom <= control->frame.top || !IntersectRect(&visible, &control->frame, &control->clip)) { continue; }
+		drawn = btrcWinPrintControl(drawing, control->handle, &control->frame, &visible, pixels, pixelWidth, pixelHeight);
+	}
+	if (drawn && window->toolbar != NULL && btrcWinWindowControlFrame(window, window->toolbar, &frame, &visible)) {
+		drawn = btrcWinPrintControl(drawing, window->toolbar->handle, &frame, &visible, pixels, pixelWidth, pixelHeight);
 	}
 	if (drawing != NULL) { DeleteDC(drawing); }
 	ReleaseDC(NULL, screen);

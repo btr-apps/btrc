@@ -295,7 +295,9 @@ static bool win32Button(bool down) {
     if (down) {
         HWND target = targetAt(pointer.at);
         if (!target || pointer.held) { return false; }
-        pointer.pending = target != selected && !webTarget(target);
+        /* BtrcShimHost is a noninteractive view container; mouse messages posted
+         * to it flow directly into btrcWinObserve without a cross-thread UIA probe. */
+        pointer.pending = target != selected && !webTarget(target) && !hasClass(target, L"BtrcShimHost");
         if (!pointer.pending && !mouse(target, WM_LBUTTONDOWN, pointer.at, MK_LBUTTON)) { return false; }
         pointer.held = target;
         pointer.press = pointer.at;
@@ -336,12 +338,16 @@ static bool localFocus(HWND target) {
 }
 
 static HWND keyboardTarget(void) {
-    if (!belongs(selected, selected) || !IsWindowEnabled(selected) || !IsWindowVisible(selected)) { return NULL; }
+    if (!belongs(selected, selected) || !IsWindowVisible(selected)) { return NULL; }
     DWORD thread = GetWindowThreadProcessId(selected, NULL);
     GUITHREADINFO info = {.cbSize = sizeof info};
     if (!thread || !GetGUIThreadInfo(thread, &info)) { return NULL; }
-    if (!info.hwndFocus) { return selected; }
-    return localFocus(info.hwndFocus) ? info.hwndFocus : NULL;
+    if (info.hwndFocus) {
+        if (!localFocus(info.hwndFocus)) { return NULL; }
+        HWND root = GetAncestor(info.hwndFocus, GA_ROOT);
+        return root && IsWindowEnabled(root) && IsWindowVisible(root) ? info.hwndFocus : NULL;
+    }
+    return IsWindowEnabled(selected) ? selected : NULL;
 }
 
 static bool tap(WORD key) {

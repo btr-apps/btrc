@@ -1203,8 +1203,11 @@ static void tableColours(Table* table) {
 	if (header != NULL) { btrcWinLookControl(header, BTRC_WIN_THEME_EXPLORER, dark); }
 }
 
+static LRESULT CALLBACK editorProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data);
+
 static void tableRelease(void* extension) {
 	Table* table = extension;
+	if (table->editor != NULL) { RemoveWindowSubclass(table->editor, editorProcedure, 2u); }
 	for (int row = 0; row < table->rowCount; row++) { rowFree(table->rows[row]); }
 	free(table->rows);
 	free(table->columns);
@@ -1406,6 +1409,10 @@ static void tableEditEnd(Table* table, bool keep) {
 static LRESULT CALLBACK editorProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data) {
 	Table* table = (Table*)data;
 	(void)subclass;
+	if (message == WM_NCDESTROY) {
+		RemoveWindowSubclass(handle, editorProcedure, 2u);
+		return DefSubclassProc(handle, message, wide, value);
+	}
 	switch (message) {
 	case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
 	/* The editor ends once its own message is done. */
@@ -1421,7 +1428,6 @@ static LRESULT CALLBACK editorProcedure(HWND handle, UINT message, WPARAM wide, 
 	case WM_KILLFOCUS:
 		if (table->editor == handle) { PostMessageW(controlHandle(table->head.control), TABLE_EDIT_POSTED, 1u, (LPARAM)handle); }
 		break;
-	case WM_NCDESTROY: RemoveWindowSubclass(handle, editorProcedure, 2u); break;
 	default: break;
 	}
 	return DefSubclassProc(handle, message, wide, value);
@@ -1976,8 +1982,11 @@ static void tabsAdopt(BtrcShimControl* control, BtrcShimWindow* window) {
 	for (int index = 0; index < tabs->count; index++) { btrcWinControlAdopt(tabs->tabs[index].host, window); }
 }
 
+static LRESULT CALLBACK stripProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data);
+
 static void tabsRelease(void* extension) {
 	Tabs* tabs = extension;
+	if (tabs->strip != NULL) { RemoveWindowSubclass(tabs->strip, stripProcedure, 3u); }
 	for (int index = 0; index < tabs->count; index++) {
 		btrcShimControlDestroy(tabs->tabs[index].host);
 		free(tabs->tabs[index].label);
@@ -1991,6 +2000,10 @@ static void tabsRelease(void* extension) {
 static LRESULT CALLBACK stripProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data) {
 	Tabs* tabs = (Tabs*)data;
 	(void)subclass;
+	if (message == WM_NCDESTROY) {
+		RemoveWindowSubclass(handle, stripProcedure, 3u);
+		return DefSubclassProc(handle, message, wide, value);
+	}
 	BtrcShimWindow* window = btrcWinControlWindow(tabs->head.control);
 	unsigned int id = btrcWinControlId(tabs->head.control);
 	switch (message) {

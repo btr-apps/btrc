@@ -217,7 +217,7 @@ static bool copy(void* context, HWND handle, const RECT* placed, const RECT* vis
 
 bool btrcXamlWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
 	if (window == NULL || pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
-	if (window->placement.placedCount <= 0) { return true; }
+	if (window->placement.placedCount <= 0 && window->split == NULL && window->toolbar == NULL) { return true; }
 	if (!IsWindowVisible(window->handle) || IsIconic(window->handle)) {
 		btrcWinFail("Cannot capture the WinUI controls of a window that is not on the screen");
 		return false;
