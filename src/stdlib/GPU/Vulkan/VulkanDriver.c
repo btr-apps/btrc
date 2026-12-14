@@ -256,6 +256,7 @@ struct BtrcGpuDevice {
     bool pushDescriptors;   /* VK_KHR_push_descriptor is active with >= 16 slots */
     bool isVulkan12;        /* instance and physical device run Vulkan 1.2+ */
     bool preserveFloat32;   /* shaderSignedZeroInfNanPreserveFloat32 is active */
+    VkShaderStageFlags hideConstDivStages; /* Apple/MoltenVK stages needing broadcast_first on const int div */
     bool hasTimeline;       /* timeline semaphores (1.2 core or KHR) are active */
     bool closing;           /* true inside bvk_device_close: do not pool syncs */
     uint64_t nextObjectId;  /* monotonic id for objects and staging chunks */
@@ -1073,6 +1074,8 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     bool hasFloat16 = false;
     bool hasInt8 = false;
     bool hasTimelineFeature = false;
+    VkSubgroupFeatureFlags subgroupOperations = 0u;
+    VkShaderStageFlags subgroupStages = 0u;
     uint64_t maxAllocationSize = 0;
     if (isVulkan12) {
         VkPhysicalDeviceVulkan12Features offered12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -1089,6 +1092,8 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         hasInt8 = offered12.shaderInt8 == VK_TRUE;
         hasTimelineFeature = offered12.timelineSemaphore == VK_TRUE;
         device->preserveFloat32 = properties12.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE;
+        subgroupOperations = properties11.subgroupSupportedOperations;
+        subgroupStages = properties11.subgroupSupportedStages;
         maxAllocationSize = properties11.maxMemoryAllocationSize;
     } else {
         VkPhysicalDeviceTimelineSemaphoreFeaturesKHR offeredTimeline = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
@@ -1099,9 +1104,13 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         offered.pNext = &offered16;
         bvk.GetPhysicalDeviceFeatures2(physical, &offered);
         VkPhysicalDeviceFloatControlsPropertiesKHR floatControls = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR};
+        VkPhysicalDeviceSubgroupProperties subgroup = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+            .pNext = hasFloatControlsExt ? &floatControls : NULL,
+        };
         VkPhysicalDeviceMaintenance3Properties maint3 = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
-            .pNext = hasFloatControlsExt ? &floatControls : NULL,
+            .pNext = &subgroup,
         };
         properties.pNext = &maint3;
         bvk.GetPhysicalDeviceProperties2(physical, &properties);
@@ -1112,7 +1121,12 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
             enabled[enabledCount++] = VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
             device->preserveFloat32 = true;
         }
+        subgroupOperations = subgroup.supportedOperations;
+        subgroupStages = subgroup.supportedStages;
         maxAllocationSize = maint3.maxMemoryAllocationSize;
+    }
+    if (properties.properties.vendorID == 0x106Bu && (subgroupOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0u) {
+        device->hideConstDivStages = subgroupStages;
     }
     bvk.GetPhysicalDeviceMemoryProperties(physical, &device->memory);
     device->limits = properties.properties.limits;
@@ -2557,6 +2571,136 @@ static uint32_t* bvk_preserve_float32(const uint32_t* words, size_t wordCount, s
     return copy;
 }
 
+/* Apple's Metal compiler on Apple silicon miscompiles 32-bit integer
+ * constant-over-variable divisions next to other divisions by the same
+ * divisor (e.g. 0xffffffffu / 5u -> 0x3333333f instead of 0x33333333).
+ * When Vulkan runs on Apple Silicon via MoltenVK, SPIRV-Cross translates
+ * OpGroupNonUniformBroadcastFirst into simd_broadcast_first(...), matching
+ * the MSL emitter's workaround without changing SPIR-V on other GPUs. */
+static uint32_t* bvk_hide_const_div_numerator(const uint32_t* words, size_t wordCount, size_t* outWordCount) {
+    if (wordCount < 5u || words[0] != 0x07230203u) { return NULL; }
+    uint32_t bound = words[3];
+    if (bound == 0u || bound > (1u << 24)) { return NULL; }
+    uint8_t* isInt32Type = (uint8_t*)calloc(bound, 1u);
+    uint8_t* isConstInt32 = (uint8_t*)calloc(bound, 1u);
+    if (isInt32Type == NULL || isConstInt32 == NULL) {
+        free(isInt32Type);
+        free(isConstInt32);
+        return NULL;
+    }
+    bool hasBallotCap = false;
+    uint32_t u32TypeId = 0u;
+    uint32_t scopeConstId = 0u;
+    size_t patchCount = 0u;
+    for (size_t i = 5u; i < wordCount;) {
+        uint32_t op = words[i] & 0xffffu;
+        uint32_t wc = words[i] >> 16;
+        if (wc == 0u || i + wc > wordCount) {
+            free(isInt32Type);
+            free(isConstInt32);
+            return NULL;
+        }
+        if (op == 17u && wc == 2u && words[i + 1] == 64u) { hasBallotCap = true; }
+        else if (op == 21u && wc == 4u && words[i + 2] == 32u) {
+            uint32_t id = words[i + 1];
+            if (id < bound) { isInt32Type[id] = 1u; }
+            if (words[i + 3] == 0u && u32TypeId == 0u) { u32TypeId = id; }
+        } else if (op == 23u && wc == 4u) {
+            uint32_t id = words[i + 1];
+            uint32_t elem = words[i + 2];
+            if (id < bound && elem < bound && isInt32Type[elem]) { isInt32Type[id] = 1u; }
+        } else if ((op == 43u && wc >= 4u) || (op == 44u && wc >= 4u) || (op == 46u && wc == 3u)) {
+            uint32_t typeId = words[i + 1];
+            uint32_t id = words[i + 2];
+            if (typeId < bound && id < bound && isInt32Type[typeId]) { isConstInt32[id] = 1u; }
+            if (op == 43u && wc == 4u && u32TypeId != 0u && typeId == u32TypeId && words[i + 3] == 3u && scopeConstId == 0u) {
+                scopeConstId = id;
+            }
+        } else if (op == 124u && wc == 4u) {
+            uint32_t typeId = words[i + 1];
+            uint32_t id = words[i + 2];
+            uint32_t src = words[i + 3];
+            if (typeId < bound && id < bound && src < bound && isInt32Type[typeId] && isConstInt32[src]) {
+                isConstInt32[id] = 1u;
+            }
+        } else if ((op == 134u || op == 135u || op == 137u || op == 138u || op == 139u) && wc == 5u) {
+            uint32_t typeId = words[i + 1];
+            uint32_t numId = words[i + 3];
+            if (typeId < bound && numId < bound && isInt32Type[typeId] && isConstInt32[numId]) { patchCount++; }
+        }
+        i += wc;
+    }
+    if (patchCount == 0u) {
+        free(isInt32Type);
+        free(isConstInt32);
+        return NULL;
+    }
+    uint32_t nextId = bound;
+    bool needCap = !hasBallotCap;
+    bool needU32Type = u32TypeId == 0u;
+    if (needU32Type) { u32TypeId = nextId++; }
+    bool needScopeConst = scopeConstId == 0u;
+    if (needScopeConst) { scopeConstId = nextId++; }
+    size_t extra = (needCap ? 2u : 0u) + (needU32Type ? 4u : 0u) + (needScopeConst ? 4u : 0u) + patchCount * 5u;
+    uint32_t* copy = (uint32_t*)malloc((wordCount + extra) * sizeof *copy);
+    if (copy == NULL) {
+        free(isInt32Type);
+        free(isConstInt32);
+        return NULL;
+    }
+    memcpy(copy, words, 5u * sizeof *copy);
+    if (copy[1] < 0x00010300u) { copy[1] = 0x00010300u; }
+    size_t out = 5u;
+    if (needCap) {
+        copy[out++] = (2u << 16) | 17u; /* OpCapability GroupNonUniformBallot */
+        copy[out++] = 64u;
+    }
+    bool emittedConsts = !needU32Type && !needScopeConst;
+    for (size_t i = 5u; i < wordCount;) {
+        uint32_t op = words[i] & 0xffffu;
+        uint32_t wc = words[i] >> 16;
+        if (!emittedConsts && op == 54u) {
+            if (needU32Type) {
+                copy[out++] = (4u << 16) | 21u; /* OpTypeInt %u32 32 0 */
+                copy[out++] = u32TypeId;
+                copy[out++] = 32u;
+                copy[out++] = 0u;
+            }
+            if (needScopeConst) {
+                copy[out++] = (4u << 16) | 43u; /* OpConstant %u32 %scope 3 (Subgroup) */
+                copy[out++] = u32TypeId;
+                copy[out++] = scopeConstId;
+                copy[out++] = 3u;
+            }
+            emittedConsts = true;
+        }
+        if ((op == 134u || op == 135u || op == 137u || op == 138u || op == 139u) && wc == 5u
+            && words[i + 1] < bound && words[i + 3] < bound
+            && isInt32Type[words[i + 1]] && isConstInt32[words[i + 3]]) {
+            uint32_t hiddenId = nextId++;
+            copy[out++] = (5u << 16) | 338u; /* OpGroupNonUniformBroadcastFirst */
+            copy[out++] = words[i + 1];
+            copy[out++] = hiddenId;
+            copy[out++] = scopeConstId;
+            copy[out++] = words[i + 3];
+            copy[out++] = words[i];
+            copy[out++] = words[i + 1];
+            copy[out++] = words[i + 2];
+            copy[out++] = hiddenId;
+            copy[out++] = words[i + 4];
+        } else {
+            memcpy(copy + out, words + i, wc * sizeof *copy);
+            out += wc;
+        }
+        i += wc;
+    }
+    copy[3] = nextId;
+    free(isInt32Type);
+    free(isConstInt32);
+    *outWordCount = out;
+    return copy;
+}
+
 /* The shader module of a descriptor's SPIR-V payload. */
 static bool bvk_shader_module(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, VkShaderModule* module, const char** entry, BtrcGpuError* error) {
     for (uint32_t index = 0; index < shader->payloadCount; index++) {
@@ -2564,6 +2708,7 @@ static bool bvk_shader_module(BtrcGpuDevice* device, const BtrcGpuShaderDescript
         if (payload->format != BTRC_GPU_PAYLOAD_SPIRV) { continue; }
         uint32_t* downgraded = NULL;
         uint32_t* preserved = NULL;
+        uint32_t* hidden = NULL;
         size_t codeSize = (size_t)payload->size;
         const uint32_t* codeWords = payload->data;
         if (!device->isVulkan12 && (codeSize & 3u) == 0u) {
@@ -2582,12 +2727,21 @@ static bool bvk_shader_module(BtrcGpuDevice* device, const BtrcGpuShaderDescript
                 codeSize = preservedWords * sizeof(uint32_t);
             }
         }
+        if ((device->hideConstDivStages & (VkShaderStageFlags)bvk_shader_stage(shader->stage)) != 0u && (codeSize & 3u) == 0u) {
+            size_t hiddenWords = 0;
+            hidden = bvk_hide_const_div_numerator(codeWords, codeSize / sizeof(uint32_t), &hiddenWords);
+            if (hidden != NULL) {
+                codeWords = hidden;
+                codeSize = hiddenWords * sizeof(uint32_t);
+            }
+        }
         VkShaderModuleCreateInfo create = {
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             .codeSize = codeSize,
             .pCode = codeWords,
         };
         VkResult result = device->vk.CreateShaderModule(device->device, &create, NULL, module);
+        free(hidden);
         free(preserved);
         free(downgraded);
         if (result != VK_SUCCESS) {
