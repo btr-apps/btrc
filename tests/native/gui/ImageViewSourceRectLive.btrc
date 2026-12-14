@@ -1,0 +1,136 @@
+import Library.Testing.Expect;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.Image;
+import Library.Interop.Callback;
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IImageView;
+import Library.UI.Native.GUICaptureLayer;
+
+Image captureRoot(IContainer root) {
+	Vector<GUICaptureLayer> layers = [];
+	return GUI.capture(root, layers);
+}
+
+Image makeQuadrants() {
+	var img = Image(200, 100);
+	for (int y = 0; y < 100; y++) {
+		for (int x = 0; x < 200; x++) {
+			RGBA c = RGBA(230, 20, 20, 255);
+			if (x >= 100 && y < 50) { c = RGBA(20, 220, 20, 255); }
+			else if (x < 100 && y >= 50) { c = RGBA(20, 40, 230, 255); }
+			else if (x >= 100 && y >= 50) { c = RGBA(235, 220, 20, 255); }
+			img.setPixel(x, y, c);
+		}
+	}
+	return img;
+}
+
+class SourceRectVerification implements IApplicationWork {
+	private IWindow _window;
+	private IContainer _root;
+	private IImageView _imageView;
+
+	public SourceRectVerification(IWindow window, IContainer root, IImageView imageView) {
+		self._window = window;
+		self._root = root;
+		self._imageView = imageView;
+	}
+
+	@ui(allowBlocking)
+	public void run() {
+		var view = self._imageView;
+		var full = captureRoot(self._root);
+		int scale = full.width / 200;
+		Expect.isTrue(scale > 0);
+		// ImageView is at (20, 20, 160, 160); 200x100 full image fits at (20, 60, 160, 80).
+		var fullTL = full.pixel(60 * scale, 80 * scale);
+		var fullTR = full.pixel(140 * scale, 80 * scale);
+		var fullBL = full.pixel(60 * scale, 120 * scale);
+		var fullBR = full.pixel(140 * scale, 120 * scale);
+		Expect.isTrue(fullTL.red > 180 && fullTL.green < 80 && fullTL.blue < 80, "uncropped top-left is red");
+		Expect.isTrue(fullTR.green > 170 && fullTR.red < 80 && fullTR.blue < 80, "uncropped top-right is green");
+		Expect.isTrue(fullBL.blue > 180 && fullBL.red < 80 && fullBL.green < 90, "uncropped bottom-left is blue");
+		Expect.isTrue(fullBR.red > 180 && fullBR.green > 170 && fullBR.blue < 80, "uncropped bottom-right is yellow");
+
+		// Top-left quadrant (red)
+		view.setSourceRect(0.0, 0.0, 0.5, 0.5);
+		var qTL = captureRoot(self._root);
+		var pTL = qTL.pixel(100 * scale, 100 * scale);
+		Expect.isTrue(pTL.red > 180 && pTL.green < 80 && pTL.blue < 80, "top-left sourceRect shows red");
+
+		// Top-right quadrant (green)
+		view.setSourceRect(0.5, 0.0, 0.5, 0.5);
+		var qTR = captureRoot(self._root);
+		var pTR = qTR.pixel(100 * scale, 100 * scale);
+		Expect.isTrue(pTR.green > 170 && pTR.red < 80 && pTR.blue < 80, "top-right sourceRect shows green");
+
+		// Bottom-left quadrant (blue)
+		view.setSourceRect(0.0, 0.5, 0.5, 0.5);
+		var qBL = captureRoot(self._root);
+		var pBL = qBL.pixel(100 * scale, 100 * scale);
+		Expect.isTrue(pBL.blue > 180 && pBL.red < 80 && pBL.green < 90, "bottom-left sourceRect shows blue");
+
+		// Bottom-right quadrant (yellow)
+		view.setSourceRect(0.5, 0.5, 0.5, 0.5);
+		var qBR = captureRoot(self._root);
+		var pBR = qBR.pixel(100 * scale, 100 * scale);
+		Expect.isTrue(pBR.red > 180 && pBR.green > 170 && pBR.blue < 80, "bottom-right sourceRect shows yellow");
+
+		// 1:1 square sub-rect (50x50 of 200x100 image) must fill full 160x160 view height without letterboxing.
+		view.setSourceRect(0.0, 0.0, 0.25, 0.5);
+		var sq = captureRoot(self._root);
+		var sqTop = sq.pixel(100 * scale, 30 * scale);
+		var sqBot = sq.pixel(100 * scale, 170 * scale);
+		Expect.isTrue(sqTop.red > 180 && sqTop.green < 80 && sqBot.red > 180 && sqBot.green < 80, "square sub-rect fills square view height");
+
+		// 500 pan updates must incur zero BTRC heap allocations.
+		long long beforeAllocs = RuntimeCounters.allocations();
+		for (int step = 0; step < 500; step++) {
+			double u = (double)(step % 100) * 0.005;
+			double v = (double)(step % 50) * 0.01;
+			view.setSourceRect(u, v, 0.5, 0.5);
+		}
+		long long afterAllocs = RuntimeCounters.allocations();
+		Expect.isTrue(afterAllocs == beforeAllocs, f"setSourceRect pan loop must allocate 0 objects, saw {afterAllocs - beforeAllocs}");
+
+		// clearSourceRect restores full 4-quadrant image.
+		view.clearSourceRect();
+		var restored = captureRoot(self._root);
+		var rTL = restored.pixel(60 * scale, 80 * scale);
+		var rBR = restored.pixel(140 * scale, 120 * scale);
+		Expect.isTrue(rTL.red > 180 && rTL.green < 80 && rBR.red > 180 && rBR.green > 170 && rBR.blue < 80, "clearSourceRect restores full image");
+
+		// Invalid bounds throw cleanly.
+		bool badNegative = false;
+		try { view.setSourceRect(-0.1, 0.0, 0.5, 0.5); } catch (string error) { badNegative = true; }
+		Expect.isTrue(badNegative, "negative origin rejected");
+		bool badZero = false;
+		try { view.setSourceRect(0.0, 0.0, 0.0, 0.5); } catch (string error) { badZero = true; }
+		Expect.isTrue(badZero, "zero width rejected");
+		bool badOrigin = false;
+		try { view.setSourceRect(1.0, 0.0, 0.5, 0.5); } catch (string error) { badOrigin = true; }
+		Expect.isTrue(badOrigin, "origin >= 1 rejected");
+
+		self._window.close();
+		GUI.requestQuit();
+	}
+}
+
+int main() {
+	GUI.initialize();
+	var window = GUI.createWindow("IImageView sourceRect live", 200.0, 200.0);
+	var root = GUI.createContainer();
+	window.attachRoot(root);
+	var imageView = GUI.createImageView();
+	imageView.setImage(makeQuadrants());
+	root.attach(imageView);
+	imageView.arrange(20.0, 20.0, 160.0, 160.0);
+	GUI.post(SourceRectVerification(window, root, imageView));
+	GUI.run();
+	Expect.isTrue(!window.isOpen());
+	print("PASS: ImageViewSourceRectLive");
+	return 0;
+}

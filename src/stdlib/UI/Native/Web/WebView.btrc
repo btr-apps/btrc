@@ -1765,6 +1765,11 @@ class WebImageHandle implements IWebImageHandle {
 /// Browser DOM `<canvas>`-backed image view implementing `IImageView`.
 class WebImageView extends WebDomView implements IImageView {
 	private Image? _pixels = null;
+	private bool _hasSourceRect = false;
+	private double _sourceX = 0.0;
+	private double _sourceY = 0.0;
+	private double _sourceW = 1.0;
+	private double _sourceH = 1.0;
 
 	/// Creates an image view element in the browser DOM.
 	public WebImageView() { self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IMAGE, "")); }
@@ -1803,6 +1808,36 @@ class WebImageView extends WebDomView implements IImageView {
 		var pixels = webHandle.pixels();
 		self._pixels = pixels;
 		btrcWebDomElementSetImageRGBA(self.elementId(), pixels.width, pixels.height, pixels.data);
+	}
+
+	/// Presents a normalized sub-rectangle of the image without re-uploading pixels.
+	public void setSourceRect(double x, double y, double width, double height) {
+		self.requireOpen();
+		if (x - x != 0.0 || y - y != 0.0 || width - width != 0.0 || height - height != 0.0 || x < 0.0 || y < 0.0 || x >= 1.0 || y >= 1.0 || width <= 0.0 || height <= 0.0) {
+			throw "Native image source rectangle must lie in [0, 1] with positive size";
+		}
+		double clampedW = x + width > 1.0 ? 1.0 - x : width;
+		double clampedH = y + height > 1.0 ? 1.0 - y : height;
+		if (clampedW <= 0.0 || clampedH <= 0.0) { throw "Native image source rectangle must lie in [0, 1] with positive size"; }
+		if (self._hasSourceRect && self._sourceX == x && self._sourceY == y && self._sourceW == clampedW && self._sourceH == clampedH) { return; }
+		self._hasSourceRect = true;
+		self._sourceX = x;
+		self._sourceY = y;
+		self._sourceW = clampedW;
+		self._sourceH = clampedH;
+		btrcWebDomElementSetImageSourceRect(self.elementId(), true, x, y, clampedW, clampedH);
+	}
+
+	/// Restores full-image presentation after `setSourceRect`.
+	public void clearSourceRect() {
+		self.requireOpen();
+		if (!self._hasSourceRect) { return; }
+		self._hasSourceRect = false;
+		self._sourceX = 0.0;
+		self._sourceY = 0.0;
+		self._sourceW = 1.0;
+		self._sourceH = 1.0;
+		btrcWebDomElementSetImageSourceRect(self.elementId(), false, 0.0, 0.0, 1.0, 1.0);
 	}
 }
 

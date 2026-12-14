@@ -71,6 +71,8 @@ struct BtrcShimControl {
     enum BtrcWaylandPixelLayout layout;
     int width;
     int height;
+    bool cropActive;
+    double cropX, cropY, cropW, cropH;
     void *externalState;
     const BtrcShimExternalMethods *externalMethods;
     BtrcShimWindow *externalWindow;
@@ -665,6 +667,27 @@ void btrcShimFillSetBorder(BtrcShimControl *fill, int red, int green, int blue, 
 
 BtrcShimControl *btrcShimPictureCreate(unsigned id) { return createControl(PICTURE, id); }
 
+void btrcShimPictureSetSourceRect(BtrcShimControl *picture, bool active, double x, double y, double width, double height) {
+    if (!picture || picture->type != PICTURE) { return; }
+    if (!active) {
+        if (!picture->cropActive) { return; }
+        picture->cropActive = false;
+        picture->cropX = 0.0;
+        picture->cropY = 0.0;
+        picture->cropW = 1.0;
+        picture->cropH = 1.0;
+        btrcWaylandControlDamaged(picture);
+        return;
+    }
+    if (picture->cropActive && picture->cropX == x && picture->cropY == y && picture->cropW == width && picture->cropH == height) { return; }
+    picture->cropActive = true;
+    picture->cropX = x;
+    picture->cropY = y;
+    picture->cropW = width;
+    picture->cropH = height;
+    btrcWaylandControlDamaged(picture);
+}
+
 void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, int width, int height) {
     unsigned char *copy = NULL;
     size_t size;
@@ -678,11 +701,14 @@ void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, i
 }
 
 static double fitPicture(BtrcWaylandRect *frame, const BtrcShimControl *picture) {
-    double fit = smaller(frame->width / picture->width, frame->height / picture->height);
-    frame->x += (frame->width - picture->width * fit) / 2;
-    frame->y += (frame->height - picture->height * fit) / 2;
-    frame->width = picture->width * fit;
-    frame->height = picture->height * fit;
+    double sw = picture->cropActive ? picture->width * picture->cropW : (double)picture->width;
+    double sh = picture->cropActive ? picture->height * picture->cropH : (double)picture->height;
+    if (!(sw > 0.0) || !(sh > 0.0)) { return 0.0; }
+    double fit = smaller(frame->width / sw, frame->height / sh);
+    frame->x += (frame->width - sw * fit) / 2;
+    frame->y += (frame->height - sh * fit) / 2;
+    frame->width = sw * fit;
+    frame->height = sh * fit;
     return fit;
 }
 
@@ -695,7 +721,7 @@ static void damagePicture(const BtrcShimControl *picture, const BtrcWaylandDamag
             BtrcWaylandPlacement p = w->visible.items[i];
             double fit = fitPicture(&p.frame, picture);
             if (!(fit > 0)) { continue; }
-            if (!damage || !damage->count) { damagePlacement(w, &p); continue; }
+            if (picture->cropActive || !damage || !damage->count) { damagePlacement(w, &p); continue; }
             BtrcWaylandRect frame = p.frame;
             for (int j = 0; j < damage->count; j++) {
                 BtrcWaylandPixelRect r = damage->rects[j];
@@ -1233,7 +1259,7 @@ static inline unsigned coverage(BtrcWaylandRect frame, double radius, double x, 
 static bool drawAlignedPicture(const BtrcShimControl *c, BtrcWaylandRect frame, double fit, double scale,
                                unsigned char *pixels, int width, int left, int top, int right, int bottom) {
     if (left >= right || top >= bottom) { return true; }
-    if (!(scale == 1 || scale == 2 || scale == 4) || fit * scale != 1) { return false; }
+    if (c->cropActive || !(scale == 1 || scale == 2 || scale == 4) || fit * scale != 1) { return false; }
     double originX = frame.x * scale, originY = frame.y * scale;
     if (floor(originX) != originX || floor(originY) != originY ||
         left < originX || top < originY || right > originX + c->width || bottom > originY + c->height) { return false; }
@@ -1856,7 +1882,11 @@ static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *placement, 
             if (c->type == LEVEL) { levelPixel(c, frame, px, py, btrcWaylandWindowDark(window), color); }
             else if (c->type == SCROLLBAR) { scrollPixel(c, frame, &thumb, px, py, btrcWaylandWindowDark(window), color); }
             else if (c->type == SPINNER) { spinnerPixel(c, frame, px, py, phase, btrcWaylandWindowDark(window), color); }
-            else { sample(c, (px - frame.x) / fit - 0.5, (py - frame.y) / fit - 0.5, color); }
+            else {
+                double ox = c->cropActive ? c->cropX * (double)c->width : 0.0;
+                double oy = c->cropActive ? c->cropY * (double)c->height : 0.0;
+                sample(c, ox + (px - frame.x) / fit - 0.5, oy + (py - frame.y) / fit - 0.5, color);
+            }
             over(dst, color);
         }
     }

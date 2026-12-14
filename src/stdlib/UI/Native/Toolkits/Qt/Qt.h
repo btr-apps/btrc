@@ -257,5 +257,6 @@ extern const BtrcShimTabsFamily btrcQtTabsFamily;
 extern const BtrcShimBackdropFamily btrcQtBackdropFamily;
 extern const BtrcShimChildSurfaceFamily btrcQtChildSurfaceFamily;
 extern const BtrcShimSwitchFamily btrcQtSwitchFamily;
+extern const BtrcShimPictureCropFamily btrcQtPictureCropFamily;
 #pragma GCC visibility pop
 #endif

@@ -2019,9 +2019,7 @@ public final class Shim {
                         watchFocus(control);
                         break;
                     case PICTURE: {
-                        ImageView picture = new ImageView(activity);
-                        picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                        control.view = picture;
+                        control.view = new PictureView(activity);
                         break;
                     }
                     case FRAME:
@@ -2906,14 +2904,90 @@ public final class Shim {
         }
     }
 
+    private static final class PictureView extends View {
+        private Bitmap bitmap;
+        private boolean cropActive;
+        private double cropX;
+        private double cropY;
+        private double cropW = 1.0;
+        private double cropH = 1.0;
+        private final android.graphics.Rect srcRect = new android.graphics.Rect();
+        private final android.graphics.RectF dstRect = new android.graphics.RectF();
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+        PictureView(Context context) {
+            super(context);
+        }
+
+        void setBitmap(Bitmap next) {
+            bitmap = next;
+            invalidate();
+        }
+
+        void setSourceRect(boolean active, double x, double y, double w, double h) {
+            if (!active) {
+                if (!cropActive) {
+                    return;
+                }
+                cropActive = false;
+                cropX = 0.0;
+                cropY = 0.0;
+                cropW = 1.0;
+                cropH = 1.0;
+                invalidate();
+                return;
+            }
+            if (cropActive && cropX == x && cropY == y && cropW == w && cropH == h) {
+                return;
+            }
+            cropActive = true;
+            cropX = x;
+            cropY = y;
+            cropW = w;
+            cropH = h;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
+                return;
+            }
+            int vw = getWidth();
+            int vh = getHeight();
+            if (vw <= 0 || vh <= 0) {
+                return;
+            }
+            int iw = bitmap.getWidth();
+            int ih = bitmap.getHeight();
+            int sx0 = cropActive ? Math.max(0, Math.min(iw - 1, (int) Math.floor(cropX * iw))) : 0;
+            int sy0 = cropActive ? Math.max(0, Math.min(ih - 1, (int) Math.floor(cropY * ih))) : 0;
+            int sx1 = cropActive ? Math.max(sx0 + 1, Math.min(iw, (int) Math.ceil((cropX + cropW) * iw))) : iw;
+            int sy1 = cropActive ? Math.max(sy0 + 1, Math.min(ih, (int) Math.ceil((cropY + cropH) * ih))) : ih;
+            double sw = cropActive ? iw * cropW : iw;
+            double sh = cropActive ? ih * cropH : ih;
+            if (sw <= 0.0 || sh <= 0.0) {
+                return;
+            }
+            double fit = Math.min(vw / sw, vh / sh);
+            float dw = (float) (sw * fit);
+            float dh = (float) (sh * fit);
+            float dx = (vw - dw) * 0.5f;
+            float dy = (vh - dh) * 0.5f;
+            srcRect.set(sx0, sy0, sx1, sy1);
+            dstRect.set(dx, dy, dx + dw, dy + dh);
+            canvas.drawBitmap(bitmap, srcRect, dstRect, paint);
+        }
+    }
+
     /** RGBA rows, not premultiplied; null shows nothing. */
     static void pictureSet(final int handle, final byte[] pixels, final int width, final int height) {
         onUi(new Runnable() {
             @Override
             public void run() {
-                ImageView picture = (ImageView) control(handle).view;
+                PictureView picture = (PictureView) control(handle).view;
                 if (pixels == null || width <= 0 || height <= 0) {
-                    picture.setImageBitmap(null);
+                    picture.setBitmap(null);
                     return;
                 }
                 int[] colours = new int[width * height];
@@ -2921,7 +2995,19 @@ public final class Shim {
                     int at = index * 4;
                     colours[index] = Color.argb(pixels[at + 3] & 0xff, pixels[at] & 0xff, pixels[at + 1] & 0xff, pixels[at + 2] & 0xff);
                 }
-                picture.setImageBitmap(Bitmap.createBitmap(colours, width, height, Bitmap.Config.ARGB_8888));
+                picture.setBitmap(Bitmap.createBitmap(colours, width, height, Bitmap.Config.ARGB_8888));
+            }
+        });
+    }
+
+    static void pictureSetSourceRect(final int handle, final boolean active, final double x, final double y, final double width, final double height) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                View view = control(handle).view;
+                if (view instanceof PictureView) {
+                    ((PictureView) view).setSourceRect(active, x, y, width, height);
+                }
             }
         });
     }

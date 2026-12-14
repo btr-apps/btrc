@@ -144,6 +144,10 @@ static const BtrcShimSwitchFamily switches = {
 	.switchCreate = btrcXamlSwitchCreate,
 	.switchSet = btrcXamlSwitchSet,
 };
+static const BtrcShimPictureCropFamily pictureCrop = {
+	.size = sizeof(BtrcShimPictureCropFamily),
+	.pictureSetSourceRect = btrcXamlPictureSetSourceRect,
+};
 
 static void connect(const BtrcShimHostServices* services);
 
@@ -175,6 +179,7 @@ static BtrcShimToolkit toolkit = {
 	.web = &btrcShimBuiltinWeb,
 	.childSurface = &childSurface,
 	.switches = &switches,
+	.pictureCrop = &pictureCrop,
 };
 
 /* Drawn accessibility answers from the module's windows over the program's

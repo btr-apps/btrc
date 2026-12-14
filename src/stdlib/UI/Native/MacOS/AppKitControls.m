@@ -1,5 +1,6 @@
 #import "AppKitControls.h"
 #import "AppKit.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <math.h>
 #include <stdint.h>
@@ -418,6 +419,211 @@ static BtrcAccentSliderCell *btrcEnsureAccentCell(NSSlider *slider) {
 		}
 	}
 	return [self controlSize] == NSControlSizeLarge ? 28.0 : 24.0;
+}
+
+@end
+
+/* ── Zero-alloc CALayer sub-rect NSImageView ────────────────────────────── */
+
+@interface BtrcImageView : NSImageView {
+	NSImage *_sourceImage;
+	CGImageRef _cachedCGImage;
+	CALayer *_cropLayer;
+	BOOL _hasSourceRect;
+	BOOL _cropLayerImageDirty;
+	double _cropX;
+	double _cropY;
+	double _cropW;
+	double _cropH;
+}
+- (void)btrcApplySourceRectX:(double)x y:(double)y width:(double)width height:(double)height;
+- (void)btrcResetSourceRect;
+@end
+
+@implementation BtrcImageView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+	self = [super initWithFrame:frame];
+	if (self != nil) {
+		_sourceImage = nil;
+		_cachedCGImage = NULL;
+		_cropLayer = nil;
+		_hasSourceRect = NO;
+		_cropLayerImageDirty = NO;
+		_cropX = 0.0;
+		_cropY = 0.0;
+		_cropW = 1.0;
+		_cropH = 1.0;
+	}
+	return self;
+}
+
+- (void)dealloc {
+	if (_cropLayer != nil) {
+		[_cropLayer removeFromSuperlayer];
+		[_cropLayer release];
+		_cropLayer = nil;
+	}
+	if (_cachedCGImage != NULL) {
+		CGImageRelease(_cachedCGImage);
+		_cachedCGImage = NULL;
+	}
+	[_sourceImage release];
+	_sourceImage = nil;
+	[super dealloc];
+}
+
+- (NSImage *)image {
+	return _sourceImage;
+}
+
+- (void)btrcEnsureCGImage {
+	if (_cachedCGImage != NULL || _sourceImage == nil) { return; }
+	CGImageRef cg = [_sourceImage CGImageForProposedRect:NULL context:nil hints:nil];
+	if (cg != NULL) {
+		_cachedCGImage = CGImageRetain(cg);
+		_cropLayerImageDirty = YES;
+	}
+}
+
+- (void)btrcSyncCropLayer {
+	if (!_hasSourceRect) {
+		if (_cropLayer != nil) {
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			_cropLayer.hidden = YES;
+			_cropLayer.contents = nil;
+			[CATransaction commit];
+		}
+		return;
+	}
+	[self btrcEnsureCGImage];
+	if (!self.wantsLayer) { self.wantsLayer = YES; }
+	CALayer *hostLayer = self.layer;
+	if (hostLayer == nil) { return; }
+	if (_cropLayer == nil) {
+		_cropLayer = [[CALayer alloc] init];
+		_cropLayer.contentsGravity = kCAGravityResize;
+		_cropLayer.magnificationFilter = kCAFilterLinear;
+		_cropLayer.minificationFilter = kCAFilterLinear;
+		_cropLayer.masksToBounds = YES;
+		[hostLayer addSublayer:_cropLayer];
+		_cropLayerImageDirty = YES;
+	} else if (_cropLayer.superlayer != hostLayer) {
+		[_cropLayer removeFromSuperlayer];
+		[hostLayer addSublayer:_cropLayer];
+	}
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	if (_cachedCGImage == NULL) {
+		_cropLayer.hidden = YES;
+		_cropLayer.contents = nil;
+	} else {
+		if (_cropLayerImageDirty) {
+			_cropLayer.contents = (id)_cachedCGImage;
+			_cropLayerImageDirty = NO;
+		}
+		double imgW = (double)CGImageGetWidth(_cachedCGImage);
+		double imgH = (double)CGImageGetHeight(_cachedCGImage);
+		double srcW = imgW * _cropW;
+		double srcH = imgH * _cropH;
+		NSRect bounds = self.bounds;
+		double bw = (double)bounds.size.width;
+		double bh = (double)bounds.size.height;
+		if (srcW > 0.0 && srcH > 0.0 && bw > 0.0 && bh > 0.0) {
+			double fit = fmin(bw / srcW, bh / srcH);
+			double tw = srcW * fit;
+			double th = srcH * fit;
+			double tx = (bw - tw) * 0.5;
+			double ty = (bh - th) * 0.5;
+			_cropLayer.frame = CGRectMake((CGFloat)tx, (CGFloat)ty, (CGFloat)tw, (CGFloat)th);
+			BOOL flipped = [_cropLayer contentsAreFlipped];
+			double cy = flipped ? _cropY : (1.0 - _cropY - _cropH);
+			_cropLayer.contentsRect = CGRectMake((CGFloat)_cropX, (CGFloat)cy, (CGFloat)_cropW, (CGFloat)_cropH);
+			_cropLayer.hidden = NO;
+		} else {
+			_cropLayer.hidden = YES;
+		}
+	}
+	[CATransaction commit];
+}
+
+- (void)setImage:(NSImage *)image {
+	if (image != _sourceImage) {
+		[image retain];
+		[_sourceImage release];
+		_sourceImage = image;
+	}
+	if (_cachedCGImage != NULL) {
+		CGImageRelease(_cachedCGImage);
+		_cachedCGImage = NULL;
+	}
+	_cropLayerImageDirty = YES;
+	if (_hasSourceRect) {
+		[super setImage:nil];
+		[self btrcSyncCropLayer];
+	} else {
+		[super setImage:image];
+	}
+}
+
+- (void)layout {
+	[super layout];
+	if (_hasSourceRect) { [self btrcSyncCropLayer]; }
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+	[super setFrameSize:newSize];
+	if (_hasSourceRect) { [self btrcSyncCropLayer]; }
+}
+
+- (void)viewDidMoveToWindow {
+	[super viewDidMoveToWindow];
+	if (_hasSourceRect) { [self btrcSyncCropLayer]; }
+}
+
+- (void)btrcApplySourceRectX:(double)x y:(double)y width:(double)width height:(double)height {
+	if (_hasSourceRect && _cropX == x && _cropY == y && _cropW == width && _cropH == height) { return; }
+	_cropX = x;
+	_cropY = y;
+	_cropW = width;
+	_cropH = height;
+	if (!_hasSourceRect) {
+		_hasSourceRect = YES;
+		[super setImage:nil];
+	}
+	[self btrcSyncCropLayer];
+}
+
+- (void)btrcResetSourceRect {
+	if (!_hasSourceRect) { return; }
+	_hasSourceRect = NO;
+	_cropX = 0.0;
+	_cropY = 0.0;
+	_cropW = 1.0;
+	_cropH = 1.0;
+	[self btrcSyncCropLayer];
+	[super setImage:_sourceImage];
+}
+
+@end
+
+@implementation NSImageView (BtrcSourceRect)
+
++ (NSImageView *)btrcImageView {
+	return [[[BtrcImageView alloc] initWithFrame:NSZeroRect] autorelease];
+}
+
+- (void)btrcSetSourceRectX:(double)x y:(double)y width:(double)width height:(double)height {
+	if ([self isKindOfClass:[BtrcImageView class]]) {
+		[(BtrcImageView *)self btrcApplySourceRectX:x y:y width:width height:height];
+	}
+}
+
+- (void)btrcClearSourceRect {
+	if ([self isKindOfClass:[BtrcImageView class]]) {
+		[(BtrcImageView *)self btrcResetSourceRect];
+	}
 }
 
 @end

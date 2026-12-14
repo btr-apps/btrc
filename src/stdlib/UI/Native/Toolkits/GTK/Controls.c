@@ -47,6 +47,15 @@ struct BtrcShimControl {
 	double radius;
 	GdkRGBA border;
 	double borderWidth;
+	/* A picture's cached Cairo surface and optional normalized crop rect. */
+	cairo_surface_t* pictureSurface;
+	int pictureWidth;
+	int pictureHeight;
+	bool cropActive;
+	double cropX;
+	double cropY;
+	double cropW;
+	double cropH;
 };
 
 /* One shape of a symbol, in points from the symbol's top left. A width of
@@ -125,6 +134,7 @@ static void reportFocus(BtrcShimControl* control) {
 static void freeRecord(gpointer data) {
 	BtrcShimControl* control = data;
 	if (control->shapes != NULL) { g_array_unref(control->shapes); }
+	if (control->pictureSurface != NULL) { cairo_surface_destroy(control->pictureSurface); }
 	g_free(control->preedit);
 	free(control);
 }
@@ -906,27 +916,96 @@ void btrcShimTextSetAlignment(BtrcShimControl* field, int alignment) {
 
 void btrcShimTextSetBorderless(BtrcShimControl* field, bool borderless) { gtk_entry_set_has_frame(GTK_ENTRY(field->widget), !borderless); }
 
-/* A picture, shown whole and undistorted in whatever frame it is given. */
+/* A picture, shown whole or cropped to a normalized sub-rectangle, undistorted. */
+static void onPictureDraw(GtkDrawingArea* area, cairo_t* context, int width, int height, gpointer data) {
+	BtrcShimControl* control = data;
+	(void)area;
+	if (control->pictureSurface == NULL || control->pictureWidth <= 0 || control->pictureHeight <= 0 || width <= 0 || height <= 0) { return; }
+	double sx = control->cropActive ? control->cropX * (double)control->pictureWidth : 0.0;
+	double sy = control->cropActive ? control->cropY * (double)control->pictureHeight : 0.0;
+	double sw = control->cropActive ? control->cropW * (double)control->pictureWidth : (double)control->pictureWidth;
+	double sh = control->cropActive ? control->cropH * (double)control->pictureHeight : (double)control->pictureHeight;
+	if (!(sw > 0.0) || !(sh > 0.0)) { return; }
+	double fit = fmin((double)width / sw, (double)height / sh);
+	double dw = sw * fit;
+	double dh = sh * fit;
+	double dx = ((double)width - dw) * 0.5;
+	double dy = ((double)height - dh) * 0.5;
+	cairo_save(context);
+	cairo_rectangle(context, dx, dy, dw, dh);
+	cairo_clip(context);
+	cairo_translate(context, dx, dy);
+	cairo_scale(context, dw / sw, dh / sh);
+	cairo_set_source_surface(context, control->pictureSurface, -sx, -sy);
+	cairo_pattern_set_filter(cairo_get_source(context), CAIRO_FILTER_BILINEAR);
+	cairo_paint(context);
+	cairo_restore(context);
+}
+
 BtrcShimControl* btrcShimPictureCreate(unsigned int id) {
-	GtkWidget* picture = gtk_picture_new();
-	BtrcShimControl* control = btrcGtkControlNew(id, picture);
+	GtkWidget* area = g_object_new(GTK_TYPE_DRAWING_AREA, "accessible-role", GTK_ACCESSIBLE_ROLE_IMG, NULL);
+	BtrcShimControl* control = btrcGtkControlNew(id, area);
 	if (control == NULL) { return NULL; }
-	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
-	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-	gtk_widget_set_can_target(picture, FALSE);
+	control->cropW = 1.0;
+	control->cropH = 1.0;
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), onPictureDraw, control, NULL);
+	gtk_widget_set_can_target(area, FALSE);
 	return control;
 }
 
 void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
-	if (pixels == NULL || width <= 0 || height <= 0) {
-		gtk_picture_set_paintable(GTK_PICTURE(picture->widget), NULL);
+	if (picture->pictureSurface != NULL) {
+		cairo_surface_destroy(picture->pictureSurface);
+		picture->pictureSurface = NULL;
+	}
+	picture->pictureWidth = 0;
+	picture->pictureHeight = 0;
+	if (pixels != NULL && width > 0 && height > 0) {
+		cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+		if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+			unsigned char* dstBase = cairo_image_surface_get_data(surface);
+			int stride = cairo_image_surface_get_stride(surface);
+			for (int row = 0; row < height; row++) {
+				guint32* dst = (guint32*)(void*)(dstBase + (size_t)row * (size_t)stride);
+				const unsigned char* src = pixels + (size_t)row * (size_t)width * 4u;
+				for (int col = 0; col < width; col++, src += 4) {
+					unsigned int a = src[3];
+					unsigned int r = (src[0] * a + 127u) / 255u;
+					unsigned int g = (src[1] * a + 127u) / 255u;
+					unsigned int b = (src[2] * a + 127u) / 255u;
+					dst[col] = (guint32)((a << 24) | (r << 16) | (g << 8) | b);
+				}
+			}
+			cairo_surface_mark_dirty(surface);
+			picture->pictureSurface = surface;
+			picture->pictureWidth = width;
+			picture->pictureHeight = height;
+		} else {
+			cairo_surface_destroy(surface);
+		}
+	}
+	gtk_widget_queue_draw(picture->widget);
+}
+
+void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	if (picture == NULL || picture->destroyed) { return; }
+	if (!active) {
+		if (!picture->cropActive) { return; }
+		picture->cropActive = false;
+		picture->cropX = 0.0;
+		picture->cropY = 0.0;
+		picture->cropW = 1.0;
+		picture->cropH = 1.0;
+		gtk_widget_queue_draw(picture->widget);
 		return;
 	}
-	GBytes* bytes = g_bytes_new(pixels, (gsize)width * (gsize)height * 4u);
-	GdkTexture* texture = gdk_memory_texture_new(width, height, GDK_MEMORY_R8G8B8A8, bytes, (gsize)width * 4u);
-	g_bytes_unref(bytes);
-	gtk_picture_set_paintable(GTK_PICTURE(picture->widget), GDK_PAINTABLE(texture));
-	g_object_unref(texture);
+	if (picture->cropActive && picture->cropX == x && picture->cropY == y && picture->cropW == width && picture->cropH == height) { return; }
+	picture->cropActive = true;
+	picture->cropX = x;
+	picture->cropY = y;
+	picture->cropW = width;
+	picture->cropH = height;
+	gtk_widget_queue_draw(picture->widget);
 }
 
 /* A fill: one colour in a rectangle with rounded corners, and a border
@@ -1030,4 +1109,9 @@ const BtrcShimSwitchFamily btrcGtkSwitchFamily = {
 	.size = sizeof(BtrcShimSwitchFamily),
 	.switchCreate = btrcShimSwitchCreate,
 	.switchSet = btrcShimSwitchSet,
+};
+
+const BtrcShimPictureCropFamily btrcGtkPictureCropFamily = {
+	.size = sizeof(BtrcShimPictureCropFamily),
+	.pictureSetSourceRect = btrcShimPictureSetSourceRect,
 };

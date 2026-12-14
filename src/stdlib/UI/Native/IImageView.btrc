@@ -26,4 +26,13 @@ interface IImageView extends IView {
 
 	/// Present an image already converted on another thread; null clears it.
 	void setImageHandle(IImageHandle? handle);
+
+	/// Presents a normalized sub-rectangle of the current image in top-left
+	/// coordinates (`x`, `y` in `[0.0, 1.0)`, `width`, `height` in `(0.0, 1.0]`,
+	/// clamped to image bounds), preserving the cropped region's aspect ratio
+	/// without allocating a cropped CPU image.
+	void setSourceRect(double x, double y, double width, double height);
+
+	/// Restores full-image presentation after `setSourceRect`.
+	void clearSourceRect();
 }

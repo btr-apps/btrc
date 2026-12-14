@@ -562,6 +562,15 @@ typedef struct BtrcShimSwitchFamily {
 	BTRC_SHIM_SWITCH(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimSwitchFamily;
 
+/* Normalized sub-rectangle crop on a picture (ShimControls.h). Optional; appended after switches. */
+#define BTRC_SHIM_PICTURE_CROP(F, V) \
+	V(btrcShimPictureSetSourceRect, pictureSetSourceRect, (BtrcShimControl* picture, bool active, double x, double y, double width, double height), (picture, active, x, y, width, height))
+
+typedef struct BtrcShimPictureCropFamily {
+	unsigned int size;
+	BTRC_SHIM_PICTURE_CROP(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimPictureCropFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -634,6 +643,7 @@ typedef struct BtrcShimToolkit {
 	const BtrcShimListFamily* list;
 	const BtrcShimChildSurfaceFamily* childSurface;
 	const BtrcShimSwitchFamily* switches;
+	const BtrcShimPictureCropFamily* pictureCrop;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

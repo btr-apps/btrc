@@ -57,6 +57,7 @@ void btrcXamlTextSetAlignment(BtrcShimControl* field, int alignment);
 void btrcXamlTextSetBorderless(BtrcShimControl* field, bool borderless);
 BtrcShimControl* btrcXamlPictureCreate(unsigned int id);
 void btrcXamlPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height);
+void btrcXamlPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height);
 BtrcShimControl* btrcXamlFillCreate(unsigned int id);
 void btrcXamlFillSet(BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius);
 void btrcXamlFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, int alpha, double width);

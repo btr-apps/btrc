@@ -305,6 +305,7 @@ PROVIDER_GUI_FIXTURES = {
         ("GPUOverlayAndPresentationLive", "GPUOverlayAndPresentationLive OK"),
         ("GoalsDrawerLiveMount", "PASS: GoalsDrawerLiveMount"),
         ("ImageGridIncrementalLayoutCheck", "PASS: ImageGridIncrementalLayoutCheck"),
+        ("ImageViewSourceRectLive", "PASS: ImageViewSourceRectLive"),
         ("MacOSRecycledTableInputLive", "PASS: MacOSRecycledTableInputLive"),
         ("SwitchNativeLive", "PASS: native ISwitch, UISwitch and SwitchPrefab live check"),
         ("UIGPUCanvasLiveMount", "PASS: UIGPUCanvasLiveMount"),

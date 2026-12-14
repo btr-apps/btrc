@@ -76,6 +76,11 @@ struct BtrcShimControl {
 	double critical = 1.0;
 	/* A picture and a fill. */
 	QImage picture;
+	bool cropActive = false;
+	double cropX = 0.0;
+	double cropY = 0.0;
+	double cropW = 1.0;
+	double cropH = 1.0;
 	QColor fill;
 	QColor border;
 	double radius = 0.0;
@@ -345,11 +350,16 @@ protected:
 	void paintEvent(QPaintEvent* event) override {
 		(void)event;
 		if (control->picture.isNull() || width() <= 0 || height() <= 0) { return; }
-		QSizeF size = QSizeF(control->picture.size()).scaled(QSizeF(this->size()), Qt::KeepAspectRatio);
+		QRectF src = control->cropActive
+			? QRectF(control->cropX * (double)control->picture.width(), control->cropY * (double)control->picture.height(),
+					 control->cropW * (double)control->picture.width(), control->cropH * (double)control->picture.height())
+			: QRectF(0.0, 0.0, (double)control->picture.width(), (double)control->picture.height());
+		if (!(src.width() > 0.0) || !(src.height() > 0.0)) { return; }
+		QSizeF size = src.size().scaled(QSizeF(this->size()), Qt::KeepAspectRatio);
 		QRectF target(QPointF((width() - size.width()) / 2.0, (height() - size.height()) / 2.0), size);
 		QPainter painter(this);
 		painter.setRenderHint(QPainter::SmoothPixmapTransform);
-		painter.drawImage(target, control->picture);
+		painter.drawImage(target, control->picture, src);
 	}
 };
 
@@ -936,6 +946,27 @@ void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, i
 	picture->widget->update();
 }
 
+void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	if (picture == nullptr || picture->widget == nullptr) { return; }
+	if (!active) {
+		if (!picture->cropActive) { return; }
+		picture->cropActive = false;
+		picture->cropX = 0.0;
+		picture->cropY = 0.0;
+		picture->cropW = 1.0;
+		picture->cropH = 1.0;
+		picture->widget->update();
+		return;
+	}
+	if (picture->cropActive && picture->cropX == x && picture->cropY == y && picture->cropW == width && picture->cropH == height) { return; }
+	picture->cropActive = true;
+	picture->cropX = x;
+	picture->cropY = y;
+	picture->cropW = width;
+	picture->cropH = height;
+	picture->widget->update();
+}
+
 /* A fill. */
 
 BtrcShimControl* btrcShimFillCreate(unsigned int id) {
@@ -1003,4 +1034,9 @@ const BtrcShimSwitchFamily btrcQtSwitchFamily = {
 	.size = sizeof(BtrcShimSwitchFamily),
 	.switchCreate = btrcShimSwitchCreate,
 	.switchSet = btrcShimSwitchSet,
+};
+
+const BtrcShimPictureCropFamily btrcQtPictureCropFamily = {
+	.size = sizeof(BtrcShimPictureCropFamily),
+	.pictureSetSourceRect = btrcShimPictureSetSourceRect,
 };

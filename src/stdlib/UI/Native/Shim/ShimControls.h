@@ -146,4 +146,8 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
  * programmatic Set updates visual state without queuing an event. */
 BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on);
 void btrcShimSwitchSet(BtrcShimControl* control, bool on);
+
+/* Optional sub-rectangle crop for a picture in top-left normalized coordinates
+ * [0, 1]. When active is false, full-image presentation is restored. */
+void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height);
 #endif

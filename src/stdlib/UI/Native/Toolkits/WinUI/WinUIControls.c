@@ -44,6 +44,15 @@ typedef struct BtrcXamlControl {
 	double critical;
 	/* A scroll bar. */
 	bool vertical;
+	/* A picture: child Image element and optional normalized crop rect. */
+	void* pictureImage;
+	int pictureWidth;
+	int pictureHeight;
+	bool cropActive;
+	double cropX;
+	double cropY;
+	double cropW;
+	double cropH;
 } BtrcXamlControl;
 
 #define XAML_HOST_CLASS L"BtrcXamlHost"
@@ -186,6 +195,8 @@ static void mount(BtrcShimControl* control, BtrcShimWindow* window) {
 	}
 }
 
+static void syncPictureCrop(BtrcXamlControl* xaml);
+
 static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value) {
 	if (message == WM_THEMECHANGED) {
 		BtrcShimControl* control = GetPropW(handle, L"BtrcShimControl");
@@ -193,12 +204,18 @@ static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LP
 		if (xaml != NULL) { btrcXamlApplyTheme(xaml->element); }
 		return 0;
 	}
+	if (message == WM_SIZE) {
+		BtrcShimControl* control = GetPropW(handle, L"BtrcShimControl");
+		BtrcXamlControl* xaml = control == NULL ? NULL : btrcWinControlExtension(control);
+		if (xaml != NULL && xaml->kind == XAML_PICTURE) { syncPictureCrop(xaml); }
+	}
 	return DefWindowProcW(handle, message, wide, value);
 }
 
 static void forget(void* extension) {
 	BtrcXamlControl* xaml = extension;
 	btrcXamlIslandClose(&xaml->island);
+	btrcRtRelease(xaml->pictureImage);
 	btrcRtRelease(xaml->titleBlock);
 	btrcRtRelease(xaml->symbol);
 	btrcRtRelease(xaml->stack);
@@ -888,10 +905,61 @@ void btrcXamlTextSetBorderless(BtrcShimControl* field, bool borderless) {
 
 /* Pictures and fills. */
 
+static void syncPictureCrop(BtrcXamlControl* xaml) {
+	if (xaml == NULL || xaml->pictureImage == NULL) { return; }
+	RECT client = {0, 0, 0, 0};
+	HWND handle = btrcWinControlHandle(xaml->control);
+	if (handle != NULL) { GetClientRect(handle, &client); }
+	double scale = handle != NULL ? btrcWinScale(handle) : 1.0;
+	if (!(scale > 0.0)) { scale = 1.0; }
+	double vw = (double)(client.right - client.left) / scale;
+	double vh = (double)(client.bottom - client.top) / scale;
+	if (!xaml->cropActive || xaml->pictureWidth <= 0 || xaml->pictureHeight <= 0 || !(vw > 0.0) || !(vh > 0.0)) {
+		(void)btrcRtSetInt(xaml->pictureImage, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_UNIFORM);
+		attachDouble(L"Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics, BTRC_RT_M_CanvasStatics_SetLeft, xaml->pictureImage, BTRC_RT_UIElement, 0.0);
+		attachDouble(L"Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics, BTRC_RT_M_CanvasStatics_SetTop, xaml->pictureImage, BTRC_RT_UIElement, 0.0);
+		if (vw > 0.0 && vh > 0.0) {
+			(void)btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Width, vw);
+			(void)btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Height, vh);
+		}
+		return;
+	}
+	double iw = (double)xaml->pictureWidth;
+	double ih = (double)xaml->pictureHeight;
+	double sw = iw * xaml->cropW;
+	double sh = ih * xaml->cropH;
+	if (!(sw > 0.0) || !(sh > 0.0)) { return; }
+	double fit = fmin(vw / sw, vh / sh);
+	double tw = sw * fit;
+	double th = sh * fit;
+	double tx = (vw - tw) * 0.5;
+	double ty = (vh - th) * 0.5;
+	(void)btrcRtSetInt(xaml->pictureImage, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_FILL);
+	(void)btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Width, iw * fit);
+	(void)btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Height, ih * fit);
+	attachDouble(L"Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics, BTRC_RT_M_CanvasStatics_SetLeft, xaml->pictureImage, BTRC_RT_UIElement, tx - xaml->cropX * iw * fit);
+	attachDouble(L"Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics, BTRC_RT_M_CanvasStatics_SetTop, xaml->pictureImage, BTRC_RT_UIElement, ty - xaml->cropY * ih * fit);
+}
+
 BtrcShimControl* btrcXamlPictureCreate(unsigned int id) {
-	BtrcShimControl* control = make(id, XAML_PICTURE, btrcRtActivate(L"Microsoft.UI.Xaml.Controls.Image"));
+	void* canvas = btrcRtCompose(L"Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasFactory, BTRC_RT_M_CanvasFactory_CreateInstance);
+	void* image = btrcRtActivate(L"Microsoft.UI.Xaml.Controls.Image");
+	if (canvas == NULL || image == NULL) {
+		btrcRtRelease(image);
+		btrcRtRelease(canvas);
+		return NULL;
+	}
+	(void)btrcRtSetInt(image, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_UNIFORM);
+	adopt(canvas, image);
+	BtrcShimControl* control = make(id, XAML_PICTURE, canvas);
 	BtrcXamlControl* xaml = xamlOf(control);
-	if (xaml != NULL) { (void)btrcRtSetInt(xaml->element, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_UNIFORM); }
+	if (xaml != NULL) {
+		xaml->pictureImage = image;
+		xaml->cropW = 1.0;
+		xaml->cropH = 1.0;
+	} else {
+		btrcRtRelease(image);
+	}
 	return control;
 }
 
@@ -900,8 +968,13 @@ static const IID btrcXamlIBufferByteAccess = {0x905a0fef, 0xbc53, 0x11df, {0x8c,
 
 void btrcXamlPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
 	BtrcXamlControl* xaml = xamlOf(picture);
-	if (xaml == NULL) { return; }
-	if (pixels == NULL || width <= 0 || height <= 0) { (void)btrcRtSetObject(xaml->element, BTRC_RT_M_Image_put_Source, NULL); return; }
+	if (xaml == NULL || xaml->pictureImage == NULL) { return; }
+	if (pixels == NULL || width <= 0 || height <= 0) {
+		xaml->pictureWidth = 0;
+		xaml->pictureHeight = 0;
+		(void)btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, NULL);
+		return;
+	}
 	void* bitmaps = btrcRtFactory(L"Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap", BTRC_RT_WriteableBitmapFactory);
 	void* bitmap = NULL;
 	if (bitmaps != NULL) { (void)((BtrcXamlBitmapFn)btrcRtMethod(bitmaps, BTRC_RT_M_WriteableBitmapFactory_CreateInstanceWithDimensions))(bitmaps, width, height, &bitmap); }
@@ -929,12 +1002,37 @@ void btrcXamlPictureSet(BtrcShimControl* picture, const unsigned char* pixels, i
 		}
 		(void)btrcRtCall(bitmap, BTRC_RT_M_WriteableBitmap_Invalidate);
 		void* source = btrcRtAs(bitmap, BTRC_RT_ImageSource);
-		(void)btrcRtSetObject(xaml->element, BTRC_RT_M_Image_put_Source, source);
+		(void)btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, source);
 		btrcRtRelease(source);
+		xaml->pictureWidth = width;
+		xaml->pictureHeight = height;
+		syncPictureCrop(xaml);
 	}
 	btrcRtRelease(access);
 	btrcRtRelease(buffer);
 	btrcRtRelease(bitmap);
+}
+
+void btrcXamlPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	BtrcXamlControl* xaml = xamlOf(picture);
+	if (xaml == NULL || xaml->kind != XAML_PICTURE) { return; }
+	if (!active) {
+		if (!xaml->cropActive) { return; }
+		xaml->cropActive = false;
+		xaml->cropX = 0.0;
+		xaml->cropY = 0.0;
+		xaml->cropW = 1.0;
+		xaml->cropH = 1.0;
+		syncPictureCrop(xaml);
+		return;
+	}
+	if (xaml->cropActive && xaml->cropX == x && xaml->cropY == y && xaml->cropW == width && xaml->cropH == height) { return; }
+	xaml->cropActive = true;
+	xaml->cropX = x;
+	xaml->cropY = y;
+	xaml->cropW = width;
+	xaml->cropH = height;
+	syncPictureCrop(xaml);
 }
 
 BtrcShimControl* btrcXamlFillCreate(unsigned int id) { return make(id, XAML_FILL, btrcRtActivate(L"Microsoft.UI.Xaml.Controls.Border")); }

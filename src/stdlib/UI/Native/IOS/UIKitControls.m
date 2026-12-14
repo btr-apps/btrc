@@ -29,6 +29,127 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 - (void)selectBackdrop:(id)sender;
 @end
 
+@interface BtrcUIKitPictureView : UIImageView {
+	UIImage* _sourceImage;
+	CALayer* _cropLayer;
+	BOOL _cropActive;
+	double _cropX;
+	double _cropY;
+	double _cropW;
+	double _cropH;
+}
+- (void)btrcSetSourceRectActive:(BOOL)active x:(double)x y:(double)y width:(double)width height:(double)height;
+@end
+
+@implementation BtrcUIKitPictureView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+	self = [super initWithFrame:frame];
+	if (self != nil) {
+		_cropW = 1.0;
+		_cropH = 1.0;
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[_cropLayer removeFromSuperlayer];
+	[_cropLayer release];
+	[_sourceImage release];
+	[super dealloc];
+}
+
+- (UIImage*)image { return _sourceImage; }
+
+- (void)btrcSyncCropLayer {
+	if (!_cropActive) {
+		if (_cropLayer != nil) {
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			_cropLayer.hidden = YES;
+			_cropLayer.contents = nil;
+			[CATransaction commit];
+		}
+		return;
+	}
+	if (_cropLayer == nil) {
+		_cropLayer = [[CALayer alloc] init];
+		_cropLayer.contentsGravity = kCAGravityResize;
+		_cropLayer.masksToBounds = YES;
+		[self.layer addSublayer:_cropLayer];
+	}
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	CGImageRef cg = _sourceImage.CGImage;
+	if (cg == NULL) {
+		_cropLayer.hidden = YES;
+		_cropLayer.contents = nil;
+	} else {
+		_cropLayer.contents = (id)cg;
+		double srcW = (double)CGImageGetWidth(cg) * _cropW;
+		double srcH = (double)CGImageGetHeight(cg) * _cropH;
+		CGRect bounds = self.bounds;
+		if (srcW > 0.0 && srcH > 0.0 && bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+			double fit = fmin((double)bounds.size.width / srcW, (double)bounds.size.height / srcH);
+			double tw = srcW * fit;
+			double th = srcH * fit;
+			double tx = ((double)bounds.size.width - tw) * 0.5;
+			double ty = ((double)bounds.size.height - th) * 0.5;
+			_cropLayer.frame = CGRectMake((CGFloat)tx, (CGFloat)ty, (CGFloat)tw, (CGFloat)th);
+			_cropLayer.contentsRect = CGRectMake((CGFloat)_cropX, (CGFloat)_cropY, (CGFloat)_cropW, (CGFloat)_cropH);
+			_cropLayer.hidden = NO;
+		} else {
+			_cropLayer.hidden = YES;
+		}
+	}
+	[CATransaction commit];
+}
+
+- (void)setImage:(UIImage*)image {
+	if (image != _sourceImage) {
+		[image retain];
+		[_sourceImage release];
+		_sourceImage = image;
+	}
+	if (_cropActive) {
+		[super setImage:nil];
+		[self btrcSyncCropLayer];
+	} else {
+		[super setImage:image];
+	}
+}
+
+- (void)layoutSubviews {
+	[super layoutSubviews];
+	if (_cropActive) { [self btrcSyncCropLayer]; }
+}
+
+- (void)btrcSetSourceRectActive:(BOOL)active x:(double)x y:(double)y width:(double)width height:(double)height {
+	if (!active) {
+		if (!_cropActive) { return; }
+		_cropActive = NO;
+		_cropX = 0.0;
+		_cropY = 0.0;
+		_cropW = 1.0;
+		_cropH = 1.0;
+		[self btrcSyncCropLayer];
+		[super setImage:_sourceImage];
+		return;
+	}
+	if (_cropActive && _cropX == x && _cropY == y && _cropW == width && _cropH == height) { return; }
+	_cropX = x;
+	_cropY = y;
+	_cropW = width;
+	_cropH = height;
+	if (!_cropActive) {
+		_cropActive = YES;
+		[super setImage:nil];
+	}
+	[self btrcSyncCropLayer];
+}
+
+@end
+
 /* Slots. */
 
 @implementation BtrcUIKitSlot {
@@ -658,7 +779,7 @@ static BtrcShimControl* btrcUIKitControlNew(int kind, unsigned int identifier, c
 			break;
 		}
 		case BTRC_UIKIT_PICTURE: {
-			UIImageView* picture = [[[UIImageView alloc] initWithFrame:CGRectZero] autorelease];
+			BtrcUIKitPictureView* picture = [[[BtrcUIKitPictureView alloc] initWithFrame:CGRectZero] autorelease];
 			picture.contentMode = UIViewContentModeScaleAspectFit;
 			picture.userInteractionEnabled = NO;
 			view = picture;
@@ -1324,6 +1445,16 @@ void btrcShimPictureSet(BtrcShimControl* handle, const unsigned char* pixels, in
 			if (data != NULL) { CFRelease(data); }
 		}
 		((UIImageView*)picture->view).image = image;
+	});
+}
+
+void btrcShimPictureSetSourceRect(BtrcShimControl* handle, bool active, double x, double y, double width, double height) {
+	BtrcUIKitControl* picture = btrcUIKitControl(handle);
+	if (picture == NULL) { return; }
+	btrcUIKitOnMain(^{
+		if ([picture->view isKindOfClass:[BtrcUIKitPictureView class]]) {
+			[(BtrcUIKitPictureView*)picture->view btrcSetSourceRectActive:(active ? YES : NO) x:x y:y width:width height:height];
+		}
 	});
 }
 

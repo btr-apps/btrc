@@ -1502,6 +1502,12 @@ void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, i
 	BTRC_ANDROID_DONE(env);
 }
 
+void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	BTRC_ANDROID_CALL(env, "pictureSetSourceRect", "(IZDDDD)V");
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)picture->handle, (jboolean)(active ? JNI_TRUE : JNI_FALSE), (jdouble)x, (jdouble)y, (jdouble)width, (jdouble)height);
+	BTRC_ANDROID_DONE(env);
+}
+
 BtrcShimControl* btrcShimFillCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_FILL, id, "", "", false); }
 
 void btrcShimFillSet(BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius) {

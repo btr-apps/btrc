@@ -302,6 +302,7 @@ void btrcWebDomElementClearOptions(int elementId);
 void btrcWebDomElementAddOption(int elementId, const char* key, const char* title, bool enabled);
 void btrcWebDomElementSetSelectedIndex(int elementId, int index);
 void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels);
+void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, double y, double width, double height);
 void btrcWebDomElementSetIframeSrcDoc(int elementId, const char* htmlDocument);
 void btrcWebDomElementSetIframeAllowedOrigins(int elementId, const char* packedOrigins);
 const char* btrcWebDomElementIframeAllowedOrigins(int elementId);

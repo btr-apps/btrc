@@ -66,6 +66,11 @@ class ShimImageView extends ShimNodeView implements IImageView {
 	private BtrcShimControl* _control;
 	private IShimImageHandle? _handle = null;
 	private Image? _pixels = null;
+	private bool _hasSourceRect = false;
+	private double _sourceX = 0.0;
+	private double _sourceY = 0.0;
+	private double _sourceW = 1.0;
+	private double _sourceH = 1.0;
 
 	public ShimImageView(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
@@ -99,6 +104,32 @@ class ShimImageView extends ShimNodeView implements IImageView {
 		self._handle = native; self._pixels = pixels;
 		btrcShimPictureSet(self.control(), pixels.data, pixels.width, pixels.height);
 		self.node().invalidate();
+	}
+
+	public void setSourceRect(double x, double y, double width, double height) {
+		if (x - x != 0.0 || y - y != 0.0 || width - width != 0.0 || height - height != 0.0 || x < 0.0 || y < 0.0 || x >= 1.0 || y >= 1.0 || width <= 0.0 || height <= 0.0) {
+			throw "Native image source rectangle must lie in [0, 1] with positive size";
+		}
+		double clampedW = x + width > 1.0 ? 1.0 - x : width;
+		double clampedH = y + height > 1.0 ? 1.0 - y : height;
+		if (clampedW <= 0.0 || clampedH <= 0.0) { throw "Native image source rectangle must lie in [0, 1] with positive size"; }
+		if (self._hasSourceRect && self._sourceX == x && self._sourceY == y && self._sourceW == clampedW && self._sourceH == clampedH) { return; }
+		self._hasSourceRect = true;
+		self._sourceX = x;
+		self._sourceY = y;
+		self._sourceW = clampedW;
+		self._sourceH = clampedH;
+		btrcShimPictureSetSourceRect(self.control(), true, x, y, clampedW, clampedH);
+	}
+
+	public void clearSourceRect() {
+		if (!self._hasSourceRect) { return; }
+		self._hasSourceRect = false;
+		self._sourceX = 0.0;
+		self._sourceY = 0.0;
+		self._sourceW = 1.0;
+		self._sourceH = 1.0;
+		btrcShimPictureSetSourceRect(self.control(), false, 0.0, 0.0, 1.0, 1.0);
 	}
 
 	public void setToolTip(string text) { self.node().toolTip = text == null ? "" : text; btrcShimControlSetToolTip(self.control(), self.node().toolTip); }

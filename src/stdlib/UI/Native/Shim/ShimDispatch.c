@@ -78,6 +78,7 @@ BTRC_SHIM_FAMILY_CHECKER(ShimColorFamily, BTRC_SHIM_COLOR)
 BTRC_SHIM_FAMILY_CHECKER(ShimListFamily, BTRC_SHIM_LIST)
 BTRC_SHIM_FAMILY_CHECKER(ShimChildSurfaceFamily, BTRC_SHIM_CHILD_SURFACE)
 BTRC_SHIM_FAMILY_CHECKER(ShimSwitchFamily, BTRC_SHIM_SWITCH)
+BTRC_SHIM_FAMILY_CHECKER(ShimPictureCropFamily, BTRC_SHIM_PICTURE_CROP)
 
 static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) { return fail("the %s table is older than this program's ABI%s", name, ""); }
@@ -105,6 +106,7 @@ static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->list != NULL && !checkShimListFamily(toolkit->list, "list")) { return false; }
 	if (toolkit->childSurface != NULL && !checkShimChildSurfaceFamily(toolkit->childSurface, "childSurface")) { return false; }
 	if (toolkit->switches != NULL && !checkShimSwitchFamily(toolkit->switches, "switch")) { return false; }
+	if (toolkit->pictureCrop != NULL && !checkShimPictureCropFamily(toolkit->pictureCrop, "pictureCrop")) { return false; }
 	/* The composite views place controls in hosts. */
 	if ((toolkit->split != NULL || toolkit->popover != NULL || toolkit->dialog != NULL || toolkit->tabs != NULL) && toolkit->host == NULL) { return fail("the %s table has views with hosts but no host family%s", name, ""); }
 	return true;
@@ -311,6 +313,7 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "list") == 0) { return chosen->list != NULL; }
 	if (strcmp(family, "childSurface") == 0) { return chosen->childSurface != NULL; }
 	if (strcmp(family, "switch") == 0) { return chosen->switches != NULL; }
+	if (strcmp(family, "pictureCrop") == 0) { return chosen->pictureCrop != NULL; }
 	return false;
 }
 
@@ -700,6 +703,12 @@ BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
 void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
 	const BtrcShimSwitchFamily* family = btrcShimActive()->switches;
 	if (family != NULL) { family->switchSet(control, on); }
+}
+
+/* Optional normalized sub-rectangle crop on a picture (ShimControls.h). */
+void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	const BtrcShimPictureCropFamily* family = btrcShimActive()->pictureCrop;
+	if (family != NULL) { family->pictureSetSourceRect(picture, active, x, y, width, height); }
 }
 
 bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind) {

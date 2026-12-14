@@ -156,8 +156,9 @@ void btrcWinPaintRectangle(double x, double y, double width, double height, doub
 void btrcWinPaintLine(double x0, double y0, double x1, double y1, double width, COLORREF colour);
 void btrcWinPaintTriangle(double x0, double y0, double x1, double y1, double x2, double y2, COLORREF colour);
 void btrcWinPaintCircle(double centerX, double centerY, double radius, COLORREF colour, double stroke);
-/* RGBA rows, straight alpha, scaled into the rectangle. */
+/* RGBA rows, straight alpha, scaled into the rectangle (optional normalized crop). */
 void btrcWinPaintPicture(const unsigned char* rgba, int width, int height, const RECT* into);
+void btrcWinPaintPictureRect(const unsigned char* rgba, int width, int height, const RECT* into, bool cropActive, double cropX, double cropY, double cropW, double cropH);
 void btrcWinPaintEnd(void);
 
 /* Placing controls in a window or a host (Win32Controls.c): the window

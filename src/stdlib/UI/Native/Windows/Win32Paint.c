@@ -119,6 +119,10 @@ void btrcWinPaintCircle(double centerX, double centerY, double radius, COLORREF 
 }
 
 void btrcWinPaintPicture(const unsigned char* rgba, int width, int height, const RECT* into) {
+	btrcWinPaintPictureRect(rgba, width, height, into, false, 0.0, 0.0, 1.0, 1.0);
+}
+
+void btrcWinPaintPictureRect(const unsigned char* rgba, int width, int height, const RECT* into, bool cropActive, double cropX, double cropY, double cropW, double cropH) {
 	if (!btrcWinPainting || rgba == NULL || width <= 0 || height <= 0 || into == NULL || into->right <= into->left) { return; }
 	size_t count = (size_t)width * (size_t)height;
 	unsigned char* rows = malloc(count * 4u);
@@ -138,7 +142,8 @@ void btrcWinPaintPicture(const unsigned char* rgba, int width, int height, const
 	if (SUCCEEDED(btrcWinPaintTarget->lpVtbl->CreateBitmap(btrcWinPaintTarget, size, rows, (UINT32)width * 4u, &properties, &bitmap))) {
 		BtrcD2DPoint corner = btrcWinPaintAt((double)into->left, (double)into->top);
 		BtrcD2DRect target = {corner.x, corner.y, corner.x + (FLOAT)(into->right - into->left), corner.y + (FLOAT)(into->bottom - into->top)};
-		btrcWinPaintTarget->lpVtbl->DrawBitmap(btrcWinPaintTarget, bitmap, &target, 1.0f, BTRC_D2D_BITMAP_LINEAR, NULL);
+		BtrcD2DRect source = {(FLOAT)(cropX * (double)width), (FLOAT)(cropY * (double)height), (FLOAT)((cropX + cropW) * (double)width), (FLOAT)((cropY + cropH) * (double)height)};
+		btrcWinPaintTarget->lpVtbl->DrawBitmap(btrcWinPaintTarget, bitmap, &target, 1.0f, BTRC_D2D_BITMAP_LINEAR, cropActive ? &source : NULL);
 		((IUnknown*)(void*)bitmap)->lpVtbl->Release((IUnknown*)(void*)bitmap);
 	}
 	free(rows);

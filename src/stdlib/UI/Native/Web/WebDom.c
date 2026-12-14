@@ -118,6 +118,11 @@ typedef struct BtrcWebDomNode {
 	int pixelHeight;
 	unsigned char* imagePixels;
 	size_t imagePixelBytes;
+	bool imageCropActive;
+	double imageCropX;
+	double imageCropY;
+	double imageCropW;
+	double imageCropH;
 	int selectedIndex;
 	int optionCount;
 	char text[BTRC_WEB_DOM_TEXT_CAPACITY];
@@ -2457,19 +2462,76 @@ EM_JS(void, btrcJsElementSetImageRGBA, (int elementId, int width, int height, co
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (!el || el.tagName !== "CANVAS") return;
 	if (width <= 0 || height <= 0 || !pixelsPtr) {
+		el.__btrcSourceCanvas = null;
 		el.width = 1;
 		el.height = 1;
 		var clearCtx = el.getContext("2d");
 		if (clearCtx) clearCtx.clearRect(0, 0, 1, 1);
 		return;
 	}
+	var srcCanvas = el.__btrcSourceCanvas;
+	if (!srcCanvas) {
+		srcCanvas = document.createElement("canvas");
+		el.__btrcSourceCanvas = srcCanvas;
+	}
+	srcCanvas.width = width;
+	srcCanvas.height = height;
+	var srcCtx = srcCanvas.getContext("2d");
+	if (srcCtx) {
+		var byteLen = width * height * 4;
+		var copy = new Uint8ClampedArray(HEAPU8.subarray(pixelsPtr, pixelsPtr + byteLen));
+		srcCtx.putImageData(new ImageData(copy, width, height), 0, 0);
+	}
+	var crop = el.__btrcCrop;
+	if (crop && crop.active) {
+		var sw = Math.max(1, Math.round(width * crop.w));
+		var sh = Math.max(1, Math.round(height * crop.h));
+		el.width = sw;
+		el.height = sh;
+		var cropCtx = el.getContext("2d");
+		if (cropCtx) {
+			cropCtx.clearRect(0, 0, sw, sh);
+			cropCtx.drawImage(srcCanvas, crop.x * width, crop.y * height, crop.w * width, crop.h * height, 0, 0, sw, sh);
+		}
+		return;
+	}
 	el.width = width;
 	el.height = height;
 	var ctx = el.getContext("2d");
-	if (!ctx) return;
-	var byteLen = width * height * 4;
-	var copy = new Uint8ClampedArray(HEAPU8.subarray(pixelsPtr, pixelsPtr + byteLen));
-	ctx.putImageData(new ImageData(copy, width, height), 0, 0);
+	if (ctx) {
+		ctx.clearRect(0, 0, width, height);
+		ctx.drawImage(srcCanvas, 0, 0);
+	}
+});
+
+EM_JS(void, btrcJsElementSetImageSourceRect, (int elementId, int active, double x, double y, double width, double height), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) return;
+	var el = window.__btrcWebDom.nodes[elementId];
+	if (!el || el.tagName !== "CANVAS") return;
+	el.__btrcCrop = active ? { active: true, x: x, y: y, w: width, h: height } : null;
+	var srcCanvas = el.__btrcSourceCanvas;
+	if (!srcCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0) return;
+	var iw = srcCanvas.width;
+	var ih = srcCanvas.height;
+	if (active) {
+		var sw = Math.max(1, Math.round(iw * width));
+		var sh = Math.max(1, Math.round(ih * height));
+		el.width = sw;
+		el.height = sh;
+		var ctx = el.getContext("2d");
+		if (ctx) {
+			ctx.clearRect(0, 0, sw, sh);
+			ctx.drawImage(srcCanvas, x * iw, y * ih, width * iw, height * ih, 0, 0, sw, sh);
+		}
+	} else {
+		el.width = iw;
+		el.height = ih;
+		var fullCtx = el.getContext("2d");
+		if (fullCtx) {
+			fullCtx.clearRect(0, 0, iw, ih);
+			fullCtx.drawImage(srcCanvas, 0, 0);
+		}
+	}
 });
 
 EM_JS(void, btrcJsElementSetIframeSrcDoc, (int elementId, const char* htmlPtr), {
@@ -3526,6 +3588,54 @@ static void btrcHostStrokeRect(
 	btrcHostFillRect(buf, width, height, rx + rw - stroke, ry + stroke, stroke, rh - stroke * 2, r, g, b, a);
 }
 
+static void btrcHostBlitRGBASubrect(
+	unsigned char* dst,
+	int dstW,
+	int dstH,
+	int rx,
+	int ry,
+	int rw,
+	int rh,
+	const unsigned char* src,
+	int srcW,
+	int srcH,
+	double cropX,
+	double cropY,
+	double cropW,
+	double cropH
+) {
+	if (src == NULL || srcW <= 0 || srcH <= 0 || rw <= 0 || rh <= 0 || !(cropW > 0.0) || !(cropH > 0.0)) {
+		return;
+	}
+	double subW = (double)srcW * cropW;
+	double subH = (double)srcH * cropH;
+	double fit = (double)rw / subW;
+	if ((double)rh / subH < fit) { fit = (double)rh / subH; }
+	int tw = (int)(subW * fit + 0.5);
+	int th = (int)(subH * fit + 0.5);
+	if (tw <= 0 || th <= 0) { return; }
+	int tx = rx + (rw - tw) / 2;
+	int ty = ry + (rh - th) / 2;
+	int x0 = tx < 0 ? 0 : tx;
+	int y0 = ty < 0 ? 0 : ty;
+	int x1 = (tx + tw) > dstW ? dstW : (tx + tw);
+	int y1 = (ty + th) > dstH ? dstH : (ty + th);
+	double originX = cropX * (double)srcW;
+	double originY = cropY * (double)srcH;
+	for (int py = y0; py < y1; py++) {
+		int sy = (int)(originY + ((double)(py - ty) * subH) / (double)th);
+		if (sy < 0) sy = 0;
+		if (sy >= srcH) sy = srcH - 1;
+		for (int px = x0; px < x1; px++) {
+			int sx = (int)(originX + ((double)(px - tx) * subW) / (double)tw);
+			if (sx < 0) sx = 0;
+			if (sx >= srcW) sx = srcW - 1;
+			size_t sidx = ((size_t)sy * (size_t)srcW + (size_t)sx) * 4U;
+			btrcHostBlendPixel(dst, dstW, dstH, px, py, src[sidx], src[sidx + 1U], src[sidx + 2U], src[sidx + 3U]);
+		}
+	}
+}
+
 static void btrcHostBlitRGBA(
 	unsigned char* dst,
 	int dstW,
@@ -3717,7 +3827,11 @@ static void btrcHostCompositeSubtree(
 		}
 	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_IMAGE || node->kind == BTRC_WEB_DOM_ELEMENT_CANVAS) {
 		if (node->imagePixels != NULL && node->pixelWidth > 0 && node->pixelHeight > 0 && rw > 0 && rh > 0) {
-			btrcHostBlitRGBA(dst, dstW, dstH, rx, ry, rw, rh, node->imagePixels, node->pixelWidth, node->pixelHeight);
+			if (node->imageCropActive) {
+				btrcHostBlitRGBASubrect(dst, dstW, dstH, rx, ry, rw, rh, node->imagePixels, node->pixelWidth, node->pixelHeight, node->imageCropX, node->imageCropY, node->imageCropW, node->imageCropH);
+			} else {
+				btrcHostBlitRGBA(dst, dstW, dstH, rx, ry, rw, rh, node->imagePixels, node->pixelWidth, node->pixelHeight);
+			}
 		} else if (rw > 0 && rh > 0) {
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 20, 24, 32, 255);
 		}
@@ -5499,6 +5613,21 @@ void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const u
 	node->pixelHeight = height;
 #ifdef __EMSCRIPTEN__
 	btrcJsElementSetImageRGBA(elementId, width, height, pixels);
+#endif
+}
+
+void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, double y, double width, double height) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == NULL) {
+		return;
+	}
+	node->imageCropActive = active;
+	node->imageCropX = active ? x : 0.0;
+	node->imageCropY = active ? y : 0.0;
+	node->imageCropW = active ? width : 1.0;
+	node->imageCropH = active ? height : 1.0;
+#ifdef __EMSCRIPTEN__
+	btrcJsElementSetImageSourceRect(elementId, active ? 1 : 0, node->imageCropX, node->imageCropY, node->imageCropW, node->imageCropH);
 #endif
 }
 

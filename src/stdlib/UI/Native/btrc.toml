@@ -143,7 +143,7 @@ symbols = [
 	"btrcShimLabelSetWrapping", "btrcShimLabelSetMonospacedDigits", "btrcShimLabelSetColor", "btrcShimLabelSetAlignment", "btrcShimSpinnerCreate", "btrcShimSpinnerSetRunning", "btrcShimSpinnerSetColor", "btrcShimLevelCreate", "btrcShimLevelSetValue",
 	"btrcShimSliderCreate", "btrcShimSliderSet", "btrcShimSliderSetAccentColor", "btrcShimSliderSetTrackColor", "btrcShimSelectCreate", "btrcShimSelectClear", "btrcShimSelectAppend", "btrcShimSelectShow",
 	"btrcShimSelectDismiss", "btrcShimSelectNaturalWidth", "btrcShimTextCreate", "btrcShimTextSet", "btrcShimTextSetPlaceholder", "btrcShimTextSetAlignment", "btrcShimTextSetBorderless",
-	"btrcShimPictureCreate", "btrcShimPictureSet", "btrcShimFillCreate", "btrcShimFillSet", "btrcShimFillSetBorder", "btrcShimScrollbarCreate", "btrcShimScrollbarSet",
+	"btrcShimPictureCreate", "btrcShimPictureSet", "btrcShimPictureSetSourceRect", "btrcShimFillCreate", "btrcShimFillSet", "btrcShimFillSetBorder", "btrcShimScrollbarCreate", "btrcShimScrollbarSet",
 	"btrcShimSwitchCreate", "btrcShimSwitchSet"
 ]
 read-only-borrows = ["btrcShimControlSetToolTip.text", "btrcShimControlSetAccessibilityLabel.label", "btrcShimButtonCreate.title", "btrcShimButtonSetTitle.title", "btrcShimLabelCreate.text", "btrcShimLabelSetText.text", "btrcShimSelectAppend.title", "btrcShimSelectShow.shown", "btrcShimTextCreate.text", "btrcShimTextCreate.placeholder", "btrcShimTextSet.text", "btrcShimTextSetPlaceholder.placeholder", "btrcShimPictureSet.pixels"]
@@ -786,7 +786,7 @@ module = "MacOS.MacOSImageView"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[NSImageView new]", "-[NSImageView setImage:]", "-[NSImageView setImageScaling:]", "NSImageScaleProportionallyUpOrDown"]
+symbols = ["+[NSThread isMainThread]", "+[NSImageView btrcImageView]", "-[NSImageView setImage:]", "-[NSImageView setImageScaling:]", "-[NSImageView btrcSetSourceRectX:y:width:height:]", "-[NSImageView btrcClearSourceRect]", "NSImageScaleProportionallyUpOrDown"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -1097,7 +1097,7 @@ standard = "c11"
 os = ["macos"]
 
 [[native.sources]]
-modules = ["MacOS.MacOSProgressIndicator", "MacOS.MacOSTextField", "MacOS.MacOSSlider", "MacOS.MacOSActionQueue", "MacOS.MacOSSelect"]
+modules = ["MacOS.MacOSProgressIndicator", "MacOS.MacOSTextField", "MacOS.MacOSSlider", "MacOS.MacOSActionQueue", "MacOS.MacOSSelect", "MacOS.MacOSImageView"]
 path = "MacOS/AppKitControls.m"
 language = "objective-c"
 standard = "c11"
@@ -1125,7 +1125,7 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "QuartzCore"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.MetalLayer", "MacOS.MacOSPanel", "MacOS.MacOSWindow", "MacOS.CoreFoundation", "MacOS.MacOSSharedFrameView", "MacOS.MacOSCanvas2DView", "MacOS.MacOSMaterialView"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.MetalLayer", "MacOS.MacOSPanel", "MacOS.MacOSWindow", "MacOS.CoreFoundation", "MacOS.MacOSSharedFrameView", "MacOS.MacOSCanvas2DView", "MacOS.MacOSMaterialView", "MacOS.MacOSProgressIndicator", "MacOS.MacOSTextField", "MacOS.MacOSSlider", "MacOS.MacOSActionQueue", "MacOS.MacOSSelect", "MacOS.MacOSImageView"]
 os = ["macos"]
 
 [[native.frameworks]]
@@ -2066,7 +2066,7 @@ symbols = [
 	"btrcWebDomElementSetScrollSize", "btrcWebDomElementSetScrollOffset", "btrcWebDomElementSetScrollBars",
 	"btrcWebDomElementSetRange", "btrcWebDomElementSetValue", "btrcWebDomElementSetSliderDefault",
 	"btrcWebDomElementClearOptions", "btrcWebDomElementAddOption", "btrcWebDomElementSetSelectedIndex",
-	"btrcWebDomElementSetImageRGBA", "btrcWebDomElementSetIframeSrcDoc", "btrcWebDomElementSetIframeAllowedOrigins",
+	"btrcWebDomElementSetImageRGBA", "btrcWebDomElementSetImageSourceRect", "btrcWebDomElementSetIframeSrcDoc", "btrcWebDomElementSetIframeAllowedOrigins",
 	"btrcWebDomElementPostIframeMessage",
 	"btrcWebTelemetryStart", "btrcWebTelemetryStop", "btrcWebTelemetryIsRunning", "btrcWebTelemetryReset",
 	"btrcWebTelemetryRecordInputEvent", "btrcWebTelemetryUpdateDisplayRefresh",

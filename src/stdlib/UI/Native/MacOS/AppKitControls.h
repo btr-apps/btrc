@@ -22,3 +22,9 @@
 @interface NSPopUpButton (BtrcSizing)
 - (double)btrcIntrinsicHeight;
 @end
+
+@interface NSImageView (BtrcSourceRect)
++ (NSImageView *)btrcImageView;
+- (void)btrcSetSourceRectX:(double)x y:(double)y width:(double)width height:(double)height;
+- (void)btrcClearSourceRect;
+@end

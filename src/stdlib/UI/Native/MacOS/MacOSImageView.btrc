@@ -11,10 +11,15 @@ import Library.UI.Native.MacOS.MacOSImageHandle;
 class MacOSImageView implements IImageView, IMacOSView {
 	private NSImageView? _imageView;
 	private MacOSView _view;
+	private bool _hasSourceRect = false;
+	private double _sourceX = 0.0;
+	private double _sourceY = 0.0;
+	private double _sourceW = 1.0;
+	private double _sourceH = 1.0;
 
 	public MacOSImageView() {
 		if (!NSThread.isMainThread()) { throw "Native images require the main thread"; }
-		var view = NSImageView.new();
+		var view = NSImageView.btrcImageView();
 		if (view == null) { throw "Cannot create native image view"; }
 		self._imageView = view;
 		self._view = MacOSView(view);
@@ -88,6 +93,38 @@ class MacOSImageView implements IImageView, IMacOSView {
 		IMacOSImageHandle? native = (IMacOSImageHandle?)handle;
 		if (native == null) { throw "Native image view requires a macOS image handle"; }
 		view.setImage(native.nativeImage());
+	}
+
+	public void setSourceRect(double x, double y, double width, double height) {
+		self.nativeView();
+		var view = self._imageView;
+		if (view == null) { throw "Native image view is closed"; }
+		if (x - x != 0.0 || y - y != 0.0 || width - width != 0.0 || height - height != 0.0 || x < 0.0 || y < 0.0 || x >= 1.0 || y >= 1.0 || width <= 0.0 || height <= 0.0) {
+			throw "Native image source rectangle must lie in [0, 1] with positive size";
+		}
+		double clampedW = x + width > 1.0 ? 1.0 - x : width;
+		double clampedH = y + height > 1.0 ? 1.0 - y : height;
+		if (clampedW <= 0.0 || clampedH <= 0.0) { throw "Native image source rectangle must lie in [0, 1] with positive size"; }
+		if (self._hasSourceRect && self._sourceX == x && self._sourceY == y && self._sourceW == clampedW && self._sourceH == clampedH) { return; }
+		self._hasSourceRect = true;
+		self._sourceX = x;
+		self._sourceY = y;
+		self._sourceW = clampedW;
+		self._sourceH = clampedH;
+		view.btrcSetSourceRectX(x, y, clampedW, clampedH);
+	}
+
+	public void clearSourceRect() {
+		self.nativeView();
+		var view = self._imageView;
+		if (view == null) { throw "Native image view is closed"; }
+		if (!self._hasSourceRect) { return; }
+		self._hasSourceRect = false;
+		self._sourceX = 0.0;
+		self._sourceY = 0.0;
+		self._sourceW = 1.0;
+		self._sourceH = 1.0;
+		view.btrcClearSourceRect();
 	}
 
 	public CallbackCancellation close() { var state = self._view.close(); self._imageView = null; return state; }

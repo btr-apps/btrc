@@ -58,6 +58,7 @@ static const BtrcShimToolkit toolkit = {
 	.backdrop = &btrcGtkBackdropFamily,
 	.childSurface = &btrcGtkChildSurfaceFamily,
 	.switches = &btrcGtkSwitchFamily,
+	.pictureCrop = &btrcGtkPictureCropFamily,
 };
 
 BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned int abiVersion);

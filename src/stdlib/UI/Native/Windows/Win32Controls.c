@@ -108,10 +108,15 @@ struct BtrcShimControl {
 	bool* enabledItems;
 	int itemCount;
 	bool closing;
-	/* A picture: RGBA rows. */
+	/* A picture: RGBA rows and optional normalized crop rect. */
 	unsigned char* pixels;
 	int pixelWidth;
 	int pixelHeight;
+	bool cropActive;
+	double cropX;
+	double cropY;
+	double cropW;
+	double cropH;
 	/* A fill. */
 	int red, green, blue, alpha;
 	double radius;
@@ -274,14 +279,17 @@ static COLORREF btrcWinFillColour(const BtrcShimControl* fill) {
 	return RGB(red, green, blue);
 }
 
-/* The rectangle a picture is shown in: whole, undistorted, centred. */
+/* The rectangle a picture is shown in: whole or cropped, undistorted, centred. */
 static RECT btrcWinPictureArea(const BtrcShimControl* picture, int width, int height) {
 	RECT area = {0, 0, 0, 0};
 	if (picture->pixels == NULL || picture->pixelWidth <= 0 || picture->pixelHeight <= 0 || width <= 0 || height <= 0) { return area; }
-	double fit = (double)width / (double)picture->pixelWidth;
-	if ((double)height / (double)picture->pixelHeight < fit) { fit = (double)height / (double)picture->pixelHeight; }
-	int shownWidth = (int)((double)picture->pixelWidth * fit + 0.5);
-	int shownHeight = (int)((double)picture->pixelHeight * fit + 0.5);
+	double srcWidth = picture->cropActive ? (double)picture->pixelWidth * picture->cropW : (double)picture->pixelWidth;
+	double srcHeight = picture->cropActive ? (double)picture->pixelHeight * picture->cropH : (double)picture->pixelHeight;
+	if (!(srcWidth > 0.0) || !(srcHeight > 0.0)) { return area; }
+	double fit = (double)width / srcWidth;
+	if ((double)height / srcHeight < fit) { fit = (double)height / srcHeight; }
+	int shownWidth = (int)(srcWidth * fit + 0.5);
+	int shownHeight = (int)(srcHeight * fit + 0.5);
 	area.left = (width - shownWidth) / 2;
 	area.top = (height - shownHeight) / 2;
 	area.right = area.left + shownWidth;
@@ -306,7 +314,9 @@ static void btrcWinPaintDrawn(BtrcShimControl* control, HDC drawing) {
 		}
 	} else {
 		RECT area = btrcWinPictureArea(control, client.right, client.bottom);
-		if (area.right > area.left) { btrcWinPaintPicture(control->pixels, control->pixelWidth, control->pixelHeight, &area); }
+		if (area.right > area.left) {
+			btrcWinPaintPictureRect(control->pixels, control->pixelWidth, control->pixelHeight, &area, control->cropActive, control->cropX, control->cropY, control->cropW, control->cropH);
+		}
 	}
 	btrcWinPaintEnd();
 }
@@ -1713,6 +1723,27 @@ void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, i
 		picture->pixels = malloc(bytes);
 		if (picture->pixels != NULL) { memcpy(picture->pixels, pixels, bytes); picture->pixelWidth = width; picture->pixelHeight = height; }
 	}
+	InvalidateRect(picture->handle, NULL, TRUE);
+}
+
+void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	if (picture == NULL || picture->kind != BTRC_WIN_PICTURE) { return; }
+	if (!active) {
+		if (!picture->cropActive) { return; }
+		picture->cropActive = false;
+		picture->cropX = 0.0;
+		picture->cropY = 0.0;
+		picture->cropW = 1.0;
+		picture->cropH = 1.0;
+		InvalidateRect(picture->handle, NULL, TRUE);
+		return;
+	}
+	if (picture->cropActive && picture->cropX == x && picture->cropY == y && picture->cropW == width && picture->cropH == height) { return; }
+	picture->cropActive = true;
+	picture->cropX = x;
+	picture->cropY = y;
+	picture->cropW = width;
+	picture->cropH = height;
 	InvalidateRect(picture->handle, NULL, TRUE);
 }
 
