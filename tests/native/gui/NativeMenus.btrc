@@ -24,7 +24,7 @@ class MenuLog implements IMenuHandler {
 	public Vector<int> chosen = [];
 	public void menuItemChosen(int id) {
 		self.chosen.push(id);
-		if (self.chosen.length == 2) { GUI.requestQuit(); }
+		if (self.chosen.length == 3) { GUI.requestQuit(); }
 	}
 }
 
@@ -66,6 +66,15 @@ class Steps implements IApplicationWork {
 		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.responderActionOfMenu(AppKitText.nativeValue("Edit"), AppKitText.nativeValue("Select All"))), "selectAll:", "Select All routes to AppKit First Responder");
 		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.keyOfMenu(AppKitText.nativeValue("Help"), AppKitText.nativeValue("Shortcuts"))), "\\:1048576", "Cmd+Backslash as AppKit's key equivalent");
 		Expect.isFalse(NativeMenuProbe.performMenu(AppKitText.nativeValue("Edit"), AppKitText.nativeValue("Disabled")), "a disabled item stays disabled");
+		/* btrc#339: re-installing a structurally matching MenuBar updates items
+		 * in place without rebuilding NSMenu or dropping targets when old bar cancels. */
+		var more2 = Menu("More").add((int)MENU_CHECKED, "Checked", true, false);
+		var edit2 = Menu("Edit").add((int)MENU_UNDO, "Undo", true, false, KeyChord.parse("Cmd+Z")).addSeparator().addStandardEdit(STANDARD_EDIT_CUT).addStandardEdit(STANDARD_EDIT_COPY).addStandardEdit(STANDARD_EDIT_PASTE).addStandardEdit(STANDARD_EDIT_SELECT_ALL).addSeparator().add((int)MENU_DISABLED, "EnabledNow", true).addSubmenu(more2);
+		var help2 = Menu("Help").add(10, "Shortcuts", true, false, KeyChord.parse("Cmd+Backslash"));
+		var oldBar = self.bar;
+		self.bar = GUI.setMenuBar(MenuBar("Menus", (int)MENU_SETTINGS).add(help2).add(edit2), self._log, self._scope);
+		if (oldBar != null) { Expect.isTrue(oldBar.cancel() == CALLBACK_CANCELLATION_COMPLETE); }
+		Expect.isTrue(NativeMenuProbe.performMenu(AppKitText.nativeValue("Edit"), AppKitText.nativeValue("EnabledNow")), "in-place update enabled and retitled item");
 		Expect.isTrue(NativeMenuProbe.performMenu(AppKitText.nativeValue("Edit"), AppKitText.nativeValue("Undo")));
 		Expect.intEq(self._log.chosen.length, 0, "a choice is never delivered inside AppKit's dispatch");
 		NativeMenuProbe.chooseInNextTrackedMenu(0L);
@@ -93,7 +102,7 @@ int main() {
 	GUI.run();
 	timeout.cancel();
 	scope.cancel();
-	Expect.strEq(f"{log.chosen.get(0)} {log.chosen.get(1)}", "1 5", "the menu bar's Undo, then the context menu's Copy");
+	Expect.strEq(f"{log.chosen.get(0)} {log.chosen.get(1)} {log.chosen.get(2)}", "2 1 5", "in-place EnabledNow, Undo, then the context menu's Copy");
 	Expect.isTrue(NativeMenuProbe.trackedMenus() >= 1L);
 	printf("native menus\n");
 	return 0;

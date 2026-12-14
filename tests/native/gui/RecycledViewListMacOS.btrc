@@ -125,6 +125,18 @@ int main() {
 	list.scrollToRow(0, RECYCLED_ROW_START);
 	Expect.intEq(list.firstRow, 0);
 	Expect.intEq(checkShown(list, rows, "back"), 0);
+	/* btrc#339: Nearest scroll on an already-visible row must short-circuit
+	 * without forcing synchronous AppKit layoutSubtreeIfNeeded. */
+	var clock = Timer();
+	clock.start();
+	for (int iter = 0; iter < 50; iter++) {
+		list.reloadRows(1 + (iter % 3), 1);
+		list.scrollToRow(1 + (iter % 3), RECYCLED_ROW_NEAREST);
+	}
+	double avgMs = (double)clock.elapsed() * 1000.0 / 50.0;
+	Expect.intEq(list.firstRow, 0);
+	Expect.isTrue(avgMs < 2.0, f"no-op Nearest scroll + fixed-height reloadRows averaged {avgMs} ms");
+	print(f"INFO: 50 no-op Nearest scrolls + fixed-height reloadRows averaged {avgMs} ms");
 	Expect.isTrue(list.slotCount <= opened * 3);
 	Expect.intEq(rows.failures, 0);
 	if (rows.failures > 0) { print(f"first failure: {rows.firstFailure}"); }

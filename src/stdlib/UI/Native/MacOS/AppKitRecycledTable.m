@@ -208,13 +208,16 @@
 	return row;
 }
 
-- (void)scrollToTop:(double)top {
+- (BOOL)scrollToTop:(double)top {
 	NSClipView *clip = [_scroll contentView];
-	double limit = NSHeight([_table frame]) - NSHeight([clip bounds]);
+	NSRect bounds = [clip bounds];
+	double limit = NSHeight([_table frame]) - NSHeight(bounds);
 	if (top > limit) top = limit;
 	if (top < 0.0) top = 0.0;
+	if (fabs(top - NSMinY(bounds)) < 0.5) return NO;
 	[clip scrollToPoint:NSMakePoint(0.0, top)];
 	[_scroll reflectScrolledClipView:clip];
+	return YES;
 }
 
 - (void)keepAnchor:(NSInteger)row into:(double)into {
@@ -231,11 +234,14 @@
 - (void)reloadRowsFrom:(NSInteger)first count:(NSInteger)count {
 	if (first < 0 || count <= 0 || first + count > _rows) return;
 	NSMutableIndexSet *replaced = [NSMutableIndexSet indexSet];
+	NSMutableIndexSet *resized = [NSMutableIndexSet indexSet];
 	for (NSInteger row = first; row < first + count; row++) {
 		NSView *view = [_table viewAtColumn:0 row:row makeIfNecessary:NO];
 		if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]] && ((BTRCRecycledCell *)view)->kind != [self kindOfRow:row]) [replaced addIndex:(NSUInteger)row];
+		CGFloat expected = [self tableView:_table heightOfRow:row];
+		if (fabs((double)expected - (double)NSHeight([_table rectOfRow:row])) >= 0.5) [resized addIndex:(NSUInteger)row];
 	}
-	[_table noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)first, (NSUInteger)count)]];
+	if ([resized count] > 0) [_table noteHeightOfRowsWithIndexesChanged:resized];
 	if ([replaced count] > 0) [_table reloadDataForRowIndexes:replaced columnIndexes:[NSIndexSet indexSetWithIndex:0]];
 }
 
@@ -290,23 +296,27 @@
 
 - (void)scrollToRow:(NSInteger)row alignment:(NSInteger)alignment {
 	if (row < 0 || row >= _rows) return;
+	NSClipView *clip = [_scroll contentView];
+	NSRect clipBounds = [clip bounds];
+	double height = NSHeight(clipBounds);
+	double currentTop = NSMinY(clipBounds);
 	NSRect rect = [_table rectOfRow:row];
-	double height = NSHeight([[_scroll contentView] bounds]);
-	double top = NSMinY([[_scroll contentView] bounds]);
+	double top = currentTop;
 	switch (alignment) {
 	case BtrcRecycledAlignCenter: top = NSMinY(rect) - (height - NSHeight(rect)) / 2.0; break;
 	case BtrcRecycledAlignEnd: top = NSMaxY(rect) - height; break;
 	case BtrcRecycledAlignNearest:
-		if (NSMinY(rect) < top) {
+		if (NSMinY(rect) < currentTop) {
 			top = NSMinY(rect);
-		} else if (NSMaxY(rect) > top + height) {
+		} else if (NSMaxY(rect) > currentTop + height) {
 			top = NSMaxY(rect) - height;
+		} else {
+			return;
 		}
 		break;
 	default: top = NSMinY(rect); break;
 	}
-	[self scrollToTop:top];
-	[self layoutRows];
+	if ([self scrollToTop:top]) [self layoutRows];
 }
 
 - (void)layoutRows {

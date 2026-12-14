@@ -66,6 +66,8 @@ class MacOSRecycledTable implements IRecycledListBackend {
 	private ScrollExtents _extents;
 	private Vector<int> _cellSlots = [];
 	private Vector<double> _cellWidths = [];
+	private double _arrangedWidth = -1.0;
+	private double _arrangedHeight = -1.0;
 	private bool _closed = false;
 
 	public MacOSRecycledTable(IRecycledRows rows) {
@@ -104,7 +106,11 @@ class MacOSRecycledTable implements IRecycledListBackend {
 	public void arrange(double x, double y, double width, double height) {
 		self.rethrow();
 		self._container.arrange(x, y, width, height);
-		self._table.layoutRows();
+		if (width != self._arrangedWidth || height != self._arrangedHeight) {
+			self._arrangedWidth = width;
+			self._arrangedHeight = height;
+			self._table.layoutRows();
+		}
 		self.rethrow();
 	}
 
