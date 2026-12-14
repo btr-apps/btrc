@@ -430,7 +430,8 @@ class ManagedLifetimeLowerer {
 		string access = self.slotAdapters.ensureArcSlotAdapter(slotCType);
 		/* Clearing the edge is a release, never a try retain (D10). */
 		bool releasing = replacement.kind == IRK_LITERAL && replacement.text == "NULL";
-		string helper = releasing ? "__btrc_arc_replace_edge" : self.retainForm("__btrc_arc_replace_edge");
+		string baseHelper = self.cycles.typeMayHaveVisitor(resolvedType) ? "__btrc_arc_replace_edge" : "__btrc_arc_replace_edge_acyclic";
+		string helper = releasing ? baseHelper : self.retainForm(baseHelper);
 		self.context.referenceHelper(helper);
 		Vector<IRNode> arguments = [];
 		arguments.push(IRNode.cast("volatile void*", IRNode.addressOf(slot)));
@@ -495,6 +496,8 @@ class ManagedLifetimeLowerer {
 		if (!self.managedValues.isArc(resolvedType)) { return false; }
 		return self.cycles.typeMayCycle(resolvedType);
 	}
+
+	public bool emittedReachesCycle(string runtimeType) { return self.cycles.runtimeTypeReachesCycle(runtimeType); }
 
 	public void declareNamedSlot(string variableName, string runtimeType, Vector<IRNode> statements) {
 		self.declareSlot(self.slotAdapters.requireDeclaration(statements, variableName), runtimeType, "");

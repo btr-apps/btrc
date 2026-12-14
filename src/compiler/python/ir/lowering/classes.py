@@ -343,7 +343,10 @@ class ClassLowerer:
         with self._exceptions.generated_frame() as frame:
             if frame is not None:
                 # A partially constructed object is a slot its pad abandons (section 2.5).
-                self._lifetime.declare_direct_slot(self_declaration, "__btrc_arc_abandon")
+                abandon_helper = (
+                    "__btrc_arc_abandon" if self._lifetime.emitted_reaches_cycle(name) else "__btrc_arc_abandon_acyclic"
+                )
+                self._lifetime.declare_direct_slot(self_declaration, abandon_helper)
             cleanup_before, cleanup_after = self._expressions.constructor_cleanup_guard(self_declaration)
             new_stmts = [
                 self_declaration,

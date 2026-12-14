@@ -164,6 +164,8 @@ class RuntimeUnitState:
                 output.append(unit)
                 continue
             definition = unit.lstrip()[len("static ") :]
+            if definition.startswith("__BTRC_ARC_BIAS_UNUSED "):
+                definition = definition[len("__BTRC_ARC_BIAS_UNUSED ") :]
             if primary:
                 output.append(definition)
                 continue
@@ -184,7 +186,7 @@ class RuntimeUnitState:
         out: list[str] = []
         scanning = True
         for word in words:
-            if scanning and word in cls._LINKAGE_WORDS:
+            if scanning and (word in cls._LINKAGE_WORDS or word == "__BTRC_ARC_BIAS_UNUSED"):
                 continue
             if scanning and (word.startswith("__BTRC_") or word.startswith("__attribute__")):
                 out.append(word)

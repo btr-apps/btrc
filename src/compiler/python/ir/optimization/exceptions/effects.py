@@ -204,6 +204,7 @@ class ErrorEffectAnalysis:
             "__btrc_arc_try_retain_edge",
             "__btrc_arc_try_adopt_edge",
             "__btrc_arc_try_replace_edge",
+            "__btrc_arc_try_replace_edge_acyclic",
         }
     )
     PLAIN_RETAINS = frozenset(
@@ -212,6 +213,7 @@ class ErrorEffectAnalysis:
             "__btrc_arc_retain_edge",
             "__btrc_arc_adopt_edge",
             "__btrc_arc_replace_edge",
+            "__btrc_arc_replace_edge_acyclic",
             "__btrc_arc_unlink_edge",
         }
     )

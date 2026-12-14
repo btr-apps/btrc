@@ -461,7 +461,7 @@ class CycleBoundaryLowerer {
 	}
 
 	private int topologyMutatingCallSlot(string callee) {
-		if (callee == "__btrc_arc_replace_edge" || callee == "__btrc_arc_try_replace_edge" || callee == "__btrc_safe_realloc" || callee == "free" || callee == "memcpy" || callee == "memmove" || callee == "memset" || callee == "qsort" || callee == "realloc") {
+		if (callee == "__btrc_arc_replace_edge" || callee == "__btrc_arc_try_replace_edge" || callee == "__btrc_arc_replace_edge_acyclic" || callee == "__btrc_arc_try_replace_edge_acyclic" || callee == "__btrc_safe_realloc" || callee == "free" || callee == "memcpy" || callee == "memmove" || callee == "memset" || callee == "qsort" || callee == "realloc") {
 			return 0;
 		}
 		return -1;

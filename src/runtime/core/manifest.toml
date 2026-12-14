@@ -8138,3 +8138,47 @@ headers = []
 source_visible = true
 realtime_effect = "blocking"
 order = { python = 783, btrc = 783 }
+
+[[helpers]]
+name = "__btrc_arc_replace_edge_acyclic_checked"
+category = "cycles"
+asset = "cycles.c"
+dependencies = [
+  "__btrc_arc_lock_state",
+  "__btrc_arc_mutation_lock",
+  "__btrc_arc_validate",
+  "__btrc_arc_validate_unlocked",
+  "__btrc_arc_deferred_state",
+  "__btrc_arc_release_acyclic",
+]
+headers = ["limits.h", "stdio.h", "stdlib.h"]
+source_visible = false
+order = { python = 784, btrc = 784 }
+
+[[helpers]]
+name = "__btrc_arc_replace_edge_acyclic"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_replace_edge_acyclic_checked"]
+headers = []
+source_visible = false
+order = { python = 785, btrc = 785 }
+
+[[helpers]]
+name = "__btrc_arc_try_replace_edge_acyclic"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_replace_edge_acyclic_checked", "__btrc_error_raise"]
+headers = []
+source_visible = false
+error_effect = ["raise"]
+order = { python = 786, btrc = 786 }
+
+[[helpers]]
+name = "__btrc_arc_abandon_acyclic"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_lock_state", "__btrc_arc_release_acyclic"]
+headers = []
+source_visible = false
+order = { python = 787, btrc = 787 }

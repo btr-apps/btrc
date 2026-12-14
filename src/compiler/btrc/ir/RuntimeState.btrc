@@ -175,7 +175,7 @@ class RuntimeUnitState {
 		Vector<string> rest = [];
 		bool scanning = true;
 		for word in words {
-			if (scanning && (word == "static" || word == "inline")) { continue; }
+			if (scanning && (word == "static" || word == "inline" || word == "__BTRC_ARC_BIAS_UNUSED")) { continue; }
 			if (scanning && (word.startsWith("__BTRC_") || word.startsWith("__attribute__"))) {
 				rest.push(word);
 				continue;
@@ -219,6 +219,9 @@ class RuntimeUnitState {
 			if (!RuntimeUnitState.isMutableState(unit)) { output.push(unit); continue; }
 			string head = unit.lstrip();
 			string definition = head.substring(7, head.length - 7);
+			if (definition.startsWith("__BTRC_ARC_BIAS_UNUSED ")) {
+				definition = definition.substring(23, definition.length - 23);
+			}
 			if (primary) { output.push(definition); continue; }
 			string declaration = definition.rstrip();
 			if (declaration.endsWith(";")) { declaration = declaration.substring(0, declaration.length - 1); }

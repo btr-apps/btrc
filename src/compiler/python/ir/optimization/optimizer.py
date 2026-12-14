@@ -71,6 +71,9 @@ _MUTATING_UNARY_OPERATORS = frozenset({"++", "--"})
 _ASSIGNMENT_OPERATORS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 _MUTATING_CALL_SLOT = {
     "__btrc_arc_replace_edge": 0,
+    "__btrc_arc_try_replace_edge": 0,
+    "__btrc_arc_replace_edge_acyclic": 0,
+    "__btrc_arc_try_replace_edge_acyclic": 0,
     "__btrc_safe_realloc": 0,
     "free": 0,
     "memcpy": 0,
@@ -193,6 +196,8 @@ class IROptimizer:
             self._module, accessors, arc, restrict_allowed=not (self._module_unit or self._for_archive)
         ).run()
         self._delete_unneeded_program_boundaries()
+        if not (self._module_unit or self._for_archive):
+            self._deduplicate_acyclic_helpers()
         if self._dce:
             helpers = self._live_helpers(self._rematerialized_helpers())
             self._prune_declarations(helpers)
@@ -209,6 +214,36 @@ class IROptimizer:
             self._remove_generated_preprocessor()
             self._refresh_hosted_runtime_headers()
         return self._module
+
+    def _deduplicate_acyclic_helpers(self) -> None:
+        """Collapse acyclic ARC edge/abandon calls onto their full siblings when the full sibling is already live."""
+        has_cyclic_replace = False
+        has_cyclic_abandon = False
+        for function in self._module.function_defs:
+            for node in IRNode.walk_value(function.body):
+                if isinstance(node, IRCall) and isinstance(node.callee, str):
+                    if node.callee in {"__btrc_arc_replace_edge", "__btrc_arc_try_replace_edge"}:
+                        has_cyclic_replace = True
+                    elif node.callee == "__btrc_arc_abandon":
+                        has_cyclic_abandon = True
+        if not (has_cyclic_replace or has_cyclic_abandon):
+            return
+        for function in self._module.function_defs:
+            for node in IRNode.walk_value(function.body):
+                if not (isinstance(node, IRCall) and isinstance(node.callee, str)):
+                    continue
+                if has_cyclic_replace and node.callee == "__btrc_arc_replace_edge_acyclic":
+                    node.callee = "__btrc_arc_replace_edge"
+                    if node.helper_ref == "__btrc_arc_replace_edge_acyclic":
+                        node.helper_ref = "__btrc_arc_replace_edge"
+                elif has_cyclic_replace and node.callee == "__btrc_arc_try_replace_edge_acyclic":
+                    node.callee = "__btrc_arc_try_replace_edge"
+                    if node.helper_ref == "__btrc_arc_try_replace_edge_acyclic":
+                        node.helper_ref = "__btrc_arc_try_replace_edge"
+                elif has_cyclic_abandon and node.callee == "__btrc_arc_abandon_acyclic":
+                    node.callee = "__btrc_arc_abandon"
+                    if node.helper_ref == "__btrc_arc_abandon_acyclic":
+                        node.helper_ref = "__btrc_arc_abandon"
 
     _UNIT_LOCAL_PREFIXES = (
         *_ADAPTER_FAMILIES,

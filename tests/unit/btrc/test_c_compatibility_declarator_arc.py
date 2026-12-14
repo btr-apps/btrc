@@ -50,6 +50,8 @@ WITNESSED_HELPERS = (
     ("__btrc_arc_release_stack", 1, "object", None),
     ("__btrc_arc_replace_edge", 2, "replacement", None),
     ("__btrc_arc_replace_edge_checked", 5, "object", SLOT_READ),
+    ("__btrc_arc_replace_edge_acyclic", 2, "replacement", None),
+    ("__btrc_arc_replace_edge_acyclic_checked", 5, "object", SLOT_READ),
     ("__btrc_arc_adopt_edge", 2, "object", None),
     ("__btrc_arc_unlink_edge", 5, "object", None),
     ("__btrc_arc_destroy_edge", 5, "object", SLOT_READ),
@@ -88,12 +90,20 @@ def _witness(generated: Path) -> set[str]:
     """Instrument the helpers *generated* defines; return their names."""
     text = generated.read_text()
     found = set()
+    uses_acyclic_edge = "__btrc_arc_replace_edge_acyclic_checked(" in text
     for name, kind, operand, after in WITNESSED_HELPERS:
-        definition = re.search(rf"^static inline [^\n(]*\b{name}\(", text, re.MULTILINE)
+        definition = re.search(
+            rf"^static (?:inline |(?:__BTRC_ARC_NOINLINE|__BTRC_ARC_BIAS_COLD) )?[^\n(]*\b{name}\(",
+            text,
+            re.MULTILINE,
+        )
         if definition is None:
             continue
         body = text.index(") {\n", definition.end()) + len(") {\n")
-        note = f"    arc_witness_note({kind}, (const void*){operand});\n"
+        if name == "__btrc_arc_release_acyclic" and uses_acyclic_edge:
+            note = f"    if (!__btrc_witness_in_edge) arc_witness_note({kind}, (const void*){operand});\n"
+        else:
+            note = f"    arc_witness_note({kind}, (const void*){operand});\n"
         if after is None:
             text = f"{text[:body]}{note}{text[body:]}"
         else:
@@ -101,12 +111,25 @@ def _witness(generated: Path) -> set[str]:
             # A helper with a preprocessor branch per runtime build reads the
             # slot once in each branch; only the compiled one runs.
             end = text.index("\n}\n", body)
-            reads = [match.end() for match in re.finditer(re.escape(after), text[body:end])]
+            section = text[body:end]
+            if name == "__btrc_arc_replace_edge_acyclic_checked":
+                # Edge replacement delegates final decrements to __btrc_arc_release_acyclic;
+                # suppress nested release counting so edge removals are not double-counted.
+                section = re.sub(
+                    r"__btrc_arc_release_acyclic\(([^;]+)\);",
+                    r"{ __btrc_witness_in_edge++; __btrc_arc_release_acyclic(\1); __btrc_witness_in_edge--; }",
+                    section,
+                )
+            reads = [match.end() for match in re.finditer(re.escape(after), section)]
             assert reads, name
             for read in reversed(reads):
-                text = f"{text[: body + read]}{note}{text[body + read :]}"
+                section = f"{section[:read]}{note}{section[read:]}"
+            text = f"{text[:body]}{section}{text[end:]}"
         found.add(name)
-    generated.write_text(f"void arc_witness_note(int kind, const void* object);\n{text}")
+    prefix = "void arc_witness_note(int kind, const void* object);\n"
+    if uses_acyclic_edge:
+        prefix += "static int __btrc_witness_in_edge = 0;\n"
+    generated.write_text(f"{prefix}{text}")
     return found
 
 
@@ -115,7 +138,8 @@ def test_each_declarator_owns_exactly_its_own_references(semantic_btrcc: Path, t
         witnessed = _witness(generated)
         # The program exercises every counted family, so a renamed helper
         # cannot silently drop out of the witness.
-        assert {"__btrc_arc_retain", "__btrc_arc_replace_edge"} <= witnessed, frontend
+        assert "__btrc_arc_retain" in witnessed, frontend
+        assert witnessed & {"__btrc_arc_replace_edge", "__btrc_arc_replace_edge_acyclic"}, frontend
         assert witnessed & {"__btrc_arc_release", "__btrc_arc_release_acyclic", "__btrc_arc_release_stack"}, frontend
         assert {"__btrc_string_retain", "__btrc_string_release"} <= witnessed, frontend
         tracked_strict_matrix(

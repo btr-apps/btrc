@@ -195,7 +195,7 @@ class ErrorEffectAnalysis {
 
 	class bool finallyState(string name) { return ErrorEffectAnalysis.finallyPending(name) || name.startsWith("__btrc_finally_error_"); }
 
-	class bool tryRetain(string name) { return name == "__btrc_arc_try_retain" || name == "__btrc_arc_try_retain_edge" || name == "__btrc_arc_try_adopt_edge" || name == "__btrc_arc_try_replace_edge"; }
+	class bool tryRetain(string name) { return name == "__btrc_arc_try_retain" || name == "__btrc_arc_try_retain_edge" || name == "__btrc_arc_try_adopt_edge" || name == "__btrc_arc_try_replace_edge" || name == "__btrc_arc_try_replace_edge_acyclic"; }
 
 	/* Every definition of the module and of its native adapter units. */
 	public Vector<IRFunction> functions(IRModule module) {

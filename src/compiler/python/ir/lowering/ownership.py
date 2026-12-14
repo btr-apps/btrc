@@ -319,6 +319,7 @@ class CycleMetadata:
         self._visitor_types: set[str] = set()
         self._generic_instances: dict[str, tuple[str, list[TypeExpr]]] | None = None
         self._emitted_may_cycle: dict[str, bool] = {}
+        self._emitted_reaches_cycle: dict[str, bool] = {}
         self._may_cycle_cache: dict[str, bool] = {}
         # Inheritance closure per name and its inverse in class-table order:
         # the cycle walk asks for the runtime candidates of every field type.
@@ -431,6 +432,42 @@ class CycleMetadata:
         self._emitted_may_cycle[emitted_name] = result
         return result
 
+    def type_reaches_cycle(self, type_expr: TypeExpr) -> bool:
+        """Return whether any runtime value reachable from this type may join a cycle."""
+        type_expr = self._values.canonical(type_expr) or type_expr
+        stack = list(self._runtime_type_candidates(type_expr))
+        visited: set[str] = set()
+        while stack:
+            current = self._graph_values.canonical(stack.pop())
+            if current is None or not self._graph_values.is_arc(current):
+                continue
+            info = self._analyzed.class_table.get(current.base)
+            if info is not None and info.generic_params and (not current.generic_args):
+                return True
+            key = self._emitted_name(current)
+            if key in visited:
+                continue
+            visited.add(key)
+            if self._concrete_type_may_cycle(current):
+                return True
+            stack.extend(self._outgoing_managed_types(current))
+        return False
+
+    def emitted_reaches_cycle(self, emitted_name: str) -> bool:
+        """Whether an emitted representation can reach any retain cycle."""
+        if emitted_name in self._emitted_reaches_cycle:
+            return self._emitted_reaches_cycle[emitted_name]
+        result = True
+        info = self._analyzed.class_table.get(emitted_name) or self._analyzed.interface_table.get(emitted_name)
+        instance = self._generic_instance(emitted_name)
+        if info is not None and (not info.generic_params):
+            result = self.type_reaches_cycle(TypeExpr(base=emitted_name))
+        elif instance is not None:
+            base, arguments = instance
+            result = self.type_reaches_cycle(TypeExpr(base=base, generic_args=list(arguments)))
+        self._emitted_reaches_cycle[emitted_name] = result
+        return result
+
     def visit_action(self, type_expr: TypeExpr, seen: set[tuple] | None = None) -> DirectVisitAction | None:
         """Return one typed heap edge, or ``None`` for unmanaged storage."""
         type_expr = self._values.canonical(type_expr) or type_expr
@@ -467,6 +504,22 @@ class CycleMetadata:
                 for _name, field in info.instance_storage
             )
         )
+
+    def type_may_have_visitor(self, type_expr: TypeExpr) -> bool:
+        """Return whether any runtime value of this type carries a non-NULL cycle visitor."""
+        type_expr = self._values.canonical(type_expr) or type_expr
+        if self._values.is_mutex(type_expr):
+            return True
+        for candidate in self._runtime_type_candidates(type_expr):
+            resolved = self._graph_values.canonical(candidate)
+            if resolved is None or not self._graph_values.is_arc(resolved):
+                continue
+            info = self._analyzed.class_table.get(resolved.base)
+            if info is not None and info.generic_params and not resolved.generic_args:
+                return True
+            if self.type_needs_visitor(resolved, set()):
+                return True
+        return False
 
     def type_may_cycle(self, type_expr: TypeExpr) -> bool:
         """Return whether any runtime value of this type may join a cycle."""
@@ -1400,7 +1453,12 @@ class ManagedLifetimeLowerer:
         access = self._slot_adapters.ensure_arc_slot_adapter(CType(text=self._types.render(type_expr)))
         # Clearing the edge is a release, never a try retain (D10).
         releasing = isinstance(replacement, IRLiteral) and replacement.text == "NULL"
-        helper = "__btrc_arc_replace_edge" if releasing else self._retain_form("__btrc_arc_replace_edge")
+        base_helper = (
+            "__btrc_arc_replace_edge"
+            if self._cycles.type_may_have_visitor(type_expr)
+            else "__btrc_arc_replace_edge_acyclic"
+        )
+        helper = base_helper if releasing else self._retain_form(base_helper)
         self._session.require_helper(helper)
         return IRCall(
             callee=helper,
@@ -1681,6 +1739,13 @@ class ManagedLifetimeLowerer:
         if emitted_name == MUTEX_RUNTIME_NAME:
             return True
         return self._cycles.emitted_may_cycle(emitted_name)
+
+    def emitted_reaches_cycle(self, emitted_name: str) -> bool:
+        if emitted_name == MUTEX_RUNTIME_NAME:
+            return True
+        if emitted_name == "string":
+            return False
+        return self._cycles.emitted_reaches_cycle(emitted_name)
 
     def declare_managed_slot(self, declaration: IRVarDecl, type_expr: TypeExpr) -> None:
         self._cleanup_scope.declare_slot(declaration, emitted_name=self._values.runtime_name(type_expr))

@@ -175,6 +175,7 @@ class StdlibArchiveAdapter:
                     "__btrc_arc_adopt_edge",
                     "__btrc_arc_unlink_edge",
                     "__btrc_arc_replace_edge",
+                    "__btrc_arc_replace_edge_acyclic",
                     "__btrc_arc_release",
                     "__btrc_arc_release_edge",
                     "__btrc_arc_release_acyclic",
@@ -183,6 +184,7 @@ class StdlibArchiveAdapter:
                     "__btrc_arc_destroy_slot",
                     "__btrc_arc_destroy_edge",
                     "__btrc_arc_abandon",
+                    "__btrc_arc_abandon_acyclic",
                     "__btrc_arc_invalidate",
                     "__btrc_suspect",
                     "__btrc_collect_cycles",
@@ -442,15 +444,32 @@ class StdlibArchiveAdapter:
     def function_definition_prototype(self, unit: str) -> str | None:
         return RuntimeUnitState.function_definition_prototype(unit)
 
+    _INTERNAL_LINKAGE_ATTRS = (
+        "__BTRC_ARC_BIAS_UNUSED ",
+        "__BTRC_ARC_BIAS_COLD ",
+        "__BTRC_ARC_NOINLINE ",
+        "__BTRC_CYCLE_COLD ",
+    )
+
     def externize_toplevel(self, text: str) -> str:
         output = []
         for line in text.split("\n"):
             if line.startswith("static inline "):
-                output.append(line[len("static inline ") :])
+                line = line[len("static inline ") :]
             elif line.startswith("static "):
-                output.append(line[len("static ") :])
+                line = line[len("static ") :]
             else:
                 output.append(line)
+                continue
+            changed = True
+            while changed:
+                changed = False
+                for prefix in self._INTERNAL_LINKAGE_ATTRS:
+                    if line.startswith(prefix):
+                        line = line[len(prefix) :]
+                        changed = True
+                        break
+            output.append(line)
         return "\n".join(output)
 
     def inline_toplevel_functions(self, source: str) -> str:
@@ -459,7 +478,16 @@ class StdlibArchiveAdapter:
             if self.function_definition_prototype(unit) is not None:
                 lines = unit.split("\n")
                 for index, line in enumerate(lines):
-                    if line.startswith(("static inline ", "static __BTRC_ARC_BIAS_COLD ")):
+                    if line.startswith(
+                        (
+                            "static inline ",
+                            "static __BTRC_ARC_BIAS_UNUSED ",
+                            "static __BTRC_ARC_BIAS_COLD ",
+                            "static __BTRC_ARC_NOINLINE ",
+                            "static __BTRC_CYCLE_COLD ",
+                            "static __BTRC_COLD_NOINLINE ",
+                        )
+                    ):
                         break
                     signature = line.split("{", 1)[0]
                     if "noinline" in signature:

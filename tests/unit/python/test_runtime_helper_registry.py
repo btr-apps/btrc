@@ -347,6 +347,7 @@ RAISING_HELPERS = {
     "__btrc_arc_try_retain_edge",
     "__btrc_arc_try_adopt_edge",
     "__btrc_arc_try_replace_edge",
+    "__btrc_arc_try_replace_edge_acyclic",
     "__btrc_arc_destroy_slot",
     "__btrc_arc_destroy_edge",
     "__btrc_thread_join",

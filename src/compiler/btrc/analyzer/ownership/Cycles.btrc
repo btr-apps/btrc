@@ -14,6 +14,8 @@ class CycleSemantics {
 	private ManagedValueSemantics values;
 	private Map<string, bool> runtimeTypeKnown;
 	private Map<string, bool> runtimeTypeMayCycleValues;
+	private Map<string, bool> runtimeTypeReachesKnown = {};
+	private Map<string, bool> runtimeTypeReachesCycleValues = {};
 	private Map<string, bool> classVisitorCache = {};
 	private Map<string, bool> genericVisitorCache = {};
 
@@ -353,6 +355,32 @@ class CycleSemantics {
 		return true;
 	}
 
+	public bool typeMayHaveVisitor(Node typeExpr) {
+		Node? canonical = self.canonical(typeExpr);
+		if (canonical == null) { return true; }
+		Node resolved = canonical;
+		if (self.values.isMutex(resolved)) { return true; }
+		if (resolved.genericArgs().length == 0 && (self.analyzed.isClass(resolved.base) || self.analyzed.isInterface(resolved.base))) {
+			for genericClass in self.analyzed.genericClassTable.keys() {
+				if (self.analyzed.isSubclass(genericClass, resolved.base)) { return true; }
+			}
+		}
+		Vector<Node> candidates = [];
+		self.appendRuntimeTypes(resolved, candidates);
+		for candidate in candidates {
+			Node? c = self.canonical(candidate);
+			if (c == null || !self.values.isArc(c)) { continue; }
+			if (self.analyzed.isGenericClass(c.base) && c.genericArgs().length == 0) { return true; }
+			if (c.genericArgs().length > 0) {
+				GenInstance? instance = self.analyzed.genericInstanceByMangled(self.values.runtimeType(c));
+				if (instance == null || self.genericInstanceNeedsVisitor(instance)) { return true; }
+			} else if (self.classNeedsVisitor(c.base)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/* The erased mutex runtime name cannot describe its concrete payload edges. */
 	public bool typeMayCycle(Node typeExpr) {
 		Node? resolved = self.canonical(typeExpr);
@@ -373,6 +401,50 @@ class CycleSemantics {
 		bool result = self.computeRuntimeTypeMayCycle(runtimeType);
 		self.runtimeTypeKnown.put(runtimeType, true);
 		self.runtimeTypeMayCycleValues.put(runtimeType, result);
+		return result;
+	}
+
+	private bool typeReachesCycle(Node root) {
+		Vector<Node> stack = [root];
+		Map<string, bool> visited = {};
+		while (stack.length > 0) {
+			Node current = stack.pop();
+			Node? resolved = self.canonical(current);
+			if (resolved == null || !self.values.isArc(resolved)) { continue; }
+			if (self.analyzed.isGenericClass(resolved.base) && resolved.genericArgs().length == 0) { return true; }
+			string key = self.typeKey(resolved);
+			if (visited.has(key)) { continue; }
+			visited.put(key, true);
+			if (self.typeIsCyclable(resolved)) { return true; }
+			self.appendRefs(resolved, stack);
+		}
+		return false;
+	}
+
+	private bool computeRuntimeTypeReachesCycle(string runtimeType) {
+		if (self.analyzed.isClass(runtimeType) || self.analyzed.isInterface(runtimeType)) {
+			for genericClass in self.analyzed.genericClassTable.keys() {
+				if (self.analyzed.isSubclass(genericClass, runtimeType)) { return true; }
+			}
+			for runtimeClass in self.analyzed.subclassesOf(runtimeType) {
+				if (self.typeReachesCycle(SemanticTypeSystem.primitive(runtimeClass))) { return true; }
+			}
+			return false;
+		}
+		GenInstance? instance = self.analyzed.genericInstanceByMangled(runtimeType);
+		if (instance != null) { return self.typeReachesCycle(self.rootType(instance)); }
+		return true;
+	}
+
+	public bool runtimeTypeReachesCycle(string runtimeType) {
+		if (runtimeType == self.values.mutexRuntimeType()) { return true; }
+		if (runtimeType == self.values.stringRuntimeType()) { return false; }
+		if (self.runtimeTypeReachesKnown.has(runtimeType)) {
+			return self.runtimeTypeReachesCycleValues.get(runtimeType);
+		}
+		bool result = self.computeRuntimeTypeReachesCycle(runtimeType);
+		self.runtimeTypeReachesKnown.put(runtimeType, true);
+		self.runtimeTypeReachesCycleValues.put(runtimeType, result);
 		return result;
 	}
 }

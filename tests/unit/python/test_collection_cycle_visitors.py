@@ -228,7 +228,11 @@ def test_collection_mutations_publish_owned_edges_inside_topology_transactions()
     assert retain_edge.args[-1] == IRVar(name="self")
 
     clear_calls = [node for node in IRNode.walk_value(functions[f"{vector}_clear"]) if isinstance(node, IRCall)]
-    [replace_edge] = [call for call in clear_calls if call.helper_ref == "__btrc_arc_replace_edge"]
+    [replace_edge] = [
+        call
+        for call in clear_calls
+        if call.helper_ref in {"__btrc_arc_replace_edge", "__btrc_arc_replace_edge_acyclic"}
+    ]
     assert replace_edge.args[3] == IRVar(name="self")
 
     mutators = [

@@ -112,6 +112,44 @@ class IROptimizer {
 		module.errorEffects = solution.lines();
 	}
 
+	/* Collapse acyclic ARC edge/abandon calls onto their full siblings when the full sibling is already live. */
+	private void deduplicateAcyclicHelpers(IRModule module) {
+		bool hasCyclicReplace = false;
+		bool hasCyclicAbandon = false;
+		for fn in module.functions {
+			if (fn.body == null) { continue; }
+			Vector<IRNode> pending = [fn.body];
+			while (pending.length > 0) {
+				IRNode node = IRNode.nextInPreorder(pending);
+				if (node.kind == IRK_CALL) {
+					string callee = ((IRCallPayload)node.payload).callee;
+					if (callee == "__btrc_arc_replace_edge" || callee == "__btrc_arc_try_replace_edge") { hasCyclicReplace = true; }
+					else if (callee == "__btrc_arc_abandon") { hasCyclicAbandon = true; }
+				}
+			}
+		}
+		if (!hasCyclicReplace && !hasCyclicAbandon) { return; }
+		for fn in module.functions {
+			if (fn.body == null) { continue; }
+			Vector<IRNode> pending = [fn.body];
+			while (pending.length > 0) {
+				IRNode node = IRNode.nextInPreorder(pending);
+				if (node.kind != IRK_CALL) { continue; }
+				var call = (IRCallPayload)node.payload;
+				if (hasCyclicReplace && call.callee == "__btrc_arc_replace_edge_acyclic") {
+					call.callee = "__btrc_arc_replace_edge";
+					if (call.helperRef == "__btrc_arc_replace_edge_acyclic") { call.helperRef = "__btrc_arc_replace_edge"; }
+				} else if (hasCyclicReplace && call.callee == "__btrc_arc_try_replace_edge_acyclic") {
+					call.callee = "__btrc_arc_try_replace_edge";
+					if (call.helperRef == "__btrc_arc_try_replace_edge_acyclic") { call.helperRef = "__btrc_arc_try_replace_edge"; }
+				} else if (hasCyclicAbandon && call.callee == "__btrc_arc_abandon_acyclic") {
+					call.callee = "__btrc_arc_abandon";
+					if (call.helperRef == "__btrc_arc_abandon_acyclic") { call.helperRef = "__btrc_arc_abandon"; }
+				}
+			}
+		}
+	}
+
 	/* Complete stage-five cascade.  Every operation consumes and mutates only
      * structured IR plus immutable repositories supplied by the pipeline.
      *
@@ -161,6 +199,9 @@ class IROptimizer {
 		arc.registerReadAccessors(ElementAccessors.readNames(accessors));
 		BoundsCheckVersioning(module, accessors, arc, !self.forArchive).run();
 		self.deleteUnneededProgramBoundaries(module, CycleReturnBoundaryLowerer().releasesCyclableValues(module));
+		if (!self.forArchive) {
+			self.deduplicateAcyclicHelpers(module);
+		}
 		if (eliminateDeadCode) {
 			self.eliminateDeadDeclarations(module);
 		}

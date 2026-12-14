@@ -1119,7 +1119,7 @@ class DeclarationLowerer {
 			IRNode selfDeclaration = IRNode.variableDeclaration(mangled + "*", "self", IRNode.cast(mangled + "*", IRNode.call("__btrc_safe_calloc", callocArgs)));
 			nbody.push(selfDeclaration);
 			/* A partially constructed object is a slot its pad abandons (section 2.5). */
-			if (newFrame != null) { self.managedLifetime.declareDirectSlot(selfDeclaration, "__btrc_arc_abandon"); }
+			if (newFrame != null) { self.managedLifetime.declareDirectSlot(selfDeclaration, self.managedLifetime.emittedReachesCycle(mangled) ? "__btrc_arc_abandon" : "__btrc_arc_abandon_acyclic"); }
 			Vector<IRNode> initArgs = [];
 			initArgs.push(IRNode.variable("self"));
 			int ia = 0;
@@ -1908,7 +1908,7 @@ class DeclarationLowerer {
 		IRNode selfDeclaration = IRNode.variableDeclaration(name + "*", "self", callocCall);
 		nbody.push(selfDeclaration);
 		/* A partially constructed object is a slot its pad abandons (section 2.5). */
-		if (newFrame != null) { self.managedLifetime.declareDirectSlot(selfDeclaration, "__btrc_arc_abandon"); }
+		if (newFrame != null) { self.managedLifetime.declareDirectSlot(selfDeclaration, self.managedLifetime.emittedReachesCycle(name) ? "__btrc_arc_abandon" : "__btrc_arc_abandon_acyclic"); }
 		Vector<IRNode> initArgs = [];
 		initArgs.push(IRNode.variable("self"));
 		if (ctor != null) {

@@ -58,7 +58,7 @@ class StdlibArchiveAdapter {
 	/// Returns the public runtime entry points that access state `group`.
 	class Vector<string> apiRoots(string group) {
 		if (group == "error_state") { return ["__btrc_error_raise", "__btrc_error_caught", "__btrc_error_unhandled", "__btrc_error_guard", "__btrc_arc_hook_guard", "__btrc_error_reraise"]; }
-		if (group == "arc_runtime") { return ["__btrc_arc_retain", "__btrc_arc_retain_local", "__btrc_arc_retain_edge", "__btrc_arc_adopt_edge", "__btrc_arc_unlink_edge", "__btrc_arc_replace_edge", "__btrc_arc_release", "__btrc_arc_release_edge", "__btrc_arc_release_acyclic", "__btrc_arc_release_acyclic_local", "__btrc_arc_release_stack", "__btrc_arc_destroy_slot", "__btrc_arc_destroy_edge", "__btrc_arc_abandon", "__btrc_arc_invalidate", "__btrc_suspect", "__btrc_collect_cycles", "__btrc_poll_cycles", "__btrc_flush_cycles", "__btrc_arc_thread_state_cleanup", "__btrc_cycle_state_cleanup", "__btrc_arc_topology_begin", "__btrc_arc_topology_complete", "__btrc_arc_topology_cleanup", "btrc_weak_retain", "btrc_weak_release", "btrc_weak_load", "__btrc_weak_load_slot", "btrc_weak_store", "__btrc_weak_detach", "btrc_current_thread_token", "btrc_register_ui_destructor_dispatcher", "btrc_clear_ui_destructor_dispatcher", "btrc_destroy_on_ui_thread"]; }
+		if (group == "arc_runtime") { return ["__btrc_arc_retain", "__btrc_arc_retain_local", "__btrc_arc_retain_edge", "__btrc_arc_adopt_edge", "__btrc_arc_unlink_edge", "__btrc_arc_replace_edge", "__btrc_arc_replace_edge_acyclic", "__btrc_arc_release", "__btrc_arc_release_edge", "__btrc_arc_release_acyclic", "__btrc_arc_release_acyclic_local", "__btrc_arc_release_stack", "__btrc_arc_destroy_slot", "__btrc_arc_destroy_edge", "__btrc_arc_abandon", "__btrc_arc_abandon_acyclic", "__btrc_arc_invalidate", "__btrc_suspect", "__btrc_collect_cycles", "__btrc_poll_cycles", "__btrc_flush_cycles", "__btrc_arc_thread_state_cleanup", "__btrc_cycle_state_cleanup", "__btrc_arc_topology_begin", "__btrc_arc_topology_complete", "__btrc_arc_topology_cleanup", "btrc_weak_retain", "btrc_weak_release", "btrc_weak_load", "__btrc_weak_load_slot", "btrc_weak_store", "__btrc_weak_detach", "btrc_current_thread_token", "btrc_register_ui_destructor_dispatcher", "btrc_clear_ui_destructor_dispatcher", "btrc_destroy_on_ui_thread"]; }
 		if (group == "allocation_counter") { return ["__btrc_allocation_count"]; }
 		return ["__btrc_string_retain", "__btrc_string_release", "__btrc_string_live_count"];
 	}
@@ -155,11 +155,23 @@ class StdlibArchiveAdapter {
 		return archiveHelpers;
 	}
 
+	private string stripInternalLinkageAttr(string line) {
+		string rest = line;
+		while (true) {
+			if (rest.startsWith("__BTRC_ARC_BIAS_UNUSED ")) { rest = rest.substring(23, rest.length - 23); continue; }
+			if (rest.startsWith("__BTRC_ARC_BIAS_COLD ")) { rest = rest.substring(21, rest.length - 21); continue; }
+			if (rest.startsWith("__BTRC_ARC_NOINLINE ")) { rest = rest.substring(20, rest.length - 20); continue; }
+			if (rest.startsWith("__BTRC_CYCLE_COLD ")) { rest = rest.substring(18, rest.length - 18); continue; }
+			break;
+		}
+		return rest;
+	}
+
 	private string externizeToplevel(string text) {
 		Vector<string> output = [];
 		for line in Strings.split(text, "\n") {
-			if (line.startsWith("static inline ")) { output.push(line.substring(14, line.length - 14)); }
-			else if (line.startsWith("static ")) { output.push(line.substring(7, line.length - 7)); }
+			if (line.startsWith("static inline ")) { output.push(self.stripInternalLinkageAttr(line.substring(14, line.length - 14))); }
+			else if (line.startsWith("static ")) { output.push(self.stripInternalLinkageAttr(line.substring(7, line.length - 7))); }
 			else { output.push(line); }
 		}
 		return Strings.join(output, "\n");
@@ -189,7 +201,7 @@ class StdlibArchiveAdapter {
 			Vector<string> lines = Strings.split(unit, "\n");
 			for (int index = 0; index < lines.length; index++) {
 				string line = lines.get(index);
-				if (line.startsWith("static inline ") || line.startsWith("static __BTRC_ARC_BIAS_COLD ")) { break; }
+				if (line.startsWith("static inline ") || line.startsWith("static __BTRC_ARC_BIAS_UNUSED ") || line.startsWith("static __BTRC_ARC_BIAS_COLD ") || line.startsWith("static __BTRC_ARC_NOINLINE ") || line.startsWith("static __BTRC_CYCLE_COLD ") || line.startsWith("static __BTRC_COLD_NOINLINE ")) { break; }
 				int brace = line.find("{", 0);
 				string signature = brace < 0 ? line : line.substring(0, brace);
 				if (signature.contains("noinline")) { break; }
