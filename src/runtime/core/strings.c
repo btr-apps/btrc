@@ -33,7 +33,7 @@ typedef struct __btrc_string_shard_lock {
 } __btrc_string_shard_lock;
 
 #ifdef BTRC_BATCH_FAST_RUNTIME
-#define __BTRC_FAST_SLAB_SHIFT 20u
+#define __BTRC_FAST_SLAB_SHIFT 18u
 #define __BTRC_FAST_SLAB_SIZE ((size_t)1u << __BTRC_FAST_SLAB_SHIFT)
 #define __BTRC_FAST_SLAB_MASK (~((uintptr_t)__BTRC_FAST_SLAB_SIZE - 1u))
 #define __BTRC_FAST_SLAB_CLASSES 8u
@@ -324,6 +324,16 @@ static inline char* __btrc_fast_slab_alloc(int length) {
     } else {
         char* cur = __btrc_fast_str.bump_cur[cls];
         if (cur == NULL || cur + block > __btrc_fast_str.bump_end[cls]) {
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L \
+        && !defined(_WIN32) && !defined(BTRC_FREESTANDING) \
+        && (!defined(__ANDROID_API__) || __ANDROID_API__ >= 28)
+            void* raw = aligned_alloc(__BTRC_FAST_SLAB_SIZE, __BTRC_FAST_SLAB_SIZE);
+            if (!raw) {
+                fprintf(stderr, "btrc: out of memory (string slab)\n");
+                exit(1);
+            }
+            uintptr_t base = (uintptr_t)raw;
+#else
             void* raw = malloc(__BTRC_FAST_SLAB_SIZE * 2u);
             if (!raw) {
                 fprintf(stderr, "btrc: out of memory (string slab)\n");
@@ -331,6 +341,7 @@ static inline char* __btrc_fast_slab_alloc(int length) {
             }
             uintptr_t base = ((uintptr_t)raw + (uintptr_t)__BTRC_FAST_SLAB_SIZE - 1u)
                 & __BTRC_FAST_SLAB_MASK;
+#endif
             __btrc_fast_slab_register(base);
             cur = (char*)base;
             __btrc_fast_str.bump_end[cls] = cur + __BTRC_FAST_SLAB_SIZE;

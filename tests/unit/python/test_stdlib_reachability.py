@@ -215,3 +215,85 @@ interface Orphan { int unused(); }
     assert reach.reaches(named["Returned"])
     assert reach.reaches(named["Argument"])
     assert not reach.reaches(named["Orphan"])
+
+
+def test_stdlib_owned_native_declarations_are_pruned_until_mentioned() -> None:
+    from src.compiler.python.frontend.native.models import NativeHeaderSource
+
+    stdlib = Parser(
+        Lexer(
+            """
+interface UnusedNativeCb { void run(); }
+interface UsedNativeCb { void run(); }
+interface UserNativeCb { void run(); }
+class UnusedWidget implements UnusedNativeCb { public void run() {} }
+class UsedWidget implements UsedNativeCb { public void run() {} }
+class UserWidget implements UserNativeCb { public void run() {} }
+""",
+            "<stdlib>",
+        ).tokenize()
+    ).parse()
+    for declaration in stdlib.declarations:
+        declaration.source_file = CompilerStdlibSource("<stdlib>")
+
+    natives = Parser(
+        Lexer(
+            """
+void unusedNativeInstall(UnusedNativeCb cb);
+void usedNativeInstall(UsedNativeCb cb);
+void userNativeInstall(UserNativeCb cb);
+""",
+            "<native>",
+        ).tokenize()
+    ).parse()
+    natives.declarations[0].source_file = NativeHeaderSource("stdlib/Unused.btrc", "Unused.h", stdlib_owned=True)
+    natives.declarations[1].source_file = NativeHeaderSource("stdlib/Used.btrc", "Used.h", stdlib_owned=True)
+    natives.declarations[2].source_file = NativeHeaderSource("app/User.btrc", "User.h", stdlib_owned=False)
+
+    user = Parser(Lexer("void main() { usedNativeInstall; }", "<user>").tokenize()).parse()
+    declarations = natives.declarations + stdlib.declarations + user.declarations
+    named = _by_name(declarations)
+    reach = StdlibReachability(declarations)
+    assert not reach.reaches(named["unusedNativeInstall"])
+    assert not reach.reaches(named["UnusedWidget"])
+    assert reach.reaches(named["usedNativeInstall"])
+    assert reach.reaches(named["UsedWidget"])
+    assert reach.reaches(named["userNativeInstall"])
+    assert reach.reaches(named["UserWidget"])
+
+
+def test_unreached_stdlib_field_initializers_do_not_resurrect_unreached_classes() -> None:
+    from src.compiler.python.analyzer.analyzer import SemanticAnalyzer
+
+    stdlib = Parser(
+        Lexer(
+            """
+class Box<T> {
+    public Box() {}
+}
+class UnusedItem {
+    public int value = 0;
+}
+class UnusedOwner {
+    public Box<UnusedItem> items = new Box<UnusedItem>();
+}
+""",
+            "<stdlib>",
+        ).tokenize()
+    ).parse()
+    for declaration in stdlib.declarations:
+        declaration.source_file = CompilerStdlibSource("<stdlib>")
+        CompilerStdlibSource.stamp_nested(declaration)
+
+    user = Parser(Lexer("int main() { return 0; }", "<user>").tokenize()).parse()
+    program = Parser(Lexer("", "<empty>").tokenize()).parse()
+    program.declarations = stdlib.declarations + user.declarations
+    analyzer = SemanticAnalyzer()
+    analyzed = analyzer.analyze(program, prune_stdlib=True)
+    named = _by_name(program.declarations)
+    assert id(named["UnusedOwner"]) in analyzer.session.unreached_stdlib_declarations
+    assert id(named["UnusedItem"]) in analyzer.session.unreached_stdlib_declarations
+    assert not any(
+        base == "Box" and any(arg.base == "UnusedItem" for args in instances for arg in args)
+        for base, instances in analyzed.generic_instances.items()
+    )

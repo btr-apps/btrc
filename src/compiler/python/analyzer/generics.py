@@ -122,9 +122,12 @@ class GenericAnalyzer:
 
     def collect_native_callback_instances(self, program) -> None:
         """Select the ordinary stdlib methods used by generated stored bindings."""
+        unreached = self.session.unreached_stdlib_declarations
         for declaration in self.session.declarations(program):
             origin = getattr(declaration, "source_file", None)
             if not isinstance(origin, NativeHeaderSource):
+                continue
+            if id(declaration) in unreached:
                 continue
             for method in (
                 (declaration,) if isinstance(declaration, FunctionDecl) else getattr(declaration, "members", ())

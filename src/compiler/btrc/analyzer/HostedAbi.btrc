@@ -415,7 +415,7 @@ class HostedAbiRepository {
 		}
 	}
 
-	private bool resolvedStdlibImport(string sourceFile, string rootPath, string stdlibDirectory) {
+	public bool resolvedStdlibImport(string sourceFile, string rootPath, string stdlibDirectory) {
 		string sourceIdentity = self.sourcePaths.identity(sourceFile);
 		string rootIdentity = self.sourcePaths.identity(rootPath);
 		string stdlibIdentity = self.sourcePaths.identity(stdlibDirectory);

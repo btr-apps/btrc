@@ -49,7 +49,7 @@ import ./Types.btrc;
  * orchestrates one module operation; it owns no recursive AST lowering. */
 
 class IRLowerer {
-	private Map<string, bool>? stdlibKeys = null;
+	private StdlibClassification? stdlibKeys = null;
 	private Analyzed analyzed;
 	private ExpressionTypeResolver expressionTypes;
 	private LoweringContext context;
@@ -130,7 +130,7 @@ class IRLowerer {
 	/* With dead-code elimination on, the pipeline classifies the compiler-owned
 	 * stdlib declarations and only the callables the program reaches enter the
 	 * lowerer; the IR-level elimination stays the check. Null lowers everything. */
-	public void setStdlibKeys(Map<string, bool>? keys) { self.stdlibKeys = keys; }
+	public void setStdlibKeys(StdlibClassification? keys) { self.stdlibKeys = keys; }
 
 	public void setNativeDefines(Map<string, string> defines) { self.nativeDefines = defines; }
 
@@ -168,7 +168,7 @@ class IRLowerer {
 		self.context.program = program;
 		self.expressionTypes.disableMemo();
 		self.slotAdapters.reset();
-		Map<string, bool>? stdlibKeys = self.stdlibKeys;
+		StdlibClassification? stdlibKeys = self.stdlibKeys;
 		LoweringProgramFacts? facts = self.programFacts;
 		if (facts != null && facts.reachabilityComputed) {
 			self.context.reachability = facts.reachability;
@@ -195,6 +195,11 @@ class IRLowerer {
 			Map<Node, bool> excluded = reachability.unreachedBodies(program.declarations());
 			for body in self.analyzed.unreachedStdlibBodies.keys() {
 				if (!excluded.has(body)) { throw "Stdlib lowering selected a body that semantic analysis did not check"; }
+			}
+			if (!self.context.moduleUnits) {
+				for body in self.analyzed.unreachedStdlibBodies.keys() { body.statementsStorage = null; }
+				self.analyzed.unreachedStdlibBodies = {};
+				self.analyzed.stdlibMentions = {};
 			}
 		}
 		if (facts != null && !facts.reachabilityComputed) {
@@ -360,12 +365,14 @@ class IRLowerer {
 		Map<string, bool> seenHeaders = {};
 		Map<string, bool> seenNativeAdapters = {};
 		Map<string, bool> seenNativeConstants = {};
+		StdlibReachability? reachability = self.context.reachability;
 		for imported in self.analyzed.nativeDeclarations {
 			if (!self.declarations.validIncludeHeader(imported.header)) { self.declarations.preprocessorFail("invalid native include header"); }
 			if ((imported.language == "c" || imported.language == "java") && !seenHeaders.has(imported.header)) {
 				seenHeaders.put(imported.header, true);
 				facts.nativeIncludeHeaders.push(imported.header);
 			}
+			if (reachability != null && !reachability.reaches(imported.declaration)) { continue; }
 			bool emits = false;
 			if (imported.declaration.kind == NK_CLASS_DECL && !imported.coalesced && imported.invocation.isEmpty()) {
 				emits = true;
@@ -384,7 +391,6 @@ class IRLowerer {
 				facts.nativeDeclsByGroup.get(owner).push(imported);
 			}
 		}
-		StdlibReachability? reachability = self.context.reachability;
 		for d in program.declarations() {
 			if (d.kind == NK_INTERFACE_DECL) { facts.interfaceDecls.push(d); }
 			if (d.kind == NK_VAR_DECL_STMT && d.type != null && d.type.isExtern && self.analyzed.globalHasDefinition.has(d.name)) {

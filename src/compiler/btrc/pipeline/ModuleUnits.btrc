@@ -1296,7 +1296,7 @@ class ModuleUnitProgram {
 	public RuntimeHelperCatalog runtimeHelpers;
 	public FeResolvedSource resolved;
 	public string sourcePath;
-	public Map<string, bool>? stdlibKeys;
+	public StdlibClassification? stdlibKeys;
 	/* The resolved row's canonical label, which unit keys spell. */
 	public string target;
 	public Map<string, string> nativeDefines = {};
@@ -1318,7 +1318,7 @@ class ModuleUnitProgram {
 	public StdlibArchivePartition? stdlibArchive = null;
 
 	/// Creates the shared input bundle for a module-unit compilation.
-	public ModuleUnitProgram(Node program, Analyzed analyzed, SemanticAnalyzer analyzer, HostedAbiRepository hostedAbi, RuntimeHelperCatalog runtimeHelpers, FeResolvedSource resolved, string sourcePath, Map<string, bool>? stdlibKeys, string target) {
+	public ModuleUnitProgram(Node program, Analyzed analyzed, SemanticAnalyzer analyzer, HostedAbiRepository hostedAbi, RuntimeHelperCatalog runtimeHelpers, FeResolvedSource resolved, string sourcePath, StdlibClassification? stdlibKeys, string target) {
 		self.program = program;
 		self.analyzed = analyzed;
 		self.declarations = analyzer.declarationRegistry();
@@ -1829,7 +1829,7 @@ class ModuleUnitCompiler {
 				if (!cyclesByGroup.has(owner)) { cyclesByGroup.put(owner, []); }
 				cyclesByGroup.get(owner).push(declaration.name + ":" + (input.cycles.classNeedsVisitor(declaration.name) ? "1" : "0"));
 			}
-			if (reachability != null && reachability.isStdlibDeclaration(declaration)) {
+			if (reachability != null && reachability.isPrunableDeclaration(declaration)) {
 				if (!reachByGroup.has(owner)) { reachByGroup.put(owner, []); }
 				bool reached = reachability.reaches(declaration);
 				reachByGroup.get(owner).push("d:" + declaration.name + ":" + (reached ? "1" : "0"));
@@ -3256,15 +3256,15 @@ class ValidationRecordCodec {
 			self.slots.push(slot);
 			ValidationNodeIndex? dIdx = self.defaultsIndex;
 			if (dIdx != null && ValidationRecordCodec.hasDefaults(declaration)) {
-				dIdx.addDefaults(slot, self.preorder(slot));
+				dIdx.addDefaults(slot, self.preorderTransient(slot));
 			}
 			ValidationNodeIndex? tIdx = self.typesIndex;
 			if (tIdx != null) {
-				tIdx.add(slot, self.preorder(slot), true);
+				tIdx.add(slot, self.preorderTransient(slot), true);
 			}
 			ValidationNodeIndex? eIdx = self.everyIndex;
 			if (eIdx != null) {
-				eIdx.add(slot, self.preorder(slot), false);
+				eIdx.add(slot, self.preorderTransient(slot), false);
 			}
 		}
 		self.indexedCount = declarations.length;
@@ -3284,6 +3284,11 @@ class ValidationRecordCodec {
 		return self.preorders.get(slot);
 	}
 
+	private Vector<Node> preorderTransient(string slot) {
+		if (self.preorders.has(slot)) { return self.preorders.get(slot); }
+		return AstStructure.preorder(self.declarationAt.get(slot));
+	}
+
 	/* Built on the first node found outside the declaration being encoded. */
 	/* 0: declarations with defaults; 1: every type node; 2: every node. */
 	private ValidationNodeIndex index(int scope) {
@@ -3294,9 +3299,9 @@ class ValidationRecordCodec {
 			Node declaration = self.declarationAt.get(slot);
 			if (scope == 0) {
 				if (!ValidationRecordCodec.hasDefaults(declaration)) { continue; }
-				built.addDefaults(slot, self.preorder(slot));
+				built.addDefaults(slot, self.preorderTransient(slot));
 			} else {
-				built.add(slot, self.preorder(slot), scope == 1);
+				built.add(slot, self.preorderTransient(slot), scope == 1);
 			}
 		}
 		if (scope == 0) { self.defaultsIndex = built; } else if (scope == 1) { self.typesIndex = built; } else { self.everyIndex = built; }
@@ -4587,6 +4592,21 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		self.interfaces = interfaces;
 	}
 
+	public void releaseCodec() {
+		if (self.records != null) { return; }
+		self.cachedCodec = null;
+		self.cachedProgram = null;
+		self.cachedDeclCount = -1;
+	}
+
+	public void clear() {
+		self.cachedCodec = null;
+		self.cachedProgram = null;
+		self.cachedDeclCount = -1;
+		self.records = null;
+		self.interfaces = null;
+	}
+
 	private ValidationRecordCodec codecFor(Node program) {
 		ValidationRecordCodec? existing = self.cachedCodec;
 		Map<string, string> files = {};
@@ -4672,8 +4692,10 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		}
 		BtrccPhaseTimer.mark("v-bodies-workers");
 		Vector<ParallelBodyOutcome> outcomes = [];
+		bool keepEncoded = self.records != null;
 		for (int i = 0; i < replies.length; i++) {
 			string raw = replies.get(i);
+			replies.set(i, "");
 			if (raw.startsWith("O")) {
 				int nl = raw.indexOf("\n");
 				if (nl < 1) {
@@ -4686,7 +4708,7 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 				if (decoded != null) {
 					ParallelBodyOutcome ok = ParallelBodyOutcome(0);
 					ok.facts = decoded;
-					ok.encodedText = encodedBody;
+					if (keepEncoded) { ok.encodedText = encodedBody; }
 					if (!foreignLine.isEmpty()) { ok.foreignFiles = Strings.split(foreignLine, "\t"); }
 					outcomes.push(ok);
 				} else {

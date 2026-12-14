@@ -124,10 +124,10 @@ def test_enum_value_irvar_roots_only_surviving_object_provider(
             Vector<string> deadObjects = ["dead_runtime_object"];
             rows.push(GeneratedRuntimeHelperRow(
                 "test", "live_provider", empty, empty, empty,
-                empty, liveObjects, false, "unknown", empty));
+                empty, liveObjects, false, "unknown", empty, null));
             rows.push(GeneratedRuntimeHelperRow(
                 "test", "dead_provider", empty, empty, empty,
-                empty, deadObjects, false, "unknown", empty));
+                empty, deadObjects, false, "unknown", empty, null));
 
             IRModule module = IRModule();
             IREnumDef live = IREnumDef("Live");
@@ -298,7 +298,7 @@ def test_dead_runtime_object_reference_does_not_pin_catalog_provider(
 
 
 def test_generated_runtime_metadata_and_sources_match_manifest(semantic_btrcc, tmp_path):
-    from src.compiler.codegen.runtime import RuntimeManifest
+    from src.compiler.codegen.runtime import RuntimeManifest, RuntimeVariant
 
     generated = json.dumps(str(SELFHOST / "generated/runtime/Catalog.btrc"))
     catalog = json.dumps(str(SELFHOST / "ir/runtime/Catalog.btrc"))
@@ -336,6 +336,7 @@ def test_generated_runtime_metadata_and_sources_match_manifest(semantic_btrcc, t
     assert result.returncode == 0, result.stderr
     executable = tmp_path / "runtime-metadata"
     actual = _strict_build_and_run(emitted, executable, HOST_C_COMPILERS[0])
+    default_variant = RuntimeVariant(batch=False)
     expected = []
     for row in RuntimeManifest.load(REPO / "src/runtime/core/manifest.toml").helpers_for("btrc"):
         expected.append(row.name)
@@ -345,5 +346,5 @@ def test_generated_runtime_metadata_and_sources_match_manifest(semantic_btrcc, t
         for values in (row.dependencies, row.headers):
             expected.append(str(len(values)))
             expected.extend(values)
-        expected.append(row.source)
+        expected.append(default_variant.resolve(row.source, row.name))
     assert actual == "\n".join(expected) + "\n"

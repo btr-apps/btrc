@@ -14,7 +14,7 @@ from ..lexer.lexer import Lexer
 from ..parser.parser import Parser
 from ..syntax.tokens import SourceSymbolDirective, Token
 from .imports import FrontendVisibilityError, ImportResolver, ImportVisibilityChecker, PackageQualifiedTypes
-from .native.models import NativeHeaderSource
+from .native.models import NativeGeneratedSource, NativeHeaderSource
 from .packages import PackageUniverse
 from .sources import (
     CompilerStdlibSource,
@@ -212,6 +212,10 @@ class FrontendStage:
             self._timed(profile, "parse", start)
 
         if source.native_declarations:
+            for declaration in source.native_declarations:
+                origin = getattr(declaration, "source_file", None)
+                if isinstance(origin, (NativeHeaderSource, NativeGeneratedSource)):
+                    origin.stdlib_owned = self._compiler_resolved_stdlib_import(source, str(origin))
             program.declarations = list(source.native_declarations) + program.declarations
 
         self.verify_tests(program, source)

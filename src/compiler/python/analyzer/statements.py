@@ -2118,6 +2118,8 @@ class StatementAnalyzer:
                 if isinstance(member, FieldDecl):
                     if newly_reached:
                         self.generics.collect_type_instances(member.type)
+                        if member.initializer:
+                            self._analyze_field_initializer(decl, member)
                     continue
                 if isinstance(member, MethodDecl):
                     if self._pending_body(member.body):
@@ -2139,41 +2141,44 @@ class StatementAnalyzer:
                 member.type = self.types.upgrade_class_type(member.type)
                 if decl_reached:
                     self.generics.collect_type_instances(member.type)
-                if member.initializer:
-                    field_value_type = self.aggregates.array_field_value_type(member)
-                    if member.access == "class":
-                        self.aggregates.validate_pointer_backed_array_field_initializer(
-                            member, member.initializer, f"Field '{decl.name}.{member.name}'", member.line, member.col
-                        )
-                    with self._inferred_literal_checks():
-                        self.expressions.contextualize_ternary_literals(member.initializer, field_value_type)
-                        self.analyze_expression(member.initializer)
-                        self.check_nullable_store(member.type, member.initializer, f"field '{decl.name}.{member.name}'")
-                        self.expressions.validate_value(
-                            ExpressionValuePlan(
-                                field_value_type,
-                                member.initializer,
-                                f"Field '{decl.name}.{member.name}'",
-                                member.line,
-                                member.col,
-                                callable_storage=True,
-                            )
-                        )
-                        self.expressions.apply_initializer_plan(
-                            self.aggregates.plan_typed_initializer(
-                                field_value_type,
-                                member.initializer,
-                                f"Field '{decl.name}.{member.name}'",
-                                member.line,
-                                member.col,
-                            )
-                        )
+                    if member.initializer:
+                        self._analyze_field_initializer(decl, member)
             elif isinstance(member, MethodDecl):
                 self._analyze_method(member, decl_reached=decl_reached)
             elif isinstance(member, PropertyDecl):
                 self._analyze_property(member, decl_reached=decl_reached)
         self.session.current_class = prev_class
         self.session.current_class_callable = prev_class_callable
+
+    def _analyze_field_initializer(self, decl, member) -> None:
+        field_value_type = self.aggregates.array_field_value_type(member)
+        if member.access == "class":
+            self.aggregates.validate_pointer_backed_array_field_initializer(
+                member, member.initializer, f"Field '{decl.name}.{member.name}'", member.line, member.col
+            )
+        with self._inferred_literal_checks():
+            self.expressions.contextualize_ternary_literals(member.initializer, field_value_type)
+            self.analyze_expression(member.initializer)
+            self.check_nullable_store(member.type, member.initializer, f"field '{decl.name}.{member.name}'")
+            self.expressions.validate_value(
+                ExpressionValuePlan(
+                    field_value_type,
+                    member.initializer,
+                    f"Field '{decl.name}.{member.name}'",
+                    member.line,
+                    member.col,
+                    callable_storage=True,
+                )
+            )
+            self.expressions.apply_initializer_plan(
+                self.aggregates.plan_typed_initializer(
+                    field_value_type,
+                    member.initializer,
+                    f"Field '{decl.name}.{member.name}'",
+                    member.line,
+                    member.col,
+                )
+            )
 
     def _analyze_method(self, method, *, decl_reached: bool = True):
         if method.gpu is not None:

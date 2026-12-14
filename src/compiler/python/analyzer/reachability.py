@@ -13,6 +13,7 @@ import dataclasses
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from src.compiler.python.frontend.native.models import NativeGeneratedSource, NativeHeaderSource
 from src.compiler.python.frontend.sources import CompilerStdlibSource
 from src.compiler.python.syntax.ast.generated import (
     ClassDecl,
@@ -232,9 +233,9 @@ class StdlibReachabilityPlan:
         return name not in self.unreached_names
 
     def reaches(self, declaration: object) -> bool:
-        """User and native declarations always; a stdlib declaration once its name is mentioned."""
+        """User and user-native declarations always; stdlib declarations once mentioned."""
 
-        return not StdlibReachability.is_stdlib_declaration(declaration) or id(declaration) in self.reached
+        return not StdlibReachability.is_prunable_declaration(declaration) or id(declaration) in self.reached
 
     def reaches_method(self, declaration: ClassDecl, member: MethodDecl) -> bool:
         return (
@@ -248,14 +249,14 @@ class StdlibReachabilityPlan:
         return frozenset(
             id(declaration)
             for declaration in declarations
-            if StdlibReachability.is_stdlib_declaration(declaration) and not self.reaches(declaration)
+            if StdlibReachability.is_prunable_declaration(declaration) and not self.reaches(declaration)
         )
 
     def unreached_bodies(self, declarations: Iterable[decl]) -> frozenset[int]:
         """Body identities excluded from analysis; declaration contracts remain visible."""
         bodies: set[int] = set()
         for declaration in declarations:
-            if not StdlibReachability.is_stdlib_declaration(declaration):
+            if not StdlibReachability.is_prunable_declaration(declaration):
                 continue
             reached = self.reaches(declaration)
             if isinstance(declaration, FunctionDecl):
@@ -329,7 +330,7 @@ class StdlibReachability:
         implementers: dict[str, list[ClassDecl]] = {}
         worklist: list[object] = []
         for declaration in declarations:
-            if not StdlibReachability.is_stdlib_declaration(declaration):
+            if not StdlibReachability.is_prunable_declaration(declaration):
                 worklist.append(declaration)
                 continue
             name = getattr(declaration, "name", None) or getattr(declaration, "alias", None)
@@ -347,7 +348,7 @@ class StdlibReachability:
                 for interface in declaration.interfaces:
                     implementers.setdefault(interface, []).append(declaration)
         for declaration in instantiated:
-            if StdlibReachability.is_stdlib_declaration(declaration):
+            if StdlibReachability.is_prunable_declaration(declaration):
                 self._reach(declaration, worklist)
         worklist.extend(Identifier(name=owner) for owner in instantiated_owners)
         # A specialization's type arguments name classes the instance's fields
@@ -401,7 +402,9 @@ class StdlibReachability:
         if id(declaration) in self._reached:
             return
         self._reached.add(id(declaration))
-        if not isinstance(declaration, ClassDecl):
+        if not isinstance(declaration, ClassDecl) or isinstance(
+            getattr(declaration, "source_file", None), NativeHeaderSource
+        ):
             worklist.append(declaration)
             return
         for member in declaration.members:
@@ -436,6 +439,19 @@ class StdlibReachability:
     @staticmethod
     def is_stdlib_declaration(declaration: object) -> bool:
         return isinstance(getattr(declaration, "source_file", None), CompilerStdlibSource)
+
+    @staticmethod
+    def is_stdlib_native_declaration(declaration: object) -> bool:
+        source_file = getattr(declaration, "source_file", None)
+        return isinstance(source_file, (NativeHeaderSource, NativeGeneratedSource)) and bool(
+            getattr(source_file, "stdlib_owned", False)
+        )
+
+    @staticmethod
+    def is_prunable_declaration(declaration: object) -> bool:
+        return StdlibReachability.is_stdlib_declaration(declaration) or StdlibReachability.is_stdlib_native_declaration(
+            declaration
+        )
 
     @staticmethod
     def always_reached(member: MethodDecl) -> bool:

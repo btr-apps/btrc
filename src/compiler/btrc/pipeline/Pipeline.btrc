@@ -1095,271 +1095,297 @@ class CompilerPipeline {
 		/* Every later stage reports at combined positions; the diagnostic
 		 * owner maps them back to their own files. */
 		FeDiagnosticSources.configure(resolved, sourcePath);
-		Node program;
-		ParsedImports? parsedImports = null;
-		/* The AST retains its strings; parser inputs can leave scope before
-		 * analysis and lowering retain their larger graphs. */
+		IRModule? loweredModule = null;
+		RuntimeHelperCatalog? loweredHelpers = null;
+		string loweredWarnings = "";
+		/* In the common single-unit emit path, AST, semantic analysis, and
+		 * lowering leave scope before optimization and emission allocate
+		 * their tables so peak memory does not stack both stages. */
 		{
-			Lexer lexer = Lexer(resolved.source, self.grammar);
-			Vector<Token> tokens = lexer.tokenize();
-			BtrccPhaseTimer.mark("lex");
-			if (lexer.failed) {
-				return self.failure(self.positionedDiagnostic(lexer.diagnostic));
+			Node program;
+			ParsedImports? parsedImports = null;
+			/* The AST retains its strings; parser inputs can leave scope before
+		 * analysis and lowering retain their larger graphs. */
+			{
+				Lexer lexer = Lexer(resolved.source, self.grammar);
+				Vector<Token> tokens = lexer.tokenize();
+				BtrccPhaseTimer.mark("lex");
+				if (lexer.failed) {
+					return self.failure(self.positionedDiagnostic(lexer.diagnostic));
+				}
+
+				Parser parser = Parser(tokens, self.grammar);
+				parser.documentWith(lexer.docComments());
+				IBtrccArtifactCache? parseStore = self.moduleUnitStore;
+				if (!summaryIdentity.isEmpty() && parseStore != null && resolved.strictImports && resolved.stdlibSource.isEmpty() && resolved.nativeDeclarations.length == 0 && lexer.docComments().length == 0) {
+					ParsedImports imports = ParsedImports();
+					program = imports.parse(parser, resolved, parseStore);
+					parsedImports = imports;
+				} else {
+					program = parser.parseProgram();
+				}
+				BtrccPhaseTimer.mark("parse");
+				if (parser.failed) {
+					return self.failure(self.positionedDiagnostic(parser.diagnostic));
+				}
 			}
 
-			Parser parser = Parser(tokens, self.grammar);
-			parser.documentWith(lexer.docComments());
-			IBtrccArtifactCache? parseStore = self.moduleUnitStore;
-			if (!summaryIdentity.isEmpty() && parseStore != null && resolved.strictImports && resolved.stdlibSource.isEmpty() && resolved.nativeDeclarations.length == 0 && lexer.docComments().length == 0) {
-				ParsedImports imports = ParsedImports();
-				program = imports.parse(parser, resolved, parseStore);
-				parsedImports = imports;
-			} else {
-				program = parser.parseProgram();
-			}
-			BtrccPhaseTimer.mark("parse");
-			if (parser.failed) {
-				return self.failure(self.positionedDiagnostic(parser.diagnostic));
-			}
-		}
+			self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory());
+			Vector<Node> sourceDeclarations = program.declarations();
+			Vector<Node> declarations = [];
+			for imported in resolved.nativeDeclarations { declarations.push(imported.declaration); }
+			for declaration in program.declarations() { declarations.push(declaration); }
+			program.declarationsStorage = declarations;
 
-		self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory());
-		Vector<Node> sourceDeclarations = program.declarations();
-		Vector<Node> declarations = [];
-		for imported in resolved.nativeDeclarations { declarations.push(imported.declaration); }
-		for declaration in program.declarations() { declarations.push(declaration); }
-		program.declarationsStorage = declarations;
+			FeConditionalFailure? tested = FeConditionalTestChecker().verify(program, resolved, packages.linkPlan);
+			if (tested != null) { return self.failure(tested.render()); }
 
-		FeConditionalFailure? tested = FeConditionalTestChecker().verify(program, resolved, packages.linkPlan);
-		if (tested != null) { return self.failure(tested.render()); }
-
-		Map<string, bool>? visibleTypeParameters = null;
-		resolved.qualifiedNames = "";
-		if (options.strictImports) {
-			FeImportVisibilityChecker visibility = FeImportVisibilityChecker(program, resolved, self.stdlib, self.stdlibSymbols, self.grammar, self.hostedAbi.sourceSymbolShadows(program), self.targetEnvironments());
-			FeVisibilityCheckResult checked = visibility.check();
-			if (!checked.success) {
-				return self.failure("error: " + checked.diagnostic);
+			Map<string, bool>? visibleTypeParameters = null;
+			resolved.qualifiedNames = "";
+			if (options.strictImports) {
+				FeImportVisibilityChecker visibility = FeImportVisibilityChecker(program, resolved, self.stdlib, self.stdlibSymbols, self.grammar, self.hostedAbi.sourceSymbolShadows(program), self.targetEnvironments());
+				FeVisibilityCheckResult checked = visibility.check();
+				if (!checked.success) {
+					return self.failure("error: " + checked.diagnostic);
+				}
+				if (checked.diagnostics.length > 0) {
+					return self.failure(self.visibilityDiagnostic(checked.diagnostics));
+				}
+				Vector<FeVisibilityDiagnostic> qualified = FePackageQualifiedTypes(visibility, program, resolved).apply();
+				if (qualified.length > 0) {
+					return self.failure(self.visibilityDiagnostic(qualified));
+				}
+				visibleTypeParameters = checked.visibleTypeParameters;
 			}
-			if (checked.diagnostics.length > 0) {
-				return self.failure(self.visibilityDiagnostic(checked.diagnostics));
-			}
-			Vector<FeVisibilityDiagnostic> qualified = FePackageQualifiedTypes(visibility, program, resolved).apply();
-			if (qualified.length > 0) {
-				return self.failure(self.visibilityDiagnostic(qualified));
-			}
-			visibleTypeParameters = checked.visibleTypeParameters;
-		}
 
-		declarations = [];
-		Vector<FeNativeImportedDeclaration> nativeDeclarations = [];
-		for imported in resolved.nativeDeclarations {
-			if (imported.coalesced) { continue; }
-			declarations.push(imported.declaration);
-			if (!imported.generatedInput) { nativeDeclarations.push(imported); }
-		}
-		for declaration in sourceDeclarations { declarations.push(declaration); }
-		program.declarationsStorage = declarations;
-		resolved.nativeDeclarations = nativeDeclarations;
+			declarations = [];
+			Vector<FeNativeImportedDeclaration> nativeDeclarations = [];
+			Map<Node, bool> stdlibNativeNodes = {};
+			Map<Node, bool> stdlibNativeHeaders = {};
+			for imported in resolved.nativeDeclarations {
+				if (imported.coalesced) { continue; }
+				declarations.push(imported.declaration);
+				if (self.hostedAbi.resolvedStdlibImport(imported.module, sourcePath, self.stdlib.directory())) {
+					stdlibNativeNodes.put(imported.declaration, true);
+					if (!imported.generatedInput) { stdlibNativeHeaders.put(imported.declaration, true); }
+				}
+				if (!imported.generatedInput) { nativeDeclarations.push(imported); }
+			}
+			for declaration in sourceDeclarations { declarations.push(declaration); }
+			program.declarationsStorage = declarations;
+			resolved.nativeDeclarations = nativeDeclarations;
 
-		BtrccPhaseTimer.mark("visibility");
-		GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
-		SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
-		RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
-		SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
-		analyzer.configureNativeDeclarations(resolved.nativeDeclarations);
-		analyzer.configureVisibleTypeParameters(visibleTypeParameters);
-		analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);
-		BtrccPhaseTimer.mark("catalog");
-		/* Stage B: with module units and a store, unchanged groups replay
+			BtrccPhaseTimer.mark("visibility");
+			GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
+			SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
+			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
+			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
+			analyzer.configureNativeDeclarations(resolved.nativeDeclarations);
+			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
+			analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);
+			BtrccPhaseTimer.mark("catalog");
+			/* Stage B: with module units and a store, unchanged groups replay
 		 * their body-validation records instead of validating again. */
-		ValidationRecords? records = null;
-		IBtrccArtifactCache? store = self.moduleUnitStore;
-		ModuleUnitInterfaces? interfaces = null;
-		if (moduleUnitsActive && resolved.strictImports) {
-			interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty());
-		}
-		/* A summary miss needs fresh proof tables for every reachable body. */
-		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && options.summariesDir.isEmpty()) {
-			records = ValidationRecords(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), interfaces);
-			analyzer.configureValidationRecords(records);
-			BtrccPhaseTimer.mark("a-records");
-		}
-		IWorkerPoolFactory? bodyPools = self.workerPools;
-		if (bodyPools != null && options.moduleJobs != 1) {
-			analyzer.configureParallelBodies(ParallelBodyRunner(bodyPools, options.moduleJobs, records, interfaces));
-		}
-		if (options.runDce && !options.stdlibStrict && !usesArchive) { analyzer.configureStdlibBodies(StdlibReachability.classify(program.declarations(), self.hostedAbi)); }
-		analyzer.configureReportUiEscapes(options.reportUiEscapes);
-		Map<string, string> archiveBlockingEffects = {};
-		if (options.packageArchives.length > 0) {
-			archiveBlockingEffects = PackageArchiveAdapter(self.packageArchive, runtimeHelpers).loadBlockingEffects(options.packageArchives, packages.linkPlan.target.label());
-		}
-		analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null, archiveBlockingEffects);
-		GroupSummaries? summaries = null;
-		Map<string, Vector<int>>? hints = null;
-		if (!options.summariesDir.isEmpty()) {
-			summaries = GroupSummaries();
-			if (!summaryIdentity.isEmpty() && interfaces != null && store != null) {
-				hints = summaries.prepareBorrows(program, resolved, interfaces, store);
+			ValidationRecords? records = null;
+			IBtrccArtifactCache? store = self.moduleUnitStore;
+			ModuleUnitInterfaces? interfaces = null;
+			if (moduleUnitsActive && resolved.strictImports) {
+				interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty());
 			}
-		}
-		analyzer.configureSummaries(!options.summariesDir.isEmpty(), hints);
-		analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
-		analyzer.configureWarnNullable(options.warnNullable);
-		Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
-		BtrccPhaseTimer.mark("analyze");
-		packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
-		/* The shader payloads --gpu-target and --gpu-metallib select for the
+			/* A summary miss needs fresh proof tables for every reachable body. */
+			if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && options.summariesDir.isEmpty()) {
+				records = ValidationRecords(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), interfaces);
+				analyzer.configureValidationRecords(records);
+				BtrccPhaseTimer.mark("a-records");
+			}
+			IWorkerPoolFactory? bodyPools = self.workerPools;
+			if (bodyPools != null && options.moduleJobs != 1) {
+				analyzer.configureParallelBodies(ParallelBodyRunner(bodyPools, options.moduleJobs, records, interfaces));
+			}
+			if (options.runDce && !options.stdlibStrict && !usesArchive) { analyzer.configureStdlibBodies(StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders)); }
+			analyzer.configureReportUiEscapes(options.reportUiEscapes);
+			Map<string, string> archiveBlockingEffects = {};
+			if (options.packageArchives.length > 0) {
+				archiveBlockingEffects = PackageArchiveAdapter(self.packageArchive, runtimeHelpers).loadBlockingEffects(options.packageArchives, packages.linkPlan.target.label());
+			}
+			analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null, archiveBlockingEffects);
+			GroupSummaries? summaries = null;
+			Map<string, Vector<int>>? hints = null;
+			if (!options.summariesDir.isEmpty()) {
+				summaries = GroupSummaries();
+				if (!summaryIdentity.isEmpty() && interfaces != null && store != null) {
+					hints = summaries.prepareBorrows(program, resolved, interfaces, store);
+				}
+			}
+			analyzer.configureSummaries(!options.summariesDir.isEmpty(), hints);
+			analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
+			analyzer.configureWarnNullable(options.warnNullable);
+			Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
+			BtrccPhaseTimer.mark("analyze");
+			packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
+			/* The shader payloads --gpu-target and --gpu-metallib select for the
 		 * compile target's platform (section 4.2); the driver already refused
 		 * an invalid selection before reading any input. */
-		Vector<string> noTargets = [];
-		Vector<string> noRuntimeTargets = [];
-		GpuTargetSelection gpuPayloads = GpuTargetSelection(noTargets, noRuntimeTargets);
-		string gpuFailure = "";
-		try {
-			gpuPayloads = GpuShaderEmitters.selection(options.gpuTarget, packages.linkPlan.target.operatingSystem, options.gpuMetallib);
-		} catch (string error) {
-			gpuFailure = error;
-		}
-		if (!gpuFailure.isEmpty()) { return self.failure("error: " + gpuFailure); }
-		if (records != null) {
-			records.persist();
-			BtrccPhaseTimer.mark(f"a-records-stored(replayed={records.replayed},journaled={records.journaled})");
-			BtrccPhaseTimer.mark(f"a-instances(replayed={records.instancesReplayed})");
-		}
-		if (moduleUnitsActive) {
-			if (!resolved.strictImports) { return self.failure("error: module units require strict imports"); }
-			StdlibArchivePartition? stdlibPartition = null;
-			if (options.stdlibArchiveGiven) {
-				Vector<string> declaredNames = [];
-				for declaration in sourceDeclarations {
-					if (declaration.name == null || declaration.name.isEmpty() || self.hostedAbi.compilerStdlibNode(declaration)) { continue; }
-					declaredNames.push(declaration.name);
-				}
-				try {
-					Vector<FePackageNode> emptyPackages = [];
-					Vector<FeNativeDeclaration> emptyDecls = [];
-					Map<string, FePackageNode> emptyNodes = {};
-					FeNativeLinkPlan stdlibPlan = FeNativeLinkPlan(packages.linkPlan.target, emptyPackages, emptyDecls);
-					FeResolvedPackages resolvedPackages = FeResolvedPackages(false, "", "", emptyNodes, stdlibPlan);
-					string stdlibSource = self.resolveCanonicalStdlib(packages.linkPlan.target, resolvedPackages, resolved.stdlibSnapshot, options.useCache).stdlibSource;
-					stdlibPartition = StdlibArchiveAdapter(runtimeHelpers, self.stdlibArchive).loadPartition(declaredNames, options.stdlibArchive, stdlibSource, packages.linkPlan.target.label());
-					packages.linkPlan.stdlibArchiveDirectory = FeCanonicalPath.absolute(options.stdlibArchive);
-				} catch (string error) {
-					return self.failure("error: " + error);
-				}
+			Vector<string> noTargets = [];
+			Vector<string> noRuntimeTargets = [];
+			GpuTargetSelection gpuPayloads = GpuTargetSelection(noTargets, noRuntimeTargets);
+			string gpuFailure = "";
+			try {
+				gpuPayloads = GpuShaderEmitters.selection(options.gpuTarget, packages.linkPlan.target.operatingSystem, options.gpuMetallib);
+			} catch (string error) {
+				gpuFailure = error;
 			}
-			Map<string, bool>? stdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(program.declarations(), self.hostedAbi) : null;
-			ModuleUnitProgram unitProgram = ModuleUnitProgram(program, analyzed, analyzer, self.hostedAbi, runtimeHelpers, resolved, sourcePath, stdlibKeys, packages.linkPlan.target.label());
-			unitProgram.nativeDefines = packages.linkPlan.preprocessorDefinitions();
-			unitProgram.gpuPayloads = gpuPayloads;
-			unitProgram.gpuMetallib = options.gpuMetallib;
-			unitProgram.gpuMetallibCompiler = self.gpuMetallibCompiler;
-			unitProgram.stdlibArchive = stdlibPartition;
-			if (interfaces != null) {
-				unitProgram.interfaceDigest = interfaces.digest;
-				unitProgram.scopedInterfaces = interfaces.scopedDigests;
-				unitProgram.interfaceHeaders = interfaces.groupHeaders;
-				unitProgram.reachedGroups = interfaces.reachedGroups;
-				unitProgram.knownSourceDigests = interfaces.groupSourceDigests;
+			if (!gpuFailure.isEmpty()) { return self.failure("error: " + gpuFailure); }
+			if (records != null) {
+				records.persist();
+				BtrccPhaseTimer.mark(f"a-records-stored(replayed={records.replayed},journaled={records.journaled})");
+				BtrccPhaseTimer.mark(f"a-instances(replayed={records.instancesReplayed})");
 			}
-			ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
-			if (!build.failure.isEmpty()) {
+			if (moduleUnitsActive) {
+				if (!resolved.strictImports) { return self.failure("error: module units require strict imports"); }
+				StdlibArchivePartition? stdlibPartition = null;
+				if (options.stdlibArchiveGiven) {
+					Vector<string> declaredNames = [];
+					for declaration in sourceDeclarations {
+						if (declaration.name == null || declaration.name.isEmpty() || self.hostedAbi.compilerStdlibNode(declaration)) { continue; }
+						declaredNames.push(declaration.name);
+					}
+					try {
+						Vector<FePackageNode> emptyPackages = [];
+						Vector<FeNativeDeclaration> emptyDecls = [];
+						Map<string, FePackageNode> emptyNodes = {};
+						FeNativeLinkPlan stdlibPlan = FeNativeLinkPlan(packages.linkPlan.target, emptyPackages, emptyDecls);
+						FeResolvedPackages resolvedPackages = FeResolvedPackages(false, "", "", emptyNodes, stdlibPlan);
+						string stdlibSource = self.resolveCanonicalStdlib(packages.linkPlan.target, resolvedPackages, resolved.stdlibSnapshot, options.useCache).stdlibSource;
+						stdlibPartition = StdlibArchiveAdapter(runtimeHelpers, self.stdlibArchive).loadPartition(declaredNames, options.stdlibArchive, stdlibSource, packages.linkPlan.target.label());
+						packages.linkPlan.stdlibArchiveDirectory = FeCanonicalPath.absolute(options.stdlibArchive);
+					} catch (string error) {
+						return self.failure("error: " + error);
+					}
+				}
+				StdlibClassification? stdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders) : null;
+				ModuleUnitProgram unitProgram = ModuleUnitProgram(program, analyzed, analyzer, self.hostedAbi, runtimeHelpers, resolved, sourcePath, stdlibKeys, packages.linkPlan.target.label());
+				unitProgram.nativeDefines = packages.linkPlan.preprocessorDefinitions();
+				unitProgram.gpuPayloads = gpuPayloads;
+				unitProgram.gpuMetallib = options.gpuMetallib;
+				unitProgram.gpuMetallibCompiler = self.gpuMetallibCompiler;
+				unitProgram.stdlibArchive = stdlibPartition;
+				if (interfaces != null) {
+					unitProgram.interfaceDigest = interfaces.digest;
+					unitProgram.scopedInterfaces = interfaces.scopedDigests;
+					unitProgram.interfaceHeaders = interfaces.groupHeaders;
+					unitProgram.reachedGroups = interfaces.reachedGroups;
+					unitProgram.knownSourceDigests = interfaces.groupSourceDigests;
+				}
+				ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
+				if (!build.failure.isEmpty()) {
+					keep program;
+					keep resolved;
+					keep analyzer;
+					keep analyzed;
+					keep build;
+					return self.failure("error: " + build.failure);
+				}
+				IRModule? programModule = build.program;
+				if (programModule != null) {
+					packages.linkPlan.retainedRuntimeHelpers = programModule.runtimeHelperNames;
+					for name in programModule.nativeUnits.keys() {
+						IRModule unit = programModule.nativeUnits.get(name);
+						if ((unit.language != "objective-c" && unit.language != "c++") || unit.nativeUnits.length > 0) { throw "native adapter must be a standalone Objective-C or C++ unit"; }
+						packages.linkPlan.generatedUnits.push(FeNativeGeneratedUnit(name, unit.language, unit.language == "c++" ? "c++17" : "c11", unit.language == "c++" ? "raii" : "arc", CEmitter().emit(unit)));
+					}
+				}
+				string modulePrefix = FeNativeLinkPlan.outputPrefix(options.unitsPrefix);
+				for (int unitIndex = 0; unitIndex < build.unitNames.length; unitIndex++) { packages.linkPlan.addEmittedUnit(modulePrefix + "." + build.unitNames.get(unitIndex) + ".c", build.units.get(unitIndex), build.unitDigests.get(unitIndex)); }
 				keep program;
 				keep resolved;
 				keep analyzer;
 				keep analyzed;
-				keep build;
-				return self.failure("error: " + build.failure);
-			}
-			IRModule? programModule = build.program;
-			if (programModule != null) {
-				packages.linkPlan.retainedRuntimeHelpers = programModule.runtimeHelperNames;
-				for name in programModule.nativeUnits.keys() {
-					IRModule unit = programModule.nativeUnits.get(name);
-					if ((unit.language != "objective-c" && unit.language != "c++") || unit.nativeUnits.length > 0) { throw "native adapter must be a standalone Objective-C or C++ unit"; }
-					packages.linkPlan.generatedUnits.push(FeNativeGeneratedUnit(name, unit.language, unit.language == "c++" ? "c++17" : "c11", unit.language == "c++" ? "raii" : "arc", CEmitter().emit(unit)));
+				BtrccCompilationResult moduleResult = BtrccCompilationResult(true, build.primary, self.renderedWarnings(analyzed, resolved, sourcePath), packages.linkPlan.canonicalJson());
+				moduleResult.units = build.units;
+				moduleResult.unitKeys = build.unitKeys;
+				moduleResult.unitDeferred = build.unitDeferred;
+				moduleResult.unitPaths = packages.linkPlan.emittedUnits;
+				moduleResult.unitDigests = packages.linkPlan.emittedUnitDigests;
+				moduleResult.inputPaths = input.inputPaths;
+				moduleResult.moduleUnitsLowered = build.lowered;
+				moduleResult.moduleUnitsReused = build.reused;
+				if (summaries != null) {
+					moduleResult.summaryFiles = summaries.files(program, analyzed, resolved, interfaces, summaryIdentity.isEmpty() ? null : store);
+					if (!summaryIdentity.isEmpty() && store != null && interfaces != null) {
+						summaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces, parsedImports);
+					}
 				}
+				BtrccPhaseTimer.print();
+				return moduleResult;
 			}
-			string modulePrefix = FeNativeLinkPlan.outputPrefix(options.unitsPrefix);
-			for (int unitIndex = 0; unitIndex < build.unitNames.length; unitIndex++) { packages.linkPlan.addEmittedUnit(modulePrefix + "." + build.unitNames.get(unitIndex) + ".c", build.units.get(unitIndex), build.unitDigests.get(unitIndex)); }
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			BtrccCompilationResult moduleResult = BtrccCompilationResult(true, build.primary, self.renderedWarnings(analyzed, resolved, sourcePath), packages.linkPlan.canonicalJson());
-			moduleResult.units = build.units;
-			moduleResult.unitKeys = build.unitKeys;
-			moduleResult.unitDeferred = build.unitDeferred;
-			moduleResult.unitPaths = packages.linkPlan.emittedUnits;
-			moduleResult.unitDigests = packages.linkPlan.emittedUnitDigests;
-			moduleResult.inputPaths = input.inputPaths;
-			moduleResult.moduleUnitsLowered = build.lowered;
-			moduleResult.moduleUnitsReused = build.reused;
-			if (summaries != null) {
-				moduleResult.summaryFiles = summaries.files(program, analyzed, resolved, interfaces, summaryIdentity.isEmpty() ? null : store);
-				if (!summaryIdentity.isEmpty() && store != null && interfaces != null) {
-					summaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces, parsedImports);
-				}
-			}
-			BtrccPhaseTimer.print();
-			return moduleResult;
-		}
 
-		IRLowerer lowerer = IRLowerer(analyzed, self.hostedAbi, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), runtimeHelpers, sourcePath, resolved.stdlibLineCount, resolved.userLines);
-		if (options.runDce && !usesArchive) { lowerer.setStdlibKeys(StdlibReachability.classify(program.declarations(), self.hostedAbi)); }
-		lowerer.setNativeDefines(packages.linkPlan.preprocessorDefinitions());
-		lowerer.setDebug(options.debug);
-		lowerer.setGpuUnchecked(options.gpuUnchecked);
-		lowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
-		IRModule module = lowerer.lower(program);
-		module.debug = options.debug;
-		module.batchRuntime = options.batchRuntime;
-		if (options.debug && !options.outputPath.isEmpty()) { module.debugCfile = FeCanonicalPath.absolute(options.outputPath); }
-		BtrccPhaseTimer.mark("lower");
-		if (options.irDump == "ir") {
-			/* As below: the graphs stay alive until the process exits. */
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			keep lowerer;
-			return self.irDump(module, analyzed, resolved, input, packages, false);
-		}
-		bool hasRealtimeRoot = false;
-		int realtimeIndex = 0;
-		while (realtimeIndex < module.functions.length) {
-			if (module.functions.get(realtimeIndex).isRealtime) {
-				hasRealtimeRoot = true;
+			IRLowerer lowerer = IRLowerer(analyzed, self.hostedAbi, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), runtimeHelpers, sourcePath, resolved.stdlibLineCount, resolved.userLines);
+			if (options.runDce && !usesArchive) { lowerer.setStdlibKeys(StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders)); }
+			lowerer.setNativeDefines(packages.linkPlan.preprocessorDefinitions());
+			lowerer.setDebug(options.debug);
+			lowerer.setGpuUnchecked(options.gpuUnchecked);
+			lowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
+			IRModule module = lowerer.lower(program);
+			module.debug = options.debug;
+			module.batchRuntime = options.batchRuntime;
+			if (options.debug && !options.outputPath.isEmpty()) { module.debugCfile = FeCanonicalPath.absolute(options.outputPath); }
+			BtrccPhaseTimer.mark("lower");
+			if (options.irDump == "ir") {
+				/* As below: the graphs stay alive until the process exits. */
+				keep program;
+				keep resolved;
+				keep analyzer;
+				keep analyzed;
+				keep lowerer;
+				return self.irDump(module, analyzed, resolved, input, packages, false);
 			}
-			realtimeIndex = realtimeIndex + 1;
-		}
-		if (hasRealtimeRoot) {
-			/* Lowering already recorded generated realtime operations; the hosted
+			bool hasRealtimeRoot = false;
+			int realtimeIndex = 0;
+			while (realtimeIndex < module.functions.length) {
+				if (module.functions.get(realtimeIndex).isRealtime) {
+					hasRealtimeRoot = true;
+				}
+				realtimeIndex = realtimeIndex + 1;
+			}
+			if (hasRealtimeRoot) {
+				/* Lowering already recorded generated realtime operations; the hosted
 			 * and runtime allowlists join that set rather than replacing it. */
-			Map<string, bool> hostedRealtimeSafe = self.hostedAbi.realtimeSafeFunctions();
-			Vector<string> hostedSafeNames = hostedRealtimeSafe.keys();
-			int hostedSafeIndex = 0;
-			while (hostedSafeIndex < hostedSafeNames.length) {
-				module.realtimeSafeExternals.put(hostedSafeNames.get(hostedSafeIndex), true);
-				hostedSafeIndex = hostedSafeIndex + 1;
+				Map<string, bool> hostedRealtimeSafe = self.hostedAbi.realtimeSafeFunctions();
+				Vector<string> hostedSafeNames = hostedRealtimeSafe.keys();
+				int hostedSafeIndex = 0;
+				while (hostedSafeIndex < hostedSafeNames.length) {
+					module.realtimeSafeExternals.put(hostedSafeNames.get(hostedSafeIndex), true);
+					hostedSafeIndex = hostedSafeIndex + 1;
+				}
+				Map<string, bool> runtimeRealtimeSafe = runtimeHelpers.realtimeSafeFunctions();
+				Vector<string> runtimeSafeNames = runtimeRealtimeSafe.keys();
+				int runtimeSafeIndex = 0;
+				while (runtimeSafeIndex < runtimeSafeNames.length) {
+					module.realtimeSafeExternals.put(runtimeSafeNames.get(runtimeSafeIndex), true);
+					runtimeSafeIndex = runtimeSafeIndex + 1;
+				}
 			}
-			Map<string, bool> runtimeRealtimeSafe = runtimeHelpers.realtimeSafeFunctions();
-			Vector<string> runtimeSafeNames = runtimeRealtimeSafe.keys();
-			int runtimeSafeIndex = 0;
-			while (runtimeSafeIndex < runtimeSafeNames.length) {
-				module.realtimeSafeExternals.put(runtimeSafeNames.get(runtimeSafeIndex), true);
-				runtimeSafeIndex = runtimeSafeIndex + 1;
+			for imported in resolved.nativeDeclarations {
+				var contract = imported.callContract;
+				if (contract != null && contract.realtimeSafe) {
+					module.realtimeSafeExternals.put(imported.declaration.name, true);
+					if (contract.adapterSymbol(imported.declaration.name) != imported.declaration.name) { module.realtimeSafeExternals.put("__builtin_trap", true); }
+				}
 			}
+			string renderedWarnings = self.renderedWarnings(analyzed, resolved, sourcePath);
+			if (usesArchive || stdlibBuild != null || packageBuild != null || !options.irDump.isEmpty()) {
+				return self.optimizeAndEmit(module, runtimeHelpers, input, packages, options, usesArchive, resolved, analyzed, sourceDeclarations, stdlibBuild, packageBuild, renderedWarnings);
+			}
+			loweredModule = module;
+			loweredHelpers = runtimeHelpers;
+			loweredWarnings = renderedWarnings;
 		}
-		for imported in resolved.nativeDeclarations {
-			var contract = imported.callContract;
-			if (contract != null && contract.realtimeSafe) {
-				module.realtimeSafeExternals.put(imported.declaration.name, true);
-				if (contract.adapterSymbol(imported.declaration.name) != imported.declaration.name) { module.realtimeSafeExternals.put("__builtin_trap", true); }
-			}
-		}
+		if (loweredModule == null || loweredHelpers == null) { return self.failure("error: internal compiler error: missing lowered module"); }
+		return self.optimizeAndEmit(loweredModule, loweredHelpers, input, packages, options, false, null, null, null, null, null, loweredWarnings);
+	}
+
+	private BtrccCompilationResult optimizeAndEmit(IRModule module, RuntimeHelperCatalog runtimeHelpers, BtrccResolvedCompilation input, FeResolvedPackages packages, BtrccOptions options, bool usesArchive, FeResolvedSource? resolved, Analyzed? analyzed, Vector<Node>? sourceDeclarations, BtrccStdlibBuild? stdlibBuild, BtrccPackageBuild? packageBuild, string renderedWarnings) {
 		IROptimizer optimizer = IROptimizer(runtimeHelpers, ErrorEffectAnalysis(self.hostedAbi, runtimeHelpers));
 		bool optForArchive = packageBuild != null || stdlibBuild != null;
 		optimizer.forArchive = optForArchive;
@@ -1371,11 +1397,6 @@ class CompilerPipeline {
 		if (optValidator != null) {
 			string optFailure = optValidator.verifyAfter(module, ErrorEffectAnalysis(self.hostedAbi, runtimeHelpers), optForArchive);
 			if (!optFailure.isEmpty()) {
-				keep program;
-				keep resolved;
-				keep analyzer;
-				keep analyzed;
-				keep lowerer;
 				keep module;
 				return self.failure("error: " + optFailure);
 			}
@@ -1387,44 +1408,25 @@ class CompilerPipeline {
 		string unavailable = (usesArchive || stdlibBuild != null) ? "" : IROptimizer.unavailableHostedDiagnostic(optimizer.unavailableHostedReferences(module, self.hostedAbi.platformUnavailableNames(target)), target);
 		BtrccPhaseTimer.mark("optimize");
 		if (!unavailable.isEmpty()) {
-			/* As below: the graphs stay alive until the process exits. */
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			keep lowerer;
 			keep module;
 			return self.failure("error: " + unavailable);
 		}
 		if (options.irDump == "optimized-ir" || options.irDump == "gpu-ir") {
-			/* As below: the graphs stay alive until the process exits. */
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			keep lowerer;
+			if (analyzed == null || resolved == null) { return self.failure("error: internal compiler error: missing dump context"); }
+			keep module;
 			return self.irDump(module, analyzed, resolved, input, packages, options.irDump == "gpu-ir");
 		}
 		if (options.irDump == "error-effects") {
-			/* As below: the graphs stay alive until the process exits. */
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			keep lowerer;
+			if (analyzed == null || resolved == null) { return self.failure("error: internal compiler error: missing dump context"); }
+			keep module;
 			return self.errorEffectsDump(module, analyzed, resolved, input, packages);
 		}
 		if (usesArchive) {
+			if (sourceDeclarations == null || resolved == null) { return self.failure("error: internal compiler error: missing archive context"); }
 			string archiveFailure = self.consumeArchives(module, sourceDeclarations, resolved, packages.linkPlan.target, options, optimizer, runtimeHelpers, target);
 			if (archiveFailure.isEmpty()) { archiveFailure = IROptimizer.unavailableHostedDiagnostic(optimizer.unavailableHostedReferences(module, self.hostedAbi.platformUnavailableNames(target)), target); }
 			BtrccPhaseTimer.mark("archive");
 			if (!archiveFailure.isEmpty()) {
-				/* As below: the graphs stay alive until the process exits. */
-				keep program;
-				keep resolved;
-				keep analyzer;
-				keep analyzed;
-				keep lowerer;
 				keep module;
 				return self.failure("error: " + archiveFailure);
 			}
@@ -1439,24 +1441,13 @@ class CompilerPipeline {
 		}
 		if (stdlibBuild != null) {
 			BtrccCompilationResult published = self.publishStdlibArchive(stdlibBuild, module, runtimeHelpers);
-			/* As below: the graphs stay alive until the process exits. */
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			keep lowerer;
 			keep module;
 			BtrccPhaseTimer.print();
 			return published;
 		}
 		if (packageBuild != null) {
+			if (analyzed == null || resolved == null) { return self.failure("error: internal compiler error: missing package build context"); }
 			BtrccCompilationResult published = self.publishPackageArchive(packageBuild, module, resolved, packages, runtimeHelpers, analyzed.inferredBlockingEffects);
-			/* As below: the graphs stay alive until the process exits. */
-			keep program;
-			keep resolved;
-			keep analyzer;
-			keep analyzed;
-			keep lowerer;
 			keep module;
 			BtrccPhaseTimer.print();
 			return published;
@@ -1475,18 +1466,10 @@ class CompilerPipeline {
 			}
 		}
 		BtrccPhaseTimer.mark("emit");
-		/* One compile is one process. Releasing the program, its analysis and
-		 * the IR would cost the ARC runtime a reverse-reachability proof per
-		 * reference (tens of seconds on a large program) for memory the exit
-		 * frees anyway, so the graphs stay alive. */
-		keep program;
-		keep resolved;
-		keep analyzer;
-		keep analyzed;
-		keep lowerer;
+		/* One compile is one process: keep the final IR graph until exit. */
 		keep module;
 		BtrccPhaseTimer.print();
-		BtrccCompilationResult result = BtrccCompilationResult(true, emitted, self.renderedWarnings(analyzed, resolved, sourcePath), packages.linkPlan.canonicalJson());
+		BtrccCompilationResult result = BtrccCompilationResult(true, emitted, renderedWarnings, packages.linkPlan.canonicalJson());
 		result.units = units;
 		result.unitPaths = packages.linkPlan.emittedUnits;
 		result.inputPaths = input.inputPaths;

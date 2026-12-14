@@ -366,12 +366,14 @@ class SemanticAnalyzer:
             changed, newly_reached = self._update_stdlib_reachability(program)
             if changed:
                 self.statements.analyze_pending_bodies(program, newly_reached)
+                self.generics.collect_native_callback_instances(program)
                 continue
             self.generics.close_generic_instance_graph()
             changed, newly_reached = self._update_stdlib_reachability(program)
             if not changed:
                 return
             self.statements.analyze_pending_bodies(program, newly_reached)
+            self.generics.collect_native_callback_instances(program)
 
 
 __all__ = ["SemanticAnalyzer"]

@@ -7,6 +7,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import ClassVar
 
 from src.compiler.python.abi.hosted import HOSTED_ABI
 from src.compiler.python.frontend.native.models import NativeHeaderSource
@@ -1262,20 +1263,32 @@ class RealtimeAnalyzer:
         with self.session.source(effect.source_file):
             self.session.error(message, effect.line, effect.col)
 
+    _WALK_SKIP_FIELDS = frozenset({"line", "col", "source_file"})
+    _WALK_REVERSED_FIELDS: ClassVar[dict[type, tuple[str, ...]]] = {}
+
     @classmethod
     def _walk(cls, value):
-        if value is None or isinstance(value, (str, int, float, bool, ast.TypeExpr)):
-            return
-        if isinstance(value, (list, tuple)):
-            for item in value:
-                yield from cls._walk(item)
-            return
-        yield value
-        if dataclasses.is_dataclass(value):
-            for node_field in dataclasses.fields(value):
-                if node_field.name in {"line", "col", "source_file"}:
-                    continue
-                yield from cls._walk(getattr(value, node_field.name))
+        stack = [value]
+        while stack:
+            current = stack.pop()
+            if current is None or isinstance(current, (str, int, float, bool, ast.TypeExpr)):
+                continue
+            if isinstance(current, (list, tuple)):
+                stack.extend(reversed(current))
+                continue
+            yield current
+            if dataclasses.is_dataclass(current):
+                node_type = type(current)
+                names = cls._WALK_REVERSED_FIELDS.get(node_type)
+                if names is None:
+                    names = tuple(
+                        field.name
+                        for field in reversed(dataclasses.fields(node_type))
+                        if field.name not in cls._WALK_SKIP_FIELDS
+                    )
+                    cls._WALK_REVERSED_FIELDS[node_type] = names
+                for name in names:
+                    stack.append(getattr(current, name))
 
 
 class UiEffectAnalyzer:

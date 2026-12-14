@@ -3,18 +3,30 @@ import Library.Core.Text.Strings;
 import ./HostedAbi.btrc;
 import ../generated/ast/Node.btrc;
 
+/* Partition of stdlib declarations that reachability may prune: compiler-owned
+ * BTRC stdlib declarations, stdlib-owned native bindings (including generated
+ * native input classes), and the subset imported directly from native headers
+ * whose reached classes emit adapters for all members. */
+class StdlibClassification {
+	public Map<Node, bool> btrcNodes = {};
+	public Map<Node, bool> nativeNodes = {};
+	public Map<Node, bool> nativeHeaderNodes = {};
+
+	public StdlibClassification() {}
+}
+
 /* Conservative stdlib body selection shared by analysis and lowering.
- * Starting from user and native declarations, collect names mentioned by
+ * Starting from user and user-native declarations, collect names mentioned by
  * signatures and bodies, then close over the declarations and methods they
  * reach. Fields, constructors, destructors, operators and implicit calls stay
  * checked. Semantic discovery can expand this selection with inferred generic
  * and native demands. The optimizer still removes unreachable lowered IR. */
 class StdlibReachability {
 	class Map<string, bool>? impliedNames = null;
-	/* Keys of the compiler-owned stdlib declarations, classified once at construction. */
-	private Map<string, bool> stdlibKeys;
+	/* Compiler-owned stdlib declarations, classified once before closure. */
+	private StdlibClassification classified;
 	private Map<string, bool> names;
-	private Map<string, bool> reached;
+	private Map<Node, bool> reachedNodes;
 	private Map<string, bool> pushedMethods;
 	/* Method name -> the reached classes declaring it, so a newly mentioned
 	 * name visits only its own classes rather than every reached class. */
@@ -214,13 +226,15 @@ class StdlibReachability {
 
 	class string declarationKey(Node declaration) { return Strings.fromInt((int)declaration.kind) + ":" + declaration.name + ":" + Strings.fromInt(declaration.line) + ":" + Strings.fromInt(declaration.col); }
 
-	/* The compiler-owned stdlib declarations among a program's, keyed for lookup. */
-	class Map<string, bool> classify(Vector<Node> declarations, HostedAbiRepository hostedAbi) {
-		Map<string, bool> keys = {};
+	/* The compiler-owned stdlib declarations among a program's, classified for lookup. */
+	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null) {
+		StdlibClassification classified = StdlibClassification();
 		for declaration in declarations {
-			if (hostedAbi.compilerStdlibNode(declaration)) { keys.put(StdlibReachability.declarationKey(declaration), true); }
+			if (hostedAbi.compilerStdlibNode(declaration)) { classified.btrcNodes.put(declaration, true); }
 		}
-		return keys;
+		if (stdlibNativeNodes != null) { classified.nativeNodes = stdlibNativeNodes; }
+		if (stdlibNativeHeaders != null) { classified.nativeHeaderNodes = stdlibNativeHeaders; }
+		return classified;
 	}
 
 	/* `instantiated` names the generic declarations the analyzer specialized: a
@@ -229,10 +243,10 @@ class StdlibReachability {
 	 * `mentions` keeps each walked node's names for the compile's later closures:
 	 * analysis rebuilds the closure as its roots grow, and lowering builds its
 	 * own, so without it every closure walks the whole program again. */
-	public StdlibReachability(Vector<Node> declarations, Map<string, bool> stdlibKeys, Vector<Node> instantiated, Vector<Node> instantiatedTypes, Map<Node, Vector<string>>? mentions = null) {
-		self.stdlibKeys = stdlibKeys;
+	public StdlibReachability(Vector<Node> declarations, StdlibClassification classified, Vector<Node> instantiated, Vector<Node> instantiatedTypes, Map<Node, Vector<string>>? mentions = null) {
+		self.classified = classified;
 		self.names = {};
-		self.reached = {};
+		self.reachedNodes = {};
 		self.pushedMethods = {};
 		self.methodClasses = {};
 		self.stdlibByName = {};
@@ -242,7 +256,7 @@ class StdlibReachability {
 		while (index < declarations.length) {
 			Node declaration = declarations.get(index);
 			index = index + 1;
-			if (!stdlibKeys.has(StdlibReachability.declarationKey(declaration))) {
+			if (!self.isPrunableDeclaration(declaration)) {
 				worklist.push(declaration);
 				continue;
 			}
@@ -274,7 +288,7 @@ class StdlibReachability {
 			}
 		}
 		for declaration in instantiated {
-			if (stdlibKeys.has(StdlibReachability.declarationKey(declaration))) { self.reach(declaration, worklist); }
+			if (self.isPrunableDeclaration(declaration)) { self.reach(declaration, worklist); }
 		}
 		/* A specialization's type arguments name classes the instance's fields
 		 * and helpers need even when no lowered body spells them. */
@@ -306,7 +320,7 @@ class StdlibReachability {
 	public Map<Node, bool> unreachedDeclarations(Vector<Node> declarations) {
 		Map<Node, bool> unreached = {};
 		for declaration in declarations {
-			if (!self.stdlibKeys.has(StdlibReachability.declarationKey(declaration))) { continue; }
+			if (!self.isPrunableDeclaration(declaration)) { continue; }
 			if (!self.reaches(declaration)) { unreached.put(declaration, true); }
 		}
 		return unreached;
@@ -315,7 +329,7 @@ class StdlibReachability {
 	public Map<Node, bool> unreachedBodies(Vector<Node> declarations) {
 		Map<Node, bool> bodies = {};
 		for declaration in declarations {
-			if (!self.stdlibKeys.has(StdlibReachability.declarationKey(declaration))) { continue; }
+			if (!self.isPrunableDeclaration(declaration)) { continue; }
 			bool reached = self.reaches(declaration);
 			if (declaration.kind == NK_FUNCTION_DECL) {
 				if (!reached && declaration.bodyNode != null) { bodies.put(declaration.bodyNode, true); }
@@ -334,10 +348,9 @@ class StdlibReachability {
 	}
 
 	private void reach(Node declaration, Vector<Node> worklist) {
-		string key = StdlibReachability.declarationKey(declaration);
-		if (self.reached.has(key)) { return; }
-		self.reached.put(key, true);
-		if (declaration.kind != NK_CLASS_DECL) {
+		if (self.reachedNodes.has(declaration)) { return; }
+		self.reachedNodes.put(declaration, true);
+		if (declaration.kind != NK_CLASS_DECL || self.classified.nativeHeaderNodes.has(declaration)) {
 			worklist.push(declaration);
 			return;
 		}
@@ -385,23 +398,25 @@ class StdlibReachability {
 	public bool reachesName(string name) {
 		if (!self.stdlibByName.has(name)) { return true; }
 		for declaration in self.stdlibByName.get(name) {
-			if (self.reached.has(StdlibReachability.declarationKey(declaration))) { return true; }
+			if (self.reachedNodes.has(declaration)) { return true; }
 		}
 		return false;
 	}
 
-	/* Whether a declaration is one of the compiler-owned stdlib declarations. */
-	public bool isStdlibDeclaration(Node declaration) { return self.stdlibKeys.has(StdlibReachability.declarationKey(declaration)); }
+	/* Whether a declaration is one of the compiler-owned stdlib BTRC declarations. */
+	public bool isStdlibDeclaration(Node declaration) { return self.classified.btrcNodes.has(declaration); }
 
-	/* User and native declarations always; a stdlib declaration once its name is mentioned. */
+	/* Whether a declaration is prunable by stdlib reachability (BTRC stdlib or stdlib-owned native). */
+	public bool isPrunableDeclaration(Node declaration) { return self.classified.btrcNodes.has(declaration) || self.classified.nativeNodes.has(declaration); }
+
+	/* User and user-native declarations always; stdlib declarations once mentioned. */
 	public bool reaches(Node declaration) {
-		string key = StdlibReachability.declarationKey(declaration);
-		if (!self.stdlibKeys.has(key)) { return true; }
-		return self.reached.has(key);
+		if (!self.isPrunableDeclaration(declaration)) { return true; }
+		return self.reachedNodes.has(declaration);
 	}
 
 	public bool reachesMethod(Node declaration, Node member) {
-		if (!self.stdlibKeys.has(StdlibReachability.declarationKey(declaration))) { return true; }
+		if (!self.classified.btrcNodes.has(declaration)) { return true; }
 		return StdlibReachability.alwaysReached(member) || self.names.has(member.name);
 	}
 

@@ -597,6 +597,14 @@ class NativeGeneratedSource(str):
     does for every declaration without a source line.
     """
 
+    def __new__(cls, module: str, stdlib_owned: bool = False):
+        value = super().__new__(cls, module)
+        value.stdlib_owned = stdlib_owned
+        return value
+
+    def __getnewargs__(self):
+        return (str(self), self.stdlib_owned)
+
 
 class NativeHeaderSource(str):
     """Module provenance plus the SDK header that owns the native declaration."""
@@ -622,6 +630,7 @@ class NativeHeaderSource(str):
         unmanaged_release="",
         objective_c_protocol=False,
         resource_discriminator_type="",
+        stdlib_owned: bool = False,
     ):
         value = super().__new__(cls, module)
         value.header = header
@@ -643,6 +652,7 @@ class NativeHeaderSource(str):
         # An Objective-C protocol handle (id<P> in the generated unit), not a class.
         value.objective_c_protocol = objective_c_protocol
         value.resource_discriminator_type = resource_discriminator_type
+        value.stdlib_owned = stdlib_owned
         return value
 
     def __getnewargs__(self):
@@ -666,4 +676,5 @@ class NativeHeaderSource(str):
             self.unmanaged_release,
             self.objective_c_protocol,
             self.resource_discriminator_type,
+            self.stdlib_owned,
         )

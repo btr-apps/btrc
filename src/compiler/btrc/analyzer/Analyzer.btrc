@@ -65,7 +65,7 @@ class SemanticAnalyzer {
 	private SourceRuntimeSymbols sourceRuntimeSymbols;
 	private IValidationRecords? validationRecords = null;
 	private IParallelBodyRunner? parallelBodyRunner = null;
-	private Map<string, bool>? stdlibKeys = null;
+	private StdlibClassification? stdlibKeys = null;
 	private bool reportUiEscapes = false;
 	private bool warnUnmarkedBlocking = false;
 	private bool errorUnmarkedBlocking = false;
@@ -131,6 +131,8 @@ class SemanticAnalyzer {
 			self.generics.closeExpressionGraph(expanded, hostedAbi);
 		}
 		BtrccPhaseTimer.mark("a-close-generics");
+		IParallelBodyRunner? codecRunner = self.parallelBodyRunner;
+		if (codecRunner != null) { codecRunner.releaseCodec(); }
 		validator.validateGenericSpecializations();
 		DspLowerer? activeDspLowerer = self.dspLowerer;
 		if (activeDspLowerer != null) {
@@ -167,19 +169,16 @@ class SemanticAnalyzer {
 		 * rules after ordinary analysis, which skips entry bodies; then the
 		 * typed GPU calls, under the validator's type rules. */
 		self.gpu = gpuAnalyzer.analyzeProgram(program, validator.gpuArgumentRules());
-		/* The validator and realtime analyzer index most of the program. One
-		 * compile is one process, and releasing those indices costs the ARC
-		 * runtime a reverse-reachability proof per entry (minutes on a large
-		 * program), so they are kept until the process exits. */
-		keep validator;
-		keep realtime;
-		keep uiEffects;
-		keep verifiability;
+		/* Release parallel validation codecs and per-pass indices before
+		 * lowering allocates IR so peak memory does not stack both stages. */
+		IParallelBodyRunner? finishedRunner = self.parallelBodyRunner;
+		if (finishedRunner != null) { finishedRunner.clear(); }
+		self.parallelBodyRunner = null;
+		self.generics.clearParallelRunner();
 		return self.analysis;
 	}
 
-	@TimedPhase("a-register")
-	private void registerAndWeave(Node program) {
+	@TimedPhase("a-register") private void registerAndWeave(Node program) {
 		self.declarations.registerProgram(program);
 		AspectWeaver(self.analysis).weaveProgram(program);
 		StateAndLambdaLowerer(self.analysis, self.declarations).lowerProgram(program);
@@ -188,7 +187,7 @@ class SemanticAnalyzer {
 		self.dspLowerer = dspLow;
 	}
 
-	public void configureStdlibBodies(Map<string, bool> keys) { self.stdlibKeys = keys; }
+	public void configureStdlibBodies(StdlibClassification keys) { self.stdlibKeys = keys; }
 
 	public void configureReportUiEscapes(bool report) { self.reportUiEscapes = report; }
 
@@ -222,7 +221,7 @@ class SemanticAnalyzer {
 	private Node selectReachedBodies(Node program, bool initial) {
 		Node expanded = Node();
 		expanded.kind = NK_PROGRAM;
-		Map<string, bool>? keys = self.stdlibKeys;
+		StdlibClassification? keys = self.stdlibKeys;
 		if (keys == null) { return expanded; }
 		Vector<Node> owners = [];
 		Vector<Node> arguments = [];

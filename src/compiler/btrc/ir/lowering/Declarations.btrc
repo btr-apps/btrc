@@ -386,8 +386,10 @@ class DeclarationLowerer {
 			}
 		}
 		/* Imported headers precede the headers required by their adapters. */
+		StdlibReachability? nativeReachability = self.context.reachability;
 		if (!self.context.declarationsElsewhere) {
 			for imported in self.analyzed.nativeDeclarations {
+				if (nativeReachability != null && !nativeReachability.reaches(imported.declaration)) { continue; }
 				string nativeOwner = self.context.moduleUnits ? self.context.groupOfFilePath(imported.module) : "";
 				DeclarationOwnershipScope nativeScope = self.context.beginOwnership(m, nativeOwner);
 				int firstAdapter = m.functions.length;
@@ -398,6 +400,7 @@ class DeclarationLowerer {
 		} else if (self.context.shardIndex == 0 && facts != null && facts.moduleIndexComputed) {
 			if (facts.nativeDeclsByGroup.has(self.context.ownedGroup)) {
 				for imported in facts.nativeDeclsByGroup.get(self.context.ownedGroup) {
+					if (nativeReachability != null && !nativeReachability.reaches(imported.declaration)) { continue; }
 					DeclarationOwnershipScope nativeScope = self.context.beginOwnership(m, self.context.ownedGroup);
 					int firstAdapter = m.functions.length;
 					self.emitNativeDeclaration(imported, m, nativeAdapters, nativeConstants);
@@ -407,6 +410,7 @@ class DeclarationLowerer {
 			}
 		} else if (self.context.ownedGroup.isEmpty()) {
 			for imported in self.analyzed.nativeDeclarations {
+				if (nativeReachability != null && !nativeReachability.reaches(imported.declaration)) { continue; }
 				DeclarationOwnershipScope nativeScope = self.context.beginOwnership(m, "");
 				int firstAdapter = m.functions.length;
 				self.emitNativeDeclaration(imported, m, nativeAdapters, nativeConstants);

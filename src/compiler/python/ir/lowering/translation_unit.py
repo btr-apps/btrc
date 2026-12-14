@@ -569,7 +569,13 @@ class TranslationUnitLowerer:
             with self._stamping_sources(decl):
                 if (
                     reachability is not None
-                    and isinstance(decl, (ClassDecl, FunctionDecl, StructDecl, RichEnumDecl, TypedefDecl))
+                    and (
+                        isinstance(decl, (ClassDecl, FunctionDecl, StructDecl, RichEnumDecl, TypedefDecl))
+                        or (
+                            isinstance(decl, VarDeclStmt)
+                            and isinstance(getattr(decl, "source_file", None), NativeHeaderSource)
+                        )
+                    )
                     and not reachability.reaches(decl)
                 ):
                     continue

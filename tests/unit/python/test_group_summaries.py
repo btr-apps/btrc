@@ -210,7 +210,7 @@ def test_reference_summaries_hold_each_callables_facts(tmp_path, request):
     assert callables["Item.amount.get"].realtime_path == ("nap", "Timer.sleepMillis")
     assert callables["Item.amount.get"].blocking == callables["readAmount"].blocking == "thread_wait"
     assert callables["Item.amount.set"].blocking == callables["writeAmount"].blocking == "blocking_io"
-    assert callables["increaseAmount"].blocking == "thread_wait"  # The getter runs before the setter.
+    assert callables["increaseAmount"].blocking == "thread_wait,blocking_io"  # Getter then setter.
     assert callables["Item.ticks.get"].blocking == ""
     assert callables["Item.ticks.set"].blocking == "thread_wait"
     assert callables["incrementTicks"].blocking == callables["decrementTicks"].blocking == "thread_wait"

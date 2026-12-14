@@ -164,7 +164,7 @@ class SemanticValidator implements IParallelBodyTask {
 		if (declaration.kind == NK_CLASS_DECL) {
 			if (declaration.members().length == 0 && declaration.parentGenericArgs().length == 0) { return false; }
 			for member in declaration.members() {
-				if (member.kind == NK_FIELD_DECL && member.initializer != null) { return true; }
+				if (member.kind == NK_FIELD_DECL && member.initializer != null && self.state.analyzed.declarationReached(declaration)) { return true; }
 				if (member.kind == NK_METHOD_DECL && member.gpu == null && member.bodyNode != null && self.state.analyzed.bodyReached(member.bodyNode)) { return true; }
 				if (member.kind == NK_PROPERTY_DECL && ((member.getterBody != null && self.state.analyzed.bodyReached(member.getterBody)) || (member.setterBody != null && self.state.analyzed.bodyReached(member.setterBody)))) { return true; }
 			}

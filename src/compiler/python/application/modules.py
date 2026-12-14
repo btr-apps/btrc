@@ -1830,7 +1830,7 @@ class ModuleUnitCompiler:
             if isinstance(declaration, ClassDecl) and not declaration.generic_params and not declaration.is_aspect:
                 visited = f"__btrc_arc_visit_{declaration.name}" in visitors
                 cycles.setdefault(owner, []).append(f"{declaration.name}:{'1' if visited else '0'}")
-            if plan is None or not StdlibReachability.is_stdlib_declaration(declaration):
+            if plan is None or not StdlibReachability.is_prunable_declaration(declaration):
                 continue
             reached = plan.reaches(declaration)
             # A directive has no name; the self-hosted owner's node spells it "".

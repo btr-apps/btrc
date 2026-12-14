@@ -959,7 +959,7 @@ class DeclarationValidator {
 				if (member.initializer != null && canonicalField != null && canonicalField.isConst && canonicalField.pointerDepth == 0) {
 					TypeValidator.fail("Field '" + declaration.name + "." + member.name + "' cannot initialize scalar const storage after allocation", member);
 				}
-				if (member.initializer != null) {
+				if (member.initializer != null && self.state.analyzed.declarationReached(declaration)) {
 					Node? fieldValueType = self.storage.arrayFieldValueType(member);
 					Node? canonicalFieldValue = self.types.resolveAliases(fieldValueType);
 					if (member.access == "class" && canonicalField != null && canonicalField.isArray && canonicalFieldValue != null && !canonicalFieldValue.isArray && self.storage.aggregateArrayBacking(member.initializer)) {

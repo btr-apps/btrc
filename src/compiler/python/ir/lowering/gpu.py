@@ -659,9 +659,10 @@ class GpuFunctionBuilder:
                     return self.per_component(node.type, operands, self.precise_logarithm, line)
                 if node.text == "tanh":
                     return self.per_component(node.type, operands, self.precise_tanh, line)
-                if node.text in ("sin", "cos"):
-                    cosine = node.text == "cos"
-                    return self.per_component(node.type, operands, lambda x, at: self.precise_trig(x, cosine, at), line)
+                if node.text == "sin":
+                    return self.per_component(node.type, operands, self.precise_sine, line)
+                if node.text == "cos":
+                    return self.per_component(node.type, operands, self.precise_cosine, line)
             return self.emit(IRGpuOp.BUILTIN, node.type, operands, text=node.text, line=line)
         if op == "context":
             return self.context(node)
@@ -1065,6 +1066,12 @@ class GpuFunctionBuilder:
         high = op(IRGpuOp.ADD, word, top, self.multiply_high(m, chunks[1], line))
         high = op(IRGpuOp.ADD, word, high, op(IRGpuOp.SELECT, word, overflow, one, zero))
         return high, low
+
+    def precise_sine(self, x: int, line: int) -> int:
+        return self.precise_trig(x, False, line)
+
+    def precise_cosine(self, x: int, line: int) -> int:
+        return self.precise_trig(x, True, line)
 
     def precise_trig(self, x: int, cosine: bool, line: int) -> int:
         """Reduce in fixed point, then evaluate sin or cos on the nearest quadrant."""
