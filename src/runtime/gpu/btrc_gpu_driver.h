@@ -68,6 +68,10 @@ extern "C" {
  * btrc_gpu_batch_set_blend_constants, colorTargetCount == 0). */
 #define BTRC_GPU_GENERAL_BLEND_API 1
 #define BTRC_GPU_SEPARATE_STENCIL_API 1u
+/* Feature-detection macro for hardware occlusion query pools
+ * (`BtrcGpuOcclusionPool`, `BtrcGpuRenderPassDescriptor.occlusionPool`, and
+ * `btrc_gpu_occlusion_pool_*` / `btrc_gpu_batch_occlusion_*`). */
+#define BTRC_GPU_OCCLUSION_QUERY_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 16u
@@ -93,6 +97,7 @@ typedef struct BtrcGpuPipeline BtrcGpuPipeline;
 typedef struct BtrcGpuBatch BtrcGpuBatch;
 typedef struct BtrcGpuFence BtrcGpuFence;
 typedef struct BtrcGpuSurface BtrcGpuSurface;
+typedef struct BtrcGpuOcclusionPool BtrcGpuOcclusionPool;
 
 /* ------------------------------------------------------------------ */
 /* Enumerations. Values are ABI: append, never renumber.               */
@@ -829,6 +834,10 @@ typedef struct BtrcGpuRenderPassDescriptor {
     uint32_t reserved;
     BtrcGpuColorAttachment colors[BTRC_GPU_MAX_COLOR_TARGETS];
     BtrcGpuDepthStencilAttachment depthStencil;
+    /* Optional (BTRC_GPU_OCCLUSION_QUERY_API >= 1): occlusion query pool used
+     * by `btrc_gpu_batch_occlusion_begin` / `end` calls inside this pass, or
+     * NULL when the pass records no occlusion queries. */
+    BtrcGpuOcclusionPool* occlusionPool;
 } BtrcGpuRenderPassDescriptor;
 
 typedef struct BtrcGpuTextureRegion {
@@ -1095,6 +1104,16 @@ typedef struct BtrcGpuDriver {
      * pass. Resets to (0, 0) at each `batch_render_begin`. When NULL, the
      * front falls back to `batch_set_stencil_reference(batch, frontReference)`. */
     void (*batch_set_stencil_reference_separate)(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference);
+
+    /* Optional (ABI v5, BTRC_GPU_OCCLUSION_QUERY_API >= 1): hardware occlusion
+     * query pools. NULL means the backend offers no occlusion queries. */
+    BtrcGpuOcclusionPool* (*occlusion_pool_create)(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error);
+    void (*occlusion_pool_destroy)(BtrcGpuOcclusionPool* pool);
+    bool (*occlusion_pool_reset)(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error);
+    bool (*batch_occlusion_reset)(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error);
+    bool (*batch_occlusion_begin)(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error);
+    bool (*batch_occlusion_end)(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error);
+    bool (*occlusion_pool_read)(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1166,6 +1185,16 @@ BtrcGpuTexture* btrc_gpu_texture_import_dmabuf(BtrcGpuDevice* device, const Btrc
 BtrcGpuTexture* btrc_gpu_texture_create_shared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error);
 BtrcGpuSampler* btrc_gpu_sampler_create(BtrcGpuDevice* device, const BtrcGpuSamplerDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_sampler_destroy(BtrcGpuSampler* sampler);
+/* Hardware occlusion query pools (BTRC_GPU_OCCLUSION_QUERY_API >= 1).
+ * `count` slots (1..65536) start cleared to zero. Pass the pool in
+ * `BtrcGpuRenderPassDescriptor.occlusionPool` when beginning a render pass,
+ * bracket draws with `btrc_gpu_batch_occlusion_begin` / `end`, and read back
+ * passing sample counts (or non-zero boolean results when `precise` is false)
+ * with `btrc_gpu_occlusion_pool_read` once the batch's fence has signaled. */
+BtrcGpuOcclusionPool* btrc_gpu_occlusion_pool_create(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error);
+void btrc_gpu_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool);
+bool btrc_gpu_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error);
+bool btrc_gpu_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error);
 /* Bytes per texel of a format; zero for UNDEFINED. Any thread. */
 uint32_t btrc_gpu_format_texel_size(uint32_t format);
 
@@ -1197,6 +1226,13 @@ bool btrc_gpu_batch_texture_share(BtrcGpuBatch* batch, BtrcGpuTexture* texture, 
 
 bool btrc_gpu_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_batch_render_end(BtrcGpuBatch* batch);
+/* Resets `count` occlusion query slots starting at `first` on the GPU timeline
+ * outside an open render pass. */
+bool btrc_gpu_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error);
+/* Begins or ends an occlusion query on `slot` inside an open render pass whose
+ * `BtrcGpuRenderPassDescriptor.occlusionPool` equals `pool`. */
+bool btrc_gpu_batch_occlusion_begin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error);
+bool btrc_gpu_batch_occlusion_end(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error);
 /* Sets the pixel viewport (finite coordinates, `width >= 0`, `minDepth` and
  * `maxDepth` in `[0, 1]`; may extend beyond the render target and may use
  * negative `height` for Y-flip on backends that support it). */

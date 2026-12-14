@@ -103,7 +103,8 @@ typedef enum BvkKind {
     BVK_KIND_BUFFER = 1,
     BVK_KIND_TEXTURE = 2,
     BVK_KIND_SAMPLER = 3,
-    BVK_KIND_PIPELINE = 4
+    BVK_KIND_PIPELINE = 4,
+    BVK_KIND_OCCLUSION_POOL = 5
 } BvkKind;
 
 /* The head of every object a batch can reference. `uses` counts the batches
@@ -247,6 +248,7 @@ struct BtrcGpuDevice {
     bool multiDrawIndirect;
     bool independentBlend;
     bool anisotropy;
+    bool occlusionQueryPrecise;
     bool swapchains;        /* VK_KHR_swapchain is enabled */
     bool incrementalPresent; /* VK_KHR_incremental_present is enabled */
     bool dmabuf;            /* DMA-BUF images can be imported (texture_import_dmabuf) */
@@ -390,6 +392,19 @@ struct BtrcGpuSampler {
     BvkObject object;
     BtrcGpuDevice* device;
     VkSampler sampler;
+};
+
+struct BtrcGpuOcclusionPool {
+    BvkObject object;
+    BtrcGpuDevice* device;
+    VkQueryPool pool;
+    uint32_t count;
+    /* Per-slot state: dirtyReset means vkCmdResetQueryPool must run outside a
+     * render pass before vkCmdBeginQuery; written means vkCmdEndQuery executed
+     * since the last reset so vkGetQueryPoolResults(WAIT_BIT) will not block
+     * forever on an unexecuted query. */
+    uint8_t* dirtyReset;
+    uint8_t* written;
 };
 
 /* A render pipeline built for passes that resolve exactly the color targets
@@ -1170,6 +1185,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
             .drawIndirectFirstInstance = offered.features.drawIndirectFirstInstance,
             .fullDrawIndexUint32 = offered.features.fullDrawIndexUint32,
             .samplerAnisotropy = offered.features.samplerAnisotropy,
+            .occlusionQueryPrecise = offered.features.occlusionQueryPrecise,
             .vertexPipelineStoresAndAtomics = offered.features.vertexPipelineStoresAndAtomics,
             .fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics,
             .shaderStorageImageExtendedFormats = offered.features.shaderStorageImageExtendedFormats,
@@ -1181,6 +1197,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     device->multiDrawIndirect = offered.features.multiDrawIndirect == VK_TRUE;
     device->independentBlend = offered.features.independentBlend == VK_TRUE;
     device->anisotropy = offered.features.samplerAnisotropy == VK_TRUE;
+    device->occlusionQueryPrecise = offered.features.occlusionQueryPrecise == VK_TRUE;
 
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue = {
@@ -2386,6 +2403,96 @@ static void bvk_sampler_destroy(BtrcGpuSampler* sampler) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Occlusion query pools                                               */
+/* ------------------------------------------------------------------ */
+
+static BtrcGpuOcclusionPool* bvk_occlusion_pool_create(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error) {
+    BtrcGpuOcclusionPool* pool = calloc(1u, sizeof *pool);
+    if (pool == NULL) {
+        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating an occlusion query pool");
+        return NULL;
+    }
+    pool->dirtyReset = malloc((size_t)count);
+    pool->written = calloc((size_t)count, 1u);
+    if (pool->dirtyReset == NULL || pool->written == NULL) {
+        free(pool->dirtyReset);
+        free(pool->written);
+        free(pool);
+        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking an occlusion query pool");
+        return NULL;
+    }
+    memset(pool->dirtyReset, 1, (size_t)count);
+    VkQueryPoolCreateInfo create = {
+        .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        .queryType = VK_QUERY_TYPE_OCCLUSION,
+        .queryCount = count,
+    };
+    if (!bvk_check(device, device->vk.CreateQueryPool(device->device, &create, NULL, &pool->pool), "vkCreateQueryPool", error)) {
+        free(pool->dirtyReset);
+        free(pool->written);
+        free(pool);
+        return NULL;
+    }
+    pool->object.kind = BVK_KIND_OCCLUSION_POOL;
+    pool->object.id = ++device->nextObjectId;
+    pool->device = device;
+    pool->count = count;
+    return pool;
+}
+
+static void bvk_occlusion_pool_free(BtrcGpuOcclusionPool* pool) {
+    if (pool->pool != VK_NULL_HANDLE) {
+        pool->device->vk.DestroyQueryPool(pool->device->device, pool->pool, NULL);
+    }
+    free(pool->dirtyReset);
+    free(pool->written);
+    free(pool);
+}
+
+static void bvk_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool) {
+    if (pool == NULL) { return; }
+    bvk_collect(pool->device);
+    if (pool->object.uses == 0) {
+        bvk_occlusion_pool_free(pool);
+    } else {
+        pool->object.destroyed = true;
+    }
+}
+
+static bool bvk_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    (void)device;
+    (void)error;
+    memset(pool->dirtyReset + first, 1, (size_t)count);
+    memset(pool->written + first, 0, (size_t)count);
+    return true;
+}
+
+static bool bvk_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
+    uint32_t index = 0u;
+    while (index < count) {
+        if (pool->written[first + index] == 0u) {
+            outSamples[index] = 0u;
+            index++;
+            continue;
+        }
+        uint32_t runStart = index;
+        while (index < count && pool->written[first + index] != 0u) { index++; }
+        uint32_t runCount = index - runStart;
+        VkResult result = device->vk.GetQueryPoolResults(
+            device->device,
+            pool->pool,
+            first + runStart,
+            runCount,
+            (size_t)runCount * sizeof(uint64_t),
+            outSamples + runStart,
+            sizeof(uint64_t),
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        if (!bvk_check(device, result, "vkGetQueryPoolResults", error)) { return false; }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Pipelines                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -3379,6 +3486,7 @@ static void bvk_object_unuse(BvkObject* object) {
         case BVK_KIND_BUFFER: bvk_buffer_free((BtrcGpuBuffer*)object); break;
         case BVK_KIND_TEXTURE: bvk_texture_free((BtrcGpuTexture*)object); break;
         case BVK_KIND_SAMPLER: bvk_sampler_free((BtrcGpuSampler*)object); break;
+        case BVK_KIND_OCCLUSION_POOL: bvk_occlusion_pool_free((BtrcGpuOcclusionPool*)object); break;
         default: bvk_pipeline_free((BtrcGpuPipeline*)object); break;
     }
 }
@@ -3461,6 +3569,13 @@ static const BtrcGpuDriver bvk_driver = {
 #endif
     .batch_set_blend_constants = bvk_batch_set_blend_constants,
     .batch_set_stencil_reference_separate = bvk_batch_set_stencil_reference_separate,
+    .occlusion_pool_create = bvk_occlusion_pool_create,
+    .occlusion_pool_destroy = bvk_occlusion_pool_destroy,
+    .occlusion_pool_reset = bvk_occlusion_pool_reset,
+    .batch_occlusion_reset = bvk_batch_occlusion_reset,
+    .batch_occlusion_begin = bvk_batch_occlusion_begin,
+    .batch_occlusion_end = bvk_batch_occlusion_end,
+    .occlusion_pool_read = bvk_occlusion_pool_read,
 };
 
 

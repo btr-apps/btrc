@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_gpu"
-exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUPresentation", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
+exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUOcclusionPool", "GPUPresentation", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
 
 [dependencies]
 core = { path = "../Core" }
@@ -146,7 +146,7 @@ header = "DriverImports.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"BtrcGpuDevice", "BtrcGpuBuffer", "BtrcGpuTexture", "BtrcGpuSampler", "BtrcGpuPipeline", "BtrcGpuBatch", "BtrcGpuFence", "BtrcGpuSurface",
+	"BtrcGpuDevice", "BtrcGpuBuffer", "BtrcGpuTexture", "BtrcGpuSampler", "BtrcGpuPipeline", "BtrcGpuBatch", "BtrcGpuFence", "BtrcGpuSurface", "BtrcGpuOcclusionPool",
 	"BtrcGpuError", "BtrcGpuStatus", "BtrcGpuFenceState", "BtrcGpuShaderDescriptor", "BtrcGpuArguments", "BtrcGpuSurfaceSource",
 	"BtrcGpuDeviceDescriptor", "BtrcGpuDeviceInfo", "BtrcGpuBufferDescriptor", "BtrcGpuTextureDescriptor", "BtrcGpuSamplerDescriptor",
 	"BtrcGpuStencilFace", "BtrcGpuRenderPipelineDescriptor", "BtrcGpuColorAttachment", "BtrcGpuDepthStencilAttachment", "BtrcGpuRenderPassDescriptor",
@@ -167,11 +167,12 @@ symbols = [
 	"btrc_gpu_available", "btrc_gpu_device_open", "btrc_gpu_device_close", "btrc_gpu_device_info", "btrc_gpu_device_wait_idle", "btrc_gpu_device_prepare", "btrc_gpu_device_prepare_async", "btrc_gpu_device_is_prepared",
 	"btrc_gpu_buffer_create", "btrc_gpu_buffer_map_file", "btrc_gpu_buffer_destroy", "btrc_gpu_buffer_size", "btrc_gpu_buffer_storage", "btrc_gpu_buffer_contents", "btrc_gpu_buffer_did_modify", "btrc_gpu_buffer_wait",
 	"btrc_gpu_texture_create", "btrc_gpu_texture_destroy", "btrc_gpu_texture_describe", "btrc_gpu_sampler_create", "btrc_gpu_sampler_destroy", "btrc_gpu_format_texel_size",
+	"btrc_gpu_occlusion_pool_create", "btrc_gpu_occlusion_pool_destroy", "btrc_gpu_occlusion_pool_reset", "btrc_gpu_occlusion_pool_read",
 	"btrc_gpu_render_pipeline_create", "btrc_gpu_pipeline_destroy",
 	"btrc_gpu_batch_begin", "btrc_gpu_batch_discard", "btrc_gpu_batch_submit",
 	"btrc_gpu_batch_dispatch_elements", "btrc_gpu_batch_dispatch_pixels", "btrc_gpu_batch_dispatch_groups", "btrc_gpu_batch_dispatch_indirect",
 	"btrc_gpu_batch_copy_buffer", "btrc_gpu_batch_copy_texture", "btrc_gpu_batch_copy_buffer_to_texture", "btrc_gpu_batch_copy_texture_to_buffer", "btrc_gpu_batch_generate_mipmaps",
-	"btrc_gpu_batch_render_begin", "btrc_gpu_batch_render_end", "btrc_gpu_batch_set_viewport", "btrc_gpu_batch_set_scissor", "btrc_gpu_batch_set_stencil_reference", "btrc_gpu_batch_set_stencil_reference_separate",
+	"btrc_gpu_batch_render_begin", "btrc_gpu_batch_render_end", "btrc_gpu_batch_occlusion_reset", "btrc_gpu_batch_occlusion_begin", "btrc_gpu_batch_occlusion_end", "btrc_gpu_batch_set_viewport", "btrc_gpu_batch_set_scissor", "btrc_gpu_batch_set_stencil_reference", "btrc_gpu_batch_set_stencil_reference_separate",
 	"btrc_gpu_batch_set_vertex_buffer", "btrc_gpu_batch_set_index_buffer", "btrc_gpu_batch_draw", "btrc_gpu_batch_draw_indexed", "btrc_gpu_batch_draw_indirect", "btrc_gpu_batch_present", "btrc_gpu_batch_present_damaged",
 	"btrc_gpu_fence_state", "btrc_gpu_fence_gpu_time", "btrc_gpu_fence_wait", "btrc_gpu_fence_destroy",
 	"BtrcGpuUploadSpan", "BtrcGpuUploadStatistics", "btrc_gpu_upload_reserve", "btrc_gpu_upload_reserve_texture", "btrc_gpu_upload_commit_buffer", "btrc_gpu_upload_commit_texture",

@@ -246,6 +246,14 @@ typedef struct FrontSampler {
     BtrcGpuSampler* backend;
 } FrontSampler;
 
+#define FRONT_MAX_OCCLUSION_QUERIES 65536u
+
+typedef struct FrontOcclusionPool {
+    FrontDevice* device;
+    BtrcGpuOcclusionPool* backend;
+    uint32_t count;
+} FrontOcclusionPool;
+
 typedef struct FrontRenderVariant {
     FrontSpecializedShader* stages[2];
     BtrcGpuPipeline* backend;
@@ -273,6 +281,9 @@ typedef struct FrontBatch {
     uint32_t passSampleCount;
     uint32_t passWidth;
     uint32_t passHeight;
+    FrontOcclusionPool* passOcclusionPool;
+    bool occlusionActive;
+    uint32_t occlusionSlot;
     uint32_t vertexBufferMask;
     bool indexBufferSet;
     /* The first rejected draw-state setter, reported by the next draw. */
@@ -366,6 +377,7 @@ static FrontPipeline* front_pipeline(BtrcGpuPipeline* handle) { return (FrontPip
 static FrontBatch* front_batch(BtrcGpuBatch* handle) { return (FrontBatch*)(void*)handle; }
 static FrontFence* front_fence(BtrcGpuFence* handle) { return (FrontFence*)(void*)handle; }
 static FrontSurface* front_surface(BtrcGpuSurface* handle) { return (FrontSurface*)(void*)handle; }
+static FrontOcclusionPool* front_occlusion_pool(BtrcGpuOcclusionPool* handle) { return (FrontOcclusionPool*)(void*)handle; }
 
 static void front_fence_retain(FrontFence* fence) {
     if (fence != NULL) { atomic_fetch_add_explicit(&fence->refs, 1u, memory_order_relaxed); }
@@ -2080,6 +2092,91 @@ BtrcGpuSampler* btrc_gpu_backend_sampler(BtrcGpuSampler* handle, uint32_t backen
 }
 
 /* ------------------------------------------------------------------ */
+/* Occlusion query pools                                               */
+/* ------------------------------------------------------------------ */
+
+BtrcGpuOcclusionPool* btrc_gpu_occlusion_pool_create(BtrcGpuDevice* deviceHandle, uint32_t count, BtrcGpuError* error) {
+    FrontDevice* device = front_device(deviceHandle);
+    BtrcGpuOcclusionPool* backend;
+    FrontOcclusionPool* pool;
+    if (device == NULL) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating an occlusion query pool needs a GPU device");
+        return NULL;
+    }
+    if (count == 0u || count > FRONT_MAX_OCCLUSION_QUERIES) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query pool needs 1 to %u slots, not %u", (unsigned)FRONT_MAX_OCCLUSION_QUERIES, (unsigned)count);
+        return NULL;
+    }
+    if ((device->info.features & BTRC_GPU_FEATURE_RENDER) == 0u
+        || device->driver->occlusion_pool_create == NULL
+        || device->driver->occlusion_pool_destroy == NULL
+        || device->driver->occlusion_pool_read == NULL) {
+        front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' does not support occlusion query pools", front_backend_name(device->driver->backend), device->info.name);
+        return NULL;
+    }
+    backend = device->driver->occlusion_pool_create(device->backend, count, error);
+    if (backend == NULL) { return NULL; }
+    pool = (FrontOcclusionPool*)calloc(1u, sizeof *pool);
+    if (pool == NULL) {
+        device->driver->occlusion_pool_destroy(backend);
+        front_out_of_memory(error);
+        return NULL;
+    }
+    pool->device = device;
+    pool->backend = backend;
+    pool->count = count;
+    return (BtrcGpuOcclusionPool*)(void*)pool;
+}
+
+void btrc_gpu_occlusion_pool_destroy(BtrcGpuOcclusionPool* handle) {
+    FrontOcclusionPool* pool = front_occlusion_pool(handle);
+    if (pool == NULL) { return; }
+    pool->device->driver->occlusion_pool_destroy(pool->backend);
+    free(pool);
+}
+
+bool btrc_gpu_occlusion_pool_reset(BtrcGpuDevice* deviceHandle, BtrcGpuOcclusionPool* poolHandle, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    FrontDevice* device = front_device(deviceHandle);
+    FrontOcclusionPool* pool = front_occlusion_pool(poolHandle);
+    if (device == NULL || pool == NULL) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "resetting an occlusion query pool needs a GPU device and a pool");
+    }
+    if (pool->device != device) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device");
+    }
+    if (first > pool->count || count > pool->count - first) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query range [%u, %u) lies outside the pool's %u slots", (unsigned)first, (unsigned)(first + count), (unsigned)pool->count);
+    }
+    if (count == 0u) { return true; }
+    if (device->driver->occlusion_pool_reset == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s backend does not support resetting occlusion query pools", front_backend_name(device->driver->backend));
+    }
+    return device->driver->occlusion_pool_reset(device->backend, pool->backend, first, count, error);
+}
+
+bool btrc_gpu_occlusion_pool_read(BtrcGpuDevice* deviceHandle, BtrcGpuOcclusionPool* poolHandle, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
+    FrontDevice* device = front_device(deviceHandle);
+    FrontOcclusionPool* pool = front_occlusion_pool(poolHandle);
+    if (device == NULL || pool == NULL) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reading an occlusion query pool needs a GPU device and a pool");
+    }
+    if (pool->device != device) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device");
+    }
+    if (first > pool->count || count > pool->count - first) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query range [%u, %u) lies outside the pool's %u slots", (unsigned)first, (unsigned)(first + count), (unsigned)pool->count);
+    }
+    if (count == 0u) { return true; }
+    if (outSamples == NULL) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reading %u occlusion queries needs an output sample array", (unsigned)count);
+    }
+    if (device->driver->occlusion_pool_read == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s backend does not support reading occlusion query pools", front_backend_name(device->driver->backend));
+    }
+    return device->driver->occlusion_pool_read(device->backend, pool->backend, first, count, outSamples, error);
+}
+
+/* ------------------------------------------------------------------ */
 /* Render pipelines                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -2856,6 +2953,14 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass has %u color targets and %s depth target; it needs at least one attachment and at most %u colors", (unsigned)descriptor->colorCount, descriptor->depthStencil.texture == NULL ? "no" : "a", (unsigned)BTRC_GPU_MAX_COLOR_TARGETS);
     }
     forwarded = *descriptor;
+    FrontOcclusionPool* occlusionPool = NULL;
+    if (descriptor->occlusionPool != NULL) {
+        occlusionPool = front_occlusion_pool(descriptor->occlusionPool);
+        if (occlusionPool->device != batch->device) {
+            return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass occlusion query pool belongs to another GPU device");
+        }
+        forwarded.occlusionPool = occlusionPool->backend;
+    }
     for (uint32_t index = 0u; index <= descriptor->colorCount; index++) {
         bool depth = index == descriptor->colorCount;
         const BtrcGpuColorAttachment* color = depth ? NULL : &descriptor->colors[index];
@@ -2907,6 +3012,9 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
     batch->passSampleCount = samples;
     batch->passWidth = width;
     batch->passHeight = height;
+    batch->passOcclusionPool = occlusionPool;
+    batch->occlusionActive = false;
+    batch->occlusionSlot = 0u;
     batch->vertexBufferMask = 0u;
     batch->indexBufferSet = false;
     return true;
@@ -2915,8 +3023,91 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
 void btrc_gpu_batch_render_end(BtrcGpuBatch* handle) {
     FrontBatch* batch = front_batch(handle);
     if (batch == NULL || !batch->inPass) { return; }
+    if (batch->occlusionActive && batch->passOcclusionPool != NULL && batch->device->driver->batch_occlusion_end != NULL) {
+        BtrcGpuError ignored;
+        memset(&ignored, 0, sizeof ignored);
+        (void)batch->device->driver->batch_occlusion_end(batch->backend, batch->passOcclusionPool->backend, batch->occlusionSlot, &ignored);
+    }
     batch->device->driver->batch_render_end(batch->backend);
     batch->inPass = false;
+    batch->passOcclusionPool = NULL;
+    batch->occlusionActive = false;
+    batch->occlusionSlot = 0u;
+}
+
+bool btrc_gpu_batch_occlusion_reset(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* poolHandle, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontOcclusionPool* pool = front_occlusion_pool(poolHandle);
+    if (batch == NULL || pool == NULL) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "resetting occlusion queries on a batch needs a GPU batch and an occlusion pool");
+    }
+    if (pool->device != batch->device) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device");
+    }
+    if (batch->inPass) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion queries must be reset outside an open render pass");
+    }
+    if (first > pool->count || count > pool->count - first) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query range [%u, %u) lies outside the pool's %u slots", (unsigned)first, (unsigned)(first + count), (unsigned)pool->count);
+    }
+    if (count == 0u) { return true; }
+    if (batch->device->driver->batch_occlusion_reset == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s backend does not support batch occlusion query resets", front_backend_name(batch->device->driver->backend));
+    }
+    return batch->device->driver->batch_occlusion_reset(batch->backend, pool->backend, first, count, error);
+}
+
+bool btrc_gpu_batch_occlusion_begin(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* poolHandle, uint32_t slot, bool precise, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontOcclusionPool* pool = front_occlusion_pool(poolHandle);
+    if (batch == NULL || pool == NULL) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "beginning an occlusion query needs a GPU batch and an occlusion pool");
+    }
+    if (pool->device != batch->device) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device");
+    }
+    if (!batch->inPass) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query can only begin inside an open render pass");
+    }
+    if (batch->passOcclusionPool != pool) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "beginning an occlusion query requires attaching that occlusion pool to the render pass descriptor");
+    }
+    if (slot >= pool->count) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query slot %u lies outside the pool's %u slots", (unsigned)slot, (unsigned)pool->count);
+    }
+    if (batch->occlusionActive) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query (slot %u) is already active in this render pass", (unsigned)batch->occlusionSlot);
+    }
+    if (batch->device->driver->batch_occlusion_begin == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s backend does not support occlusion queries", front_backend_name(batch->device->driver->backend));
+    }
+    if (!batch->device->driver->batch_occlusion_begin(batch->backend, pool->backend, slot, precise, error)) { return false; }
+    batch->occlusionActive = true;
+    batch->occlusionSlot = slot;
+    return true;
+}
+
+bool btrc_gpu_batch_occlusion_end(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* poolHandle, uint32_t slot, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontOcclusionPool* pool = front_occlusion_pool(poolHandle);
+    if (batch == NULL || pool == NULL) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "ending an occlusion query needs a GPU batch and an occlusion pool");
+    }
+    if (pool->device != batch->device) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device");
+    }
+    if (!batch->inPass || !batch->occlusionActive) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "no occlusion query is active in this render pass");
+    }
+    if (batch->passOcclusionPool != pool || batch->occlusionSlot != slot) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "ending occlusion query slot %u does not match active slot %u", (unsigned)slot, (unsigned)batch->occlusionSlot);
+    }
+    if (batch->device->driver->batch_occlusion_end == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s backend does not support occlusion queries", front_backend_name(batch->device->driver->backend));
+    }
+    batch->occlusionActive = false;
+    batch->occlusionSlot = 0u;
+    return batch->device->driver->batch_occlusion_end(batch->backend, pool->backend, slot, error);
 }
 
 static void front_clamp_scissor(uint32_t* x, uint32_t* y, uint32_t* width, uint32_t* height, uint32_t passWidth, uint32_t passHeight) {

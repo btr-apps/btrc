@@ -1013,6 +1013,80 @@ static void test_cross_stage_storage_buffers(BtrcGpuDevice* device) {
     printf("PASS cross-stage storage buffers\n");
 }
 
+/* Hardware occlusion query pool validation and recording round-trip. */
+static void test_occlusion_queries(BtrcGpuDevice* device) {
+    BtrcGpuTexture* target = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, 16u, 16u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET);
+    BtrcGpuOcclusionPool* pool = NULL;
+    BtrcGpuOcclusionPool* other = NULL;
+    uint64_t samples[4] = {99u, 99u, 99u, 99u};
+
+    REJECTED(btrc_gpu_occlusion_pool_create(NULL, 4u, &error_) != NULL, "GPU device");
+    REJECTED(btrc_gpu_occlusion_pool_create(device, 0u, &error_) != NULL, "1 to 65536");
+    REJECTED(btrc_gpu_occlusion_pool_create(device, 65537u, &error_) != NULL, "1 to 65536");
+    ACCEPTED((pool = btrc_gpu_occlusion_pool_create(device, 4u, &error_)) != NULL);
+    ACCEPTED((other = btrc_gpu_occlusion_pool_create(device, 2u, &error_)) != NULL);
+
+    /* Bounds & argument checks on host reset and read. */
+    REJECTED(btrc_gpu_occlusion_pool_reset(device, pool, 5u, 1u, &error_), "lies outside");
+    REJECTED(btrc_gpu_occlusion_pool_reset(device, pool, 2u, 3u, &error_), "lies outside");
+    REJECTED(btrc_gpu_occlusion_pool_read(device, pool, 0u, 4u, NULL, &error_), "output sample array");
+    REJECTED(btrc_gpu_occlusion_pool_read(device, pool, 3u, 2u, samples, &error_), "lies outside");
+    ACCEPTED(btrc_gpu_occlusion_pool_reset(device, pool, 4u, 0u, &error_));
+    ACCEPTED(btrc_gpu_occlusion_pool_read(device, pool, 4u, 0u, NULL, &error_));
+
+    /* Pool starts cleared to zero. */
+    ACCEPTED(btrc_gpu_occlusion_pool_read(device, pool, 0u, 4u, samples, &error_));
+    CHECK(samples[0] == 0u && samples[1] == 0u && samples[2] == 0u && samples[3] == 0u);
+
+    /* Begin/end require an open render pass with that pool attached. */
+    BtrcGpuBatch* batch = front_new_batch(device);
+    REJECTED(btrc_gpu_batch_occlusion_begin(batch, pool, 0u, true, &error_), "open render pass");
+    REJECTED(btrc_gpu_batch_occlusion_end(batch, pool, 0u, &error_), "no occlusion query is active");
+    BtrcGpuRenderPassDescriptor passWithout = pass_on(target, NULL);
+    ACCEPTED(btrc_gpu_batch_render_begin(batch, &passWithout, &error_));
+    REJECTED(btrc_gpu_batch_occlusion_reset(batch, pool, 0u, 4u, &error_), "outside an open render pass");
+    REJECTED(btrc_gpu_batch_occlusion_begin(batch, pool, 0u, true, &error_), "attaching that occlusion pool");
+    btrc_gpu_batch_render_end(batch);
+    btrc_gpu_batch_discard(batch);
+
+    /* Valid batch: GPU reset, precise + boolean + zero + untouched slots, plus nesting/mismatch checks. */
+    batch = front_new_batch(device);
+    ACCEPTED(btrc_gpu_batch_occlusion_reset(batch, pool, 0u, 4u, &error_));
+    BtrcGpuRenderPassDescriptor pass = pass_on(target, NULL);
+    pass.occlusionPool = pool;
+    ACCEPTED(btrc_gpu_batch_render_begin(batch, &pass, &error_));
+    REJECTED(btrc_gpu_batch_occlusion_begin(batch, other, 0u, true, &error_), "attaching that occlusion pool");
+    REJECTED(btrc_gpu_batch_occlusion_begin(batch, pool, 4u, true, &error_), "lies outside");
+
+    btrc_gpu_fake_set_occlusion_result(1234u);
+    ACCEPTED(btrc_gpu_batch_occlusion_begin(batch, pool, 0u, true, &error_));
+    REJECTED(btrc_gpu_batch_occlusion_begin(batch, pool, 1u, true, &error_), "already active");
+    REJECTED(btrc_gpu_batch_occlusion_end(batch, pool, 1u, &error_), "does not match active slot");
+    ACCEPTED(btrc_gpu_batch_occlusion_end(batch, pool, 0u, &error_));
+
+    ACCEPTED(btrc_gpu_batch_occlusion_begin(batch, pool, 1u, false, &error_));
+    ACCEPTED(btrc_gpu_batch_occlusion_end(batch, pool, 1u, &error_));
+
+    btrc_gpu_fake_set_occlusion_result(0u);
+    ACCEPTED(btrc_gpu_batch_occlusion_begin(batch, pool, 2u, true, &error_));
+    /* Ending the render pass defensively closes an unclosed query instead of leaving stuck state. */
+    btrc_gpu_batch_render_end(batch);
+    CHECK(front_run_batch(batch));
+
+    ACCEPTED(btrc_gpu_occlusion_pool_read(device, pool, 0u, 4u, samples, &error_));
+    CHECK(samples[0] == 1234u && samples[1] == 1u && samples[2] == 0u && samples[3] == 0u);
+
+    /* Host reset zeroes the requested slice only. */
+    ACCEPTED(btrc_gpu_occlusion_pool_reset(device, pool, 0u, 1u, &error_));
+    ACCEPTED(btrc_gpu_occlusion_pool_read(device, pool, 0u, 4u, samples, &error_));
+    CHECK(samples[0] == 0u && samples[1] == 1u && samples[2] == 0u && samples[3] == 0u);
+
+    btrc_gpu_occlusion_pool_destroy(other);
+    btrc_gpu_occlusion_pool_destroy(pool);
+    btrc_gpu_texture_destroy(target);
+    printf("PASS occlusion queries\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -1029,6 +1103,7 @@ static void test_without_render(void) {
     REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_render_pipeline_create(device, &state, &error_) != NULL, "no vertex and pixel stages");
     REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_batch_render_begin(batch, &pass, &error_), "no render passes");
     REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_surface_create(device, &source, &error_) != NULL, "cannot present");
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_occlusion_pool_create(device, 4u, &error_) != NULL, "occlusion query pools");
     btrc_gpu_batch_discard(batch);
     btrc_gpu_device_close(device);
     printf("PASS without render\n");
@@ -1053,6 +1128,8 @@ int main(void) {
     test_damaged_present(device);
     btrc_gpu_fake_reset();
     test_cross_stage_storage_buffers(device);
+    btrc_gpu_fake_reset();
+    test_occlusion_queries(device);
     btrc_gpu_device_close(device);
     test_dmabuf_import();
     test_shared_texture();

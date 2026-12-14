@@ -2196,6 +2196,137 @@ static void case_separate_stencil(void) {
     vk->texture_destroy(color);
 }
 
+/* Hardware occlusion queries: counting mode, depth occlusion (0 samples),
+ * boolean mode, untouched slots (never hangs), GPU batch reset + re-query,
+ * and host reset. */
+static void case_occlusion_queries(void) {
+    enum { SIDE = 32 };
+    BtrcGpuTexture* color = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1, 1, 1, BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_COPY_SOURCE);
+    BtrcGpuTexture* depth = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT, SIDE, SIDE, 1, 1, 1, BTRC_GPU_TEXTURE_RENDER_TARGET);
+    BtrcGpuError error = {0};
+    BtrcGpuOcclusionPool* pool = vk->occlusion_pool_create(device, 4u, &error);
+    succeeded(pool != NULL, &error, "occlusion_pool_create");
+
+    BtrcGpuRenderPipelineDescriptor desc;
+    memset(&desc, 0, sizeof desc);
+    desc.vertex = &placeQuad__gpu;
+    desc.pixel = &tintQuad__gpu;
+    desc.colorTargetCount = 1u;
+    desc.colorFormats[0] = BTRC_GPU_FORMAT_RGBA8_UNORM;
+    desc.blend[0] = BTRC_GPU_BLEND_NONE;
+    desc.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT;
+    desc.depthCompare = BTRC_GPU_COMPARE_LESS;
+    desc.depthWrite = true;
+    desc.topology = BTRC_GPU_TOPOLOGY_TRIANGLE_LIST;
+    desc.cullMode = BTRC_GPU_CULL_NONE;
+    desc.frontFace = BTRC_GPU_FRONT_COUNTER_CLOCKWISE;
+    desc.sampleCount = 1u;
+    BtrcGpuPipeline* pipeline = render_pipeline(&desc);
+
+    const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    Corner quad[6];
+    square(quad, -1.0f, -1.0f, 1.0f, 1.0f, white);
+    const Placement one[1] = {{{0.0f, 0.0f}, 0, 0}};
+    BtrcGpuBuffer* corners = vertex_buffer(quad, sizeof quad, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* placements = vertex_buffer(one, sizeof one, BTRC_GPU_BUFFER_VERTEX);
+    BtrcGpuBuffer* bias = vertex_buffer(zero, sizeof zero, BTRC_GPU_BUFFER_STORAGE);
+
+    BtrcGpuRenderPassDescriptor pass;
+    memset(&pass, 0, sizeof pass);
+    pass.colorCount = 1u;
+    pass.colors[0] = (BtrcGpuColorAttachment){.texture = color, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP, .clear = {0.0f, 0.0f, 0.0f, 1.0f}};
+    pass.depthStencil = (BtrcGpuDepthStencilAttachment){
+        .texture = depth, .depthLoad = BTRC_GPU_LOAD_CLEAR, .depthStore = BTRC_GPU_STORE_KEEP,
+        .stencilLoad = BTRC_GPU_LOAD_DISCARD, .stencilStore = BTRC_GPU_STORE_DISCARD, .clearDepth = 1.0f,
+    };
+    pass.occlusionPool = pool;
+
+    /* Pass 1: lazy pre-pass reset on newly created pool. */
+    BtrcGpuBatch* batch = begin();
+    succeeded(vk->batch_render_begin(batch, &pass, &error), &error, "batch_render_begin");
+    vk->batch_set_vertex_buffer(batch, 0, corners, 0);
+    vk->batch_set_vertex_buffer(batch, 1, placements, 0);
+
+    Draw nearDraw, farDraw, frontDraw;
+    float transform[16];
+    /* Slot 0 (precise): 16x12 scissored quad at depth 0.25 -> 192 samples. */
+    draw_init(&nearDraw, &tintQuad__gpu, bias, 1.0f);
+    memcpy(transform, IDENTITY, sizeof transform);
+    transform[11] = 0.25f;
+    transform[14] = 0.25f;
+    memcpy(nearDraw.vertexUniforms + STRUCT_placeQuad_GpuUniforms_transform, transform, sizeof transform);
+    vk->batch_set_scissor(batch, 4u, 6u, 16u, 12u);
+    succeeded(vk->batch_occlusion_begin(batch, pool, 0u, true, &error), &error, "occlusion_begin 0");
+    succeeded(vk->batch_draw(batch, pipeline, &nearDraw.arguments, 6, 1, 0, 0, &error), &error, "near draw");
+    succeeded(vk->batch_occlusion_end(batch, pool, 0u, &error), &error, "occlusion_end 0");
+
+    /* Slot 1 (precise): same 16x12 region at depth 0.75 -> fully occluded -> 0 samples. */
+    draw_init(&farDraw, &tintQuad__gpu, bias, 1.0f);
+    memcpy(transform, IDENTITY, sizeof transform);
+    transform[11] = 0.75f;
+    transform[14] = 0.75f;
+    memcpy(farDraw.vertexUniforms + STRUCT_placeQuad_GpuUniforms_transform, transform, sizeof transform);
+    succeeded(vk->batch_occlusion_begin(batch, pool, 1u, true, &error), &error, "occlusion_begin 1");
+    succeeded(vk->batch_draw(batch, pipeline, &farDraw.arguments, 6, 1, 0, 0, &error), &error, "far occluded draw");
+    succeeded(vk->batch_occlusion_end(batch, pool, 1u, &error), &error, "occlusion_end 1");
+
+    /* Slot 2 (boolean): full quad at depth 0.10 -> passes -> > 0. */
+    draw_init(&frontDraw, &tintQuad__gpu, bias, 1.0f);
+    memcpy(transform, IDENTITY, sizeof transform);
+    transform[11] = 0.10f;
+    transform[14] = 0.10f;
+    memcpy(frontDraw.vertexUniforms + STRUCT_placeQuad_GpuUniforms_transform, transform, sizeof transform);
+    vk->batch_set_scissor(batch, 0u, 0u, SIDE, SIDE);
+    succeeded(vk->batch_occlusion_begin(batch, pool, 2u, false, &error), &error, "occlusion_begin 2");
+    succeeded(vk->batch_draw(batch, pipeline, &frontDraw.arguments, 6, 1, 0, 0, &error), &error, "boolean draw");
+    succeeded(vk->batch_occlusion_end(batch, pool, 2u, &error), &error, "occlusion_end 2");
+
+    vk->batch_render_end(batch);
+    submit_and_wait(batch);
+
+    uint64_t samples[4] = {99u, 99u, 99u, 99u};
+    succeeded(vk->occlusion_pool_read(device, pool, 0u, 4u, samples, &error), &error, "occlusion_pool_read pass 1");
+    if (samples[0] != 192u) { fail("occlusion slot 0 expected 192 samples, got %llu", (unsigned long long)samples[0]); }
+    if (samples[1] != 0u) { fail("occluded slot 1 expected 0 samples, got %llu", (unsigned long long)samples[1]); }
+    if (samples[2] == 0u) { fail("boolean slot 2 expected > 0 samples, got 0"); }
+    if (samples[3] != 0u) { fail("unwritten slot 3 expected 0 samples, got %llu", (unsigned long long)samples[3]); }
+
+    /* Pass 2: GPU batch_occlusion_reset clears all 4 slots; 8x4 scissor writes 32 to slot 0 only. */
+    batch = begin();
+    succeeded(vk->batch_occlusion_reset(batch, pool, 0u, 4u, &error), &error, "batch_occlusion_reset");
+    succeeded(vk->batch_render_begin(batch, &pass, &error), &error, "batch_render_begin 2");
+    vk->batch_set_vertex_buffer(batch, 0, corners, 0);
+    vk->batch_set_vertex_buffer(batch, 1, placements, 0);
+    vk->batch_set_scissor(batch, 2u, 2u, 8u, 4u);
+    succeeded(vk->batch_occlusion_begin(batch, pool, 0u, true, &error), &error, "occlusion_begin pass 2");
+    succeeded(vk->batch_draw(batch, pipeline, &frontDraw.arguments, 6, 1, 0, 0, &error), &error, "scissored draw");
+    succeeded(vk->batch_occlusion_end(batch, pool, 0u, &error), &error, "occlusion_end pass 2");
+    vk->batch_render_end(batch);
+    submit_and_wait(batch);
+
+    succeeded(vk->occlusion_pool_read(device, pool, 0u, 4u, samples, &error), &error, "occlusion_pool_read pass 2");
+    if (samples[0] != 32u) { fail("pass 2 slot 0 expected 32 samples, got %llu", (unsigned long long)samples[0]); }
+    if (samples[1] != 0u || samples[2] != 0u || samples[3] != 0u) {
+        fail("pass 2 reset slots held %llu, %llu, %llu", (unsigned long long)samples[1], (unsigned long long)samples[2], (unsigned long long)samples[3]);
+    }
+
+    /* Host reset zeroes slots cleanly without hanging on subsequent read. */
+    succeeded(vk->occlusion_pool_reset(device, pool, 0u, 4u, &error), &error, "occlusion_pool_reset");
+    succeeded(vk->occlusion_pool_read(device, pool, 0u, 4u, samples, &error), &error, "occlusion_pool_read after host reset");
+    if (samples[0] != 0u || samples[1] != 0u || samples[2] != 0u || samples[3] != 0u) {
+        fail("host reset left non-zero occlusion samples");
+    }
+
+    vk->occlusion_pool_destroy(pool);
+    vk->buffer_destroy(bias);
+    vk->buffer_destroy(placements);
+    vk->buffer_destroy(corners);
+    vk->pipeline_destroy(pipeline);
+    vk->texture_destroy(depth);
+    vk->texture_destroy(color);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -2254,6 +2385,8 @@ int main(int argc, char** argv) {
         case_viewport_and_scissor();
     } else if (strcmp(current, "separate_stencil") == 0) {
         case_separate_stencil();
+    } else if (strcmp(current, "occlusion_queries") == 0) {
+        case_occlusion_queries();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {

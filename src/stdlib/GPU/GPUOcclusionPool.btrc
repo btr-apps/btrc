@@ -1,0 +1,124 @@
+//! Hardware occlusion query pools for counting passing samples in render passes.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.GPU.Driver;
+import Library.GPU.GPUDevice;
+
+/// A fixed-size pool of hardware occlusion query slots owned by a GPU device.
+///
+/// Attach the pool to a render pass via `GPURenderTargets.occlusionPool`, wrap
+/// draws with `GPURenderPass.beginOcclusionQuery` / `endOcclusionQuery`, wait
+/// for the batch fence, and read back passing sample counts with `read` or
+/// `readOne`.
+///
+/// @example Create an occlusion query pool
+/// ```btrc no-run
+/// import Library.GPU.GPUDevice;
+/// import Library.GPU.GPUOcclusionPool;
+///
+/// var device = GPUDevice.openForCompute();
+/// var pool = GPUOcclusionPool.create(device, 8);
+/// pool.close();
+/// ```
+class GPUOcclusionPool {
+	private GPUDevice _device;
+	private BtrcGpuOcclusionPool* _pool = null;
+	private int _count = 0;
+
+	private GPUOcclusionPool(GPUDevice device, int count) {
+		if (count <= 0 || count > 65536) { throw "GPU occlusion pool count must be between 1 and 65536"; }
+		BtrcGpuError error = GPUDriver.noError();
+		self._pool = btrc_gpu_occlusion_pool_create(device.driverDevice(), (uint32_t)count, &error);
+		if (self._pool == null) { throw GPUDriver.describe(error); }
+		device.driverRetain();
+		self._device = device;
+		self._count = count;
+	}
+
+	/// Creates a hardware occlusion query pool with `count` slots (1 to 65536), initialized to zero.
+	/// @param device GPU device that owns the query pool
+	/// @param count number of query slots to allocate
+	/// @returns newly created occlusion query pool
+	class GPUOcclusionPool create(GPUDevice device, int count) { return GPUOcclusionPool(device, count); }
+
+	/// Returns the GPU device that owns this occlusion query pool.
+	public GPUDevice device() { return self._device; }
+
+	/// Returns the number of query slots in this pool.
+	public int count() { return self._count; }
+
+	/// Reports whether this occlusion query pool still owns its native handle.
+	public bool isOpen() { return self._pool != null; }
+
+	/// Borrows the native occlusion query pool handle while open.
+	public BtrcGpuOcclusionPool* driverPool() {
+		if (self._pool == null) { throw "GPU occlusion query pool is closed"; }
+		return self._pool;
+	}
+
+	private int resolveRange(int first, int count) {
+		if (first < 0 || first > self._count) { throw f"GPU occlusion query range starts at {first} outside {self._count} slots"; }
+		int resolved = count < 0 ? self._count - first : count;
+		if (resolved > self._count - first) { throw f"GPU occlusion query range [{first}, {first + resolved}) lies outside {self._count} slots"; }
+		return resolved;
+	}
+
+	/// Resets `count` slots starting at `first` to zero on the host (when no submitted batch is writing them).
+	/// A negative `count` resets through the end of the pool.
+	/// @param first starting query slot index
+	/// @param count number of slots to reset, or negative for the rest of the pool
+	public void reset(int first = 0, int count = -1) {
+		BtrcGpuOcclusionPool* pool = self.driverPool();
+		int resolved = self.resolveRange(first, count);
+		if (resolved == 0) { return; }
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_occlusion_pool_reset(self._device.driverDevice(), pool, (uint32_t)first, (uint32_t)resolved, &error)) {
+			throw GPUDriver.describe(error);
+		}
+	}
+
+	/// Reads back one occlusion query slot after its batch has completed.
+	/// @param slot query slot index to read
+	/// @returns passing sample count (or non-zero when recorded in boolean mode)
+	public long readOne(int slot) {
+		BtrcGpuOcclusionPool* pool = self.driverPool();
+		if (slot < 0 || slot >= self._count) { throw f"GPU occlusion query slot {slot} lies outside {self._count} slots"; }
+		uint64_t sample = 0ULL;
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_occlusion_pool_read(self._device.driverDevice(), pool, (uint32_t)slot, 1u, &sample, &error)) {
+			throw GPUDriver.describe(error);
+		}
+		return (long)sample;
+	}
+
+	/// Reads back `count` occlusion query slots starting at `first` after their batch has completed.
+	/// A negative `count` reads through the end of the pool.
+	/// @param first starting query slot index
+	/// @param count number of slots to read, or negative for the rest of the pool
+	/// @returns host array of sample counts
+	public Array<long> read(int first = 0, int count = -1) {
+		BtrcGpuOcclusionPool* pool = self.driverPool();
+		int resolved = self.resolveRange(first, count);
+		var result = new Array<long>(resolved);
+		if (resolved == 0) { return result; }
+		Bytes scratch = Bytes.zeros(resolved * 8);
+		uint64_t* raw = (uint64_t*)scratch.rawPointer();
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_occlusion_pool_read(self._device.driverDevice(), pool, (uint32_t)first, (uint32_t)resolved, raw, &error)) {
+			throw GPUDriver.describe(error);
+		}
+		for (int index = 0; index < resolved; index++) { result.set(index, (long)raw[index]); }
+		return result;
+	}
+
+	/// Releases this occlusion query pool and its device reference.
+	public void close() {
+		if (self._pool == null) { return; }
+		btrc_gpu_occlusion_pool_destroy(self._pool);
+		self._pool = null;
+		self._device.driverRelease();
+	}
+
+	public void __del__() { self.close(); }
+}

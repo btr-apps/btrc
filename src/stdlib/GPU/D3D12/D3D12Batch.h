@@ -38,7 +38,10 @@ typedef enum BdxOp {
     BDX_OP_DRAW_INDEXED,
     BDX_OP_DRAW_INDIRECT,
     BDX_OP_PRESENT,
-    BDX_OP_MIPMAPS
+    BDX_OP_MIPMAPS,
+    BDX_OP_OCCLUSION_RESET,
+    BDX_OP_OCCLUSION_BEGIN,
+    BDX_OP_OCCLUSION_END
 } BdxOp;
 
 /* One bound resource of a call, resolved to its pipeline stage and row. */
@@ -137,6 +140,18 @@ typedef struct BdxCommand {
             uint32_t damageCount;
             BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
         } present;
+        struct {
+            BtrcGpuOcclusionPool* pool;
+            uint32_t first;
+            uint32_t count;
+            ID3D12Resource* zeros;
+            uint64_t zerosOffset;
+        } occlusionReset;
+        struct {
+            BtrcGpuOcclusionPool* pool;
+            uint32_t slot;
+            bool precise;
+        } occlusion;
         struct {
             BtrcGpuTexture* texture;
             ID3D12PipelineState* state;
@@ -493,7 +508,8 @@ static bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassD
     }
     /* References taken before a failure stay with the batch, which is
      * harmless: they only delay a destroyed attachment's release. */
-    bool referenced = bdx_reference(batch, depth != NULL ? &depth->object : NULL, error);
+    bool referenced = bdx_reference(batch, depth != NULL ? &depth->object : NULL, error)
+        && bdx_reference(batch, descriptor->occlusionPool != NULL ? &descriptor->occlusionPool->object : NULL, error);
     for (uint32_t index = 0; index < descriptor->colorCount && referenced; index++) {
         const BtrcGpuColorAttachment* color = &descriptor->colors[index];
         referenced = bdx_reference(batch, &color->texture->object, error) && bdx_reference(batch, color->resolve != NULL ? &color->resolve->object : NULL, error);
@@ -511,6 +527,50 @@ static BdxCommand* bdx_setter(BtrcGpuBatch* batch, uint32_t op) { return bdx_com
 static void bdx_batch_render_end(BtrcGpuBatch* batch) {
     bdx_setter(batch, BDX_OP_RENDER_END);
     batch->inPass = false;
+}
+
+static bool bdx_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    uint64_t bytes = (uint64_t)count * sizeof(uint64_t);
+    D3D12_GPU_VIRTUAL_ADDRESS staged = bdx_ring_stage(batch, NULL, bytes, error);
+    if (staged == 0) { return false; }
+    BdxCommand* command = bdx_command(batch, BDX_OP_OCCLUSION_RESET, error);
+    if (command == NULL) { return false; }
+    if (!bdx_reference(batch, &pool->object, error)) {
+        bdx_command_drop(batch);
+        return false;
+    }
+    command->u.occlusionReset.pool = pool;
+    command->u.occlusionReset.first = first;
+    command->u.occlusionReset.count = count;
+    command->u.occlusionReset.zeros = batch->chunks->resource;
+    command->u.occlusionReset.zerosOffset = staged - batch->chunks->address;
+    return true;
+}
+
+static bool bdx_batch_occlusion_begin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error) {
+    BdxCommand* command = bdx_command(batch, BDX_OP_OCCLUSION_BEGIN, error);
+    if (command == NULL) { return false; }
+    if (!bdx_reference(batch, &pool->object, error)) {
+        bdx_command_drop(batch);
+        return false;
+    }
+    command->u.occlusion.pool = pool;
+    command->u.occlusion.slot = slot;
+    command->u.occlusion.precise = precise;
+    return true;
+}
+
+static bool bdx_batch_occlusion_end(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error) {
+    BdxCommand* command = bdx_command(batch, BDX_OP_OCCLUSION_END, error);
+    if (command == NULL) { return false; }
+    if (!bdx_reference(batch, &pool->object, error)) {
+        bdx_command_drop(batch);
+        return false;
+    }
+    command->u.occlusion.pool = pool;
+    command->u.occlusion.slot = slot;
+    command->u.occlusion.precise = false;
+    return true;
 }
 
 static void bdx_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
@@ -657,6 +717,7 @@ typedef struct BdxEncoder {
     const BdxPass* pass;
     /* The pipeline and root signature last set, to skip repeats. */
     BtrcGpuPipeline* pipeline;
+    D3D12_QUERY_TYPE occlusionType;
 } BdxEncoder;
 
 static void bdx_barriers_flush(BdxEncoder* encoder) {
@@ -1397,6 +1458,36 @@ static bool bdx_encode(BdxEncoder* encoder, BtrcGpuError* error) {
             case BDX_OP_MIPMAPS:
                 if (!bdx_encode_mipmaps(encoder, command, error)) { return false; }
                 break;
+            case BDX_OP_OCCLUSION_RESET:
+                ID3D12GraphicsCommandList_CopyBufferRegion(
+                    list,
+                    command->u.occlusionReset.pool->readback,
+                    (UINT64)command->u.occlusionReset.first * sizeof(uint64_t),
+                    command->u.occlusionReset.zeros,
+                    command->u.occlusionReset.zerosOffset,
+                    (UINT64)command->u.occlusionReset.count * sizeof(uint64_t));
+                memset(command->u.occlusionReset.pool->written + command->u.occlusionReset.first, 0, (size_t)command->u.occlusionReset.count);
+                break;
+            case BDX_OP_OCCLUSION_BEGIN: {
+                D3D12_QUERY_TYPE type = command->u.occlusion.precise ? D3D12_QUERY_TYPE_OCCLUSION : D3D12_QUERY_TYPE_BINARY_OCCLUSION;
+                encoder->occlusionType = type;
+                ID3D12GraphicsCommandList_BeginQuery(list, command->u.occlusion.pool->heap, type, command->u.occlusion.slot);
+                break;
+            }
+            case BDX_OP_OCCLUSION_END: {
+                D3D12_QUERY_TYPE type = encoder->occlusionType;
+                ID3D12GraphicsCommandList_EndQuery(list, command->u.occlusion.pool->heap, type, command->u.occlusion.slot);
+                ID3D12GraphicsCommandList_ResolveQueryData(
+                    list,
+                    command->u.occlusion.pool->heap,
+                    type,
+                    command->u.occlusion.slot,
+                    1u,
+                    command->u.occlusion.pool->readback,
+                    (UINT64)command->u.occlusion.slot * sizeof(uint64_t));
+                command->u.occlusion.pool->written[command->u.occlusion.slot] = 1u;
+                break;
+            }
             default: break;
         }
     }

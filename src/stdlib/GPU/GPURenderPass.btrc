@@ -4,6 +4,7 @@ import Library.Core.Collections.Vector;
 import Library.GPU.Driver;
 import Library.GPU.GPUBuffer;
 import Library.GPU.GPUDevice;
+import Library.GPU.GPUOcclusionPool;
 import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUTexture;
 
@@ -31,6 +32,7 @@ class GPURenderTargets {
 	private BtrcGpuRenderPassDescriptor _descriptor;
 	private Vector<GPUTexture2D> _textures = [];
 	private Vector<GPUTexture2DArray> _layers = [];
+	private GPUOcclusionPool? _occlusionPool = null;
 
 	/// Starts with an empty attachment descriptor.
 	public GPURenderTargets() { memset(&self._descriptor, 0, sizeof(BtrcGpuRenderPassDescriptor)); }
@@ -42,6 +44,7 @@ class GPURenderTargets {
 		memset(&self._descriptor, 0, sizeof(BtrcGpuRenderPassDescriptor));
 		self._textures.clear();
 		self._layers.clear();
+		self._occlusionPool = null;
 	}
 
 	private uint32_t nextColor() {
@@ -110,6 +113,15 @@ class GPURenderTargets {
 		if (self._descriptor.depthStencil.texture == null) { throw "GPU render targets have no depth target to discard"; }
 		self._descriptor.depthStencil.depthStore = (uint32_t)BTRC_GPU_STORE_DISCARD;
 		self._descriptor.depthStencil.stencilStore = (uint32_t)BTRC_GPU_STORE_DISCARD;
+		return self;
+	}
+
+	/// Attaches an occlusion query pool for `beginOcclusionQuery` / `endOcclusionQuery` calls in this pass.
+	/// @param pool occlusion query pool to attach to the pass
+	/// @returns this render targets builder for chaining
+	public GPURenderTargets occlusionPool(GPUOcclusionPool pool) {
+		self._descriptor.occlusionPool = pool.driverPool();
+		self._occlusionPool = pool;
 		return self;
 	}
 
@@ -186,6 +198,25 @@ class GPURenderPass {
 	public void setStencilReferenceSeparate(int frontReference, int backReference) {
 		if (frontReference < 0 || backReference < 0) { throw "GPU stencil reference must not be negative"; }
 		btrc_gpu_batch_set_stencil_reference_separate(self.open(), (uint32_t)frontReference, (uint32_t)backReference);
+	}
+
+	/// Begins a hardware occlusion query on `slot` of `pool` (which must be attached to this pass's targets).
+	/// @param pool occlusion query pool attached to this render pass
+	/// @param slot query slot index within the pool
+	/// @param precise when true counts exact passing samples; when false reports zero or non-zero
+	public void beginOcclusionQuery(GPUOcclusionPool pool, int slot, bool precise = true) {
+		if (slot < 0) { throw "GPU occlusion query slot must not be negative"; }
+		BtrcGpuError error = GPUDriver.noError();
+		self.recorded(btrc_gpu_batch_occlusion_begin(self.open(), pool.driverPool(), (uint32_t)slot, precise, &error), error);
+	}
+
+	/// Ends the active hardware occlusion query on `slot` of `pool`.
+	/// @param pool occlusion query pool attached to this render pass
+	/// @param slot query slot index matching the active beginOcclusionQuery call
+	public void endOcclusionQuery(GPUOcclusionPool pool, int slot) {
+		if (slot < 0) { throw "GPU occlusion query slot must not be negative"; }
+		BtrcGpuError error = GPUDriver.noError();
+		self.recorded(btrc_gpu_batch_occlusion_end(self.open(), pool.driverPool(), (uint32_t)slot, &error), error);
 	}
 
 	/// The buffer feeds the `index`th `@vertexInput` parameter.

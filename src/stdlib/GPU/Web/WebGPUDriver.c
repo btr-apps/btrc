@@ -147,6 +147,13 @@ struct BtrcGpuSurface {
     BtrcGpuTexture frame;
 };
 
+struct BtrcGpuOcclusionPool {
+    BtrcGpuDevice* device;
+    int id;
+    uint32_t count;
+    uint64_t* mirror;
+};
+
 EM_JS_DEPS(btrc_webgpu_driver, "$UTF8ToString,$stringToUTF8")
 
 /* ------------------------------------------------------------------ */
@@ -306,7 +313,7 @@ EM_JS(void, btrcWgInstallResources, (void), {
 	/* Releases a destroyed buffer or texture once no batch that recorded it
 	 * is still open or running and the device's submitted work is done. */
 	G.doom = function(object) {
-		if (object.holds > 0) { object.doomed = true; } else { G.afterWork(object.dev, function() { object.gpu.destroy(); }); }
+		if (object.holds > 0) { object.doomed = true; } else { G.afterWork(object.dev, function() { object.gpu.destroy(); if (object.resolveBuffer) { object.resolveBuffer.destroy(); } }); }
 	};
 	/* A batch that recorded the buffer still gets the host's last bytes;
 	 * the mirror itself is freed by the caller. */
@@ -637,7 +644,7 @@ EM_JS(void, btrcWgInstallBatches, (void), {
 	G.batchBegin = function(devId, errorPtr) {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
-		return G.put({ kind: "batch", dev: dev, commands: [], uses: new Map(), held: new Set(), chunks: [], chunk: null, cursor: 0, dedicated: [] });
+		return G.put({ kind: "batch", dev: dev, commands: [], uses: new Map(), occlusions: new Map(), held: new Set(), chunks: [], chunk: null, cursor: 0, dedicated: [] });
 	};
 	/* Keeps a buffer or texture the batch records alive until the batch is
 	 * discarded or its work is done, whenever the caller destroys it. */
@@ -921,6 +928,8 @@ EM_JS(void, btrcWgInstallPasses, (void), {
 		});
 		if (HEAPU32[d]) { G.hold(batch, G.get(HEAPU32[d])); }
 		var depth = HEAPU32[d] ? { texture: G.get(HEAPU32[d]), depthLoad: HEAPU32[d + 1], depthStore: HEAPU32[d + 2], stencilLoad: HEAPU32[d + 3], stencilStore: HEAPU32[d + 4], stencilClear: HEAPU32[d + 5] } : null;
+		var occlusion = HEAPU32[d + 6] ? G.get(HEAPU32[d + 6]) : null;
+		if (occlusion) { G.hold(batch, occlusion); }
 		batch.commands.push(function(E) {
 			E.endCompute();
 			var descriptor = { colorAttachments: colors.map(function(color) {
@@ -937,6 +946,7 @@ EM_JS(void, btrcWgInstallPasses, (void), {
 					descriptor.depthStencilAttachment.stencilClearValue = depth.stencilClear;
 				}
 			}
+			if (occlusion) { descriptor.occlusionQuerySet = occlusion.gpu; }
 			E.render = E.commands().beginRenderPass(descriptor);
 			E.indexFormat = null;
 		});
@@ -1052,6 +1062,7 @@ EM_JS(void, btrcWgInstallEncode, (void), {
 		batch.uses.forEach(function(use, buffer) { G.flush(buffer); });
 		batch.commands.forEach(function(command) { command(E); });
 		E.endCompute();
+		G.resolveOcclusions(E, batch, downloads);
 		/* What the commands wrote goes back to the mirrors after them. */
 		batch.uses.forEach(function(use, buffer) {
 			if (!buffer.mirror || use.end <= use.begin) { return; }
@@ -1265,6 +1276,73 @@ EM_JS(void, btrcWgInstallSurfaceConfigure, (void), {
 	};
 })
 
+EM_JS(void, btrcWgInstallOcclusion, (void), {
+	var G = Module.btrcGpu;
+	G.occlusionPoolCreate = function(devId, count, mirrorPtr, errorPtr) {
+		var dev = G.get(devId);
+		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
+		var querySet = null;
+		var resolveBuffer = null;
+		try {
+			querySet = dev.device.createQuerySet({ type: "occlusion", count: count });
+			resolveBuffer = dev.device.createBuffer({ label: "btrc occlusion resolve", size: count * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+		} catch (error) {
+			if (querySet) { querySet.destroy(); }
+			if (resolveBuffer) { resolveBuffer.destroy(); }
+			return G.fail(errorPtr, 4, "WebGPU: cannot create an occlusion query pool: " + G.reason(error));
+		}
+		return G.put({ kind: "occlusionPool", dev: dev, gpu: querySet, resolveBuffer: resolveBuffer, count: count, mirror: mirrorPtr, alive: true, holds: 0, doomed: false });
+	};
+	G.occlusionPoolDestroy = function(id) {
+		var pool = G.get(id);
+		G.drop(id);
+		pool.alive = false;
+		pool.mirror = 0;
+		G.doom(pool);
+	};
+	G.batchOcclusionReset = function(batchId, poolId, first, count) {
+		var batch = G.get(batchId);
+		var pool = G.get(poolId);
+		G.hold(batch, pool);
+		batch.commands.push(function() {
+			if (pool.alive && pool.mirror) { HEAPU8.fill(0, pool.mirror + first * 8, pool.mirror + (first + count) * 8); }
+		});
+	};
+	G.batchOcclusionBegin = function(batchId, poolId, slot) {
+		var batch = G.get(batchId);
+		var pool = G.get(poolId);
+		G.hold(batch, pool);
+		var set = batch.occlusions.get(pool);
+		if (!set) {
+			set = new Set();
+			batch.occlusions.set(pool, set);
+		}
+		set.add(slot);
+		batch.commands.push(function(E) { E.render.beginOcclusionQuery(slot); });
+	};
+	G.batchOcclusionEnd = function(batchId) {
+		G.get(batchId).commands.push(function(E) { E.render.endOcclusionQuery(); });
+	};
+	G.resolveOcclusions = function(E, batch, downloads) {
+		batch.occlusions.forEach(function(slotSet, pool) {
+			var slots = Array.from(slotSet).sort(function(a, b) { return a - b; });
+			var i = 0;
+			while (i < slots.length) {
+				var start = slots[i];
+				var end = start + 1;
+				i++;
+				while (i < slots.length && slots[i] === end) { end++; i++; }
+				var begin = start * 8;
+				var length = (end - start) * 8;
+				E.commands().resolveQuerySet(pool.gpu, start, end - start, pool.resolveBuffer, begin);
+				var staging = G.staging(batch.dev, length);
+				E.commands().copyBufferToBuffer(pool.resolveBuffer, begin, staging, 0, length);
+				downloads.push({ buffer: pool, staging: staging, begin: begin, end: begin + length, length: length, mapped: false });
+			}
+		});
+	};
+})
+
 /* ------------------------------------------------------------------ */
 /* The C to JavaScript calls                                           */
 /* ------------------------------------------------------------------ */
@@ -1314,6 +1392,11 @@ EM_JS(int, btrcWgSurfaceConfigure, (int surface, int width, int height, int form
 EM_JS(int, btrcWgSurfaceAcquire, (int surface, uint32_t* frame, BtrcGpuError* error), { return Module.btrcGpu.surfaceAcquire(surface, frame, error); })
 EM_JS(int, btrcWgSurfaceSpaces, (int surface), { return Module.btrcGpu.canvasSpaces(Module.btrcGpu.get(surface).dev); })
 EM_JS(void, btrcWgSurfaceDestroy, (int surface), { Module.btrcGpu.surfaceDestroy(surface); })
+EM_JS(int, btrcWgOcclusionPoolCreate, (int device, int count, uint64_t* mirror, BtrcGpuError* error), { return Module.btrcGpu.occlusionPoolCreate(device, count, mirror, error); })
+EM_JS(void, btrcWgOcclusionPoolDestroy, (int pool), { Module.btrcGpu.occlusionPoolDestroy(pool); })
+EM_JS(void, btrcWgBatchOcclusionReset, (int batch, int pool, int first, int count), { Module.btrcGpu.batchOcclusionReset(batch, pool, first, count); })
+EM_JS(void, btrcWgBatchOcclusionBegin, (int batch, int pool, int slot), { Module.btrcGpu.batchOcclusionBegin(batch, pool, slot); })
+EM_JS(void, btrcWgBatchOcclusionEnd, (int batch), { Module.btrcGpu.batchOcclusionEnd(batch); })
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -1356,6 +1439,7 @@ static void wg_install(void) {
     btrcWgInstallFences();
     btrcWgInstallSurfaces();
     btrcWgInstallSurfaceConfigure();
+    btrcWgInstallOcclusion();
     installed = true;
 }
 
@@ -1529,6 +1613,49 @@ static BtrcGpuSampler* wg_sampler_create(BtrcGpuDevice* device, const BtrcGpuSam
 static void wg_sampler_destroy(BtrcGpuSampler* sampler) {
     btrcWgDrop(sampler->id);
     free(sampler);
+}
+
+static BtrcGpuOcclusionPool* wg_occlusion_pool_create(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error) {
+    BtrcGpuOcclusionPool* pool = calloc(1u, sizeof *pool);
+    if (pool == NULL) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating an occlusion query pool");
+        return NULL;
+    }
+    pool->mirror = calloc((size_t)count, sizeof(uint64_t));
+    if (pool->mirror == NULL) {
+        free(pool);
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory allocating an occlusion query mirror");
+        return NULL;
+    }
+    pool->device = device;
+    pool->count = count;
+    pool->id = btrcWgOcclusionPoolCreate(device->id, (int)count, pool->mirror, error);
+    if (pool->id == 0) {
+        free(pool->mirror);
+        free(pool);
+        return NULL;
+    }
+    return pool;
+}
+
+static void wg_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool) {
+    if (pool == NULL) { return; }
+    btrcWgOcclusionPoolDestroy(pool->id);
+    free(pool->mirror);
+    free(pool);
+}
+
+static bool wg_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    (void)device;
+    (void)error;
+    memset(pool->mirror + first, 0, (size_t)count * sizeof(uint64_t));
+    return true;
+}
+
+static bool wg_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
+    if (btrcWgDeviceLost(device->id, error) != 0) { return false; }
+    memcpy(outSamples, pool->mirror + first, (size_t)count * sizeof(uint64_t));
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1832,7 +1959,7 @@ static bool wg_batch_generate_mipmaps(BtrcGpuBatch* batch, BtrcGpuTexture* textu
 }
 
 static bool wg_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
-    uint32_t words[1u + BTRC_GPU_MAX_COLOR_TARGETS * 6u + 6u];
+    uint32_t words[1u + BTRC_GPU_MAX_COLOR_TARGETS * 6u + 7u];
     float clears[BTRC_GPU_MAX_COLOR_TARGETS * 4u];
     uint32_t* depth = &words[1u + descriptor->colorCount * 6u];
     (void)error;
@@ -1858,11 +1985,34 @@ static bool wg_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDe
         depth[4] = descriptor->depthStencil.stencilStore;
         depth[5] = descriptor->depthStencil.clearStencil;
     }
+    depth[6] = descriptor->occlusionPool != NULL ? (uint32_t)descriptor->occlusionPool->id : 0u;
     btrcWgRenderBegin(batch->id, words, clears, (double)descriptor->depthStencil.clearDepth);
     return true;
 }
 
 static void wg_batch_render_end(BtrcGpuBatch* batch) { btrcWgRenderEnd(batch->id); }
+
+static bool wg_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    (void)error;
+    btrcWgBatchOcclusionReset(batch->id, pool->id, (int)first, (int)count);
+    return true;
+}
+
+static bool wg_batch_occlusion_begin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error) {
+    /* WebGPU occlusion queries are boolean (0 or non-zero). */
+    (void)precise;
+    (void)error;
+    btrcWgBatchOcclusionBegin(batch->id, pool->id, (int)slot);
+    return true;
+}
+
+static bool wg_batch_occlusion_end(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error) {
+    (void)pool;
+    (void)slot;
+    (void)error;
+    btrcWgBatchOcclusionEnd(batch->id);
+    return true;
+}
 
 static void wg_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
     btrcWgSetViewport(batch->id, (double)x, (double)y, (double)width, (double)height, (double)minDepth, (double)maxDepth);
@@ -2074,6 +2224,13 @@ static const BtrcGpuDriver wg_driver = {
     .batch_texture_share = NULL,
     .batch_set_blend_constants = wg_batch_set_blend_constants,
     .batch_set_stencil_reference_separate = wg_batch_set_stencil_reference_separate,
+    .occlusion_pool_create = wg_occlusion_pool_create,
+    .occlusion_pool_destroy = wg_occlusion_pool_destroy,
+    .occlusion_pool_reset = wg_occlusion_pool_reset,
+    .batch_occlusion_reset = wg_batch_occlusion_reset,
+    .batch_occlusion_begin = wg_batch_occlusion_begin,
+    .batch_occlusion_end = wg_batch_occlusion_end,
+    .occlusion_pool_read = wg_occlusion_pool_read,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

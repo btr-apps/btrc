@@ -1007,6 +1007,109 @@ static void caseGeneralBlendAndDepthOnly(void) {
 	sceneDestroy(&scene);
 }
 
+/* Hardware occlusion queries: counting mode with discard + depth occlusion,
+ * boolean mode, untouched reset slots, and GPU-timeline batch reset. */
+static void caseOcclusionQueries(void) {
+	Scene scene = sceneCreate();
+	/* Same two half-width quads as caseTargetsAndDepth: columns 8..39 and 24..55.
+	 * splitTargets__gpu discards each quad's right quarter (8 columns), leaving
+	 * 24 x 48 = 1152 passing samples for instance 0. */
+	static const float offsets[4] = {-0.25f, 0.0f, 0.25f, 0.0f};
+	memcpy(harnessDriver->buffer_contents(scene.instances), offsets, sizeof offsets);
+	BtrcGpuTexture* color = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, WIDTH, HEIGHT, 1u, 1u, 1u, TARGET_USAGE);
+	BtrcGpuTexture* ids = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_R32_UINT, WIDTH, HEIGHT, 1u, 1u, 1u, TARGET_USAGE);
+	BtrcGpuTexture* depth = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_DEPTH32_FLOAT, WIDTH, HEIGHT, 1u, 1u, 1u,
+		BTRC_GPU_TEXTURE_RENDER_TARGET);
+	BtrcGpuOcclusionPool* pool = harnessDriver->occlusion_pool_create(harnessDevice, 4u, &harnessError);
+	HARNESS_CHECK(pool != NULL, "%s", harnessError.message);
+
+	BtrcGpuRenderPipelineDescriptor descriptor = {
+		.vertex = &placeCorner__gpu,
+		.pixel = &splitTargets__gpu,
+		.colorTargetCount = 2u,
+		.colorFormats = {BTRC_GPU_FORMAT_RGBA8_UNORM, BTRC_GPU_FORMAT_R32_UINT},
+		.blend = {BTRC_GPU_BLEND_NONE, BTRC_GPU_BLEND_NONE},
+		.depthStencilFormat = BTRC_GPU_FORMAT_DEPTH32_FLOAT,
+		.depthCompare = BTRC_GPU_COMPARE_LESS,
+		.depthWrite = true,
+		.topology = BTRC_GPU_TOPOLOGY_TRIANGLE_LIST,
+		.cullMode = BTRC_GPU_CULL_NONE,
+		.frontFace = BTRC_GPU_FRONT_COUNTER_CLOCKWISE,
+		.sampleCount = 1u,
+	};
+	BtrcGpuPipeline* pipeline = renderPipeline(&descriptor);
+	BtrcGpuRenderPassDescriptor pass = {.colorCount = 2u, .occlusionPool = pool};
+	pass.colors[0] = (BtrcGpuColorAttachment){.texture = color, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP, .clear = {0.0f, 0.0f, 0.0f, 1.0f}};
+	pass.colors[1] = (BtrcGpuColorAttachment){.texture = ids, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP, .clear = {0.0f, 0.0f, 0.0f, 0.0f}};
+	pass.depthStencil = (BtrcGpuDepthStencilAttachment){
+		.texture = depth,
+		.depthLoad = BTRC_GPU_LOAD_CLEAR,
+		.depthStore = BTRC_GPU_STORE_KEEP,
+		.stencilLoad = BTRC_GPU_LOAD_DISCARD,
+		.stencilStore = BTRC_GPU_STORE_DISCARD,
+		.clearDepth = 1.0f,
+	};
+	BtrcGpuArguments arguments = {.shaders = {&placeCorner__gpu, &splitTargets__gpu}, .uniforms = {scene.place, NULL}};
+
+	BtrcGpuBatch* batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass, &harnessError), "%s", harnessError.message);
+	bindQuad(batch, &scene);
+
+	/* Slot 0 (precise): near quad at z=0.25 with right-quarter discard -> 24 * 48 = 1152 samples. */
+	sceneDepth(&scene, 0.25f);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_begin(batch, pool, 0u, true, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_end(batch, pool, 0u, &harnessError), "%s", harnessError.message);
+
+	/* Slot 1 (precise): same quad at z=0.75 behind z=0.25 -> 0 passing samples. */
+	sceneDepth(&scene, 0.75f);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_begin(batch, pool, 1u, true, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_end(batch, pool, 1u, &harnessError), "%s", harnessError.message);
+
+	/* Slot 2 (boolean): partially visible offset quad at z=0.50 -> non-zero. */
+	sceneDepth(&scene, 0.50f);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_begin(batch, pool, 2u, false, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 1u, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_end(batch, pool, 2u, &harnessError), "%s", harnessError.message);
+
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+
+	uint64_t samples[4] = {99u, 99u, 99u, 99u};
+	HARNESS_CHECK(harnessDriver->occlusion_pool_read(harnessDevice, pool, 0u, 4u, samples, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(samples[0] == 24u * HEIGHT, "slot 0 counted %llu samples, expected %u", (unsigned long long)samples[0], 24u * HEIGHT);
+	HARNESS_CHECK(samples[1] == 0u, "occluded slot 1 counted %llu samples, expected 0", (unsigned long long)samples[1]);
+	HARNESS_CHECK(samples[2] > 0u, "boolean slot 2 counted 0 samples, expected > 0");
+	HARNESS_CHECK(samples[3] == 0u, "untouched slot 3 counted %llu samples, expected 0", (unsigned long long)samples[3]);
+
+	/* Second batch: GPU-timeline reset zeroes all slots; scissored 8x8 quad counts 64 samples in slot 0. */
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_occlusion_reset(batch, pool, 0u, 4u, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass, &harnessError), "%s", harnessError.message);
+	bindQuad(batch, &scene);
+	harnessDriver->batch_set_scissor(batch, 12u, 10u, 8u, 8u);
+	sceneDepth(&scene, 0.25f);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_begin(batch, pool, 0u, true, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_draw(batch, pipeline, &arguments, 6u, 1u, 0u, 0u, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_occlusion_end(batch, pool, 0u, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	harnessFinish(batch);
+
+	HARNESS_CHECK(harnessDriver->occlusion_pool_read(harnessDevice, pool, 0u, 4u, samples, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(samples[0] == 64u, "scissored slot 0 counted %llu samples, expected 64", (unsigned long long)samples[0]);
+	HARNESS_CHECK(samples[1] == 0u && samples[2] == 0u && samples[3] == 0u,
+		"reset slots held %llu, %llu, %llu instead of 0",
+		(unsigned long long)samples[1], (unsigned long long)samples[2], (unsigned long long)samples[3]);
+
+	harnessDriver->occlusion_pool_destroy(pool);
+	harnessDriver->pipeline_destroy(pipeline);
+	harnessDriver->texture_destroy(depth);
+	harnessDriver->texture_destroy(ids);
+	harnessDriver->texture_destroy(color);
+	sceneDestroy(&scene);
+}
+
 int main(int argc, char** argv) {
 	static const HarnessCase cases[] = {
 		{"instanced_draw", caseInstanced},
@@ -1021,6 +1124,7 @@ int main(int argc, char** argv) {
 		{"surface", caseSurface},
 		{"shared_texture", caseSharedTexture},
 		{"general_blend_and_depth_only", caseGeneralBlendAndDepthOnly},
+		{"occlusion_queries", caseOcclusionQueries},
 	};
 	@autoreleasepool {
 		return harnessMain(argc, argv, cases, sizeof cases / sizeof cases[0]);

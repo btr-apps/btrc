@@ -84,7 +84,8 @@ typedef enum BdxKind {
     BDX_KIND_BUFFER = 1,
     BDX_KIND_TEXTURE = 2,
     BDX_KIND_SAMPLER = 3,
-    BDX_KIND_PIPELINE = 4
+    BDX_KIND_PIPELINE = 4,
+    BDX_KIND_OCCLUSION_POOL = 5
 } BdxKind;
 
 /* The head of every object a batch can reference. `uses` counts the batches
@@ -280,6 +281,16 @@ struct BtrcGpuSampler {
     BdxObject object;
     BtrcGpuDevice* device;
     ID3D12DescriptorHeap* heap; /* one CPU-only sampler descriptor */
+};
+
+struct BtrcGpuOcclusionPool {
+    BdxObject object;
+    BtrcGpuDevice* device;
+    ID3D12QueryHeap* heap;
+    ID3D12Resource* readback;
+    const uint64_t* values;
+    uint8_t* written;
+    uint32_t count;
 };
 
 /* Where one binding row of a stage goes in the root signature. */
@@ -1286,6 +1297,89 @@ static void bdx_sampler_destroy(BtrcGpuSampler* sampler) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Occlusion query pools                                               */
+/* ------------------------------------------------------------------ */
+
+static void bdx_occlusion_pool_free(BtrcGpuOcclusionPool* pool) {
+    if (pool->readback != NULL) {
+        D3D12_RANGE none = {0, 0};
+        ID3D12Resource_Unmap(pool->readback, 0, &none);
+        ID3D12Resource_Release(pool->readback);
+    }
+    if (pool->heap != NULL) { ID3D12QueryHeap_Release(pool->heap); }
+    free(pool->written);
+    free(pool);
+}
+
+static BtrcGpuOcclusionPool* bdx_occlusion_pool_create(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error) {
+    BtrcGpuOcclusionPool* pool = calloc(1u, sizeof *pool);
+    if (pool == NULL) {
+        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating an occlusion query pool");
+        return NULL;
+    }
+    pool->written = calloc((size_t)count, 1u);
+    if (pool->written == NULL) {
+        free(pool);
+        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory tracking an occlusion query pool");
+        return NULL;
+    }
+    pool->object.kind = BDX_KIND_OCCLUSION_POOL;
+    pool->device = device;
+    pool->count = count;
+    D3D12_QUERY_HEAP_DESC queries = {.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION, .Count = count};
+    HRESULT result = ID3D12Device_CreateQueryHeap(device->device, &queries, &bdx_IID_ID3D12QueryHeap, (void**)&pool->heap);
+    if (!bdx_check(device, result, "ID3D12Device::CreateQueryHeap (occlusion)", error)) {
+        bdx_occlusion_pool_free(pool);
+        return NULL;
+    }
+    D3D12_HEAP_PROPERTIES readback = {.Type = D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC desc = bdx_buffer_desc((uint64_t)count * sizeof(uint64_t), D3D12_RESOURCE_FLAG_NONE);
+    result = ID3D12Device_CreateCommittedResource(device->device, &readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &bdx_IID_ID3D12Resource, (void**)&pool->readback);
+    if (!bdx_check(device, result, "ID3D12Device::CreateCommittedResource (occlusion readback)", error)) {
+        bdx_occlusion_pool_free(pool);
+        return NULL;
+    }
+    void* mapped = NULL;
+    result = ID3D12Resource_Map(pool->readback, 0, NULL, &mapped);
+    if (!bdx_check(device, result, "ID3D12Resource::Map (occlusion readback)", error)) {
+        ID3D12Resource_Release(pool->readback);
+        pool->readback = NULL;
+        bdx_occlusion_pool_free(pool);
+        return NULL;
+    }
+    pool->values = mapped;
+    return pool;
+}
+
+static void bdx_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool) {
+    if (pool == NULL) { return; }
+    bdx_collect(pool->device);
+    if (pool->object.uses == 0) {
+        bdx_occlusion_pool_free(pool);
+    } else {
+        pool->object.destroyed = true;
+    }
+}
+
+static bool bdx_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    (void)device;
+    (void)error;
+    memset(pool->written + first, 0, (size_t)count);
+    return true;
+}
+
+static bool bdx_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
+    if (atomic_load(&device->lost)) {
+        bdx_fail(error, BTRC_GPU_DEVICE_LOST, "Direct3D 12: the device was lost");
+        return false;
+    }
+    for (uint32_t index = 0u; index < count; index++) {
+        outSamples[index] = pool->written[first + index] != 0u ? pool->values[first + index] : 0u;
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Pipelines                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -1819,6 +1913,7 @@ static void bdx_object_unuse(BdxObject* object) {
         case BDX_KIND_BUFFER: bdx_buffer_free((BtrcGpuBuffer*)object); break;
         case BDX_KIND_TEXTURE: bdx_texture_free((BtrcGpuTexture*)object); break;
         case BDX_KIND_SAMPLER: bdx_sampler_free((BtrcGpuSampler*)object); break;
+        case BDX_KIND_OCCLUSION_POOL: bdx_occlusion_pool_free((BtrcGpuOcclusionPool*)object); break;
         default: bdx_pipeline_free((BtrcGpuPipeline*)object); break;
     }
 }
@@ -1964,6 +2059,13 @@ static const BtrcGpuDriver bdx_driver = {
     /* Hardware Direct3D 12 exposes one shared stencil reference/mask; the front
      * falls back to frontReference via batch_set_stencil_reference. */
     .batch_set_stencil_reference_separate = NULL,
+    .occlusion_pool_create = bdx_occlusion_pool_create,
+    .occlusion_pool_destroy = bdx_occlusion_pool_destroy,
+    .occlusion_pool_reset = bdx_occlusion_pool_reset,
+    .batch_occlusion_reset = bdx_batch_occlusion_reset,
+    .batch_occlusion_begin = bdx_batch_occlusion_begin,
+    .batch_occlusion_end = bdx_batch_occlusion_end,
+    .occlusion_pool_read = bdx_occlusion_pool_read,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

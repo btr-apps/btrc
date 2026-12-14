@@ -65,6 +65,7 @@ CASES = (
     "storage_mips",
     "viewport_and_scissor",
     "separate_stencil",
+    "occlusion_queries",
 )
 RENDER_FORMS = ("direct", "indexed", "indirect", "indirect-indexed")
 # The attachments a configured GPU view renders with: 4x color and depth, or

@@ -92,6 +92,11 @@ uint32_t btrc_gpu_fake_last_damage_count(void);
  * (outside the fake lock) so tests can verify asynchronous preparation. */
 void btrc_gpu_fake_set_pipeline_delay_ms(uint32_t milliseconds);
 
+/* Sample count recorded into occlusion query slots by subsequent
+ * `batch_occlusion_begin` calls (precise mode writes this value directly;
+ * boolean mode writes 1 when non-zero and 0 when zero). */
+void btrc_gpu_fake_set_occlusion_result(uint64_t samples);
+
 #ifdef __cplusplus
 }
 #endif

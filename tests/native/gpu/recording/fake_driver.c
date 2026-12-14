@@ -36,7 +36,9 @@
     X(batch_draw) X(batch_draw_indexed) X(batch_draw_indirect) X(batch_present) X(batch_present_damaged) \
     X(fence_state) X(fence_wait) X(fence_destroy) \
     X(surface_create) X(surface_configure) X(surface_acquire) X(surface_discard) X(surface_destroy) X(surface_capabilities) X(blas_gemm) \
-    X(fence_gpu_time)
+    X(fence_gpu_time) \
+    X(occlusion_pool_create) X(occlusion_pool_destroy) X(occlusion_pool_reset) \
+    X(batch_occlusion_reset) X(batch_occlusion_begin) X(batch_occlusion_end) X(occlusion_pool_read)
 
 typedef enum FakeMember {
 #define X(name) FAKE_##name,
@@ -83,6 +85,7 @@ static uint32_t fake_groups[3];
 static uint16_t fake_buffer_age = 0u;
 static uint32_t fake_last_damage_count = 0u;
 static uint32_t fake_pipeline_delay_ms = 0u;
+static uint64_t fake_occlusion_result = 42u;
 static char fake_log_text[1u << 18];
 static size_t fake_log_length = 0u;
 
@@ -157,6 +160,11 @@ typedef struct FakePipeline {
     const BtrcGpuShaderDescriptor* first;
     const BtrcGpuShaderDescriptor* second;
 } FakePipeline;
+
+typedef struct FakeOcclusionPool {
+    uint32_t count;
+    uint64_t* samples;
+} FakeOcclusionPool;
 
 typedef enum FakeCommandKind {
     FAKE_COMMAND_COPY_BUFFER,
@@ -778,6 +786,77 @@ static void fake_batch_render_end(BtrcGpuBatch* batch) {
     fake_note(FAKE_batch_render_end, "%s", "");
 }
 
+static BtrcGpuOcclusionPool* fake_occlusion_pool_create(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error) {
+    (void)device;
+    FakeOcclusionPool* pool = (FakeOcclusionPool*)calloc(1u, sizeof *pool);
+    uint64_t* samples = pool != NULL ? (uint64_t*)calloc((size_t)count, sizeof(uint64_t)) : NULL;
+    if (pool == NULL || samples == NULL) {
+        free(samples);
+        free(pool);
+        fake_fail(error, BTRC_GPU_OUT_OF_MEMORY, "fake occlusion pool out of memory");
+        return NULL;
+    }
+    pool->count = count;
+    pool->samples = samples;
+    fake_note(FAKE_occlusion_pool_create, "count=%u", (unsigned)count);
+    return (BtrcGpuOcclusionPool*)(void*)pool;
+}
+
+static void fake_occlusion_pool_destroy(BtrcGpuOcclusionPool* handle) {
+    FakeOcclusionPool* pool = (FakeOcclusionPool*)(void*)handle;
+    fake_note(FAKE_occlusion_pool_destroy, "%s", "");
+    if (pool == NULL) { return; }
+    free(pool->samples);
+    free(pool);
+}
+
+static bool fake_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* handle, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    (void)device;
+    (void)error;
+    FakeOcclusionPool* pool = (FakeOcclusionPool*)(void*)handle;
+    memset(pool->samples + first, 0, (size_t)count * sizeof(uint64_t));
+    fake_note(FAKE_occlusion_pool_reset, "first=%u count=%u", (unsigned)first, (unsigned)count);
+    return true;
+}
+
+static bool fake_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* handle, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    (void)batch;
+    (void)error;
+    FakeOcclusionPool* pool = (FakeOcclusionPool*)(void*)handle;
+    memset(pool->samples + first, 0, (size_t)count * sizeof(uint64_t));
+    fake_note(FAKE_batch_occlusion_reset, "first=%u count=%u", (unsigned)first, (unsigned)count);
+    return true;
+}
+
+static bool fake_batch_occlusion_begin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* handle, uint32_t slot, bool precise, BtrcGpuError* error) {
+    (void)batch;
+    (void)error;
+    FakeOcclusionPool* pool = (FakeOcclusionPool*)(void*)handle;
+    pthread_mutex_lock(&fake_lock);
+    uint64_t result = fake_occlusion_result;
+    pthread_mutex_unlock(&fake_lock);
+    pool->samples[slot] = precise ? result : (result != 0u ? 1u : 0u);
+    fake_note(FAKE_batch_occlusion_begin, "slot=%u precise=%d", (unsigned)slot, (int)precise);
+    return true;
+}
+
+static bool fake_batch_occlusion_end(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* handle, uint32_t slot, BtrcGpuError* error) {
+    (void)batch;
+    (void)handle;
+    (void)error;
+    fake_note(FAKE_batch_occlusion_end, "slot=%u", (unsigned)slot);
+    return true;
+}
+
+static bool fake_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* handle, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
+    (void)device;
+    (void)error;
+    FakeOcclusionPool* pool = (FakeOcclusionPool*)(void*)handle;
+    memcpy(outSamples, pool->samples + first, (size_t)count * sizeof(uint64_t));
+    fake_note(FAKE_occlusion_pool_read, "first=%u count=%u", (unsigned)first, (unsigned)count);
+    return true;
+}
+
 static void fake_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
     (void)batch;
     fake_note(FAKE_batch_set_viewport, "x=%g y=%g width=%g height=%g depth=%g,%g", (double)x, (double)y, (double)width, (double)height, (double)minDepth, (double)maxDepth);
@@ -1068,6 +1147,13 @@ static const BtrcGpuDriver fake_driver = {
     NULL,
     fake_batch_set_blend_constants,
     fake_batch_set_stencil_reference_separate,
+    fake_occlusion_pool_create,
+    fake_occlusion_pool_destroy,
+    fake_occlusion_pool_reset,
+    fake_batch_occlusion_reset,
+    fake_batch_occlusion_begin,
+    fake_batch_occlusion_end,
+    fake_occlusion_pool_read,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};
@@ -1088,6 +1174,7 @@ void btrc_gpu_fake_reset(void) {
     fake_buffer_age = 0u;
     fake_last_damage_count = 0u;
     fake_pipeline_delay_ms = 0u;
+    fake_occlusion_result = 42u;
     fake_log_length = 0u;
     fake_log_text[0] = '\0';
     pthread_cond_broadcast(&fake_released);
@@ -1108,6 +1195,12 @@ void btrc_gpu_fake_set_reject_zero_specialization(bool reject) {
 void btrc_gpu_fake_set_pipeline_delay_ms(uint32_t milliseconds) {
     pthread_mutex_lock(&fake_lock);
     fake_pipeline_delay_ms = milliseconds;
+    pthread_mutex_unlock(&fake_lock);
+}
+
+void btrc_gpu_fake_set_occlusion_result(uint64_t samples) {
+    pthread_mutex_lock(&fake_lock);
+    fake_occlusion_result = samples;
     pthread_mutex_unlock(&fake_lock);
 }
 

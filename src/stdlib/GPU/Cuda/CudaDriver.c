@@ -2448,6 +2448,13 @@ static const BtrcGpuDriver cudaDriver = {
     .batch_texture_share = NULL,
     .batch_set_blend_constants = NULL,
     .batch_set_stencil_reference_separate = NULL,
+    .occlusion_pool_create = NULL,
+    .occlusion_pool_destroy = NULL,
+    .occlusion_pool_reset = NULL,
+    .batch_occlusion_reset = NULL,
+    .batch_occlusion_begin = NULL,
+    .batch_occlusion_end = NULL,
+    .occlusion_pool_read = NULL,
 };
 
 

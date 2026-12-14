@@ -36,7 +36,10 @@ typedef enum BvkCommandKind {
     BVK_SET_INDEX_BUFFER,
     BVK_DRAW,
     BVK_PRESENT,
-    BVK_TEXTURE_SHARE
+    BVK_TEXTURE_SHARE,
+    BVK_OCCLUSION_RESET,
+    BVK_OCCLUSION_BEGIN,
+    BVK_OCCLUSION_END
 } BvkCommandKind;
 
 /* A copied argument pack: the pipeline, the bound resources, and where each
@@ -99,6 +102,16 @@ typedef struct BvkCommand {
             BtrcGpuTexture* texture;
             bool release;
         } share;
+        struct {
+            BtrcGpuOcclusionPool* pool;
+            uint32_t first;
+            uint32_t count;
+        } occlusionReset;
+        struct {
+            BtrcGpuOcclusionPool* pool;
+            uint32_t slot;
+            bool precise;
+        } occlusion;
         struct {
             BtrcGpuBuffer* buffer;
             uint64_t offset;
@@ -586,6 +599,9 @@ static bool bvk_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassD
     *pass = *descriptor;
     command->u.pass = pass;
     bool kept = bvk_reference_texture(batch, descriptor->depthStencil.texture);
+    if (descriptor->occlusionPool != NULL) {
+        kept = kept && bvk_batch_reference(batch, &descriptor->occlusionPool->object);
+    }
     for (uint32_t index = 0; index < descriptor->colorCount && kept; index++) {
         kept = bvk_reference_texture(batch, descriptor->colors[index].texture) && bvk_reference_texture(batch, descriptor->colors[index].resolve);
     }
@@ -593,6 +609,33 @@ static bool bvk_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassD
 }
 
 static void bvk_batch_render_end(BtrcGpuBatch* batch) { bvk_batch_push(batch, BVK_RENDER_END); }
+
+static bool bvk_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+    BvkCommand* command = bvk_batch_push(batch, BVK_OCCLUSION_RESET);
+    if (command == NULL || !bvk_batch_reference(batch, &pool->object)) { return bvk_record_failed(batch, error); }
+    command->u.occlusionReset.pool = pool;
+    command->u.occlusionReset.first = first;
+    command->u.occlusionReset.count = count;
+    return true;
+}
+
+static bool bvk_batch_occlusion_begin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error) {
+    BvkCommand* command = bvk_batch_push(batch, BVK_OCCLUSION_BEGIN);
+    if (command == NULL || !bvk_batch_reference(batch, &pool->object)) { return bvk_record_failed(batch, error); }
+    command->u.occlusion.pool = pool;
+    command->u.occlusion.slot = slot;
+    command->u.occlusion.precise = precise;
+    return true;
+}
+
+static bool bvk_batch_occlusion_end(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error) {
+    BvkCommand* command = bvk_batch_push(batch, BVK_OCCLUSION_END);
+    if (command == NULL || !bvk_batch_reference(batch, &pool->object)) { return bvk_record_failed(batch, error); }
+    command->u.occlusion.pool = pool;
+    command->u.occlusion.slot = slot;
+    command->u.occlusion.precise = false;
+    return true;
+}
 
 static void bvk_batch_set_viewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
     BvkCommand* command = bvk_batch_push(batch, BVK_SET_VIEWPORT);
@@ -1614,6 +1657,14 @@ static bool bvk_encode_render_begin(BvkEncoder* encoder, uint32_t position, Btrc
             bvk_use_buffer(encoder, command->u.inputBuffer.buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
         } else if (command->kind == BVK_SET_INDEX_BUFFER && command->u.inputBuffer.buffer != NULL) {
             bvk_use_buffer(encoder, command->u.inputBuffer.buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT);
+        } else if (command->kind == BVK_OCCLUSION_BEGIN) {
+            BtrcGpuOcclusionPool* pool = command->u.occlusion.pool;
+            uint32_t slot = command->u.occlusion.slot;
+            if (pool->dirtyReset[slot] != 0u || pool->written[slot] != 0u) {
+                device->vk.CmdResetQueryPool(encoder->commands, pool->pool, slot, 1u);
+                pool->dirtyReset[slot] = 0u;
+                pool->written[slot] = 0u;
+            }
         }
     }
     bvk_flush(encoder);
@@ -1779,6 +1830,24 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
             return true;
         case BVK_SET_BLEND_CONSTANTS:
             device->vk.CmdSetBlendConstants(encoder->commands, command->u.blendConstants);
+            return true;
+        case BVK_OCCLUSION_RESET: {
+            BtrcGpuOcclusionPool* pool = command->u.occlusionReset.pool;
+            uint32_t first = command->u.occlusionReset.first;
+            uint32_t count = command->u.occlusionReset.count;
+            device->vk.CmdResetQueryPool(encoder->commands, pool->pool, first, count);
+            memset(pool->dirtyReset + first, 0, (size_t)count);
+            memset(pool->written + first, 0, (size_t)count);
+            return true;
+        }
+        case BVK_OCCLUSION_BEGIN: {
+            VkQueryControlFlags flags = (command->u.occlusion.precise && device->occlusionQueryPrecise) ? VK_QUERY_CONTROL_PRECISE_BIT : 0u;
+            device->vk.CmdBeginQuery(encoder->commands, command->u.occlusion.pool->pool, command->u.occlusion.slot, flags);
+            return true;
+        }
+        case BVK_OCCLUSION_END:
+            device->vk.CmdEndQuery(encoder->commands, command->u.occlusion.pool->pool, command->u.occlusion.slot);
+            command->u.occlusion.pool->written[command->u.occlusion.slot] = 1u;
             return true;
         case BVK_TEXTURE_SHARE: {
             BtrcGpuTexture* texture = command->u.share.texture;

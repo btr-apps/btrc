@@ -5,6 +5,7 @@ import Library.GPU.Driver;
 import Library.GPU.GPUBuffer;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUFence;
+import Library.GPU.GPUOcclusionPool;
 import Library.GPU.GPURenderPass;
 import Library.GPU.GPUTexture;
 
@@ -154,6 +155,22 @@ class GPUCommandBatch {
 		var to = GPUDriver.region(destination.driverTexture(), 0, 0, destinationLayer, destination.width(), destination.height(), 1);
 		BtrcGpuError error = GPUDriver.noError();
 		self.recorded(btrc_gpu_batch_copy_texture(self._batch, &from, &to, &error), error);
+	}
+
+	/// Resets `count` occlusion query slots starting at `first` on the GPU timeline outside a render pass.
+	/// A negative `count` resets through the end of the pool.
+	/// @param pool occlusion query pool to reset
+	/// @param first starting query slot index
+	/// @param count number of slots to reset, or negative for the rest of the pool
+	@RequireOutsideRenderPass(self._batch, self._submitted, self._pass, "occlusion pool reset")
+	public void resetOcclusionPool(GPUOcclusionPool pool, int first = 0, int count = -1) {
+		int total = pool.count();
+		if (first < 0 || first > total) { throw f"GPU occlusion query reset starts at {first} outside {total} slots"; }
+		int resolved = count < 0 ? total - first : count;
+		if (resolved > total - first) { throw f"GPU occlusion query reset range [{first}, {first + resolved}) lies outside {total} slots"; }
+		if (resolved == 0) { return; }
+		BtrcGpuError error = GPUDriver.noError();
+		self.recorded(btrc_gpu_batch_occlusion_reset(self._batch, pool.driverPool(), (uint32_t)first, (uint32_t)resolved, &error), error);
 	}
 
 	/// Opens the batch's one render pass; end it before the next compute or

@@ -164,6 +164,8 @@ struct wl_surface;
     X(DestroyQueryPool) \
     X(GetQueryPoolResults) \
     X(CmdResetQueryPool) \
+    X(CmdBeginQuery) \
+    X(CmdEndQuery) \
     X(CmdWriteTimestamp)
 
 /* Device-level entry points of Vulkan 1.2 or extensions; NULL when absent. */

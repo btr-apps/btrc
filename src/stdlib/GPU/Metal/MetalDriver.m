@@ -99,6 +99,11 @@ struct BtrcGpuSampler {
 	void* sampler; /* id<MTLSamplerState> */
 };
 
+struct BtrcGpuOcclusionPool {
+	void* buffer; /* id<MTLBuffer>, MTLResourceStorageModeShared, 8 bytes/slot */
+	uint32_t count;
+};
+
 typedef struct BtrcMetalOwnedShader {
 	BtrcGpuShaderDescriptor descriptor;
 	char* name;
@@ -1077,6 +1082,44 @@ static void btrcMetalSamplerDestroy(BtrcGpuSampler* sampler) {
 	if (sampler == NULL) { return; }
 	btrcMetalRetire(sampler->sampler, 0u);
 	free(sampler);
+}
+
+static BtrcGpuOcclusionPool* btrcMetalOcclusionPoolCreate(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error) {
+	@autoreleasepool {
+		NSUInteger bytes = (NSUInteger)count * sizeof(uint64_t);
+		id<MTLBuffer> created = [BTRC_METAL(id<MTLDevice>, device->device) newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+		BtrcGpuOcclusionPool* pool = created == nil ? NULL : calloc(1u, sizeof *pool);
+		if (pool == NULL) {
+			BTRC_METAL_DROP(created);
+			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create an occlusion query pool of %u slots", count);
+			return NULL;
+		}
+		memset([created contents], 0, (size_t)bytes);
+		pool->buffer = btrcMetalHold(created);
+		pool->count = count;
+		BTRC_METAL_DROP(created);
+		return pool;
+	}
+}
+
+static void btrcMetalOcclusionPoolDestroy(BtrcGpuOcclusionPool* pool) {
+	if (pool == NULL) { return; }
+	btrcMetalRetire(pool->buffer, 0u);
+	free(pool);
+}
+
+static bool btrcMetalOcclusionPoolReset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+	(void)device;
+	(void)error;
+	memset((uint8_t*)[BTRC_METAL(id<MTLBuffer>, pool->buffer) contents] + (size_t)first * sizeof(uint64_t), 0, (size_t)count * sizeof(uint64_t));
+	return true;
+}
+
+static bool btrcMetalOcclusionPoolRead(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
+	(void)device;
+	(void)error;
+	memcpy(outSamples, (const uint8_t*)[BTRC_METAL(id<MTLBuffer>, pool->buffer) contents] + (size_t)first * sizeof(uint64_t), (size_t)count * sizeof(uint64_t));
+	return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2062,6 +2105,9 @@ static bool btrcMetalBatchRenderBegin(BtrcGpuBatch* batch, const BtrcGpuRenderPa
 		}
 		pass.depthAttachment.texture = nil;
 		pass.stencilAttachment.texture = nil;
+		pass.visibilityResultBuffer = descriptor->occlusionPool != NULL
+			? BTRC_METAL(id<MTLBuffer>, descriptor->occlusionPool->buffer)
+			: nil;
 		for (uint32_t index = 0; index < descriptor->colorCount; index++) {
 			const BtrcGpuColorAttachment* color = &descriptor->colors[index];
 			MTLRenderPassColorAttachmentDescriptor* attachment = pass.colorAttachments[index];
@@ -2120,10 +2166,42 @@ static bool btrcMetalBatchRenderBegin(BtrcGpuBatch* batch, const BtrcGpuRenderPa
 static void btrcMetalBatchRenderEnd(BtrcGpuBatch* batch) {
 	@autoreleasepool {
 		btrcMetalEndEncoders(batch);
+		if (batch->passDescriptor != NULL) {
+			BTRC_METAL(MTLRenderPassDescriptor*, batch->passDescriptor).visibilityResultBuffer = nil;
+		}
 		batch->indexBuffer = NULL;
 		batch->passWidth = 0u;
 		batch->passHeight = 0u;
 	}
+}
+
+static bool btrcMetalBatchOcclusionReset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
+	(void)error;
+	@autoreleasepool {
+		[btrcMetalBlitEncoder(batch) fillBuffer:BTRC_METAL(id<MTLBuffer>, pool->buffer)
+			range:NSMakeRange((NSUInteger)first * sizeof(uint64_t), (NSUInteger)count * sizeof(uint64_t))
+			value:0u];
+		return true;
+	}
+}
+
+static bool btrcMetalBatchOcclusionBegin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error) {
+	(void)pool;
+	(void)error;
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render)
+		setVisibilityResultMode:(precise ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeBoolean)
+		offset:(NSUInteger)slot * sizeof(uint64_t)];
+	return true;
+}
+
+static bool btrcMetalBatchOcclusionEnd(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error) {
+	(void)pool;
+	(void)slot;
+	(void)error;
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render)
+		setVisibilityResultMode:MTLVisibilityResultModeDisabled
+		offset:0u];
+	return true;
 }
 
 static void btrcMetalBatchSetViewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
@@ -2978,6 +3056,13 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.batch_texture_share = btrcMetalBatchTextureShare,
 		.batch_set_blend_constants = btrcMetalBatchSetBlendConstants,
 		.batch_set_stencil_reference_separate = btrcMetalBatchSetStencilReferenceSeparate,
+		.occlusion_pool_create = btrcMetalOcclusionPoolCreate,
+		.occlusion_pool_destroy = btrcMetalOcclusionPoolDestroy,
+		.occlusion_pool_reset = btrcMetalOcclusionPoolReset,
+		.batch_occlusion_reset = btrcMetalBatchOcclusionReset,
+		.batch_occlusion_begin = btrcMetalBatchOcclusionBegin,
+		.batch_occlusion_end = btrcMetalBatchOcclusionEnd,
+		.occlusion_pool_read = btrcMetalOcclusionPoolRead,
 	};
 	return &driver;
 }
