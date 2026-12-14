@@ -350,8 +350,8 @@ def test_android_http_client_never_references_curl(compiler, request, tmp_path, 
         (inc / "sys" / "socket.h").write_text(
             "#include <sys/types.h>\n#include <unistd.h>\n"
             "struct sockaddr { unsigned short sa_family; char sa_data[14]; };\n"
-            "#define AF_UNIX 1\n#define AF_INET 2\n#define SOCK_STREAM 1\n"
-            "#define SOL_SOCKET 1\n#define SO_REUSEADDR 2\n#define SO_ERROR 4\n"
+            "#define AF_UNIX 1\n#define AF_INET 2\n#define SOCK_STREAM 1\n#define SOCK_DGRAM 2\n"
+            "#define SOL_SOCKET 1\n#define SO_REUSEADDR 2\n#define SO_ERROR 4\n#define SO_BROADCAST 6\n"
             "#define SO_KEEPALIVE 9\n#define SHUT_WR 1\n#define SHUT_RDWR 2\n"
             "#define MSG_NOSIGNAL 0x4000\n"
             "int socket(int domain, int type, int protocol);\n"
@@ -364,7 +364,9 @@ def test_android_http_client_never_references_curl(compiler, request, tmp_path, 
             "int getsockname(int s, struct sockaddr *addr, socklen_t *addrlen);\n"
             "int socketpair(int domain, int type, int protocol, int sv[2]);\n"
             "ssize_t recv(int s, void *buf, size_t len, int flags);\n"
+            "ssize_t recvfrom(int s, void *buf, size_t len, int flags, struct sockaddr *addr, socklen_t *addrlen);\n"
             "ssize_t send(int s, const void *buf, size_t len, int flags);\n"
+            "ssize_t sendto(int s, const void *buf, size_t len, int flags, const struct sockaddr *addr, socklen_t addrlen);\n"
             "int shutdown(int s, int how);\n",
             encoding="utf-8",
         )
