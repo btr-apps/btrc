@@ -115,6 +115,7 @@ def _task_dry_run(*args: str) -> str:
         "PYTEST_WORKERS",
         "UNIT_GUI_DELEGATED",
         "UNIT_PARTITION",
+        "BTRC_PARTITION",
         "GUI_SESSION",
         "GUI_PARTITION",
         "GUI_PARTITIONS",
@@ -847,6 +848,7 @@ def test_a_pr_tier_corpus_row_reaches_pytest_through_pytest_addopts() -> None:
         expected = {
             "PYTEST_ADDOPTS": UNIT_ADDOPTS,
             "UNIT_PARTITION": "${{ matrix.unit_partition }}",
+            "BTRC_PARTITION": "${{ matrix.btrc_partition }}",
             "UNIT_GUI_DELEGATED": "${{ matrix.unit_gui_delegated }}",
             "C11_CC": "${{ matrix.c11_cc }}",
             "C11_OPT": "${{ matrix.c11_opt }}",
@@ -857,7 +859,7 @@ def test_a_pr_tier_corpus_row_reaches_pytest_through_pytest_addopts() -> None:
     linux = next(step for step in _parsed("ci.yml")["jobs"]["tests"]["steps"] if "matrix.target" in step.get("run", ""))
     # ThreadSanitizer's tests need personality(), which the default seccomp profile refuses.
     assert (
-        '-v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION '
+        '-v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION -e BTRC_PARTITION '
         "-e C11_CC -e C11_OPT -e C11_SET --security-opt seccomp=unconfined btrc-devcontainer:latest"
     ) in linux["run"]
 
@@ -1320,7 +1322,7 @@ def test_a_compiler_pull_request_runs_the_full_main_matrix(tmp_path: Path) -> No
     assert tier == "main"
     for workflow in CORE_WORKFLOWS:
         assert _plan(tmp_path, workflow, tier) == TIERS.plan(workflow, "main"), workflow
-    assert len(TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]) == 10
+    assert len(TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]) == 11
 
 
 def test_a_plain_pull_request_plans_from_its_changed_paths(tmp_path: Path) -> None:
@@ -1426,6 +1428,7 @@ def test_linux_test_shards_partition_the_suite_across_parallel_jobs() -> None:
         "unit-2",
         "unit-3",
         "btrc",
+        "btrc-2",
         "corpus-python",
         "corpus-btrc",
         "bootstrap",
@@ -1578,6 +1581,7 @@ def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
         "unit-2",
         "unit-3",
         "btrc",
+        "btrc-2",
         "corpus-python",
         "corpus-btrc",
         "bootstrap",
@@ -1628,6 +1632,7 @@ def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
         "        env:\n"
         "          UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}\n"
         "          UNIT_PARTITION: ${{ matrix.unit_partition }}\n"
+        "          BTRC_PARTITION: ${{ matrix.btrc_partition }}\n"
         "          C11_CC: ${{ matrix.c11_cc }}\n"
         "          C11_OPT: ${{ matrix.c11_opt }}\n"
         "          C11_SET: ${{ matrix.c11_set }}\n"
@@ -3167,6 +3172,7 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
     assert dict(by_name["CI / tests (unit)"].environment) == {
         "UNIT_GUI_DELEGATED": "1",
         "UNIT_PARTITION": "1-of-3",
+        "BTRC_PARTITION": "",
         "C11_CC": "",
         "C11_OPT": "",
         "C11_SET": "",
@@ -3315,7 +3321,7 @@ def test_the_owners_pass_for_one_cell_drops_that_cell_alone(tmp_path: Path) -> N
     assert [row["shard"] for row in plan["matrix"]["tests"]["include"]] == [
         row["shard"] for row in full["matrix"]["tests"]["include"] if row["shard"] != "unit"
     ]
-    assert "skip-report-ci-tests-unit" not in plan["reports"]["tests"] and len(plan["reports"]["tests"]) == 10
+    assert "skip-report-ci-tests-unit" not in plan["reports"]["tests"] and len(plan["reports"]["tests"]) == 11
     assert {name: plan[name] for name in ("tier", "jobs")} == {name: full[name] for name in ("tier", "jobs")}
     assert f"Passed locally, not run here: `{LOCAL_UNIT}`" in (tmp_path / "summary").read_text(encoding="utf-8")
     # The four required macOS E40 cells, minus the one with a local pass; Linux's pass drops nothing there.

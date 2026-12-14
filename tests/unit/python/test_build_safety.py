@@ -89,6 +89,7 @@ def _task_dry_run(*args: str) -> str:
         "SUITE_DISTRIBUTION",
         "UNIT_GUI_DELEGATED",
         "UNIT_PARTITION",
+        "BTRC_PARTITION",
         "GUI_PYTEST_WORKERS",
         "DEVCONTAINER_OUTPUT",
         "CI",

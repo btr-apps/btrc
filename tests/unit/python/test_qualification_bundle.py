@@ -191,6 +191,7 @@ def test_the_main_tier_is_the_full_matrix_and_extended_and_release_contain_it() 
         "unit-2",
         "unit-3",
         "btrc",
+        "btrc-2",
         "corpus-python",
         "corpus-btrc",
         "bootstrap",
@@ -225,6 +226,7 @@ def test_the_main_tier_is_the_full_matrix_and_extended_and_release_contain_it() 
         "unit-2",
         "unit-3",
         "btrc",
+        "btrc-2",
         "corpus-python",
         "corpus-btrc",
         "bootstrap",
@@ -302,7 +304,7 @@ def test_a_pull_request_runs_the_unit_shard_and_the_corpus_its_paths_select() ->
     ]
 
     stdlib = _rows(manifest.plan("ci.yml", "pr", ["src/stdlib/UI/Native/Linux/LinuxSharedFrameView.btrc"]), "tests")
-    assert list(stdlib) == [*units, "btrc", "corpus-python", "corpus-btrc"]
+    assert list(stdlib) == [*units, "btrc", "btrc-2", "corpus-python", "corpus-btrc"]
     assert (
         stdlib["corpus-python"]["pytest_addopts"]
         == '-k "python-imports/ or btrc-imports/ or python-stdlib/ or btrc-stdlib/"'
@@ -542,9 +544,9 @@ def test_expected_reports_name_every_artifact_a_tier_leaves() -> None:
     ]
     assert "boundary-report-ci-tests-bootstrap" in expected["ci.yml/tests"]
     assert "boundary-report-macos-tests-bootstrap" in expected["macos.yml/tests"]
-    # Seven non-C11 rows per workflow. Extended Linux adds six C11 rows (gcc, clang, gcc-16 x gate/nightly); macOS adds four.
-    assert len([name for name in expected["ci.yml/tests"] if name.startswith("skip-report-")]) == 13
-    assert len([name for name in expected["macos.yml/tests"] if name.startswith("skip-report-")]) == 11
+    # Eight non-C11 rows per workflow. Extended Linux adds six C11 rows (gcc, clang, gcc-16 x gate/nightly); macOS adds four.
+    assert len([name for name in expected["ci.yml/tests"] if name.startswith("skip-report-")]) == 14
+    assert len([name for name in expected["macos.yml/tests"] if name.startswith("skip-report-")]) == 12
     assert expected["ci.yml/gpu-vulkan"] == ["skip-report-ci-gpu-vulkan", "junit-ci-gpu-vulkan"]
     for workflow, lane in (("ci", "gpu-spirv"), ("macos", "gpu-metal")):
         assert expected[f"{workflow}.yml/{lane}"] == [f"skip-report-{workflow}-{lane}"]
@@ -562,7 +564,7 @@ def test_the_tiers_command_prints_one_line_of_json(tmp_path: Path, capsys: pytes
     assert code == 0 and out.count("\n") == 1
     assert json.loads(out) == _manifest().plan("ci.yml", "pr", ["tests/corpus/strings/Foo.btrc"])
     assert tiers_main([]) == 0
-    assert "ci.yml main: 10 job(s), 21 matrix row(s)" in capsys.readouterr().out
+    assert "ci.yml main: 10 job(s), 22 matrix row(s)" in capsys.readouterr().out
     assert tiers_main(["--workflow", "ci.yml"]) == 2
     assert tiers_main(["--workflow", "ci.yml", "--tier", "nightly"]) == 2
 
@@ -584,6 +586,25 @@ def test_unit_partitions_must_cover_the_suite(damage, workflow):
             shard = replace(shard, row={**shard.row, "unit_partition": part})
         broken.append(shard)
     with pytest.raises(TierManifestError, match="unit partitions"):
+        replace(manifest, shards=tuple(broken)).plan(workflow, "main")
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "wrong-count"])
+@pytest.mark.parametrize("workflow", ["ci.yml", "macos.yml"])
+def test_btrc_partitions_must_cover_the_suite(damage, workflow):
+    manifest = _manifest()
+    tests = _rows(manifest.plan(workflow, "main"), "tests")
+    btrcs = [row for row in tests.values() if row["target"] == "test-shard-btrc"]
+    assert [row["btrc_partition"] for row in btrcs] == ["1-of-2", "2-of-2"]
+    broken = []
+    for shard in manifest.shards:
+        if shard.job == f"{workflow}/tests" and shard.row.get("btrc_partition") == "2-of-2":
+            if damage == "missing":
+                continue
+            part = "1-of-2" if damage == "duplicate" else "2-of-3"
+            shard = replace(shard, row={**shard.row, "btrc_partition": part})
+        broken.append(shard)
+    with pytest.raises(TierManifestError, match="btrc partitions"):
         replace(manifest, shards=tuple(broken)).plan(workflow, "main")
 
 

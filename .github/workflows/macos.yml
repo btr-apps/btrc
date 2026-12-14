@@ -369,6 +369,7 @@ jobs:
         env:
           UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}
           UNIT_PARTITION: ${{ matrix.unit_partition }}
+          BTRC_PARTITION: ${{ matrix.btrc_partition }}
           C11_CC: ${{ matrix.c11_cc }}
           C11_OPT: ${{ matrix.c11_opt }}
           C11_SET: ${{ matrix.c11_set }}

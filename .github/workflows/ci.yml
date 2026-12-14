@@ -382,10 +382,11 @@ jobs:
       # randomisation and then switches it off for itself with personality().
       # The container's default seccomp profile refuses that call, and the
       # sanitizer's tests would skip or fail on such a runner.
-      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION -e C11_CC -e C11_OPT -e C11_SET --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task "${{ matrix.target }}"
+      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION -e BTRC_PARTITION -e C11_CC -e C11_OPT -e C11_SET --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task "${{ matrix.target }}"
         env:
           UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}
           UNIT_PARTITION: ${{ matrix.unit_partition }}
+          BTRC_PARTITION: ${{ matrix.btrc_partition }}
           C11_CC: ${{ matrix.c11_cc }}
           C11_OPT: ${{ matrix.c11_opt }}
           C11_SET: ${{ matrix.c11_set }}

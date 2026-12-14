@@ -356,9 +356,22 @@ unit_partition = "3-of-3"
 target = "test-shard-unit"
 tiers = ["pr", "lane", "main", "extended", "release"]
 
+# Partition the self-hosted compiler unit modules across two runners so
+# neither Linux nor macOS approaches the job timeout.
 [[shards]]
 job = "ci.yml/tests"
 shard = "btrc"
+btrc_partition = "1-of-2"
+target = "test-shard-btrc"
+tiers = ["main", "extended", "release"]
+selected_tiers = { lane = "lane-linux" }
+changed_tiers = ["pr"]
+changed_paths = ["tests/unit/btrc/**", "src/stdlib/**"]
+
+[[shards]]
+job = "ci.yml/tests"
+shard = "btrc-2"
+btrc_partition = "2-of-2"
 target = "test-shard-btrc"
 tiers = ["main", "extended", "release"]
 selected_tiers = { lane = "lane-linux" }
@@ -620,6 +633,14 @@ changed_paths = ["**/MacOS/**", "**/*.m", "src/compiler/native_readers/NativeHea
 [[shards]]
 job = "macos.yml/tests"
 shard = "btrc"
+btrc_partition = "1-of-2"
+target = "test-shard-btrc"
+tiers = ["main", "extended", "release"]
+
+[[shards]]
+job = "macos.yml/tests"
+shard = "btrc-2"
+btrc_partition = "2-of-2"
 target = "test-shard-btrc"
 tiers = ["main", "extended", "release"]
 

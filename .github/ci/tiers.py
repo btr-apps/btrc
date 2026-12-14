@@ -474,6 +474,11 @@ class TierManifest:
                     raise TierManifestError(f"{workflow} unit partitions must cover the full suite exactly once")
             for row in units:
                 row["unit_gui_delegated"] = "1" if delegated else "0"
+            btrcs = [row for row in tests if row["target"] == "test-shard-btrc"]
+            if btrcs:
+                expected = {f"{index + 1}-of-{len(btrcs)}" for index in range(len(btrcs))}
+                if {row.get("btrc_partition") for row in btrcs} != expected:
+                    raise TierManifestError(f"{workflow} btrc partitions must cover the full suite exactly once")
         return plan
 
     @classmethod

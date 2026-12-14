@@ -1059,11 +1059,14 @@ class Runner:
         self.run(_skip_gate_cmd(report))
 
     def cmd_test_shard_btrc(self) -> None:
+        partition = os.environ.get("BTRC_PARTITION", "").strip()
+        extra: list[str] = [f"--unit-partition={partition}"] if partition else []
         self.run(
             _pytest_cmd(
                 "tests/unit/btrc/",
                 "--ignore=tests/unit/btrc/test_bootstrap.py",
                 "--skip-report=build/skip-report-btrc.json",
+                *extra,
                 *_pytest_args(),
             ),
             env_set={"BTRC_TEST_BTRCC": test_btrcc_path(self.repo)},
