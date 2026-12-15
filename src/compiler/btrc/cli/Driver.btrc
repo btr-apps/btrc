@@ -1499,6 +1499,8 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 	private Vector<BtrccPublicationTarget> owned = [];
 	private Vector<BtrccPublicationTarget> intent = [];
 	private string authority = "";
+	/* Artifact input digest and manifest digest of the last published generation. */
+	public string artifactLink = "";
 	/* The decoded inventory belongs to these exact bytes and this lease. */
 	private Bytes? committedBytes = null;
 	private string committedDigest = "";
@@ -1775,10 +1777,16 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 	/* Rows of a receipt for `anchor`: per destination, "<sha256> <revision>". */
 	private Map<string, string> receiptRows(Bytes bytes, string anchor) {
 		Map<string, string> rows = {};
+		self.artifactLink = "";
 		try {
 			if (!bytes.isNulFreeUtf8()) { return rows; }
 			var record = JSONValue.parse(bytes.toString());
-			if (!self.keys(record, ["schema", "anchor", "files"]) || !record.get("schema").isInt() || record.get("schema").asInt() != 1 || !record.get("anchor").isString() || record.get("anchor").asString() != anchor || !record.get("files").isArray()) { return rows; }
+			Vector<string> fields = ["schema", "anchor", "files"];
+			if (record.has("artifact")) {
+				if (!record.get("artifact").isString() || record.get("artifact").asString().length != 128) { return rows; }
+				fields.push("artifact");
+			}
+			if (!self.keys(record, fields) || !record.get("schema").isInt() || record.get("schema").asInt() != 1 || !record.get("anchor").isString() || record.get("anchor").asString() != anchor || !record.get("files").isArray()) { return rows; }
 			var files = record.get("files");
 			for (int index = 0; index < files.length; index++) {
 				var row = files.at(index);
@@ -1788,6 +1796,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 				}
 				rows.put(row.get("path").asString(), row.get("sha256").asString() + " " + row.get("revision").asString());
 			}
+			if (record.has("artifact")) { self.artifactLink = record.get("artifact").asString(); }
 		} catch (string error) {
 			Map<string, string> none = {};
 			return none;
@@ -1795,10 +1804,11 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 		return rows;
 	}
 
-	private void writeReceipt(ExclusiveFileLease lease, Vector<string> destinations, Vector<string> digests) {
+	private void writeReceipt(ExclusiveFileLease lease, Vector<string> destinations, Vector<string> digests, string link) {
 		var record = JSONValue.makeObject();
 		record.set("schema", JSONValue.makeInt(1));
 		record.set("anchor", JSONValue.makeString(self.anchor));
+		if (!link.isEmpty()) { record.set("artifact", JSONValue.makeString(link)); }
 		var files = JSONValue.makeArray();
 		for (int index = 0; index < destinations.length; index++) {
 			var current = FileSystem.inspectExact(destinations.get(index));
@@ -1814,7 +1824,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 	}
 
 	/// Publishes `contents` to `requested`, retiring obsolete secondary outputs from prior generations.
-	public string publish(Vector<string> requested, Vector<string> contents, Vector<string> roles, Vector<string> inputs, IBtrccUnreadOutputs? unreadOutputs = null) {
+	public string publish(Vector<string> requested, Vector<string> contents, Vector<string> roles, Vector<string> inputs, IBtrccUnreadOutputs? unreadOutputs = null, string link = "") {
 		var lease = self.lease;
 		var entry = self.entry;
 		if (lease == null || entry == null || requested.length == 0 || contents.length != requested.length || roles.length != requested.length) { return "invalid compiler generation publication"; }
@@ -1926,8 +1936,8 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 				if (!diagnostic.isEmpty()) { throw diagnostic; }
 				self.clearIntent(lease);
 			}
-			if (unreadOutputs != null && (!retained || !receiptCurrent)) {
-				self.writeReceipt(lease, destinations, publishedDigests);
+			if (unreadOutputs != null && (!retained || !receiptCurrent || self.artifactLink != link)) {
+				self.writeReceipt(lease, destinations, publishedDigests, link);
 			}
 		} catch (string error) { failure = error; }
 		var transaction = publication;
@@ -2290,6 +2300,8 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	private Map<string, string> heldUnits = {};
 	private Map<string, string> heldHeaders = {};
 	private Map<string, string> writtenRevisions = {};
+	private string previousArtifact = "";
+	public string artifactLink = "";
 	private string compilerIdentity = "";
 	private string moduleIdentity = "";
 	private FeSourceFileReader sourceFiles;
@@ -2316,7 +2328,8 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	}
 
 	/// Supplies publication receipts for module outputs. Publication checks them again under its lease.
-	public void setHeldOutputs(Map<string, string> units, Map<string, string> headers) {
+	public void setHeldOutputs(Map<string, string> units, Map<string, string> headers, string link = "") {
+		self.previousArtifact = link;
 		self.heldUnits = units;
 		self.heldHeaders = headers;
 	}
@@ -2411,7 +2424,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	/* `validateInputs` rechecks every source read so far. A module-unit key
 	 * already digests the exact source content its group read, so its record
 	 * stays exact for that key; publication of the build still validates. */
-	private bool open(string identity, bool validateInputs = true, bool module = false) {
+	private bool open(string identity, bool validateInputs = true, bool module = false, bool wait = true) {
 		self.close();
 		if (self.compilerIdentity.isEmpty()) { return false; }
 		if (validateInputs && !self.sourceFiles.validateInputs().isEmpty()) { return false; }
@@ -2420,7 +2433,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		var entry = root.openChildDirectory(self.key(identity, module));
 		if (!entry.ok()) { return false; }
 		self.entry = entry.value();
-		var acquired = entry.value().acquireExclusiveLease(module ? ".btrc-publications.lock" : ".artifacts.lock", true);
+		var acquired = entry.value().acquireExclusiveLease(module ? ".btrc-publications.lock" : ".artifacts.lock", wait);
 		if (!acquired.ok()) { return false; }
 		self.lease = acquired.value();
 		return root.validatePath().ok() && entry.value().validatePath().ok();
@@ -2595,6 +2608,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			result.headerKeys.push(href);
 			result.headerDeferred.push(deferred);
 		}
+		if (hasRevisions) { self.artifactLink = identity + BtrccFastDigest.digestBytes(record.bytes()); }
 		if (held) { BtrccPhaseTimer.note(f"held-artifacts=units:{deferredUnits},headers:{deferredHeaders}"); }
 		return result;
 	}
@@ -2618,21 +2632,66 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (!self.close()) { result = null; }
 		/* A partial or rejected cache generation must not remain alive beside
 		 * the fresh compilation that follows this miss. */
-		if (result == null && digests != null) { digests.clear(); }
+		if (result == null) {
+			self.artifactLink = "";
+			if (digests != null) { digests.clear(); }
+		}
 		return result;
+	}
+
+	/* An edit has no write proof of its own for unchanged outputs. Borrow
+	 * candidates from exactly the manifest named by the last publication.
+	 * Never wait for a competing writer or hold two generation leases. */
+	private void previousRevisions(Map<string, string> prior) {
+		if (self.previousArtifact.length != 128) { return; }
+		string identity = self.previousArtifact.substring(0, 64);
+		if (!BtrccArtifactCache.digestText(identity)) { return; }
+		string key = self.key(identity);
+		if (!FileSystem.isFile(PathTools.join(PathTools.join(self.directory, key), "manifest.json"))) { return; }
+		if (!self.open(identity, false, false, false)) { return; }
+		var lease = self.lease;
+		if (lease == null) { return; }
+		var record = lease.readRegularChild("manifest.json", 67108864);
+		if (!record.isRead() || BtrccFastDigest.digestBytes(record.bytes()) != self.previousArtifact.substring(64, 64) || !record.bytes().isNulFreeUtf8()) { return; }
+		var manifest = JSONValue.parse(record.bytes().toString());
+		if (!manifest.isObject() || !manifest.get("schema").isInt() || manifest.get("schema").asInt() != 2 || !manifest.get("identity").isString() || manifest.get("identity").asString() != key) { return; }
+		var revisions = manifest.get("moduleRevisions");
+		if (!revisions.isArray()) { return; }
+		int slot = 0;
+		for headers in [false, true] {
+			if (headers && !manifest.has("headerKeys")) { break; }
+			var keys = manifest.get(headers ? "headerKeys" : "units");
+			var hashes = manifest.get(headers ? "headerHashes" : "hashes");
+			if (!keys.isArray() || !hashes.isArray() || hashes.length != keys.length || keys.length > revisions.length - slot) { prior.clear(); return; }
+			for (int index = 0; index < keys.length; index++) {
+				var reference = keys.at(index);
+				var digest = hashes.at(index);
+				var proof = revisions.at(slot);
+				slot++;
+				if (!reference.isString() || !digest.isString() || !proof.isString()) { prior.clear(); return; }
+				if (reference.asString().isEmpty() || proof.asString().isEmpty()) { continue; }
+				if (reference.asString().length != 64 || digest.asString().length != 64 || !BtrccArtifactCache.digestText(proof.asString())) { prior.clear(); return; }
+				prior.put(reference.asString(), digest.asString() + proof.asString());
+			}
+		}
+		if (slot != revisions.length) { prior.clear(); }
 	}
 
 	/* Only final manifest references can claim worker proofs. canDefer
 	 * rechecks the module identity, digest and file revisions on every use. */
-	private string publicationRevision(string key, BtrccCompilationResult result) {
+	private string publicationRevision(string key, string digest, BtrccCompilationResult result, Map<string, string> prior) {
 		if (key.isEmpty()) { return ""; }
 		if (self.writtenRevisions.has(key)) { return self.writtenRevisions.get(key); }
-		if (!result.workerRevisions.has(key)) { return ""; }
-		string proof = result.workerRevisions.get(key);
-		return BtrccArtifactCache.digestText(proof) ? proof : "";
+		if (result.workerRevisions.has(key)) {
+			string proof = result.workerRevisions.get(key);
+			return BtrccArtifactCache.digestText(proof) ? proof : "";
+		}
+		if (!prior.has(key)) { return ""; }
+		string row = prior.get(key);
+		return row.substring(0, 64) == digest ? row.substring(64, 64) : "";
 	}
 
-	private void write(string identity, BtrccCompilationResult result) {
+	private void write(string identity, BtrccCompilationResult result, Map<string, string> prior) {
 		var lease = self.lease;
 		if (lease == null) { return; }
 		Vector<string> payloads = [result.output];
@@ -2654,13 +2713,14 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (!lease.removeRegularChildAtomically("manifest.json").ok()) { return; }
 		for (int index = 0; index < payloads.length; index++) {
 			string payload = payloads.get(index);
-			hashes.push(JSONValue.makeString(self.payloadDigest(index, payload)));
+			string digest = self.payloadDigest(index, payload);
+			hashes.push(JSONValue.makeString(digest));
 			/* A unit the module-unit store holds is read from there; a stale
 			 * or missing entry only makes the generation a miss. */
 			int unit = index - 1;
 			string reference = unit >= 0 && unit < result.units.length && unit < result.unitKeys.length ? result.unitKeys.get(unit) : "";
 			references.push(JSONValue.makeString(reference));
-			revisions.push(JSONValue.makeString(self.publicationRevision(reference, result)));
+			revisions.push(JSONValue.makeString(self.publicationRevision(reference, digest, result, prior)));
 			if (!reference.isEmpty()) { continue; }
 			if (!lease.replaceRegularChildAtomically(f"part-{index}", Bytes.fromString(payload)).ok()) { return; }
 		}
@@ -2677,7 +2737,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 				hnames.push(JSONValue.makeString(result.headerNames.get(hi)));
 				hhashes.push(JSONValue.makeString(hdig));
 				hkeys.push(JSONValue.makeString(href));
-				revisions.push(JSONValue.makeString(self.publicationRevision(href, result)));
+				revisions.push(JSONValue.makeString(self.publicationRevision(href, hdig, result, prior)));
 				if (!href.isEmpty()) { continue; }
 				if (!lease.replaceRegularChildAtomically(f"header-{hi}", Bytes.fromString(htext)).ok()) { return; }
 			}
@@ -2685,9 +2745,12 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			manifest.set("headerHashes", hhashes);
 			manifest.set("headerKeys", hkeys);
 		}
-		if (self.writtenRevisions.length > 0 || result.workerRevisions.length > 0) { manifest.set("moduleRevisions", revisions); }
+		if (self.writtenRevisions.length > 0 || result.workerRevisions.length > 0 || prior.length > 0) { manifest.set("moduleRevisions", revisions); }
 		if (!self.sourceFiles.validateInputs().isEmpty()) { return; }
-		lease.replaceRegularChildAtomically("manifest.json", Bytes.fromString(manifest.stringify()));
+		var encoded = Bytes.fromString(manifest.stringify());
+		if (lease.replaceRegularChildAtomically("manifest.json", encoded).ok() && manifest.has("moduleRevisions")) {
+			self.artifactLink = identity + BtrccFastDigest.digestBytes(encoded);
+		}
 	}
 
 	/// Stores a successful compilation `result` under `identity`, then evicts
@@ -2699,10 +2762,16 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (digests != null && result.unitDigests.length == result.units.length) {
 			for (int index = 0; index < result.units.length; index++) { digests.seed(index + 1, result.units.get(index), result.unitDigests.get(index)); }
 		}
+		self.artifactLink = "";
+		Map<string, string> prior = {};
+		if (result.success && !self.previousArtifact.isEmpty() && (self.heldUnits.length > 0 || self.heldHeaders.length > 0)) {
+			try { self.previousRevisions(prior); } catch (string error) { prior.clear(); }
+			if (!self.close()) { prior.clear(); }
+		}
 		bool stored = false;
 		try {
 			if (result.success && self.open(identity)) {
-				self.write(identity, result);
+				self.write(identity, result, prior);
 				stored = true;
 			}
 		}
@@ -3144,13 +3213,15 @@ class BtrccDriver {
 		if (options.useCache && !options.outputPath.isEmpty()) {
 			/* A reused unit's text stays in the store while its destination
 			 * still holds it. */
+			string previousArtifact = "";
 			if (options.moduleUnits) {
 				var ownerScan = BtrccGenerationOwner(null, null);
 				ownerScan.collectHeldOutputs(options.outputPath, options.unitsPrefix, options.heldUnitOutputs, options.heldHeaderOutputs);
+				previousArtifact = ownerScan.artifactLink;
 				BtrccPhaseTimer.note(f"held-outputs=units:{options.heldUnitOutputs.length},headers:{options.heldHeaderOutputs.length}");
 			}
 			var artifacts = BtrccArtifactCache(runtimePaths.executablePath(), self.sourceFiles, options.unitsPrefix, artifactDigests, dataPaths.root, sourcePath);
-			artifacts.setHeldOutputs(options.heldUnitOutputs, options.heldHeaderOutputs);
+			artifacts.setHeldOutputs(options.heldUnitOutputs, options.heldHeaderOutputs, previousArtifact);
 			var directives = artifacts.directiveCache();
 			if (options.stdlibArchiveGiven) {
 				string fallbackCache = PathTools.join(options.stdlibArchive, "cache");
@@ -3215,7 +3286,7 @@ class BtrccDriver {
 			IBtrccUnreadOutputs? unread = null;
 			var store = storedUnits;
 			if (store != null) { unread = BtrccStoredUnitText(store, result, outputUnits); }
-			if (diagnostic.isEmpty()) { diagnostic = generation.publish(outputPaths, contents, roles, result.inputPaths, unread); }
+			if (diagnostic.isEmpty()) { diagnostic = generation.publish(outputPaths, contents, roles, result.inputPaths, unread, store != null ? store.artifactLink : ""); }
 			string ownerClose = generation.close();
 			if (!ownerClose.isEmpty()) { diagnostic = diagnostic.isEmpty() ? ownerClose : diagnostic + "; " + ownerClose; }
 			if (!diagnostic.isEmpty()) { return self.fail(diagnostic); }

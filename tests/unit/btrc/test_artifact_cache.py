@@ -429,6 +429,33 @@ def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(ar
     assert header.read_bytes() == original
 
 
+def test_module_receipts_follow_edits_and_reject_a_changed_previous_manifest(artifact_build):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "2")
+    helper = build.root / "Helper.btrc"
+    original = helper.read_text()
+    build.compile(hit=False, extra=flags)
+    cold_path = next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json"))
+    cold = json.loads(cold_path.read_text())
+    units = sum(map(bool, cold["units"]))
+    headers = sum(map(bool, cold["headerKeys"]))
+    all_held = f"held-artifacts=units:{units},headers:{headers}"
+    assert all_held in build.compile(hit=True, extra=flags).stderr
+
+    helper.write_text(original.replace("extra() { return 1;", "extra() { return 2;"))
+    build.compile(hit=False, extra=flags)
+    assert all_held in build.compile(hit=True, extra=flags).stderr
+    helper.write_text(original)
+    build.compile(hit=True, extra=flags)
+    assert f"held-artifacts=units:{units}," in build.compile(hit=True, extra=flags).stderr
+
+    # A different byte sequence must not supply proofs, even if it is valid JSON.
+    cold_path.write_bytes(cold_path.read_bytes() + b"\n")
+    helper.write_text(original.replace("extra() { return 1;", "extra() { return 3;"))
+    build.compile(hit=False, extra=flags)
+    assert all_held not in build.compile(hit=True, extra=flags).stderr
+
+
 @pytest.mark.parametrize(
     ("alias", "diagnostic"),
     [("source", "same file as a source input"), ("primary", "output paths must name different files")],
