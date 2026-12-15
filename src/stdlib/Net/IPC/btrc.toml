@@ -2,11 +2,57 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_net_ipc"
-exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalSession"]
+exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalRecordChannel", "LocalSession"]
 
 [dependencies]
 Core = { path = "../../Core" }
 System_FileSystem = { path = "../../System/FileSystem" }
+
+[[package.providers]]
+module = "LocalRecordChannel"
+implementation = "Unix.LocalRecordProvider"
+os = ["linux", "android", "macos", "ios"]
+
+[[package.providers]]
+module = "LocalRecordChannel"
+implementation = "Windows.LocalRecordProvider"
+os = ["windows"]
+
+[[native.bindings]]
+module = "Unix.LocalRecordProvider"
+header = "Socket.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "btrcIpcPathFits",
+    "btrcIpcCurrentUser",
+    "btrcIpcInspectPath",
+    "btrcIpcCheckPrivateSockIgnoreMode",
+    "btrcIpcUnlinkEndpoint",
+    "btrcIpcRecordSocket",
+    "btrcIpcPrivateDirectory",
+    "btrcIpcConnectStart",
+    "btrcIpcFinishConnect",
+    "btrcIpcProbe",
+    "btrcIpcBindAndSecure",
+    "btrcIpcRecordAccept",
+    "btrcIpcRecvPacket",
+    "btrcIpcPollOne",
+    "btrcIpcRecv",
+    "btrcIpcSend",
+    "btrcIpcClose",
+]
+read-only-borrows = [
+    "btrcIpcPathFits.path",
+    "btrcIpcPrivateDirectory.path",
+    "btrcIpcInspectPath.path",
+    "btrcIpcCheckPrivateSockIgnoreMode.path",
+    "btrcIpcUnlinkEndpoint.path",
+    "btrcIpcConnectStart.path",
+    "btrcIpcProbe.path",
+    "btrcIpcBindAndSecure.path",
+]
+os = ["linux", "android", "macos", "ios"]
 
 [[package.providers]]
 module = "LocalPeerCredentials"
@@ -72,7 +118,7 @@ os = ["linux", "android"]
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["LocalApplicationChannel", "LinuxKernel.LocalPeerCredentialsProvider"]
+modules = ["LocalApplicationChannel", "Unix.LocalRecordProvider", "LinuxKernel.LocalPeerCredentialsProvider"]
 os = ["linux", "android"]
 
 [[package.providers]]

@@ -1,0 +1,190 @@
+//! Same-user UTF-8 records for local services that reconnect independently.
+//!
+//! Linux and Android preserve message boundaries with Unix sequenced packets.
+//! Apple systems use a four-byte big-endian length followed by the UTF-8
+//! payload. Set lengthPrefixed on both ends to use this stream format on Linux.
+//!
+//! @platform windows unsupported Windows cannot verify a numeric Unix peer ID.
+//! @platform web unsupported Browsers do not expose local sockets.
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+
+/// A listener or one connected peer. Use an endpoint from one event loop at
+/// a time. Sending, receiving and accepting never wait. A stream keeps at most
+/// one partial record in each direction.
+class LocalRecordChannel {
+	private LocalRecordProvider socket;
+	private bool listener;
+	private int maximum;
+	private Bytes prefix = Bytes();
+	private Bytes body = Bytes();
+	private int received = 0;
+	private int expected = 0;
+	private Bytes output = Bytes();
+	private int sent = 0;
+
+	private LocalRecordChannel(LocalRecordProvider socket, bool listener, int maximum) {
+		self.socket = socket;
+		self.listener = listener;
+		self.maximum = maximum;
+		if (!listener && socket.framed()) { self.prefix.resize(4); }
+	}
+
+	private class LocalRecordChannel? open(string path, int maximum, bool listener, bool lengthPrefixed) {
+		if (maximum < 1 || maximum > 65536) { return null; }
+		LocalRecordProvider? socket = LocalRecordProvider.open(path, listener, lengthPrefixed);
+		if (socket == null) { return null; }
+		return LocalRecordChannel(socket, listener, maximum);
+	}
+
+	/// Listens at an absolute socket path with mode 0600. The final parent
+	/// directory must belong to the caller. It is created or tightened to
+	/// mode 0700. Use a dedicated directory.
+	///
+	/// @param maxBytes largest accepted UTF-8 record in bytes, from 1 to 65536
+	/// @returns null for an unsafe path, active listener or setup failure
+	class LocalRecordChannel? listen(string path, int maxBytes = 65536, bool lengthPrefixed = false) { return LocalRecordChannel.open(path, maxBytes, true, lengthPrefixed); }
+
+	/// Tries to connect once without waiting. Both the socket and its parent
+	/// must be private to the effective user.
+	///
+	/// @returns the verified peer, or null when unavailable or untrusted
+	class LocalRecordChannel? connect(string path, int maxBytes = 65536, bool lengthPrefixed = false) { return LocalRecordChannel.open(path, maxBytes, false, lengthPrefixed); }
+
+	/// Accepts a waiting connection of the same user, or returns null.
+	public LocalRecordChannel? accept() {
+		if (!self.listener || !self.isOpen()) { return null; }
+		LocalRecordProvider? peer = self.socket.accept();
+		if (peer == null) { return null; }
+		return LocalRecordChannel(peer, false, self.maximum);
+	}
+
+	/// Returns the effective UID of a verified peer, or -1 for a listener or closed endpoint.
+	public long peerUid() { return self.socket.peerUid(); }
+
+	/// Whether the endpoint still owns its socket.
+	public bool isOpen() { return self.socket.isOpen(); }
+
+	/// Closes once and discards pending data. A listener removes only the
+	/// socket file it created.
+	public void close() { self.socket.close(); }
+
+	public void __del__() { self.close(); }
+
+	/// Tries to complete a partial stream write without waiting.
+	///
+	/// @returns true if no write remains and the connection is open
+	public bool flush() {
+		if (self.listener || !self.isOpen()) { return false; }
+		if (self.output.isEmpty()) { return true; }
+		int count = self.socket.write(self.output, self.sent);
+		if (count == -2) { return false; }
+		if (count <= 0 || (!self.socket.framed() && count != self.output.length)) {
+			self.close();
+			return false;
+		}
+		self.sent += count;
+		if (self.sent < self.output.length) { return false; }
+		self.sent = 0;
+		self.output.clear();
+		return true;
+	}
+
+	/// Offers one nonempty text record. False means this record was not
+	/// accepted. The caller can retry on backpressure while the peer is open.
+	/// A true result may leave a partial stream write for flush, wait or the
+	/// next call to send or receive.
+	public bool send(string text) {
+		if (text.isEmpty() || text.length > self.maximum || !self.flush()) { return false; }
+		if (self.socket.framed()) { self.output.appendU32BE((uint)text.length); }
+		self.socket.appendText(self.output, text);
+		if (self.flush() || self.sent > 0) { return true; }
+		self.output.clear();
+		return false;
+	}
+
+	private int readPart(Bytes target) {
+		int count = self.socket.read(target, self.received);
+		if (count == -2) { return 0; }
+		if (count <= 0 || count > target.length - self.received) {
+			self.close();
+			return 0;
+		}
+		self.received += count;
+		return count;
+	}
+
+	/// Takes one complete record. An empty result means no complete record is
+	/// waiting. Check isOpen to distinguish that from EOF or invalid input.
+	public string receive() {
+		if (self.listener || !self.isOpen()) { return ""; }
+		if (!self.output.isEmpty()) {
+			self.flush();
+			if (!self.isOpen()) { return ""; }
+		}
+		if (self.socket.framed()) {
+			if (self.expected == 0) {
+				if (self.readPart(self.prefix) == 0 || self.received < 4) { return ""; }
+				uint size = self.prefix.readU32BE(0);
+				if (size == 0U || size > (uint)self.maximum) {
+					self.close();
+					return "";
+				}
+				self.expected = (int)size;
+				self.received = 0;
+				self.body.resize(self.expected);
+			}
+			if (self.readPart(self.body) == 0 || self.received < self.expected) { return ""; }
+		} else {
+			self.body.resize(self.maximum);
+			if (self.readPart(self.body) == 0) { return ""; }
+			self.body.resize(self.received);
+		}
+		self.received = 0;
+		self.expected = 0;
+		if (!self.body.isNulFreeUtf8()) {
+			self.close();
+			return "";
+		}
+		return self.body.toString();
+	}
+
+	/// Waits up to the given number of milliseconds for a complete record.
+	/// A timeout preserves any partial record for the next call.
+	public string receiveWithin(int milliseconds) {
+		if (self.listener || milliseconds <= 0) { return self.receive(); }
+		long long deadline = MonotonicClock.deadlineAfter((long long)milliseconds);
+		while (self.isOpen()) {
+			string text = self.receive();
+			if (!text.isEmpty() || !self.isOpen()) { return text; }
+			long long left = MonotonicClock.remaining(deadline);
+			if (left <= 0LL || LocalRecordChannel.wait(self, null, -1, (int)left) == 0) { return ""; }
+		}
+		return "";
+	}
+
+	/// Waits for readable data, a waiting connection or a disconnected peer.
+	/// A partial frame also counts as readable. Pending writes make progress
+	/// during the wait.
+	///
+	/// @param external borrowed Unix descriptor for another event source, or -1
+	/// @param milliseconds maximum wait, with zero or negative for a single poll
+	/// @returns bits 1, 2 and 4 for first, second and external respectively
+	class int wait(LocalRecordChannel? first, LocalRecordChannel? second, int external, int milliseconds) {
+		LocalRecordProvider? a = first == null ? null : first.socket;
+		LocalRecordProvider? b = second == null ? null : second.socket;
+		int timeout = milliseconds > 0 ? milliseconds : 0;
+		long long deadline = MonotonicClock.deadlineAfter((long long)timeout);
+		while (true) {
+			bool writeA = first != null && !first.output.isEmpty();
+			bool writeB = second != null && !second.output.isEmpty();
+			int events = LocalRecordProvider.wait(a, b, external, writeA, writeB, timeout);
+			if ((events & 8) != 0 && first != null && !first.flush() && !first.isOpen()) { events |= 1; }
+			if ((events & 16) != 0 && second != null && !second.flush() && !second.isOpen()) { events |= 2; }
+			if (events == 0 || (events & 7) != 0 || timeout == 0) { return events & 7; }
+			timeout = (int)MonotonicClock.remaining(deadline);
+			if (timeout == 0) { return 0; }
+		}
+		return 0;
+	}
+}
