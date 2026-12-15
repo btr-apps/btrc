@@ -33,6 +33,7 @@ from ..frontend.packages import NativeLinkPlan
 from ..frontend.sources import CompilationGroups, CompilerStdlibSource, ResolvedSource, SourceDependencyGraph
 from ..ir.lowering.classes import ClassLowerer
 from ..ir.lowering.gpu import GpuLowerer
+from ..ir.lowering.ownership import CycleMetadata, ManagedValueSemantics
 from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
 from ..ir.lowering.types import CodegenError
 from ..ir.nodes import (
@@ -3244,6 +3245,7 @@ class ModuleUnitCompiler:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
         cls._append_key_field(digest, "m4-headers-v6")
+        cls._append_key_field(digest, "m4-runtime-visitors-v1")
         cls._append_key_field(digest, "m5-module-roots-v1")
         cls._append_key_field(digest, "m5-stdlib-groups-v4")
         return digest.hexdigest()
@@ -3341,6 +3343,20 @@ class ModuleUnitCompiler:
 
         collect(name)
         return list(merged.values())
+
+    @classmethod
+    def hierarchy_row(cls, declaration: object) -> str:
+        """Inheritance can change dispatch in a group that does not import this declaration."""
+        if not isinstance(declaration, (ClassDecl, InterfaceDecl)):
+            return ""
+        interfaces = declaration.interfaces if isinstance(declaration, ClassDecl) else ()
+        if not declaration.parent and not interfaces:
+            return ""
+        fields = [declaration.name, declaration.parent or "", ",".join(interfaces)]
+        if isinstance(declaration, ClassDecl) and declaration.parent_generic_args:
+            renderer = AstCanonicalRenderer.position_free_renderer()
+            fields.extend(renderer.render(arg) for arg in declaration.parent_generic_args)
+        return "@bases:" + cls._fact_row(fields)
 
     @staticmethod
     def _class_needs_weak_detach(analyzed, class_name: str) -> bool:
@@ -3657,6 +3673,7 @@ class ModuleUnitCompiler:
             return [str(len(values)), *(renderer.render(value) for value in values)]
 
         classes, method_owners = cls._class_declarations(analyzed)
+        bases: set[str] = set()
         cycles: dict[str, list[str]] = {}
         weak_detach_by_group: dict[str, list[str]] = {}
         natives: dict[str, list[str]] = {}
@@ -3724,6 +3741,13 @@ class ModuleUnitCompiler:
                     cyclable_types.add(declaration.name)
                 cycles.setdefault(owner, []).append(f"{declaration.name}:{'1' if visited else '0'}")
                 weak_detach_by_group.setdefault(owner, []).append(cls._weak_detach_row(analyzed, declaration.name))
+            hierarchy = cls.hierarchy_row(declaration)
+            if hierarchy:
+                cycles.setdefault(owner, []).append(hierarchy)
+                if declaration.parent:
+                    bases.add(declaration.parent)
+                if isinstance(declaration, ClassDecl):
+                    bases.update(declaration.interfaces)
             if isinstance(declaration, PreprocessorDirective):
                 if ".c" in declaration.text:
                     has_base[owner] = True
@@ -3758,6 +3782,14 @@ class ModuleUnitCompiler:
                             row = f"i:{declaration.name}.{member.name}:{flag}"
                             reach_by_group[owner].append(row)
                             tmpl_rows.append(row)
+
+        # A downstream subclass changes the ARC helper selected by every
+        # user of its base, including generic fragments lowered in other groups.
+        if bases:
+            metadata = CycleMetadata(analyzed, ManagedValueSemantics(analyzed, identity), identity)
+            for name, base in sorted(metadata.inherited_visitors(bases).items()):
+                if owner := type_groups.get(base):
+                    cycles.setdefault(owner, []).append("@visitor:" + name)
 
         class_callables_by_symbol: dict[str, list[str]] = {}
         for key, instances in analyzed.generic_class_callable_instances.items():

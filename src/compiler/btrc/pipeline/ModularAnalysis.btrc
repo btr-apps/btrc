@@ -2975,6 +2975,13 @@ class ModularCompiler {
 		for c in priorGen.programCyclableRuntimeTypes { priorCycRtSet.put(c, true); }
 		Map<string, bool> priorVisSet = {};
 		for v in priorGen.programVisitorTypes { priorVisSet.put(v, true); }
+		Map<string, bool> inheritedVisitors = {};
+		string visitorPrefix = "@visitor:";
+		for owner in priorGen.cycleRows.keys() {
+			for row in priorGen.cycleRows.get(owner) {
+				if (row.startsWith(visitorPrefix)) { inheritedVisitors.put(row.substring(visitorPrefix.length, row.length - visitorPrefix.length), true); }
+			}
+		}
 		Map<string, bool> priorKeptInstSet = {};
 		for k in priorGen.programKeptInstances { priorKeptInstSet.put(k, true); }
 		Map<string, bool> priorLexicalSet = {};
@@ -3055,7 +3062,7 @@ class ModularCompiler {
 		}
 		/* All members check the original graph before their shared analyzer
 		 * is seeded with whole-program cycle facts for lowering. */
-		for program in checkedCycles.keys() { checkedCycles.get(program).seedExternalCycleFacts(priorCycRtSet); }
+		for program in checkedCycles.keys() { checkedCycles.get(program).seedExternalCycleFacts(priorCycRtSet, inheritedVisitors); }
 
 		/* The instance store checks the exact type digests of specializations
 		 * whose arguments depend on the reanalyzed groups. */
@@ -3123,15 +3130,26 @@ class ModularCompiler {
 				if (changed.ownDeclarations.length > 0) { interfaces.put("group:" + grp, changed.record.headerHash); }
 				else { interfaces.remove("group:" + grp); }
 			}
+			Vector<string> previousRows = cycles.has(grp) ? cycles.get(grp) : [];
 			Vector<string> rows = [];
+			Vector<string> oldHierarchy = [];
+			Vector<string> newHierarchy = [];
 			for decl in changed.ownDeclarations {
 				if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
 					rows.push(decl.name + (priorVisSet.has(decl.name) ? ":1" : ":0"));
 				}
+				string hierarchy = ModuleUnitCompiler.hierarchyRow(decl);
+				if (!hierarchy.isEmpty()) { rows.push(hierarchy); newHierarchy.push(hierarchy); }
 			}
+			/* Changing an inheritance edge can affect an untouched base's users.
+			 * Rebuild the graph first, then let the shard keys select affected units. */
+			for row in previousRows {
+				if (row.startsWith("@bases:")) { oldHierarchy.push(row); }
+				if (row.startsWith(visitorPrefix)) { rows.push(row); }
+			}
+			if (!self.sameStrings(newHierarchy, oldHierarchy)) { return self.scopedMiss("inheritance", grp); }
 			/* A body can add or remove a callback class without changing
 			 * the interface. Its untouched importers still have old keys. */
-			Vector<string> previousRows = cycles.has(grp) ? cycles.get(grp) : [];
 			if (!sigChangedGroups.has(grp) && !self.sameStrings(rows, previousRows)) { return self.scopedMiss("body-cycle-rows", grp); }
 			if (rows.length > 0) { cycles.put(grp, rows); }
 			else { cycles.remove(grp); }

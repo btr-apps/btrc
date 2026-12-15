@@ -2166,7 +2166,9 @@ class ModularCompiler:
         analyzed: AnalyzedProgram,
         type_identity: TypeIdentity,
         cyclable_rt: frozenset[str],
+        inherited_visitors: frozenset[str],
     ) -> None:
+        cycles.seed_runtime_visitors(inherited_visitors)
         for cname, info in analyzed.class_table.items():
             if info.generic_params:
                 continue
@@ -3185,6 +3187,12 @@ class ModularCompiler:
         prior_weak_set = frozenset(prior_gen.program_weak_targets)
         prior_cyc_rt_set = frozenset(prior_gen.program_cyclable_runtime_types)
         prior_vis_set = frozenset(prior_gen.program_visitor_types)
+        inherited_visitors = frozenset(
+            row.removeprefix("@visitor:")
+            for rows in prior_gen.cycle_rows.values()
+            for row in rows
+            if row.startswith("@visitor:")
+        )
         prior_kept_inst_set = frozenset(prior_gen.program_kept_instances)
         prior_lexical_set = set(prior_gen.program_lexical_type_names)
         next_lexical_set = set(prior_lexical_set)
@@ -3335,11 +3343,20 @@ class ModularCompiler:
                     interfaces["group:" + grp] = changed.record.header_hash
                 else:
                     interfaces.pop("group:" + grp, None)
-            rows = tuple(
-                f"{decl.name}:{int(decl.name in prior_vis_set)}"
-                for decl in changed.own_declarations
-                if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect
-            )
+            previous_rows = cycles.get(grp, ())
+            local_rows: list[str] = []
+            for decl in changed.own_declarations:
+                if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect:
+                    local_rows.append(f"{decl.name}:{int(decl.name in prior_vis_set)}")
+                if hierarchy := ModuleUnitCompiler.hierarchy_row(decl):
+                    local_rows.append(hierarchy)
+            # Changing an inheritance edge can affect an untouched base's users.
+            # Rebuild the graph first, then let the shard keys select affected units.
+            if [r for r in local_rows if r.startswith("@bases:")] != [
+                r for r in previous_rows if r.startswith("@bases:")
+            ]:
+                return None
+            rows = (*local_rows, *(r for r in previous_rows if r.startswith("@visitor:")))
             # Body-only edits can change the callback classes included in
             # untouched importers' keys without changing a source signature.
             if grp not in sig_changed_groups and cycles.get(grp, ()) != rows:
@@ -3503,7 +3520,7 @@ class ModularCompiler:
                     modular_headers=True,
                     native_defines=native_defines,
                 )
-                self._seed_cycles(planner.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
+                self._seed_cycles(planner.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set, inherited_visitors)
                 try:
                     planner.prepare_program_facts()
                 except CodegenError:
@@ -3554,7 +3571,9 @@ class ModularCompiler:
                     shard_count=shards,
                     native_defines=native_defines,
                 )
-                self._seed_cycles(unit_lowerer.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
+                self._seed_cycles(
+                    unit_lowerer.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set, inherited_visitors
+                )
                 try:
                     unit = unit_lowerer.lower()
                 except CodegenError:

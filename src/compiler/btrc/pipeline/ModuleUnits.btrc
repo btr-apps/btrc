@@ -3087,6 +3087,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
 		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v6");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-runtime-visitors-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-stdlib-groups-v4");
 		return BtrccFastDigest.digest(digest.toString());
@@ -3335,6 +3336,19 @@ class ModuleUnitCompiler {
 		return (!file.isEmpty() && self.groupOfFile.has(file)) ? self.groupOfFile.get(file) : "";
 	}
 
+	/// Inheritance can change dispatch in a group that does not import this declaration.
+	class string hierarchyRow(Node declaration) {
+		if (declaration.kind != NK_CLASS_DECL && declaration.kind != NK_INTERFACE_DECL) { return ""; }
+		string parent = DeclarationRegistry.parentName(declaration);
+		if (parent.isEmpty() && declaration.interfaces().length == 0) { return ""; }
+		Vector<string> fields = [declaration.name, parent, Strings.join(declaration.interfaces(), ",")];
+		if (declaration.kind == NK_CLASS_DECL && declaration.parentGenericArgs().length > 0) {
+			var renderer = AstCanonicalRenderer.positionFreeRenderer();
+			for arg in declaration.parentGenericArgs() { fields.push(renderer.render(arg)); }
+		}
+		return "@bases:" + ModuleUnitCompiler.factRow(fields);
+	}
+
 	private class bool classNeedsWeakDetach(Analyzed analyzed, string className) {
 		if (analyzed.weakTargetBases.length == 0) { return false; }
 		Map<string, bool> seen = {};
@@ -3562,6 +3576,7 @@ class ModuleUnitCompiler {
 		var renderer = AstCanonicalRenderer.positionFreeRenderer();
 		var interfaceRenderer = AstCanonicalRenderer.interfaceRenderer(ModuleUnitInterfaceSummary());
 		Map<string, Vector<Node>> typeDecls = {};
+		Map<string, bool> bases = {};
 		Map<string, bool> cyclableTypes = {};
 		Map<string, Map<string, Vector<string>>> groupHeaderMemo = {};
 		Map<string, string> typeDigestMemo = {};
@@ -3623,6 +3638,14 @@ class ModuleUnitCompiler {
 				if (!table.weakDetachByGroup.has(owner)) { table.weakDetachByGroup.put(owner, []); }
 				table.weakDetachByGroup.get(owner).push(ModuleUnitCompiler.weakDetachRow(input.analyzed, declaration.name));
 			}
+			string hierarchy = ModuleUnitCompiler.hierarchyRow(declaration);
+			if (!hierarchy.isEmpty()) {
+				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
+				table.cycles.get(owner).push(hierarchy);
+				string parent = DeclarationRegistry.parentName(declaration);
+				if (!parent.isEmpty()) { bases.put(parent, true); }
+				for iface in declaration.interfaces() { bases.put(iface, true); }
+			}
 			if (declaration.kind == NK_PREPROCESSOR_DIRECTIVE) {
 				if (declaration.text.indexOf(".c") >= 0) { table.hasBase.put(owner, true); }
 			} else if (declaration.kind == NK_VAR_DECL_STMT) {
@@ -3660,6 +3683,21 @@ class ModuleUnitCompiler {
 						}
 					}
 				}
+			}
+		}
+
+		/* A downstream subclass changes the ARC helper selected by every
+		 * user of its base, including generic fragments lowered in other groups. */
+		if (bases.length > 0) {
+			Map<string, string> inherited = input.cycles.inheritedVisitors(bases);
+			Vector<string> names = inherited.keys();
+			names.sort();
+			for name in names {
+				string base = inherited.get(name);
+				if (!table.typeGroups.has(base)) { continue; }
+				string owner = table.typeGroups.get(base);
+				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
+				table.cycles.get(owner).push("@visitor:" + name);
 			}
 		}
 
