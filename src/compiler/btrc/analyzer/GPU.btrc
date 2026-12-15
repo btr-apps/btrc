@@ -654,8 +654,8 @@ class GpuValueSemantics {
 	 * "construct" for a built-in value type; "builtin" for a built-in
 	 * function no visible declaration takes; "gpu-only" for workgroupBarrier
 	 * and discardPixel; "" otherwise. A visible source declaration always
-	 * wins. A hosted C declaration wins unless an argument is a vector or a
-	 * matrix, which no C function accepts. */
+	 * wins. Hosted C takes scalar calls except when its integer abs would
+	 * truncate a float or reinterpret a uint. */
 	public string callForm(string name, Vector<Node> argumentTypes, bool declared, bool hosted) {
 		if (self.catalog.isCpuValueName(name)) { return "construct"; }
 		if (declared || self.catalog.builtinFunction(name) == null) { return ""; }
@@ -664,7 +664,11 @@ class GpuValueSemantics {
 			for argumentType in argumentTypes {
 				if (self.valueType(argumentType) != null) { vectors = true; }
 			}
-			if (!vectors) { return ""; }
+			if (!vectors) {
+				if (name != "abs" || argumentTypes.length != 1) { return ""; }
+				GpuType? operand = self.operand(argumentTypes.get(0), null, true);
+				if (operand == null || (operand != GpuType.floatType() && operand != GpuType.uintType())) { return ""; }
+			}
 		}
 		return self.catalog.isGpuOnlyFunction(name) ? "gpu-only" : "builtin";
 	}

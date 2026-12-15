@@ -493,15 +493,19 @@ class GpuValueSemantics:
         "construct" for a built-in value type; "builtin" for a built-in
         function no visible declaration takes; "gpu-only" for
         workgroupBarrier and discardPixel; "" otherwise. A visible source
-        declaration always wins. A hosted C declaration wins unless an
-        argument is a vector or a matrix, which no C function accepts.
+        declaration always wins. Hosted C takes scalar calls except when
+        its integer abs would truncate a float or reinterpret a uint.
         """
         if self.catalog.is_cpu_value_name(name):
             return "construct"
         if declared or self.catalog.function(name) is None:
             return ""
         if hosted and not self.involves_value(*argument_types):
-            return ""
+            if name != "abs" or len(argument_types) != 1:
+                return ""
+            operand = self.operand(argument_types[0], None, converting=True)
+            if operand not in (GpuType.FLOAT, GpuType.UINT):
+                return ""
         return "gpu-only" if self.catalog.is_gpu_only_function(name) else "builtin"
 
     def type_list(self, argument_types) -> str:
