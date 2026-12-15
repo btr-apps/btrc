@@ -501,11 +501,17 @@ class NativeTypeImporter:
         """The named fields C code reaches through ``layout``.
 
         An anonymous struct or union member contributes its own fields to the
-        enclosing record, as in ``rusage.ru_maxrss``. A bitfield has no
-        projection yet and stays an error.
+        enclosing record, as in ``rusage.ru_maxrss``. Objective-C adapters
+        copy each field, so reject overlapping storage and bit widths before
+        flattening anonymous members or skipping unnamed fields.
         """
+        objective_c = self._state.origin.language == "objective-c"
+        if objective_c and layout.record_kind == "union":
+            raise NativeImportError("Objective-C union values require native-type lowering")
         for field in layout.fields:
             if field.is_bitfield:
+                if objective_c:
+                    raise NativeImportError("Objective-C bitfields require native-type lowering")
                 if not field.name:
                     continue
                 yield field
@@ -881,7 +887,7 @@ class NativeTypeImporter:
 
     def call_type(self, native, *, parameter=False):
         raw = self.unqualified_native(native)
-        if parameter and isinstance(raw, NativeRecordType) and raw.record_kind == "union":
+        if isinstance(raw, NativeRecordType) and raw.record_kind == "union":
             raise NativeImportError("native union values require native-type lowering")
         nullability = self.call_nullability(native)
         projected = self.type(self._without_call_nullability(native, parameter=parameter))

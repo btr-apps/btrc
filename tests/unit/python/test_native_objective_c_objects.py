@@ -340,8 +340,10 @@ def test_objective_c_native_view_conversions(native_project, native_compile, bod
     [
         "double *values;",
         "unsigned int bits : 3;",
+        "unsigned int : 3; int value;",
         "double values[2];",
         "union { int integer; double real; } value;",
+        "union { int integer; double real; };",
         "const double value;",
     ],
 )
