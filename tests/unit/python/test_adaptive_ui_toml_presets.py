@@ -451,6 +451,7 @@ def test_six_adaptive_presets_tokens_toml_and_json_compat_in_btrc(tmp_path: Path
     """Execute a comprehensive native BTRC verification program testing tokens, all 6 presets across all 7 geometries, JSON compat, TOML diagnostics, and hot-reload."""
     program = """
 import Library.Core.Collections.Vector;
+import Library.Core.Data.TOML;
 import Library.Core.Math;
 import Library.Core.Reactive.StateCell;
 import Library.System.FileSystem;
@@ -684,6 +685,34 @@ int main() {
 	if (phoneForm.resolvedColumns != 1 || phoneForm.requireRect("out").height < 44.0) { return 81; }
 	if (tabletForm.resolvedColumns != 1 || tabletForm.requireRect("out").height < 44.0) { return 82; }
 	if (laptopForm.resolvedColumns != 2 || laptopForm.requireRect("out").x <= laptopForm.requireRect("out_label").right()) { return 83; }
+
+	// Inspector buttons use the same action aliases, roles and symbols as inline widgets.
+	string header = "schema = 1\\n[layout]\\npreset = 'inspector_form'\\n";
+	string fields = "sections = [{ fields = ["
+		+ "{id='save',kind='button',title='Save',command='write',symbol='folder',primary=true},"
+		+ "{id='erase',preset='button',label='Erase',action='remove',role=' Destructive ',icon='trash'},"
+		+ "{id='help',kind='button',label='Help',on_click='show',role='subtle',icon='unavailable.symbol'},"
+		+ "{id='plain',kind='button',label='More'},"
+		+ "{id='apply',kind='button',label='Apply',role='primary'}"
+		+ "] }]";
+	var spec = UITOMLDocument.widget(TOMLDocument.parse(fields), "panel");
+	var parsed = spec.sections.get(0).fields;
+	if (parsed.get(0).icon != "folder" || parsed.get(1).icon != "trash") { return 84; }
+	if (!parsed.get(0).primary || parsed.get(1).role != "destructive" || parsed.get(2).role != "subtle") { return 85; }
+	if (parsed.get(0).actionName != "write" || parsed.get(1).actionName != "remove" || parsed.get(2).actionName != "show") { return 86; }
+	if (!parsed.get(3).role.isEmpty() || parsed.get(3).primary || parsed.get(4).role != "primary") { return 87; }
+	var actionForm = UITOMLDocument.parse(header + fields).solveLayout(ViewportMetrics(360.0, 600.0));
+	if (actionForm.requireRect("save").label != "Save" || actionForm.requireRect("help").label != "Help") { return 88; }
+	if (!actionForm.requireRect("erase").interactive || !actionForm.audit().passed) { return 89; }
+	Vector<string> invalid = ["role=7", "icon=false", "primary='yes'", "command=1"];
+	for attribute in invalid {
+		try {
+			UITOMLDocument.parse(header + "sections = [{ fields = [{kind='button'," + attribute + "}] }]", "bad.ui.toml");
+			return 101;
+		} catch (string error) {
+			if (error.indexOf("bad.ui.toml") < 0) { return 102; }
+		}
+	}
 
 	// 9. Backward compatibility: JSON UITemplate + UITemplateCache + .ui.toml auto-detect & mtime hot-reload
 	string dir = FileSystem.tempDir("btrc-ui-toml-test-");
