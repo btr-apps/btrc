@@ -2609,8 +2609,10 @@ class ModularCompiler:
                 candidate = ModuleUnitRecord.from_text(payload.record, payload.text, state)
                 if candidate is None or candidate.kept_instances:
                     continue
+                entries = {name for name in candidate.exports if name.startswith("__btrc_entry_")}
                 if (
-                    (grp in analyzed_groups and payload.interface_header != analyzed_groups[grp].header)
+                    entries != set(prior_gen.program_owned_entries.get(old_row.unit_name, ()))
+                    or (grp in analyzed_groups and payload.interface_header != analyzed_groups[grp].header)
                     or payload.link_plan_fragment
                     != NativeLinkPlan.module_fragment(old_row.unit_name, candidate.text, candidate.kept)
                     or candidate.has_raise != old_row.has_raise
@@ -2624,6 +2626,7 @@ class ModularCompiler:
                         and candidate.declaration_table != prior_gen.program_declaration_table
                     )
                     or candidate.pkg_headers != old_row.pkg_headers
+                    or (grp not in sig_changed_groups and candidate.headers != old_row.headers)
                     or [(h[0], h[3]) for h in candidate.headers] != [(h[0], h[3]) for h in old_row.headers]
                     or (candidate.uses_program_header and not prior_gen.program_header_key)
                     or any(scan.source_digests.get(cg) != digest for cg, digest in candidate.consulted_sources.items())
@@ -2683,7 +2686,7 @@ class ModularCompiler:
         reached_frozen = {k: frozenset(v) for k, v in scan.reached.items()}
 
         for grp, ag in analyzed_groups.items():
-            if grp in cache_hits:
+            if grp in cache_hits and grp not in sig_changed_groups:
                 continue
             shards = prior_group_rows[grp].shards
             ag.analyzed.weak_target_bases = ag.analyzed.weak_target_bases | prior_weak_set
@@ -2717,12 +2720,8 @@ class ModularCompiler:
                 try:
                     if shard == 0:
                         unit_lowerer.prepare_program_facts()
-                    unit = unit_lowerer.lower()
                 except CodegenError:
                     return None
-                if unit.native_units:
-                    return None
-
                 if shard == 0:
                     header_index = ModularHeaderIndex(
                         ag.analyzed,
@@ -2738,6 +2737,25 @@ class ModularCompiler:
                     for nh, syms in prior_gen.program_native_headers.items():
                         header_index.native_header_names.setdefault(nh, set()).update(syms)
                     header_index.set_program_header_symbols(prior_prog_syms, has_prog_hdr, prior_prog_structs)
+                    if grp in sig_changed_groups:
+                        expected_hdr = ModularHeaderIndex.group_header_name(grp)
+                        has_inc = f'#include "{expected_hdr}"' in primary_text
+                        should_inc = (grp not in empty_groups) and bool(
+                            primary_tokens & header_index.group_symbols.get(grp, set())
+                        )
+                        if has_inc != should_inc:
+                            return None
+                    if grp in cache_hits:
+                        break
+                try:
+                    unit = unit_lowerer.lower()
+                except CodegenError:
+                    return None
+                if unit.native_units:
+                    return None
+
+                if shard == 0:
+                    assert header_index is not None
                     header_mod, header_provided, header_exported, is_empty = header_index.extract_header_ir(unit, grp)
                     header_pure = header_index.header_is_pure(header_mod, is_empty)
                     own_hdr = ModularHeaderIndex.group_header_name(grp) if not is_empty else ""
@@ -2747,14 +2765,6 @@ class ModularCompiler:
                         return None
                     group_own_hdr = own_hdr
                     dep_hdrs = header_index.resolve_dep_headers(grp, empty_groups)
-                    if grp in sig_changed_groups:
-                        expected_hdr = ModularHeaderIndex.group_header_name(grp)
-                        has_inc = f'#include "{expected_hdr}"' in primary_text
-                        should_inc = (grp not in empty_groups) and bool(
-                            primary_tokens & header_index.group_symbols.get(grp, set())
-                        )
-                        if has_inc != should_inc:
-                            return None
                 else:
                     if old_row.headers:
                         return None

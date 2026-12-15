@@ -2536,7 +2536,14 @@ class ModularCompiler {
 				if (!priorGen.programDeclarationTable.isEmpty() && candidate.declarationTable != priorGen.programDeclarationTable) { continue; }
 				if (!self.sameStrings(candidate.pkgHeaders, oldRow.pkgHeaders) || candidate.headers.length != oldRow.headers.length) { continue; }
 				if (candidate.usesProgramHeader && priorGen.programHeaderKey.isEmpty()) { continue; }
+				if (!sigChangedGroups.has(grp) && !self.sameHeaderRefs(candidate.headers, oldRow.headers)) { continue; }
 				bool valid = true;
+				Vector<string> expectedEntries = [];
+				if (priorGen.programOwnedEntries.has(oldRow.unitName)) { expectedEntries = priorGen.programOwnedEntries.get(oldRow.unitName); }
+				for name in expectedEntries { if (!candidate.exports.contains(name)) { valid = false; break; } }
+				for name in candidate.exports {
+					if (name.startsWith("__btrc_entry_") && !expectedEntries.contains(name)) { valid = false; break; }
+				}
 				for (int h = 0; h < candidate.headers.length; h++) {
 					if (candidate.headers.get(h).name != oldRow.headers.get(h).name || candidate.headers.get(h).pure != oldRow.headers.get(h).pure) { valid = false; break; }
 				}
@@ -2592,7 +2599,7 @@ class ModularCompiler {
 		nextLexicalList.sort();
 		Map<string, Vector<string>> emptyProofs = {};
 		for grp in currentOrder {
-			if (!analyzedGroups.has(grp) || cacheHits.has(grp)) { continue; }
+			if (!analyzedGroups.has(grp) || (cacheHits.has(grp) && !sigChangedGroups.has(grp))) { continue; }
 			ModularAnalyzedGroup ag = analyzedGroups.get(grp);
 			int shards = priorGroupRows.get(grp).shards;
 			for wt in priorGen.programWeakTargets { ag.analyzed.weakTargetBases.put(wt, true); }
@@ -2623,7 +2630,22 @@ class ModularCompiler {
 				unitLowerer.setGpuUnchecked(options.gpuUnchecked);
 				unitLowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
 				unitLowerer.configureModuleUnit(grp, scan.groupOfFile, true, shard, shards, "", "", true);
-				if (shard == 0) { unitLowerer.prepareProgramFacts(ag.subProgram, facts); }
+				if (shard == 0) {
+					unitLowerer.prepareProgramFacts(ag.subProgram, facts);
+					ModularHeaderIndex hi = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
+					if (sigChangedGroups.has(grp)) {
+						string expectedHdr = ModularHeaderIndex.groupHeaderName(grp);
+						bool hasInc = primaryText.indexOf("#include \"" + expectedHdr + "\"") >= 0;
+						bool hitsPrimary = false;
+						if (!emptyGroups.has(grp) && hi.groupSymbols.has(grp)) {
+							Map<string, bool> gsyms = hi.groupSymbols.get(grp);
+							for tok in primaryTokens.keys() { if (gsyms.has(tok)) { hitsPrimary = true; break; } }
+						}
+						if (hasInc != hitsPrimary) { return null; }
+					}
+					groupHeaderIndex = hi;
+					if (cacheHits.has(grp)) { break; }
+				}
 				IRModule unit = unitLowerer.lower(ag.subProgram);
 				Map<string, bool> instDefs = unitLowerer.instanceDefinitions();
 				Map<string, bool> consultedFiles = unitLowerer.consultedSources();
@@ -2636,7 +2658,8 @@ class ModularCompiler {
 				bool headerPure = false;
 				string ownHdr = "";
 				if (shard == 0) {
-					ModularHeaderIndex hi = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
+					ModularHeaderIndex? hi = groupHeaderIndex;
+					if (hi == null) { return null; }
 					ModularExtractedHeader extracted = hi.extractHeaderIR(unit, grp);
 					if (stdlibArchive != null && !extracted.isEmpty) {
 						stdlibArchive.partition(extracted.module);
@@ -2649,17 +2672,6 @@ class ModularCompiler {
 					if (!ownHdr.isEmpty() != oldHadHdr || headerPure != oldHdrPure) { return null; }
 					groupOwnHdr = ownHdr;
 					depHdrs = hi.resolveDepHeaders(grp, emptyGroups);
-					if (sigChangedGroups.has(grp)) {
-						string expectedHdr = ModularHeaderIndex.groupHeaderName(grp);
-						bool hasInc = primaryText.indexOf("#include \"" + expectedHdr + "\"") >= 0;
-						bool hitsPrimary = false;
-						if (!emptyGroups.has(grp) && hi.groupSymbols.has(grp)) {
-							Map<string, bool> gsyms = hi.groupSymbols.get(grp);
-							for tok in primaryTokens.keys() { if (gsyms.has(tok)) { hitsPrimary = true; break; } }
-						}
-						if (hasInc != hitsPrimary) { return null; }
-					}
-					groupHeaderIndex = hi;
 					extHdr = extracted;
 				} else {
 					if (oldRow.headers.length > 0) { return null; }
