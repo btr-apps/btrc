@@ -137,6 +137,7 @@ EXPECTED_FILES = frozenset(
         "src/compiler/python/runtime/__init__.py",
         "src/compiler/python/runtime/catalog.py",
         "src/compiler/python/runtime/generated.py",
+        "src/compiler/python/stdlib_seed.py",
         "src/compiler/python/syntax/__init__.py",
         "src/compiler/python/syntax/ast/__init__.py",
         "src/compiler/python/syntax/ast/binary.py",
