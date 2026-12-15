@@ -4,6 +4,7 @@
 
 import Library.Core.Math;
 import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
 import Library.Media.DSP.RealtimeDelay;
 
 /// Coefficients prepared by studio or pedalFlanger.
@@ -242,25 +243,6 @@ class RealtimeModulation {
 		return y;
 	}
 
-	// The live studio path wraps in double precision before reducing to a
-	// quarter turn. All inputs are nonnegative and less than two turns.
-	@realtime
-	private class double liveSine(double x) {
-		double k = (double)(int)(x * 0.15915494309189533577 + 0.5);
-		double r = x - k * 6.28318530717958647692;
-		if (r > 1.57079632679489661923) { r = 3.14159265358979323846 - r; }
-		else if (r < -1.57079632679489661923) { r = -3.14159265358979323846 - r; }
-		double r2 = r * r;
-		return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984 + r2 * (0.0000027557319223985893 + r2 * (-0.00000002505210838544172 + r2 * 0.00000000016059043836821613))))));
-	}
-
-	@realtime
-	private class float clean(float x, bool fast) {
-		if (x != x || (x > -1.0e-20f && x < 1.0e-20f)) { return 0.0f; }
-		if (!fast && (x > 3.402823466e38f || x < -3.402823466e38f)) { return 0.0f; }
-		return x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x);
-	}
-
 	@realtime
 	private class float glide(float current, float target, struct RealtimeModulationParams* p) {
 		float delta = target - current;
@@ -278,8 +260,8 @@ class RealtimeModulation {
 	@realtime
 	private class struct EffectStereoFrame chorusTap(struct RealtimeModulationState* s, float ph, double offset, float leftMs, float rightMs) {
 		struct RealtimeModulationParams* p = &s->params;
-		float lfoL = p->fast ? (float)RealtimeModulation.liveSine((double)ph + offset) : sinf(ph + (float)offset);
-		float lfoR = p->fast ? (float)RealtimeModulation.liveSine((double)ph + 1.5707963267948966 + offset) : sinf(ph + 1.57079633f + (float)offset);
+		float lfoL = p->fast ? (float)RealtimeEffectMath.liveSine((double)ph + offset) : sinf(ph + (float)offset);
+		float lfoR = p->fast ? (float)RealtimeEffectMath.liveSine((double)ph + 1.5707963267948966 + offset) : sinf(ph + 1.57079633f + (float)offset);
 		float sweep = 9.0f * s->depth;
 		// Round the sweep before adding the base delay, as in the studio taps.
 		float sweepL = sweep * (0.5f + 0.5f * lfoL);
@@ -292,7 +274,7 @@ class RealtimeModulation {
 	@realtime
 	private class float flangerTap(struct RealtimeModulationParams* p, float ph, float depth, bool right) {
 		// Evaluate the offline taps separately to retain the studio oscillator's rounding.
-		float wave = p->fast ? (float)RealtimeModulation.liveSine((double)ph + (right ? 1.57079632679489661923 : 0.0)) : (right ? cosf(ph) : sinf(ph));
+		float wave = p->fast ? (float)RealtimeEffectMath.liveSine((double)ph + (right ? 1.57079632679489661923 : 0.0)) : (right ? cosf(ph) : sinf(ph));
 		float lfo = 0.5f + 0.5f * wave;
 		return RealtimeModulation.studioTap(0.8f + 5.5f * depth * lfo, p);
 	}
@@ -308,11 +290,11 @@ class RealtimeModulation {
 		// Frequency is capped at 0.42 of the sample rate, so the cosine
 		// stays positive. Refine the live float reciprocal in double.
 		double x = (double)(frequency * p->piOverRate);
-		double c = RealtimeModulation.liveSine(x + 1.57079632679489661923);
+		double c = RealtimeEffectMath.liveSine(x + 1.57079632679489661923);
 		double inv = (double)(1.0f / (float)c);
 		inv = inv * (2.0 - c * inv);
 		inv = inv * (2.0 - c * inv);
-		float k = (float)(RealtimeModulation.liveSine(x) * inv);
+		float k = (float)(RealtimeEffectMath.liveSine(x) * inv);
 		return (k - 1.0f) * (1.0f / (k + 1.0f));
 	}
 
@@ -348,15 +330,15 @@ class RealtimeModulation {
 			struct EffectStereoFrame third = RealtimeModulation.chorusTap(s, ph, 4.1887902047863905, 16.0f, 16.8f);
 			tap.left = (first.left + second.left + third.left) * 0.33333333f;
 			tap.right = (first.right + second.right + third.right) * 0.33333333f;
-			StereoDelayLines.write(&s->line, RealtimeModulation.clean(left + tap.left * s->feedback * 0.65f, p->fast), RealtimeModulation.clean(right + tap.right * s->feedback * 0.65f, p->fast));
+			StereoDelayLines.write(&s->line, RealtimeEffectMath.studioSample(left + tap.left * s->feedback * 0.65f, p->fast), RealtimeEffectMath.studioSample(right + tap.right * s->feedback * 0.65f, p->fast));
 		} else if (p->mode == 1) {
 			float dl = RealtimeModulation.flangerTap(p, ph, s->depth, false);
 			float dr = RealtimeModulation.flangerTap(p, ph, s->depth, true);
 			tap = StereoDelayLines.cubic(&s->line, dl, dr);
-			StereoDelayLines.write(&s->line, RealtimeModulation.clean(left + tap.left * s->feedback, p->fast), RealtimeModulation.clean(right + tap.right * s->feedback, p->fast));
+			StereoDelayLines.write(&s->line, RealtimeEffectMath.studioSample(left + tap.left * s->feedback, p->fast), RealtimeEffectMath.studioSample(right + tap.right * s->feedback, p->fast));
 		} else {
-			float lfoL = 0.5f + 0.5f * (p->fast ? (float)RealtimeModulation.liveSine((double)ph) : sinf(ph));
-			float lfoR = 0.5f + 0.5f * (p->fast ? (float)RealtimeModulation.liveSine((double)ph + 1.57079632679489661923) : cosf(ph));
+			float lfoL = 0.5f + 0.5f * (p->fast ? (float)RealtimeEffectMath.liveSine((double)ph) : sinf(ph));
+			float lfoR = 0.5f + 0.5f * (p->fast ? (float)RealtimeEffectMath.liveSine((double)ph + 1.57079632679489661923) : cosf(ph));
 			float aL = RealtimeModulation.phaserCoefficient(p, s->depth, lfoL);
 			float aR = RealtimeModulation.phaserCoefficient(p, s->depth, lfoR);
 			tap.left = RealtimeModulation.allPass(s->allPassLeft, aL, left + s->phaserLeft * s->feedback);
@@ -378,8 +360,8 @@ class RealtimeModulation {
 			y.left = dryL + wetL;
 			y.right = dryR + wetR;
 		}
-		y.left = RealtimeModulation.clean(y.left, p->fast);
-		y.right = RealtimeModulation.clean(y.right, p->fast);
+		y.left = RealtimeEffectMath.studioSample(y.left, p->fast);
+		y.right = RealtimeEffectMath.studioSample(y.right, p->fast);
 		return y;
 	}
 
@@ -388,8 +370,8 @@ class RealtimeModulation {
 	class struct EffectStereoFrame processFrame(struct RealtimeModulationState* s, float left, float right) {
 		struct EffectStereoFrame dry = {left, right};
 		if (s == null || s->line.capacity < 4) { return dry; }
-		dry.left = s->params.pedal ? RealtimeModulation.bounded(left) : RealtimeModulation.clean(left, s->params.fast);
-		dry.right = s->params.pedal ? RealtimeModulation.bounded(right) : RealtimeModulation.clean(right, s->params.fast);
+		dry.left = s->params.pedal ? RealtimeModulation.bounded(left) : RealtimeEffectMath.studioSample(left, s->params.fast);
+		dry.right = s->params.pedal ? RealtimeModulation.bounded(right) : RealtimeEffectMath.studioSample(right, s->params.fast);
 		float active = EffectControls.next(&s->active);
 		if (active == 0.0f) {
 			if (s->primed || s->line.written > 0) { RealtimeModulation.reset(s); }

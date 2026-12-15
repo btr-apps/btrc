@@ -5,6 +5,7 @@
 
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
 
 /// Borrowed ring and its live window. Keep both planes alive and exclusive
 /// until the last callback using the line has returned.
@@ -113,10 +114,7 @@ class StereoDelayLines {
 		float y2 = StereoDelayLines.sample(line, plane, age - 1);
 		float y3 = StereoDelayLines.sample(line, plane, age - 2);
 		float t = pos - (float)index;
-		// Preserve the operation order of the live four-point Catmull-Rom taps.
-		float t2 = t * t;
-		float t3 = t2 * t;
-		return 0.5f * ((2.0f * y1) + (-y0 + y2) * t + (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3) * t2 + (-y0 + 3.0f * y1 - 3.0f * y2 + y3) * t3);
+		return RealtimeEffectMath.catmullRom(y0, y1, y2, y3, t);
 	}
 
 	/// Independent four-point Catmull-Rom reads in [2, capacity - 2].

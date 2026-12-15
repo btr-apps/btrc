@@ -157,6 +157,87 @@ int firstReflection(struct RealtimeReverbPlan plan, int lineFrames, float depth,
 	return 0;
 }
 
+@realtime
+int checkStudio(struct RealtimeReverbPlan plan, struct RealtimeReverbPlan edit, StudioReverbMotion motion) {
+	// Two pre-delay planes of 256 frames, eight diffusers of 128,
+	// and eight feedback lines of 512, between guard samples.
+	float pool[5634];
+	for (int i = 0; i < 5634; i++) { pool[i] = -9.0f; }
+	struct StudioReverbState s = {};
+	if (!StudioReverb.bind(&s, &pool[1], 5632, 256, 128, 512, motion)) { return 1; }
+	if (StudioReverb.bind(&s, &pool[1], 5631, 256, 128, 512, motion)) { return 2; }
+	if (StudioReverb.bind(&s, &pool[1], 5632, 255, 128, 512, motion)) { return 3; }
+	float work[70] = {};
+	if (StudioReverb.processBlock(&s, Span(work), 2, 1)) { return 4; }
+	// A convolution-only pre-delay tick must carry into the tank without
+	// advancing any oscillator, diffuser or feedback position.
+	struct EffectStereoFrame direct = StudioReverb.preDelay(&s, 1.0f, 0.0f, 0);
+	if (direct.left != 1.0f || s.cursor != 0 || s.phase[0] != 0.0f) { return 5; }
+	struct RealtimeReverbPlan isolated = plan;
+	isolated.diffusion = 0.0f;
+	isolated.preDelay = 3;
+	isolated.depth = 0.0f;
+	isolated.damping = 0.0f;
+	isolated.highPass = 0.0f;
+	for (int i = 0; i < 8; i++) {
+		isolated.diffuser[i] = 1;
+		isolated.delay[i] = 16.0f;
+		isolated.gain[i] = 0.0f;
+	}
+	if (!StudioReverb.setParams(&s, isolated)) { return 6; }
+	if (StudioReverb.processBlock(&s, Span(work), 2, 36) || s.primed) { return 7; }
+	// Three pre-delay frames, four allpasses and sixteen feedback frames.
+	// One pre-delay frame already elapsed before the tank resumed.
+	for (int i = 0; i < 23; i++) {
+		struct EffectStereoFrame wet = StudioReverb.processWet(&s, 0.0f, 0.0f);
+		if (wet.right != 0.0f || (i < 22 && wet.left != 0.0f)) { return 8; }
+		if (i == 22 && !(wet.left > 0.29249f && wet.left < 0.29251f)) { return 9; }
+	}
+	// The original one-sample diffusers have drained, but the rest
+	// of each ring still holds a previous voice's guard samples. The
+	// age of the tank alone must not make those samples audible.
+	StudioReverb.processWet(&s, 0.0f, 0.0f);
+	for (int i = 0; i < 8; i++) { isolated.diffuser[i] = 8; }
+	if (!StudioReverb.setParams(&s, isolated)) { return 20; }
+	if (!StudioReverb.processBlock(&s, Span(work), 2, 35)) { return 21; }
+	for (int i = 0; i < 70; i++) {
+		if (work[i] != 0.0f) { return 22; }
+	}
+	StudioReverb.reset(&s);
+	if (!StudioReverb.setParams(&s, plan)) { return 10; }
+	float energy = 0.0f;
+	for (int part = 0; part < 96; part++) {
+		int n = (part & 1) == 0 ? 17 : 35;
+		int width = n * 2;
+		for (int i = 0; i < width; i++) { work[i] = 0.0f; }
+		if (part == 0) { work[0] = 1.0f; work[1] = -0.5f; }
+		if (part == 32) {
+			float phase = s.phase[2];
+			int written = s.written;
+			if (!StudioReverb.setParams(&s, edit) || s.phase[2] != phase || s.written != written) { return 11; }
+			edit.diffuser[0] = 129;
+			if (StudioReverb.setParams(&s, edit) || s.plan.diffuser[0] > 128) { return 12; }
+		}
+		if (!StudioReverb.processBlock(&s, Span(work), 2, n)) { return 13; }
+		for (int i = 0; i < width; i++) {
+			if (!(work[i] > -2.0f && work[i] < 2.0f)) { return 14; }
+			if (part > 32) { energy += work[i] * work[i]; }
+		}
+	}
+	if (!(energy > 0.0f)) { return 15; }
+	StudioReverb.reset(&s);
+	if (s.primed || s.plan.model != edit.model) { return 16; }
+	for (int i = 0; i < 70; i++) { work[i] = 0.0f; }
+	for (int part = 0; part < 20; part++) {
+		if (!StudioReverb.processBlock(&s, Span(work), 1, 70)) { return 17; }
+		for (int i = 0; i < 70; i++) {
+			if (work[i] != 0.0f) { return 18; }
+		}
+	}
+	if (pool[0] != -9.0f || pool[5633] != -9.0f) { return 19; }
+	return 0;
+}
+
 int compareBatch() {
 	var params = DspReverbParams.room(1.25f, 1.0f);
 	var spec = SignalSpec(1, 2, 8192, 48000);
@@ -210,6 +291,14 @@ int main() {
 	rc = automation(owner.view(), plate);
 	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 79; }
 	if (rc != 0) { return 70 + rc; }
+	struct RealtimeReverbPlan room = RealtimeReverb.studio(8000, REVERB_ROOM, 0.75f, 0.0f, 0.4f, 1.0f);
+	struct RealtimeReverbPlan highRate = RealtimeReverb.studio(768000, REVERB_HALL, 2.2f, 14.0f, 0.35f, 0.5f, 124, 480, 254);
+	before = RuntimeCounters.allocations();
+	rc = checkStudio(room, highRate, REVERB_SAMPLE_MOTION);
+	if (rc != 0) { return 80 + rc; }
+	rc = checkStudio(room, highRate, REVERB_BLOCK_MOTION);
+	if (rc != 0) { return 110 + rc; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 140; }
 	return compareBatch();
 }
 """

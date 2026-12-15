@@ -9,6 +9,7 @@ import Library.Core.Memory.Arena;
 import Library.Media.DSP.DspHelpers;
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
 import Library.Media.DSP.Signal;
 
 /// Stereo studio tanks, a cross-fed ambience tank and the IDSP batch tank.
@@ -352,27 +353,6 @@ class RealtimeReverb {
 		s->sine[line] = nextS;
 	}
 
-	/// Unnormalized eight-point Walsh-Hadamard transform.
-	@realtime
-	private class void butterfly(float* x, float* h) {
-		float a = x[0] + x[1];
-		float b = x[0] - x[1];
-		float c = x[2] + x[3];
-		float d = x[2] - x[3];
-		float e = x[4] + x[5];
-		float f = x[4] - x[5];
-		float g = x[6] + x[7];
-		float j = x[6] - x[7];
-		h[0] = (a + c) + (e + g);
-		h[1] = (b + d) + (f + j);
-		h[2] = (a - c) + (e - g);
-		h[3] = (b - d) + (f - j);
-		h[4] = (a + c) - (e + g);
-		h[5] = (b + d) - (f + j);
-		h[6] = (a - c) - (e - g);
-		h[7] = (b - d) - (f - j);
-	}
-
 	@realtime
 	private class float highPass(struct RealtimeReverbState* s, int index, float x) {
 		float y = dspSanitizeSample(x - s->lastX[index] + s->plan.highPass * s->lastY[index]);
@@ -402,7 +382,7 @@ class RealtimeReverb {
 			s->low[i] = dspSanitizeSample(s->low[i] + s->plan.damping * (wet[i] - s->low[i]));
 			base += length;
 		}
-		RealtimeReverb.butterfly(s->low, h);
+		RealtimeEffectMath.butterfly8(s->low, h);
 		for (int i = 0; i < 8; i++) {
 			int cursor = s->cursor[i];
 			int length = s->plan.line[i];
@@ -441,7 +421,7 @@ class RealtimeReverb {
 		}
 		if (classic) { RealtimeReverb.advance(s, 0); }
 		s->phaseFrames = (s->phaseFrames + 1) & 255;
-		RealtimeReverb.butterfly(wet, h);
+		RealtimeEffectMath.butterfly8(wet, h);
 		float mid = (l + r) * 0.25f;
 		float side = (l - r) * 0.25f;
 		float injection[8] = {l * 0.35f, r * 0.35f, mid, side, -l * 0.30f, r * 0.30f, -side, mid};
@@ -549,6 +529,293 @@ class RealtimeReverb {
 			struct EffectStereoFrame y = RealtimeReverb.processFrame(s, left, channels == 2 ? right : left);
 			interleaved.trySet(offset, y.left);
 			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+		}
+		return true;
+	}
+}
+
+/// Per-sample oscillators use sinf and round feedback before injection.
+/// Block motion interpolates between two polynomial oscillator samples
+/// per host block and retains the live multiply-add order.
+enum StudioReverbMotion {
+	REVERB_SAMPLE_MOTION,
+	REVERB_BLOCK_MOTION
+};
+
+/// One stereo studio voice with fixed ring strides. A single writer owns
+/// the borrowed memory and the modulation, filter and delay histories.
+struct StudioReverbState {
+	float* memory;
+	int preCapacity;
+	int diffuserCapacity;
+	int lineCapacity;
+	StudioReverbMotion motion;
+	struct RealtimeReverbPlan plan;
+	int pre;
+	int preWritten;
+	int ap[8];
+	int apWritten[8];
+	int cursor;
+	int written;
+	float low[8];
+	float high[8];
+	float phase[8];
+	float increment[8];
+	float delay[8];
+	float step[8];
+	float mix;
+	float pole;
+	bool primed;
+};
+
+/// Fixed-stride hall, plate and room. Retuning a voice changes the read
+/// positions without moving or clearing the tail. The pre-delay can also
+/// feed another processor while the tank is paused.
+class StudioReverb {
+	/// Borrow one pool slice in floats, ordered as two pre-delay planes,
+	/// four left then four right diffuser rings, and eight feedback lines.
+	/// Pre-delay and feedback capacities must be powers of two. Prepare
+	/// the tank with setParams before rendering a wet signal.
+	@realtime
+	class bool bind(struct StudioReverbState* s, float* memory, int capacity, int preCapacity, int diffuserCapacity, int lineCapacity, StudioReverbMotion motion = REVERB_SAMPLE_MOTION) {
+		if (s == null || memory == null || preCapacity < 2 || diffuserCapacity < 1 || lineCapacity < 8) { return false; }
+		if ((preCapacity & (preCapacity - 1)) != 0 || (lineCapacity & (lineCapacity - 1)) != 0) { return false; }
+		if (motion != REVERB_SAMPLE_MOTION && motion != REVERB_BLOCK_MOTION) { return false; }
+		if (2LL * preCapacity + 8LL * diffuserCapacity + 8LL * lineCapacity > (long long)capacity) { return false; }
+		s->memory = memory;
+		s->preCapacity = preCapacity;
+		s->diffuserCapacity = diffuserCapacity;
+		s->lineCapacity = lineCapacity;
+		s->motion = motion;
+		s->plan.sampleRate = 0;
+		StudioReverb.reset(s);
+		return true;
+	}
+
+	/// Reset all clocks and invalidate the previous contents in constant
+	/// time. Keep the ring binding, control targets and motion mode.
+	@realtime
+	class void reset(struct StudioReverbState* s) {
+		if (s == null) { return; }
+		s->pre = 0;
+		s->preWritten = 0;
+		s->cursor = 0;
+		s->written = 0;
+		s->primed = false;
+		for (int i = 0; i < 8; i++) {
+			s->ap[i] = 0;
+			s->apWritten[i] = 0;
+			s->low[i] = 0.0f;
+			s->high[i] = 0.0f;
+			s->phase[i] = (float)i * 0.78539816f;
+		}
+	}
+
+	/// Install a prepared studio preset. No state changes on failure. Fixed
+	/// rings keep their history across edits to the sample rate or topology.
+	@realtime
+	class bool setParams(struct StudioReverbState* s, struct RealtimeReverbPlan plan) {
+		if (s == null || s->memory == null || plan.sampleRate < 8000 || plan.sampleRate > 768000) { return false; }
+		if (plan.model != REVERB_HALL && plan.model != REVERB_PLATE && plan.model != REVERB_ROOM) { return false; }
+		if (plan.preDelay < 0 || plan.preDelay >= s->preCapacity || !(plan.mix >= 0.0f && plan.mix <= 1.0f)) { return false; }
+		if (!(plan.damping >= 0.0f && plan.damping < 1.0f && plan.highPass >= 0.0f && plan.highPass < 1.0f && plan.diffusion > -1.0f && plan.diffusion < 1.0f)) { return false; }
+		for (int i = 0; i < 8; i++) {
+			if (plan.diffuser[i] < 1 || plan.diffuser[i] > s->diffuserCapacity) { return false; }
+			if (!(plan.depth >= 0.0f && plan.depth < plan.delay[i] && plan.delay[i] < (float)s->lineCapacity && plan.gain[i] >= 0.0f && plan.gain[i] < 1.0f)) { return false; }
+		}
+		s->plan = plan;
+		s->pole = EffectControls.smoothingPole(plan.sampleRate, 12.0f);
+		float rate = (float)plan.sampleRate;
+		float radians = DSP_TAU / rate;
+		for (int i = 0; i < 8; i++) {
+			float frequency = RealtimeReverb.studioFrequency(i);
+			if (s->motion == REVERB_BLOCK_MOTION) {
+				s->increment[i] = frequency * radians;
+				if (s->ap[i] >= plan.diffuser[i]) { s->ap[i] = 0; }
+			} else {
+				s->increment[i] = DSP_TAU * frequency / rate;
+			}
+		}
+		return true;
+	}
+
+	/// Advance only the stereo pre-delay, including at zero delay. A
+	/// convolution path can share its history without ticking the tank.
+	@realtime
+	class struct EffectStereoFrame preDelay(struct StudioReverbState* s, float left, float right, int frames) {
+		struct EffectStereoFrame pair = {};
+		if (s == null || s->memory == null || frames < 0 || frames >= s->preCapacity) { return pair; }
+		int pos = s->pre;
+		int mask = s->preCapacity - 1;
+		s->memory[pos] = left;
+		s->memory[s->preCapacity + pos] = right;
+		if (frames <= s->preWritten) {
+			int read = (pos - frames) & mask;
+			pair.left = s->memory[read];
+			pair.right = s->memory[s->preCapacity + read];
+		}
+		s->pre = (pos + 1) & mask;
+		if (s->preWritten < s->preCapacity) { s->preWritten++; }
+		return pair;
+	}
+
+	@realtime
+	private class float diffuse(struct StudioReverbState* s, int i, float x) {
+		int cursor = s->ap[i];
+		int length = s->plan.diffuser[i];
+		int index = 2 * s->preCapacity + i * s->diffuserCapacity + cursor;
+		// A shorter cycle can leave the sample-clock cursor outside the
+		// new period for one tick. It remains inside the physical ring.
+		bool ready = cursor < s->apWritten[i] && (s->motion == REVERB_SAMPLE_MOTION || s->written >= length);
+		float delayed = ready ? s->memory[index] : 0.0f;
+		float coefficient = -s->plan.diffusion;
+		float value = x - coefficient * delayed;
+		s->memory[index] = dspSanitizeSample(value);
+		cursor++;
+		if (cursor > s->apWritten[i]) { s->apWritten[i] = cursor; }
+		s->ap[i] = cursor >= length ? 0 : cursor;
+		return delayed + coefficient * value;
+	}
+
+	@realtime
+	private class float read(float* line, int capacity, int cursor, int written, float delay) {
+		int mask = capacity - 1;
+		float pos = (float)cursor - delay;
+		// At high sample rates a modulated tap can cross the physical
+		// boundary even when its nominal delay was capped before binding.
+		if (pos < 0.0f) { pos += (float)capacity; }
+		if (pos < 0.0f) { pos += (float)capacity; }
+		int i = (int)pos;
+		float t = pos - (float)i;
+		int a = (i - 1) & mask;
+		int b = i & mask;
+		int c = (i + 1) & mask;
+		int d = (i + 2) & mask;
+		if (written >= capacity) { return RealtimeEffectMath.catmullRom(line[a], line[b], line[c], line[d], t); }
+		// All lines start at index zero. Until the first wrap their
+		// initialized samples form a contiguous prefix.
+		return RealtimeEffectMath.catmullRom(a < written ? line[a] : 0.0f, b < written ? line[b] : 0.0f, c < written ? line[c] : 0.0f, d < written ? line[d] : 0.0f, t);
+	}
+
+	@realtime
+	private class void beginMotion(struct StudioReverbState* s, int frames) {
+		float inverse = 1.0f / (float)frames;
+		for (int i = 0; i < 8; i++) {
+			float phase = s->phase[i];
+			float next = phase + s->increment[i] * (float)frames;
+			if (next >= DSP_TAU) { next -= DSP_TAU; }
+			if (next >= DSP_TAU) { next -= (float)(int)(next / DSP_TAU) * DSP_TAU; }
+			s->phase[i] = next;
+			float first = s->plan.delay[i] + s->plan.depth * (float)RealtimeEffectMath.liveSine((double)phase);
+			float last = s->plan.delay[i] + s->plan.depth * (float)RealtimeEffectMath.liveSine((double)next);
+			s->delay[i] = first;
+			s->step[i] = (last - first) * inverse;
+		}
+	}
+
+	@realtime
+	private class struct EffectStereoFrame tank(struct StudioReverbState* s, float left, float right) {
+		struct EffectStereoFrame input = StudioReverb.preDelay(s, left, right, s->plan.preDelay);
+		for (int i = 0; i < 4; i++) {
+			input.left = StudioReverb.diffuse(s, i, input.left);
+			input.right = StudioReverb.diffuse(s, i + 4, input.right);
+		}
+		float* lines = s->memory + 2 * s->preCapacity + 8 * s->diffuserCapacity;
+		int cursor = s->cursor;
+		bool block = s->motion == REVERB_BLOCK_MOTION;
+		for (int i = 0; i < 8; i++) {
+			float delay;
+			if (block) {
+				s->delay[i] += s->step[i];
+				delay = s->delay[i];
+			} else {
+				float phase = s->phase[i] + s->increment[i];
+				if (phase >= DSP_TAU) { phase -= DSP_TAU; }
+				s->phase[i] = phase;
+				delay = s->plan.delay[i] + s->plan.depth * sinf(phase);
+			}
+			float raw = StudioReverb.read(lines + i * s->lineCapacity, s->lineCapacity, cursor, s->written, delay);
+			float previous = s->low[i];
+			float low;
+			if (block) {
+				low = dspSanitizeSample(previous * s->plan.damping + raw * (1.0f - s->plan.damping));
+				s->high[i] = dspSanitizeSample(low - previous + s->plan.highPass * s->high[i]);
+			} else {
+				// The sample-clock filters round each product to float32
+				// before summing. The block filters allow contraction.
+				float history = previous * s->plan.damping;
+				float incoming = raw * (1.0f - s->plan.damping);
+				low = dspSanitizeSample(history + incoming);
+				float retained = s->plan.highPass * s->high[i];
+				s->high[i] = dspSanitizeSample(low - previous + retained);
+			}
+			s->low[i] = low;
+		}
+		float h[8];
+		RealtimeEffectMath.butterfly8(s->high, h);
+		float l = input.left;
+		float r = input.right;
+		float mid = (l + r) * 0.25f;
+		float side = (l - r) * 0.25f;
+		float injection[8] = {l * 0.35f, r * 0.35f, mid, side, -l * 0.30f, r * 0.30f, -side, mid};
+		for (int i = 0; i < 8; i++) {
+			float normalized = h[i] * DSP_INV_SQRT8;
+			float value;
+			if (block) {
+				value = injection[i] + normalized * s->plan.gain[i];
+			} else {
+				// Preserve the rounded feedback sample before injection.
+				float feedback = normalized * s->plan.gain[i];
+				value = injection[i] + feedback;
+			}
+			lines[i * s->lineCapacity + cursor] = dspSanitizeSample(value);
+		}
+		s->cursor = (cursor + 1) & (s->lineCapacity - 1);
+		if (s->written < s->lineCapacity || s->written < s->diffuserCapacity) { s->written++; }
+		struct EffectStereoFrame wet = {};
+		wet.left = (s->high[0] + s->high[2] - s->high[4] + s->high[6]) * 0.45f;
+		wet.right = (s->high[1] - s->high[3] + s->high[5] + s->high[7]) * 0.45f;
+		return wet;
+	}
+
+	/// Return an unmixed stereo frame, including pre-delay. Use this for
+	/// sample-clock rendering with host automation and tail metering.
+	@realtime
+	class struct EffectStereoFrame processWet(struct StudioReverbState* s, float left, float right) {
+		struct EffectStereoFrame silence = {};
+		if (s == null || s->memory == null || s->plan.sampleRate == 0) { return silence; }
+		bool block = s->motion == REVERB_BLOCK_MOTION;
+		if (block) { StudioReverb.beginMotion(s, 1); }
+		return StudioReverb.tank(s, RealtimeEffectMath.studioSample(left, block), RealtimeEffectMath.studioSample(right, block));
+	}
+
+	/// Render an interleaved mono or stereo block in place. Split at
+	/// parameter edits. Block motion follows this exact block duration.
+	@realtime
+	class bool processBlock(struct StudioReverbState* s, Span<float> audio, int channels, int frames) {
+		if (s == null || s->memory == null || s->plan.sampleRate == 0 || (channels != 1 && channels != 2) || frames < 0) { return false; }
+		if (!audio.isValid() || (size_t)frames * (size_t)channels > audio.length()) { return false; }
+		if (frames == 0) { return true; }
+		bool block = s->motion == REVERB_BLOCK_MOTION;
+		if (block) { StudioReverb.beginMotion(s, frames); }
+		if (!s->primed) {
+			s->mix = s->plan.mix;
+			s->primed = true;
+		}
+		bool moving = dspAbs(s->plan.mix - s->mix) > (block ? 1.0e-6f : 0.0f);
+		for (int i = 0; i < frames; i++) {
+			if (moving) { s->mix = EffectControls.smooth(s->mix, s->plan.mix, s->pole); }
+			size_t offset = (size_t)i * (size_t)channels;
+			float l = 0.0f;
+			audio.tryGet(offset, &l);
+			float r = l;
+			if (channels == 2) { audio.tryGet(offset + (size_t)1, &r); }
+			l = RealtimeEffectMath.studioSample(l, block);
+			r = RealtimeEffectMath.studioSample(r, block);
+			struct EffectStereoFrame wet = StudioReverb.tank(s, l, r);
+			float mix = s->mix;
+			audio.trySet(offset, RealtimeEffectMath.studioSample(l * (1.0f - mix) + wet.left * mix, block));
+			if (channels == 2) { audio.trySet(offset + (size_t)1, RealtimeEffectMath.studioSample(r * (1.0f - mix) + wet.right * mix, block)); }
 		}
 		return true;
 	}
