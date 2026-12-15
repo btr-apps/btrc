@@ -1,6 +1,7 @@
 //! Owns a native content tree and reports window state. Close handlers can defer a request while saving a document.
 
 import Library.Core.Collections.Vector;
+import Library.Core.Math;
 import Library.Core.Memory.RuntimeCounters;
 import Library.GPU.GPUPresentation;
 import Library.Interop.Callback;
@@ -106,8 +107,13 @@ class WindowState {
 	/// Active input modality reported by the platform window provider.
 	public InputModality inputModality = INPUT_MODALITY_POINTER;
 
-	/// Computes deterministic responsive size-class, orientation, safe-area, and hit-target metrics for this window snapshot.
-	public ViewportMetrics viewportMetrics() { return ViewportMetrics(self.width, self.height, self.backingScale > 0.0 ? self.backingScale : 1.0, self.inputModality, self.safeAreaTop, self.safeAreaBottom, self.safeAreaLeft, self.safeAreaRight); }
+	/// Computes responsive metrics for the content below a reserved top band.
+	/// Pass a toolbar's inset to count any overlapping safe area only once.
+	/// With no inset the metrics describe the whole window content.
+	public ViewportMetrics viewportMetrics(double topInset = 0.0) {
+		double inset = Math.isFinite(topInset) && topInset > 0.0 ? topInset : 0.0;
+		return ViewportMetrics(self.width, Math.maxDouble(0.0, self.height - inset), self.backingScale > 0.0 ? self.backingScale : 1.0, self.inputModality, Math.maxDouble(0.0, self.safeAreaTop - inset), self.safeAreaBottom, self.safeAreaLeft, self.safeAreaRight);
+	}
 }
 
 /// How a window paces its display frames.

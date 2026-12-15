@@ -1,4 +1,6 @@
 import Library.UI.Native;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
 import Library.UI.Native.IContentDialog;
 import Library.UI.Native.IPopoverView;
 import Library.UI.Native.ISplitLayout;
@@ -7,6 +9,8 @@ import Library.UI.Native.ITabView;
 import Library.UI.Native.IToolbar;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
+import Library.UI.Native.ToolbarGroup;
+import Library.UI.Native.ViewportMetrics;
 import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.Testing;
@@ -69,6 +73,55 @@ class ToolbarLog implements IToolbarHandler {
 class CompositeToolbar implements IConformanceCase {
 	public string name() { return "composite.toolbar"; }
 
+	/* One set of commands, exactly one presentation. The inline group leads
+	 * the content in focus order, even when the content was attached first. */
+	private void commands(IWindow window, Turns turns, bool native) {
+		var root = GUI.createContainer();
+		window.attachRoot(root);
+		var content = GUI.createLabel("Content");
+		root.attach(content);
+		var commands = WindowCommandGroup(window, root);
+		var log = ToolbarLog();
+		var scope = CallbackScope();
+		commands.onItemPressed(log, scope);
+		commands.addButton("new", "New", "plus", "Create a file");
+		commands.addButton("open", "Open", "", "Choose a file");
+		commands.setItemEnabled("open", false);
+		double top = commands.arrange(window.state().viewportMetrics());
+		Expect.isTrue(log.events.isEmpty() && top >= 0.0);
+		if (native) {
+			Expect.isTrue(root.childCount() == 1 && root.childAt(0) == content, "a native toolbar adds no inline controls");
+		} else {
+			Expect.isTrue(root.childCount() == 2 && root.childAt(1) == content);
+			var row = (IContainer?)root.childAt(0);
+			if (row == null || row.childCount() != 2) { throw "Expected one inline group with two actions"; }
+			var first = (IButton?)row.childAt(0);
+			var second = (IButton?)row.childAt(1);
+			if (first == null || second == null) { throw "Expected native command buttons"; }
+			Expect.strEq(first.accessibilityLabel(), "New");
+			Expect.strEq(first.toolTip(), "Create a file");
+			Expect.strEq(second.title(), "Open");
+			Expect.isFalse(second.isEnabled());
+			var narrow = ViewportMetrics(ControlMetrics.minimumHitTarget() + 2.0 * ToolbarGroup.padding(), 240.0);
+			Expect.isTrue(top > 0.0 && commands.arrange(narrow) > top, "a narrow row wraps instead of shrinking hit targets");
+			commands.arrange(window.state().viewportMetrics());
+			window.show();
+			Unavailable.presentable(window, turns);
+			Expect.isTrue(first.activate());
+			turns.settle();
+			Expect.isTrue(log.events.length == 1 && log.events.get(0).itemId == "new");
+			commands.setItemEnabled("open", true);
+			Expect.isTrue(second.activate());
+			scope.cancel();
+			turns.settle();
+			Expect.isTrue(log.events.length == 1, "cancel before delivery drops the pending press");
+		}
+		Expect.isTrue(commands.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isFalse(commands.isOpen());
+		Expect.isTrue(root.childCount() == 1 && root.childAt(0) == content, "closing preserves the content");
+		scope.cancel();
+	}
+
 	public void run(Turns turns) {
 		var window = GUI.createWindow("conformance composite.toolbar", 400.0, 240.0);
 		var toolbar = GUI.createToolbar(window);
@@ -83,6 +136,7 @@ class CompositeToolbar implements IConformanceCase {
 			Expect.isFalse(toolbar.hasItem("go"), "an unavailable toolbar has no items");
 			Expect.isTrue(toolbar.contentInset() == 0.0, "an unavailable toolbar covers nothing");
 			Expect.isTrue(toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
+			self.commands(window, turns, false);
 			window.close();
 			turns.settle();
 			return;
@@ -130,6 +184,7 @@ class CompositeToolbar implements IConformanceCase {
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 		Expect.isTrue(toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
 		Expect.isFalse(toolbar.isOpen());
+		self.commands(window, turns, true);
 		window.close();
 		turns.settle();
 	}

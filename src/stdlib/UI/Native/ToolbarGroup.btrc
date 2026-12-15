@@ -1,13 +1,20 @@
 //! Inline groups of native toolbar actions. Each control keeps its own
 //! target, keyboard behavior and accessibility identity.
 
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Interop.Callback;
 import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.CompositeEvents;
 import Library.UI.Native.IButton;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IStack;
+import Library.UI.Native.IToolbar;
 import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
 import Library.UI.Native.MaterialView;
+import Library.UI.Native.ViewportMetrics;
 
 /// Related commands in an application toolbar. Window chrome and overflow
 /// menus remain independent of the group.
@@ -132,5 +139,173 @@ class ToolbarGroup {
 		if (stack != null) {
 			for (int index = 0; index < stack.childCount(); index++) { ToolbarGroup.prepare(stack.childAt(index)); }
 		}
+	}
+}
+
+/// Forwards an inline button's queued action with the same id as a toolbar press.
+class WindowCommandAction implements IButtonAction {
+	private string _id;
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _pressed;
+
+	/// Binds the button to the group's press subscriptions.
+	public WindowCommandAction(string id, CompositeEventSource<IToolbarHandler, ToolbarEvent> pressed) {
+		self._id = id;
+		self._pressed = pressed;
+	}
+
+	/// The native button has already checked eligibility and left native dispatch.
+	@ui
+	public void invoke() {
+		self._pressed.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, self._id, false, ""));
+		self._pressed.deliver();
+	}
+}
+
+/// A window's ordered commands. Uses the native toolbar, including its overflow
+/// menu, or a group of native buttons at the top of the root container. Keep
+/// one group per window and reserve the height returned by arrange on resize.
+///
+/// @example Give a window one command
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ToolbarGroup;
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Editor", 640.0, 400.0);
+/// var root = GUI.createContainer();
+/// window.attachRoot(root);
+/// var commands = WindowCommandGroup(window, root);
+/// commands.addButton("open", "Open…", "folder", "Open a file");
+/// double top = commands.arrange(window.state().viewportMetrics());
+/// window.close();
+/// GUI.close();
+/// ```
+class WindowCommandGroup {
+	private IToolbar _toolbar;
+	private weak IContainer? _parent;
+	private IContainer? _row;
+	private Map<string, IButton> _items = {};
+	private Vector<IButton> _order = [];
+	private CallbackScope _actions = CallbackScope();
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent>? _pressed;
+
+	/// Attaches to the window. Only an inline group adds a child to root.
+	public WindowCommandGroup(IWindow window, IContainer root) {
+		self._toolbar = GUIApplicationSlot.require().createToolbar(window);
+		if (self._toolbar.isAvailable()) { return; }
+		var row = ToolbarGroup.create();
+		row.setVisible(false);
+		window.scope().track(self._actions);
+		root.insert(row, 0);
+		self._parent = root;
+		self._row = row;
+		self._pressed = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(WindowCommandGroup.deliver);
+	}
+
+	private class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
+
+	/// Whether the window still owns an active group.
+	public bool isOpen() {
+		var row = self._row;
+		return row == null ? self._toolbar.isOpen() : row.isOpen() && self._actions.isOpen();
+	}
+
+	private void requireOpen() { if (!self.isOpen()) { throw "The toolbar is closed"; } }
+
+	/// Adds a command in display and focus order. The label is also the
+	/// accessible name and replaces the symbol if the provider lacks it.
+	public void addButton(string id, string label, string symbol, string toolTip) {
+		self.requireOpen();
+		if (label == null || label.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		var row = self._row;
+		var pressed = self._pressed;
+		if (row == null || pressed == null) { self._toolbar.addButton(id, label, symbol, toolTip); return; }
+		if (id == null || id.isEmpty()) { throw "A toolbar item needs an id"; }
+		if (self._items.has(id)) { throw f"The toolbar already has an item '{id}'"; }
+		var button = GUIApplicationSlot.require().createButton("");
+		try {
+			if (symbol != null && !symbol.isEmpty() && button.supportsSystemSymbol(symbol)) { button.setSystemSymbol(symbol); }
+			else { button.setTitle(label); }
+			button.setToolTip(toolTip);
+			button.onAction(WindowCommandAction(id, pressed), self._actions);
+			ToolbarGroup.add(row, button, label);
+		} catch (string error) { button.close(); throw error; }
+		self._items.put(id, button);
+		self._order.push(button);
+	}
+
+	/// Sets whether the command accepts user actions. Produces no event.
+	public void setItemEnabled(string id, bool enabled) {
+		self.requireOpen();
+		if (self._row == null) { self._toolbar.setItemEnabled(id, enabled); return; }
+		if (!self._items.has(id)) { throw f"The toolbar has no item '{id}'"; }
+		self._items.get(id).setEnabled(enabled);
+	}
+
+	/// Reports button presses until the registration, its owner or the group closes.
+	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) {
+		self.requireOpen();
+		var pressed = self._pressed;
+		if (pressed == null) { return self._toolbar.onItemPressed(handler, owner); }
+		var registration = pressed.add(handler, owner);
+		self._actions.track(registration);
+		return registration;
+	}
+
+	/// Places any inline buttons in the safe area, wrapping before a full
+	/// hit target would cross the right edge. Returns the top inset to leave
+	/// free in window content coordinates. Native title bars reserve zero.
+	public double arrange(ViewportMetrics viewport) {
+		self.requireOpen();
+		var row = self._row;
+		if (row == null) { return self._toolbar.contentInset(); }
+		if (self._order.isEmpty()) { return 0.0; }
+		double pad = ToolbarGroup.padding();
+		double gap = ToolbarGroup.spacing();
+		double available = viewport.logicalWidth - viewport.safeAreaLeft - viewport.safeAreaRight;
+		double target = viewport.minHitTargetPt();
+		double height = target;
+		for button in self._order { height = ControlMetrics.fit(height, button.fittingHeight()); }
+		double x = pad;
+		double y = pad;
+		double width = 0.0;
+		for button in self._order {
+			double w = ControlMetrics.fit(target, button.fittingWidth());
+			if (x > pad && x + w + pad > available) {
+				x = pad;
+				y += height + gap;
+			}
+			button.arrange(x, y, w, height);
+			width = Math.maxDouble(width, x + w + pad);
+			x += w + gap;
+		}
+		double total = y + height + pad;
+		row.arrange(viewport.safeAreaLeft, viewport.safeAreaTop, width, total);
+		row.setVisible(true);
+		return viewport.safeAreaTop + total;
+	}
+
+	/// Removes the commands and cancels their subscriptions before closing the views.
+	public CallbackCancellation close() {
+		var row = self._row;
+		if (row == null) { return self._toolbar.close(); }
+		self._toolbar.close();
+		var pressed = self._pressed;
+		if (pressed != null) { pressed.close(); self._pressed = null; }
+		var actions = self._actions.cancel();
+		var parent = self._parent;
+		if (parent != null && parent.isOpen() && row.isOpen()) { parent.detach(row); }
+		self._parent = null;
+		var views = row.close();
+		return actions == CALLBACK_CANCELLATION_COMPLETE ? views : actions;
+	}
+
+	/// Checks for completion after close reports pending.
+	public CallbackCancellation pollClose() {
+		var row = self._row;
+		if (row == null) { return self._toolbar.pollClose(); }
+		var actions = self._actions.pollCompletion();
+		var views = row.pollClose();
+		return actions == CALLBACK_CANCELLATION_COMPLETE ? views : actions;
 	}
 }
