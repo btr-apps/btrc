@@ -1694,9 +1694,24 @@ class ModularCompiler {
 		Map<string, bool> priorGenericSet = {};
 		if (priorGen != null) { for g in priorGen.programGenericInstances { priorGenericSet.put(g, true); } }
 
-		for grp in scan.topoOrder {
+		/* Defer the reverse closure of each changed interface. Even the
+		 * outside dependencies of sibling importers now have current records. */
+		Vector<string> work = [];
+		for name in scan.topoOrder { work.push(name); }
+		int cursor = 0;
+		while (cursor < work.length) {
+			bool deferred = cursor >= scan.topoOrder.length;
+			string grp = work.get(cursor);
+			cursor++;
+			if (!deferred && sigChangedGroups.length > 0) {
+				bool depSigChanged = false;
+				for dep in scan.reached.get(grp).keys() {
+					if (sigChangedGroups.has(dep)) { depSigChanged = true; break; }
+				}
+				if (depSigChanged) { work.push(grp); continue; }
+			}
 			bool prevNeedsForeign = priorGroupRecords.has(grp) && priorGroupRecords.get(grp).needsForeignBodies;
-			string akey = ModularCompiler.groupAnalysisKey(context, grp, scan, records, prevNeedsForeign, scan.stdlibSourceDigest);
+			string akey = deferred ? "" : ModularCompiler.groupAnalysisKey(context, grp, scan, records, prevNeedsForeign, scan.stdlibSourceDigest);
 			/* Check whether any transitive dependency actually changed source (for early-cutoff accounting). */
 			bool depSourceChanged = false;
 			if (priorGroupRows.has(grp)) {
@@ -1719,11 +1734,7 @@ class ModularCompiler {
 					}
 				}
 			}
-			bool depSigChanged = false;
-			for dep in scan.reached.get(grp).keys() {
-				if (sigChangedGroups.has(dep)) { depSigChanged = true; break; }
-			}
-			if (cachedRec != null && !cachedRec.btriDigest.isEmpty() && !cachedRec.btrsDigest.isEmpty() && cachedRec.needsForeignBodies == prevNeedsForeign && !depSigChanged) {
+			if (cachedRec != null && !cachedRec.btriDigest.isEmpty() && !cachedRec.btrsDigest.isEmpty() && cachedRec.needsForeignBodies == prevNeedsForeign) {
 				bool canReuseCached = true;
 				if (hitFromStore && priorGen != null) {
 					if (prow == null || prow.shards != 1 || cachedRec.interfaceContentHash != prow.interfaceContentHash || cachedRec.headerHash != prow.headerHash) {
@@ -1739,19 +1750,39 @@ class ModularCompiler {
 				}
 			}
 
-			/* CACHE MISS: lex, parse, visibility-check, and semantically analyze ONLY `grp` against BTRI + BTRS of closure(grp) \ {grp}. */
-			ModularParseOutcome ownOutcome = self.parseSingleGroup(grp, resolved, scan);
-			Node? parsedOwn = ownOutcome.program;
-			if (parsedOwn == null) {
-				BtrccPhaseTimer.print();
-				return ModularCompileAttempt.finish(BtrccCompilationResult(false, "", ownOutcome.diagnostic, ""), analyzedCount, reusedCount, earlyCutoffCount);
+			/* A single changed provider permits a shared semantic analysis.
+			 * Independent edits and groups needing foreign bodies stay separate. */
+			Vector<string> batch = [grp];
+			if (deferred && sigChangedGroups.length == 1 && priorGroupRecords.has(grp) && !prevNeedsForeign) {
+				while (cursor < work.length) {
+					string candidate = work.get(cursor);
+					if (!priorGroupRecords.has(candidate) || priorGroupRecords.get(candidate).needsForeignBodies) { break; }
+					batch.push(candidate);
+					cursor++;
+				}
 			}
-			Vector<Node> ownDecls = parsedOwn.declarations();
+			if (batch.length > 1) { BtrccPhaseTimer.note(f"m2-batch={batch.length}"); }
+			Map<string, Vector<Node>> owned = {};
+			Map<string, bool> reached = {};
+			Map<string, bool> activeFiles = {};
+			Vector<Node> ownDecls = [];
+			for member in batch {
+				ModularParseOutcome ownOutcome = self.parseSingleGroup(member, resolved, scan);
+				Node? parsedOwn = ownOutcome.program;
+				if (parsedOwn == null) {
+					BtrccPhaseTimer.print();
+					return ModularCompileAttempt.finish(BtrccCompilationResult(false, "", ownOutcome.diagnostic, ""), analyzedCount, reusedCount, earlyCutoffCount);
+				}
+				owned.put(member, parsedOwn.declarations());
+				for d in parsedOwn.declarations() { ownDecls.push(d); }
+				for dep in scan.reached.get(member).keys() { reached.put(dep, true); }
+				for fid in scan.filesByGroup.get(member) { activeFiles.put(fid, true); }
+			}
 			bool needsForeign = ModularCompiler.declarationsNeedForeignBodies(ownDecls);
 
-			/* Check if closure(grp) uses native declarations; complete natives lazily only when required. */
+			/* Check if the closure uses native declarations; complete natives lazily only when required. */
 			bool closureHasNatives = false;
-			for dep in scan.reached.get(grp).keys() {
+			for dep in reached.keys() {
 				if (scan.nativeDigests.has(dep) && !scan.nativeDigests.get(dep).isEmpty()) { closureHasNatives = true; break; }
 			}
 			bool ownHasRealtime = false;
@@ -1770,13 +1801,15 @@ class ModularCompiler {
 					for imp in resolved.nativeDeclarations {
 						if (!imp.invocation.isEmpty()) {
 							string owner = imp.module.isEmpty() ? "" : scan.groups.groupOfIdentity(paths.identity(imp.module));
-							if (owner.isEmpty() || scan.reached.get(grp).has(owner)) { needsForeign = true; break; }
+							if (owner.isEmpty() || reached.has(owner)) { needsForeign = true; break; }
 						}
 					}
 				}
 			}
 
-			/* If `grp` mentions a previously-pruned stdlib symbol, fall back cleanly so stdlib reachability recomputes. */
+			if (needsForeign && batch.length > 1) { return miss; }
+
+			/* If an edited group mentions a previously-pruned stdlib symbol, fall back cleanly so stdlib reachability recomputes. */
 			if (unreachedStdlibSet.length > 0 && !forceAlways) {
 				Map<Node, Vector<string>> mentions = {};
 				for d in ownDecls {
@@ -1787,17 +1820,17 @@ class ModularCompiler {
 				}
 			}
 
-			/* Assemble closed sub-program P_G: native decls of closure(G) + foreign BTRI/source decls + own decls in combined line order. */
+			/* Decode each dependency outside the batch once. */
 			Map<Node, string> elidedBodies = {};
 			Map<string, string> extBlocking = {};
 			Map<string, Vector<string>> extRealtime = {};
 			Map<string, bool> extDiverges = {};
 			Map<string, Vector<int>> extBorrowOnly = {};
 			Vector<Node> combinedSourceDecls = [];
-			Vector<string> deps = scan.reached.get(grp).keys();
+			Vector<string> deps = reached.keys();
 			deps.sort();
 			for dep in deps {
-				if (dep == grp) { continue; }
+				if (owned.has(dep)) { continue; }
 				if (!records.has(dep)) { return miss; }
 				ModularGroupRecord depRec = records.get(dep);
 				if (needsForeign) {
@@ -1859,7 +1892,7 @@ class ModularCompiler {
 			if (closureHasNatives) {
 				for imp in resolved.nativeDeclarations {
 					string owner = imp.module.isEmpty() ? "" : scan.groups.groupOfIdentity(paths.identity(imp.module));
-					if (owner.isEmpty() || scan.reached.get(grp).has(owner)) {
+					if (owner.isEmpty() || reached.has(owner)) {
 						fullDecls.push(imp.declaration);
 						if (!imp.coalesced && !imp.generatedInput) { closureNatives.push(imp); }
 					}
@@ -1868,22 +1901,19 @@ class ModularCompiler {
 			for d in combinedSourceDecls { fullDecls.push(d); }
 			subProgram.declarationsStorage = fullDecls;
 
-			Map<string, bool> activeFiles = {};
-			for fid in scan.filesByGroup.get(grp) { activeFiles.put(fid, true); }
-
 			FeConditionalFailure? condFail = FeConditionalTestChecker().verify(subProgram, resolved, packages.linkPlan, allExtraPreprocFiles, allExtraPreprocTexts, activeFiles);
 			if (condFail != null) {
 				BtrccPhaseTimer.print();
 				return ModularCompileAttempt.finish(BtrccCompilationResult(false, "", condFail.render(), ""), analyzedCount, reusedCount, earlyCutoffCount);
 			}
 
-			/* Build external visibility maps excluding `grp`'s old symbols so stale names from before the edit don't ghost-collide. */
+			/* Only add symbols outside the combined program. Visibility still uses imports per active file. */
 			FeImportVisibilityChecker visibility = FeImportVisibilityChecker(subProgram, resolved, self.stdlib, self.stdlibSymbols, self.grammar, self.hostedAbi.sourceSymbolShadows(subProgram), self.targetEnvs);
 			if (priorGen != null) {
 				Map<string, Vector<string>> extSyms = {};
 				Map<string, Vector<string>> extTyps = {};
 				for otherGrp in priorGroupRecords.keys() {
-					if (otherGrp == grp || scan.reached.get(grp).has(otherGrp)) { continue; }
+					if (reached.has(otherGrp)) { continue; }
 					ModularGroupRecord orec = records.has(otherGrp) ? records.get(otherGrp) : priorGroupRecords.get(otherGrp);
 					for (int i = 0; i < orec.symbolNames.length; i++) {
 						string sn = orec.symbolNames.get(i);
@@ -1928,7 +1958,7 @@ class ModularCompiler {
 				for imp in resolved.nativeDeclarations {
 					if (imp.coalesced) { continue; }
 					string owner = imp.module.isEmpty() ? "" : scan.groups.groupOfIdentity(paths.identity(imp.module));
-					if (owner.isEmpty() || scan.reached.get(grp).has(owner)) {
+					if (owner.isEmpty() || reached.has(owner)) {
 						cleanDecls.push(imp.declaration);
 						if (self.hostedAbi.resolvedStdlibImport(imp.module, input.sourcePath, self.stdlib.directory())) {
 							stdlibNativeNodes.put(imp.declaration, true);
@@ -1960,34 +1990,39 @@ class ModularCompiler {
 			analyzer.configureWarnNullable(options.warnNullable);
 			Analyzed analyzed = analyzer.analyze(subProgram, self.hostedAbi);
 
-			string natDigest = scan.nativeDigests.has(grp) ? scan.nativeDigests.get(grp) : "";
-			ModularBuiltGroup freshBuilt = ModularCompiler.buildGroupRecord(grp, scan.sourceDigests.get(grp), natDigest, ownDecls, analyzed, resolved, paths, scan.lineNumbers);
-			ModularGroupRecord freshRec = freshBuilt.record;
-			freshRec.needsForeignBodies = needsForeign;
-			ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btriKind(), "group:" + grp, freshBuilt.btri);
-			ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btrsKind(), "group:" + grp, freshBuilt.btrs);
-			string freshKey = ModularCompiler.groupAnalysisKey(context, grp, scan, records, freshRec.needsForeignBodies, scan.stdlibSourceDigest);
-			if (!freshKey.isEmpty()) {
-				store.storeModuleUnit(freshKey, BtrccModuleUnitPayload(ModularGroupRecord.recordKind(), freshRec.toText()));
+			if (priorGen != null && !forceAlways) {
+				for demand in ModularCompiler.canonicalGenericDemands(analyzed) {
+					if (!priorGenericSet.has(demand)) { return miss; }
+				}
 			}
-			records.put(grp, freshRec);
-			btriCache.put(grp, freshBuilt.btri);
-			try { btrsCache.put(grp, SummaryFile.read(freshBuilt.btrs)); } catch (string ignored) {}
-			analyzedGroups.put(grp, ModularAnalyzedGroup(grp, subProgram, analyzed, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), ownDecls, freshBuilt.header, freshRec, freshBuilt.btri, freshBuilt.btrs, freshKey));
-			analyzedCount++;
 
-			/* Track signature changes and abort early only on brand-new generic demands. */
-			if (priorGen != null) {
-				if (!priorGroupRows.has(grp)) {
-					if (!forceAlways) { return miss; }
-				} else {
-					ModularGenGroupRow priorRow = priorGroupRows.get(grp);
-					if (priorRow.interfaceContentHash != freshRec.interfaceContentHash || priorRow.headerHash != freshRec.headerHash) {
-						sigChangedGroups.put(grp, true);
-					}
-					if (!forceAlways) {
-						for demand in ModularCompiler.canonicalGenericDemands(analyzed) {
-							if (!priorGenericSet.has(demand)) { return miss; }
+			/* Publish per group in topological order. Each key sees its own
+			 * dependencies' fresh summaries and excludes unrelated siblings. */
+			for member in batch {
+				Vector<Node> declarations = owned.get(member);
+				string natDigest = scan.nativeDigests.has(member) ? scan.nativeDigests.get(member) : "";
+				ModularBuiltGroup freshBuilt = ModularCompiler.buildGroupRecord(member, scan.sourceDigests.get(member), natDigest, declarations, analyzed, resolved, paths, scan.lineNumbers);
+				ModularGroupRecord freshRec = freshBuilt.record;
+				freshRec.needsForeignBodies = needsForeign;
+				ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btriKind(), "group:" + member, freshBuilt.btri);
+				ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btrsKind(), "group:" + member, freshBuilt.btrs);
+				string freshKey = ModularCompiler.groupAnalysisKey(context, member, scan, records, freshRec.needsForeignBodies, scan.stdlibSourceDigest);
+				if (!freshKey.isEmpty()) {
+					store.storeModuleUnit(freshKey, BtrccModuleUnitPayload(ModularGroupRecord.recordKind(), freshRec.toText()));
+				}
+				records.put(member, freshRec);
+				btriCache.put(member, freshBuilt.btri);
+				try { btrsCache.put(member, SummaryFile.read(freshBuilt.btrs)); } catch (string ignored) {}
+				analyzedGroups.put(member, ModularAnalyzedGroup(member, subProgram, analyzed, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), declarations, freshBuilt.header, freshRec, freshBuilt.btri, freshBuilt.btrs, freshKey));
+				analyzedCount++;
+
+				if (priorGen != null) {
+					if (!priorGroupRows.has(member)) {
+						if (!forceAlways) { return miss; }
+					} else {
+						ModularGenGroupRow priorRow = priorGroupRows.get(member);
+						if (priorRow.interfaceContentHash != freshRec.interfaceContentHash || priorRow.headerHash != freshRec.headerHash) {
+							sigChangedGroups.put(member, true);
 						}
 					}
 				}
@@ -2355,6 +2390,7 @@ class ModularCompiler {
 
 		/* Verify per-group preconditions before lowering (supporting signature edits and non-generic multi-shard groups). */
 		Map<string, bool> sigChangedGroups = {};
+		Map<Node, CycleSemantics> checkedCycles = {};
 		for grp in currentOrder {
 			if (!analyzedGroups.has(grp)) { continue; }
 			if (!priorGroupRows.has(grp) || !priorGroupRecords.has(grp)) { return null; }
@@ -2402,9 +2438,15 @@ class ModularCompiler {
 				}
 			}
 			CycleSemantics cyclesG = ag.cycleSemantics;
-			for cname in ag.analyzed.classTable.keys() {
-				if (cyclesG.classNeedsVisitor(cname) != priorVisSet.has(cname)) { return self.scopedMiss("visitor", grp, cname); }
-				if (cyclesG.runtimeTypeMayCycle(cname) && !priorCycRtSet.has(cname)) { return self.scopedMiss("runtime-cycle", grp, cname); }
+			if (!checkedCycles.has(ag.subProgram)) {
+				for cname in ag.analyzed.classTable.keys() {
+					if (cyclesG.classNeedsVisitor(cname) != priorVisSet.has(cname)) { return self.scopedMiss("visitor", grp, cname); }
+					if (cyclesG.runtimeTypeMayCycle(cname) && !priorCycRtSet.has(cname)) { return self.scopedMiss("runtime-cycle", grp, cname); }
+				}
+				for inst in ag.analyzed.genericInstances {
+					if (cyclesG.genericInstanceNeedsVisitor(inst) != priorVisSet.has(inst.mangled)) { return self.scopedMiss("generic-visitor", grp, inst.mangled); }
+				}
+				checkedCycles.put(ag.subProgram, cyclesG);
 			}
 			if (isSigChanged) {
 				for decl in ag.ownDeclarations {
@@ -2413,11 +2455,10 @@ class ModularCompiler {
 					}
 				}
 			}
-			for inst in ag.analyzed.genericInstances {
-				if (cyclesG.genericInstanceNeedsVisitor(inst) != priorVisSet.has(inst.mangled)) { return self.scopedMiss("generic-visitor", grp, inst.mangled); }
-			}
-			cyclesG.seedExternalCycleFacts(priorCycRtSet);
 		}
+		/* All members check the original graph before their shared analyzer
+		 * is seeded with whole-program cycle facts for lowering. */
+		for program in checkedCycles.keys() { checkedCycles.get(program).seedExternalCycleFacts(priorCycRtSet); }
 
 		/* The instance store checks the exact type digests of specializations
 		 * whose arguments depend on the reanalyzed groups. */
@@ -2598,23 +2639,31 @@ class ModularCompiler {
 		}
 		nextLexicalList.sort();
 		Map<string, Vector<string>> emptyProofs = {};
+		Map<Node, LoweringProgramFacts> programFacts = {};
+		Map<Node, ModularHeaderIndex> headerIndexes = {};
+		Map<Node, StdlibClassification> classifications = {};
 		for grp in currentOrder {
 			if (!analyzedGroups.has(grp) || (cacheHits.has(grp) && !sigChangedGroups.has(grp))) { continue; }
 			ModularAnalyzedGroup ag = analyzedGroups.get(grp);
 			int shards = priorGroupRows.get(grp).shards;
-			for tn in nextLexicalList { ag.analyzed.externalLexicalTypeNames.put(tn, true); }
+			if (!programFacts.has(ag.subProgram)) {
+				for tn in nextLexicalList { ag.analyzed.externalLexicalTypeNames.put(tn, true); }
 
-			Map<Node, bool> lowerStdlibNatives = {};
-			Map<Node, bool> lowerStdlibHeaders = {};
-			for imp in ag.analyzed.nativeDeclarations {
-				if (self.hostedAbi.resolvedStdlibImport(imp.module, input.sourcePath, self.stdlib.directory())) {
-					lowerStdlibNatives.put(imp.declaration, true);
-					if (!imp.generatedInput) { lowerStdlibHeaders.put(imp.declaration, true); }
+				Map<Node, bool> lowerStdlibNatives = {};
+				Map<Node, bool> lowerStdlibHeaders = {};
+				for imp in ag.analyzed.nativeDeclarations {
+					if (self.hostedAbi.resolvedStdlibImport(imp.module, input.sourcePath, self.stdlib.directory())) {
+						lowerStdlibNatives.put(imp.declaration, true);
+						if (!imp.generatedInput) { lowerStdlibHeaders.put(imp.declaration, true); }
+					}
 				}
+				if (options.runDce && !options.stdlibArchiveGiven) {
+					classifications.put(ag.subProgram, StdlibReachability.classify(ag.subProgram.declarations(), self.hostedAbi, lowerStdlibNatives, lowerStdlibHeaders));
+				}
+				programFacts.put(ag.subProgram, LoweringProgramFacts());
 			}
-			StdlibClassification? subStdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(ag.subProgram.declarations(), self.hostedAbi, lowerStdlibNatives, lowerStdlibHeaders) : null;
-			LoweringProgramFacts facts = LoweringProgramFacts();
-			ModularHeaderIndex? groupHeaderIndex = null;
+			StdlibClassification? subStdlibKeys = classifications.has(ag.subProgram) ? classifications.get(ag.subProgram) : null;
+			LoweringProgramFacts facts = programFacts.get(ag.subProgram);
 			string groupOwnHdr = "";
 			Vector<string> depHdrs = [];
 
@@ -2630,8 +2679,12 @@ class ModularCompiler {
 				unitLowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
 				unitLowerer.configureModuleUnit(grp, scan.groupOfFile, true, shard, shards, "", "", true);
 				if (shard == 0) {
-					unitLowerer.prepareProgramFacts(ag.subProgram, facts);
-					ModularHeaderIndex hi = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
+					if (!headerIndexes.has(ag.subProgram)) {
+						unitLowerer.prepareProgramFacts(ag.subProgram, facts);
+						ModularHeaderIndex index = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
+						headerIndexes.put(ag.subProgram, index);
+					}
+					ModularHeaderIndex hi = headerIndexes.get(ag.subProgram);
 					if (sigChangedGroups.has(grp)) {
 						string expectedHdr = ModularHeaderIndex.groupHeaderName(grp);
 						bool hasInc = primaryText.indexOf("#include \"" + expectedHdr + "\"") >= 0;
@@ -2642,7 +2695,6 @@ class ModularCompiler {
 						}
 						if (hasInc != hitsPrimary) { return self.scopedMiss("primary-header", grp); }
 					}
-					groupHeaderIndex = hi;
 					if (cacheHits.has(grp)) { break; }
 				}
 				IRModule unit = unitLowerer.lower(ag.subProgram);
@@ -2657,8 +2709,7 @@ class ModularCompiler {
 				bool headerPure = false;
 				string ownHdr = "";
 				if (shard == 0) {
-					ModularHeaderIndex? hi = groupHeaderIndex;
-					if (hi == null) { return null; }
+					ModularHeaderIndex hi = headerIndexes.get(ag.subProgram);
 					ModularExtractedHeader extracted = hi.extractHeaderIR(unit, grp);
 					if (stdlibArchive != null && !extracted.isEmpty) {
 						stdlibArchive.partition(extracted.module);
@@ -2676,8 +2727,7 @@ class ModularCompiler {
 				} else {
 					if (oldRow.headers.length > 0) { return self.scopedMiss("extra-header", stateName); }
 				}
-				ModularHeaderIndex? activeHi = groupHeaderIndex;
-				if (activeHi == null) { return null; }
+				ModularHeaderIndex activeHi = headerIndexes.get(ag.subProgram);
 
 				for imp in ag.analyzed.nativeDeclarations {
 					var contract = imp.callContract;
