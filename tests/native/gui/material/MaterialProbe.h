@@ -7,6 +7,11 @@
 + (int)materialViews;
 + (int)glassViews;
 + (int)backdropMaterials;
+/* Compare with an active, unwrapped AppKit material in the same window.
+ * The result is -1 until the reference itself is visible and layer-backed. */
++ (void)installReference;
++ (int)referenceBackdrop;
++ (void)removeReference;
 /* Materials that follow the window's active state and so lack their blur
  * while the window is inactive. */
 + (int)inactiveFollowers;

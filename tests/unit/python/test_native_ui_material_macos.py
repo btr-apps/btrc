@@ -3,7 +3,7 @@
 The program puts one material of every kind beneath a GPU view and checks,
 from a GPU readback, that the engine leaves their pixels transparent or
 tinted, and, through a probe that reads only this process's own views, that
-AppKit gave each the backdrop layer that does its blur. Reduced transparency
+each active material matches a standalone AppKit effect. Reduced transparency
 is the program's own flag, never the system setting. When the screen is
 unlocked it also captures the composited window to material.png.
 """
@@ -27,6 +27,9 @@ SYMBOLS = ", ".join(
         "materialViews",
         "glassViews",
         "backdropMaterials",
+        "installReference",
+        "referenceBackdrop",
+        "removeReference",
         "inactiveFollowers",
         "activateFollowers",
         "hiddenMaterials",
@@ -106,7 +109,8 @@ def test_materials_sit_beneath_a_transparent_gpu_view(native_project, native_com
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "FAIL" not in ran.stdout, ran.stdout
     for line in (
-        "beneath a transparent GPU view, each with its backdrop layer",
+        "beneath a transparent GPU view",
+        "backdrop layers matching AppKit",
         "the engine leaves the materials translucent",
         "reduced transparency swaps every material for an opaque fill",
         "materials return when transparency is allowed again",
