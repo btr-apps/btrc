@@ -29,7 +29,7 @@ from src.compiler.codegen.vocabulary import LanguageVocabulary
 from src.tools.lsp.catalog import generated
 
 REPO = Path(__file__).resolve().parents[3]
-SPAN = ("length", "isEmpty", "isValid", "tryGet", "trySet")
+SPAN = tuple(name for name, *_ in INTRINSIC_TYPE_MEMBERS["Span"])
 KEYWORDS = LanguageVocabulary.load(REPO).keywords
 LANGUAGE = BuiltinMemberDocumentation._read(
     REPO / BuiltinMemberDocumentation.INTRINSIC_PATH, BuiltinMemberDocumentation._LANGUAGE_SCHEMA, required=True
@@ -90,13 +90,9 @@ def test_a_documented_stdlib_member_carries_its_comment_summary() -> None:
 
 
 def test_intrinsic_members_take_their_text_from_the_language_file() -> None:
-    assert {member.name: member.doc for member in generated.SPAN_MEMBERS} == {
-        "length": "Borrowed element count",
-        "isEmpty": "Whether the borrowed extent is empty",
-        "isValid": "Whether pointer and extent form a valid view",
-        "tryGet": "Copy an in-range element without changing output on failure",
-        "trySet": "Replace an in-range element",
-    }
+    span_docs = {member.name: member.doc for member in generated.SPAN_MEMBERS}
+    assert span_docs == {name: LANGUAGE["members"]["Span", name] for name in SPAN}
+    assert span_docs["tryGet"] == "Copy an in-range element without changing output on failure"
     assert {member.name: member.doc for member in generated.ATOMIC_MEMBERS}["load"] == (
         "Load with explicit C11 ordering"
     )
