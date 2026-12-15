@@ -46,6 +46,9 @@ def _exchange(program: Path, directory: Path, stream: bool) -> None:
     assert stat.S_IMODE(endpoint.parent.stat().st_mode) == 0o700
     assert not endpoint.exists()
     endpoint.parent.chmod(0o755)
+    subprocess.run([program, "prepare", endpoint.parent, mode], check=True, timeout=10)
+    assert stat.S_IMODE(endpoint.parent.stat().st_mode) == 0o700
+    endpoint.parent.chmod(0o755)
     run("exercise")
     assert stat.S_IMODE(endpoint.parent.stat().st_mode) == 0o700
     endpoint.write_text("ordinary file")
@@ -54,7 +57,10 @@ def _exchange(program: Path, directory: Path, stream: bool) -> None:
     endpoint.unlink()
     link = directory / "link"
     link.symlink_to(endpoint.parent)
+    endpoint.parent.chmod(0o755)
     subprocess.run([program, "reject", link / "peer", mode], check=True, timeout=10)
+    assert subprocess.run([program, "prepare", link, mode], timeout=10).returncode == 31
+    assert stat.S_IMODE(endpoint.parent.stat().st_mode) == 0o755
     link.unlink()
 
     # A stale socket can be reclaimed. An unrelated replacement must survive close.

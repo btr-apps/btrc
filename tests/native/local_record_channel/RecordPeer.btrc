@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
 	string mode = Strings.copy(argv[1]);
 	string path = Strings.copy(argv[2]);
 	bool framed = Strings.copy(argv[3]) == "stream";
+	if (mode == "prepare") { return LocalRecordChannel.prepareDirectory(path) ? 0 : 31; }
 	if (mode == "exercise") { return exercise(path, framed); }
 	if (mode == "reject") { return LocalRecordChannel.listen(path) == null ? 0 : 2; }
 	if (mode == "refuse") { return LocalRecordChannel.connect(path) == null ? 0 : 3; }
