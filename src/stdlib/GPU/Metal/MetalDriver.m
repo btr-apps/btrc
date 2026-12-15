@@ -64,7 +64,7 @@
  * the top so they never meet a binding slot. */
 #define BTRC_METAL_LAST_BUFFER_INDEX 30u
 
-enum { BTRC_METAL_COMPUTE = 0, BTRC_METAL_VERTEX = 1, BTRC_METAL_PIXEL = 2 };
+enum { BTRC_METAL_COMPUTE = 0, BTRC_METAL_VERTEX = 1, BTRC_METAL_PIXEL = 2, BTRC_METAL_MESH = 3, BTRC_METAL_OBJECT = 4 };
 
 struct BtrcGpuDevice {
 	atomic_int references;
@@ -116,7 +116,7 @@ typedef struct BtrcMetalOwnedShader {
 struct BtrcGpuPipeline {
 	void* state;        /* id<MTLComputePipelineState> or id<MTLRenderPipelineState> */
 	void* depthStencil; /* id<MTLDepthStencilState>, render only */
-	const BtrcGpuShaderDescriptor* shaders[2];
+	const BtrcGpuShaderDescriptor* shaders[3];
 	BtrcMetalOwnedShader* ownedShader; /* heap-allocated descriptor owned by fused pipelines */
 	MTLSize threadsPerGroup;
 	MTLPrimitiveType primitive;
@@ -720,6 +720,11 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 		BTRC_GPU_FEATURE_STORAGE_16BIT | BTRC_GPU_FEATURE_FORMATLESS_STORAGE | BTRC_GPU_FEATURE_RENDER |
 		BTRC_GPU_FEATURE_HOST_NO_COPY | BTRC_GPU_FEATURE_INDIRECT;
 	if (@available(macOS 14.0, iOS 17.0, *)) { features |= BTRC_GPU_FEATURE_BFLOAT16; }
+	if (@available(macOS 13.0, iOS 16.0, *)) {
+		if ([device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7]) {
+			features |= BTRC_GPU_FEATURE_MESH;
+		}
+	}
 	if (device.hasUnifiedMemory) { features |= BTRC_GPU_FEATURE_UNIFIED_MEMORY; }
 	if (MPSSupportsMTLDevice(device)) { features |= BTRC_GPU_FEATURE_BLAS; }
 	if (btrcMetalHasIOSurface()) { features |= BTRC_GPU_FEATURE_SHARED_TEXTURE; }
@@ -1415,6 +1420,132 @@ static void btrcMetalStencilFace(MTLStencilDescriptor* stencil, const BtrcGpuSte
 	stencil.writeMask = writeMask;
 }
 
+/* Both render pipelines use identical depth/stencil state and retirement. */
+static BtrcGpuPipeline* btrcMetalRenderRecord(id<MTLDevice> metal, id<MTLRenderPipelineState> state, NSError* failure,
+	const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuShaderDescriptor* input,
+	const BtrcGpuShaderDescriptor* object, BtrcGpuError* error) {
+	MTLDepthStencilDescriptor* depth = [[MTLDepthStencilDescriptor alloc] init];
+	if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
+		depth.depthCompareFunction = btrcMetalCompare(descriptor->depthCompare);
+		depth.depthWriteEnabled = descriptor->depthWrite;
+	}
+	if (descriptor->stencilEnabled && btrcMetalHasStencil(descriptor->depthStencilFormat)) {
+		MTLStencilDescriptor* front = [[MTLStencilDescriptor alloc] init];
+		MTLStencilDescriptor* back = [[MTLStencilDescriptor alloc] init];
+		uint32_t backRead = descriptor->separateStencilMasks ? descriptor->stencilBackReadMask : descriptor->stencilReadMask;
+		uint32_t backWrite = descriptor->separateStencilMasks ? descriptor->stencilBackWriteMask : descriptor->stencilWriteMask;
+		btrcMetalStencilFace(front, &descriptor->stencilFront, descriptor->stencilReadMask, descriptor->stencilWriteMask);
+		btrcMetalStencilFace(back, &descriptor->stencilBack, backRead, backWrite);
+		depth.frontFaceStencil = front;
+		depth.backFaceStencil = back;
+		BTRC_METAL_DROP(front);
+		BTRC_METAL_DROP(back);
+	}
+	id<MTLDepthStencilState> depthState = [metal newDepthStencilStateWithDescriptor:depth];
+
+	BtrcGpuPipeline* record = NULL;
+	if (state == nil) {
+		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no render pipeline for '%s' and '%s': %s",
+			input->name, descriptor->pixel != NULL ? descriptor->pixel->name : "<none>", btrcMetalReason(failure));
+	} else if (depthState == nil || (record = calloc(1, sizeof *record)) == NULL) {
+		btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
+	} else {
+		record->state = btrcMetalHold(state);
+		record->depthStencil = btrcMetalHold(depthState);
+		record->shaders[0] = input;
+		record->shaders[2] = object;
+		record->shaders[1] = descriptor->pixel;
+		record->primitive = btrcMetalPrimitive(descriptor->topology);
+		record->cull = descriptor->cullMode == BTRC_GPU_CULL_FRONT ? MTLCullModeFront
+			: descriptor->cullMode == BTRC_GPU_CULL_BACK ? MTLCullModeBack : MTLCullModeNone;
+		/* Both sides judge winding as the triangle appears on the target. */
+		record->winding = descriptor->frontFace == BTRC_GPU_FRONT_CLOCKWISE ? MTLWindingClockwise : MTLWindingCounterClockwise;
+	}
+	BTRC_METAL_DROP(depthState);
+	BTRC_METAL_DROP(depth);
+	BTRC_METAL_DROP(state);
+	return record;
+}
+
+static bool btrcMetalGroupFits(const BtrcGpuShaderDescriptor* shader, NSUInteger maximum, BtrcGpuError* error) {
+	uint64_t total = (uint64_t)shader->workgroupSize[0] * shader->workgroupSize[1] * shader->workgroupSize[2];
+	if (total <= maximum) { return true; }
+	btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: '%s' needs %llu threads per group, the pipeline allows %lu",
+		shader->name, (unsigned long long)total, (unsigned long)maximum);
+	return false;
+}
+
+static BtrcGpuPipeline* btrcMetalRenderStagesCreate(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor,
+	const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
+	if (@available(macOS 13.0, iOS 16.0, *)) {
+		@autoreleasepool {
+			if ((device->info.features & BTRC_GPU_FEATURE_MESH) == 0u || stages->mesh == NULL) {
+				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: this device does not offer the requested render stages");
+				return NULL;
+			}
+			if (descriptor->pixel == NULL) {
+				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: rasterizing a mesh requires a fragment function");
+				return NULL;
+			}
+			id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
+			id<MTLFunction> mesh = btrcMetalFunction(device, stages->mesh, error);
+			if (mesh == nil) { return NULL; }
+			id<MTLFunction> object = stages->object != NULL ? btrcMetalFunction(device, stages->object, error) : nil;
+			if (stages->object != NULL && object == nil) {
+				BTRC_METAL_DROP(mesh);
+				return NULL;
+			}
+			id<MTLFunction> pixel = btrcMetalFunction(device, descriptor->pixel, error);
+			if (pixel == nil) {
+				BTRC_METAL_DROP(object);
+				BTRC_METAL_DROP(mesh);
+				return NULL;
+			}
+			if (mesh.functionType != MTLFunctionTypeMesh || pixel.functionType != MTLFunctionTypeFragment ||
+				(object != nil && object.functionType != MTLFunctionTypeObject)) {
+				btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: entry point type does not match the requested mesh pipeline stage");
+				BTRC_METAL_DROP(pixel);
+				BTRC_METAL_DROP(object);
+				BTRC_METAL_DROP(mesh);
+				return NULL;
+			}
+			MTLMeshRenderPipelineDescriptor* pipeline = [[MTLMeshRenderPipelineDescriptor alloc] init];
+			if (descriptor->label != NULL) { pipeline.label = [NSString stringWithUTF8String:descriptor->label]; }
+			pipeline.meshFunction = mesh;
+			pipeline.objectFunction = object;
+			pipeline.fragmentFunction = pixel;
+			pipeline.rasterSampleCount = descriptor->sampleCount;
+			for (uint32_t index = 0; index < descriptor->colorTargetCount; index++) {
+				pipeline.colorAttachments[index].pixelFormat = btrcMetalPixelFormat(descriptor->colorFormats[index]);
+				btrcMetalBlend(pipeline.colorAttachments[index], descriptor, index);
+			}
+			if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
+				pipeline.depthAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
+			}
+			if (btrcMetalHasStencil(descriptor->depthStencilFormat)) {
+				pipeline.stencilAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
+			}
+			NSError* failure = nil;
+			id<MTLRenderPipelineState> state = [metal newRenderPipelineStateWithMeshDescriptor:pipeline
+				options:MTLPipelineOptionNone reflection:nil error:&failure];
+			BtrcGpuPipeline* record = NULL;
+			if (state != nil && (!btrcMetalGroupFits(stages->mesh, state.maxTotalThreadsPerMeshThreadgroup, error)
+				|| (object != nil && !btrcMetalGroupFits(stages->object, state.maxTotalThreadsPerObjectThreadgroup, error)))) {
+				BTRC_METAL_DROP(state);
+			} else {
+				record = btrcMetalRenderRecord(metal, state, failure, descriptor, stages->mesh, stages->object, error);
+			}
+			BTRC_METAL_DROP(pipeline);
+			BTRC_METAL_DROP(pixel);
+			BTRC_METAL_DROP(object);
+			BTRC_METAL_DROP(mesh);
+			return record;
+		}
+	}
+	btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: mesh pipelines require Metal 3");
+	return NULL;
+}
+
 static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
 	@autoreleasepool {
 		id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
@@ -1487,45 +1618,7 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 			state = [metal newRenderPipelineStateWithDescriptor:pipeline error:&failure];
 		}
 
-		MTLDepthStencilDescriptor* depth = [[MTLDepthStencilDescriptor alloc] init];
-		if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
-			depth.depthCompareFunction = btrcMetalCompare(descriptor->depthCompare);
-			depth.depthWriteEnabled = descriptor->depthWrite;
-		}
-		if (descriptor->stencilEnabled && btrcMetalHasStencil(descriptor->depthStencilFormat)) {
-			MTLStencilDescriptor* front = [[MTLStencilDescriptor alloc] init];
-			MTLStencilDescriptor* back = [[MTLStencilDescriptor alloc] init];
-			uint32_t backRead = descriptor->separateStencilMasks ? descriptor->stencilBackReadMask : descriptor->stencilReadMask;
-			uint32_t backWrite = descriptor->separateStencilMasks ? descriptor->stencilBackWriteMask : descriptor->stencilWriteMask;
-			btrcMetalStencilFace(front, &descriptor->stencilFront, descriptor->stencilReadMask, descriptor->stencilWriteMask);
-			btrcMetalStencilFace(back, &descriptor->stencilBack, backRead, backWrite);
-			depth.frontFaceStencil = front;
-			depth.backFaceStencil = back;
-			BTRC_METAL_DROP(front);
-			BTRC_METAL_DROP(back);
-		}
-		id<MTLDepthStencilState> depthState = [metal newDepthStencilStateWithDescriptor:depth];
-
-		BtrcGpuPipeline* record = NULL;
-		if (state == nil) {
-			btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no render pipeline for '%s' and '%s': %s",
-				descriptor->vertex->name, descriptor->pixel != NULL ? descriptor->pixel->name : "<none>", btrcMetalReason(failure));
-		} else if (depthState == nil || (record = calloc(1, sizeof *record)) == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
-		} else {
-			record->state = btrcMetalHold(state);
-			record->depthStencil = btrcMetalHold(depthState);
-			record->shaders[0] = descriptor->vertex;
-			record->shaders[1] = descriptor->pixel;
-			record->primitive = btrcMetalPrimitive(descriptor->topology);
-			record->cull = descriptor->cullMode == BTRC_GPU_CULL_FRONT ? MTLCullModeFront
-				: descriptor->cullMode == BTRC_GPU_CULL_BACK ? MTLCullModeBack : MTLCullModeNone;
-			/* Both sides judge winding as the triangle appears on the target. */
-			record->winding = descriptor->frontFace == BTRC_GPU_FRONT_CLOCKWISE ? MTLWindingClockwise : MTLWindingCounterClockwise;
-		}
-		BTRC_METAL_DROP(depthState);
-		BTRC_METAL_DROP(depth);
-		BTRC_METAL_DROP(state);
+		BtrcGpuPipeline* record = btrcMetalRenderRecord(metal, state, failure, descriptor, descriptor->vertex, NULL, error);
 		BTRC_METAL_DROP(pipeline);
 		BTRC_METAL_DROP(pixel);
 		BTRC_METAL_DROP(vertex);
@@ -1911,6 +2004,12 @@ static void btrcMetalSetBuffer(BtrcGpuBatch* batch, int target, id<MTLBuffer> bu
 		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setBuffer:buffer offset:(NSUInteger)offset atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexBuffer:buffer offset:(NSUInteger)offset atIndex:index];
+	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
+		if (@available(macOS 13.0, iOS 16.0, *)) {
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			if (target == BTRC_METAL_MESH) { [encoder setMeshBuffer:buffer offset:(NSUInteger)offset atIndex:index]; }
+			else { [encoder setObjectBuffer:buffer offset:(NSUInteger)offset atIndex:index]; }
+		}
 	} else {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentBuffer:buffer offset:(NSUInteger)offset atIndex:index];
 	}
@@ -1927,6 +2026,12 @@ static void btrcMetalSetBytes(BtrcGpuBatch* batch, int target, const void* bytes
 		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setBytes:bytes length:size atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexBytes:bytes length:size atIndex:index];
+	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
+		if (@available(macOS 13.0, iOS 16.0, *)) {
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			if (target == BTRC_METAL_MESH) { [encoder setMeshBytes:bytes length:size atIndex:index]; }
+			else { [encoder setObjectBytes:bytes length:size atIndex:index]; }
+		}
 	} else {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentBytes:bytes length:size atIndex:index];
 	}
@@ -1937,6 +2042,12 @@ static void btrcMetalSetTexture(BtrcGpuBatch* batch, int target, id<MTLTexture> 
 		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setTexture:texture atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexTexture:texture atIndex:index];
+	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
+		if (@available(macOS 13.0, iOS 16.0, *)) {
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			if (target == BTRC_METAL_MESH) { [encoder setMeshTexture:texture atIndex:index]; }
+			else { [encoder setObjectTexture:texture atIndex:index]; }
+		}
 	} else {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentTexture:texture atIndex:index];
 	}
@@ -1947,6 +2058,12 @@ static void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, id<MTLSamplerSt
 		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setSamplerState:sampler atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexSamplerState:sampler atIndex:index];
+	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
+		if (@available(macOS 13.0, iOS 16.0, *)) {
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			if (target == BTRC_METAL_MESH) { [encoder setMeshSamplerState:sampler atIndex:index]; }
+			else { [encoder setObjectSamplerState:sampler atIndex:index]; }
+		}
 	} else {
 		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentSamplerState:sampler atIndex:index];
 	}
@@ -2318,18 +2435,43 @@ static void btrcMetalBatchSetIndexBuffer(BtrcGpuBatch* batch, BtrcGpuBuffer* buf
 	batch->indexOffset = offset;
 }
 
-/* Sets the pipeline's state and binds both stages of a draw. */
+/* Apply fixed-function state and bind each active stage. */
 static id<MTLRenderCommandEncoder> btrcMetalPrepareDraw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments) {
 	id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
 	[encoder setRenderPipelineState:BTRC_METAL(id<MTLRenderPipelineState>, pipeline->state)];
 	[encoder setDepthStencilState:BTRC_METAL(id<MTLDepthStencilState>, pipeline->depthStencil)];
 	[encoder setCullMode:pipeline->cull];
 	[encoder setFrontFacingWinding:pipeline->winding];
-	btrcMetalBind(batch, BTRC_METAL_VERTEX, pipeline->shaders[0], arguments->uniforms[0], arguments);
+	int target = pipeline->shaders[0]->stage == BTRC_GPU_STAGE_MESH ? BTRC_METAL_MESH : BTRC_METAL_VERTEX;
+	btrcMetalBind(batch, target, pipeline->shaders[0], arguments->uniforms[0], arguments);
+	if (pipeline->shaders[2] != NULL) {
+		const BtrcGpuRenderStageArguments* extended = (const BtrcGpuRenderStageArguments*)(const void*)arguments;
+		btrcMetalBind(batch, BTRC_METAL_OBJECT, pipeline->shaders[2], extended->uniforms, arguments);
+	}
 	if (pipeline->shaders[1] != NULL) {
 		btrcMetalBind(batch, BTRC_METAL_PIXEL, pipeline->shaders[1], arguments->uniforms[1], arguments);
 	}
 	return encoder;
+}
+
+static MTLSize btrcMetalThreadgroupSize(const BtrcGpuShaderDescriptor* shader) {
+	if (shader == NULL) { return MTLSizeMake(1, 1, 1); }
+	return MTLSizeMake(shader->workgroupSize[0], shader->workgroupSize[1], shader->workgroupSize[2]);
+}
+
+static bool btrcMetalBatchDrawMesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments,
+	uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error) {
+	if (@available(macOS 13.0, iOS 16.0, *)) {
+		@autoreleasepool {
+			id<MTLRenderCommandEncoder> encoder = btrcMetalPrepareDraw(batch, pipeline, arguments);
+			[encoder drawMeshThreadgroups:MTLSizeMake(x, y, z)
+				threadsPerObjectThreadgroup:btrcMetalThreadgroupSize(pipeline->shaders[2])
+				threadsPerMeshThreadgroup:btrcMetalThreadgroupSize(pipeline->shaders[0])];
+			return true;
+		}
+	}
+	btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: mesh draws require Metal 3");
+	return false;
 }
 
 static bool btrcMetalBatchDraw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t vertexCount,
@@ -3070,77 +3212,83 @@ static BtrcGpuPipeline* btrcMetalFusedPipelineCreate(BtrcGpuDevice* device, cons
 }
 
 const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
-	static const BtrcGpuDriver driver = {
-		.abi = BTRC_GPU_DRIVER_ABI,
-		.backend = BTRC_GPU_BACKEND_METAL,
-		.name = "metal",
-		.available = btrcMetalAvailable,
-		.device_open = btrcMetalDeviceOpen,
-		.device_close = btrcMetalDeviceClose,
-		.device_info = btrcMetalDeviceInfo,
-		.device_wait_idle = btrcMetalDeviceWaitIdle,
-		.buffer_create = btrcMetalBufferCreate,
-		.buffer_wrap_host = btrcMetalBufferWrapHost,
-		.buffer_destroy = btrcMetalBufferDestroy,
-		.buffer_contents = btrcMetalBufferContents,
-		.buffer_did_modify = btrcMetalBufferDidModify,
-		.texture_create = btrcMetalTextureCreate,
-		.texture_destroy = btrcMetalTextureDestroy,
-		.sampler_create = btrcMetalSamplerCreate,
-		.sampler_destroy = btrcMetalSamplerDestroy,
-		.compute_pipeline_create = btrcMetalComputePipelineCreate,
-		.render_pipeline_create = btrcMetalRenderPipelineCreate,
-		.pipeline_destroy = btrcMetalPipelineDestroy,
-		.batch_begin = btrcMetalBatchBegin,
-		.batch_discard = btrcMetalBatchDiscard,
-		.batch_submit = btrcMetalBatchSubmit,
-		.batch_dispatch = btrcMetalBatchDispatch,
-		.batch_dispatch_indirect = btrcMetalBatchDispatchIndirect,
-		.batch_copy_buffer = btrcMetalBatchCopyBuffer,
-		.batch_copy_texture = btrcMetalBatchCopyTexture,
-		.batch_copy_buffer_to_texture = btrcMetalBatchCopyBufferToTexture,
-		.batch_copy_texture_to_buffer = btrcMetalBatchCopyTextureToBuffer,
-		.batch_generate_mipmaps = btrcMetalBatchGenerateMipmaps,
-		.batch_render_begin = btrcMetalBatchRenderBegin,
-		.batch_render_end = btrcMetalBatchRenderEnd,
-		.batch_set_viewport = btrcMetalBatchSetViewport,
-		.batch_set_scissor = btrcMetalBatchSetScissor,
-		.batch_set_stencil_reference = btrcMetalBatchSetStencilReference,
-		.batch_set_vertex_buffer = btrcMetalBatchSetVertexBuffer,
-		.batch_set_index_buffer = btrcMetalBatchSetIndexBuffer,
-		.batch_draw = btrcMetalBatchDraw,
-		.batch_draw_indexed = btrcMetalBatchDrawIndexed,
-		.batch_draw_indirect = btrcMetalBatchDrawIndirect,
-		.batch_present = btrcMetalBatchPresent,
-		.fence_state = btrcMetalFenceState,
-		.fence_wait = btrcMetalFenceWait,
-		.fence_destroy = btrcMetalFenceDestroy,
-		.surface_create = btrcMetalSurfaceCreate,
-		.surface_configure = btrcMetalSurfaceConfigure,
-		.surface_acquire = btrcMetalSurfaceAcquire,
-		.surface_discard = btrcMetalSurfaceDiscard,
-		.surface_destroy = btrcMetalSurfaceDestroy,
-		.blas_gemm = btrcMetalBlasGemm,
-		.fused_pipeline_create = btrcMetalFusedPipelineCreate,
-		.surface_capabilities = btrcMetalSurfaceCapabilities,
-		.fence_gpu_time = btrcMetalFenceGpuTime,
-		/* DMA-BUF import is Linux-only. */
-		.texture_import_dmabuf = NULL,
-		.batch_present_damaged = NULL,
-		.texture_create_shared = btrcMetalTextureCreateShared,
-		.batch_texture_share = btrcMetalBatchTextureShare,
-		.batch_set_blend_constants = btrcMetalBatchSetBlendConstants,
-		.batch_set_stencil_reference_separate = btrcMetalBatchSetStencilReferenceSeparate,
-		.occlusion_pool_create = btrcMetalOcclusionPoolCreate,
-		.occlusion_pool_destroy = btrcMetalOcclusionPoolDestroy,
-		.occlusion_pool_reset = btrcMetalOcclusionPoolReset,
-		.batch_occlusion_reset = btrcMetalBatchOcclusionReset,
-		.batch_occlusion_begin = btrcMetalBatchOcclusionBegin,
-		.batch_occlusion_end = btrcMetalBatchOcclusionEnd,
-		.occlusion_pool_read = btrcMetalOcclusionPoolRead,
-		/* Metal SHARED buffers are directly host-mapped without a mirror copy. */
-		.buffer_set_readback_limit = NULL,
-		.batch_note_readback_range = NULL,
+	static const BtrcGpuRenderStageDriver driver = {
+		.version = BTRC_GPU_RENDER_STAGES_API,
+		.size = sizeof(BtrcGpuRenderStageDriver),
+		.create = btrcMetalRenderStagesCreate,
+		.draw_mesh = btrcMetalBatchDrawMesh,
+		.base = {
+			.abi = BTRC_GPU_DRIVER_ABI,
+			.backend = BTRC_GPU_BACKEND_METAL,
+			.name = "metal",
+			.available = btrcMetalAvailable,
+			.device_open = btrcMetalDeviceOpen,
+			.device_close = btrcMetalDeviceClose,
+			.device_info = btrcMetalDeviceInfo,
+			.device_wait_idle = btrcMetalDeviceWaitIdle,
+			.buffer_create = btrcMetalBufferCreate,
+			.buffer_wrap_host = btrcMetalBufferWrapHost,
+			.buffer_destroy = btrcMetalBufferDestroy,
+			.buffer_contents = btrcMetalBufferContents,
+			.buffer_did_modify = btrcMetalBufferDidModify,
+			.texture_create = btrcMetalTextureCreate,
+			.texture_destroy = btrcMetalTextureDestroy,
+			.sampler_create = btrcMetalSamplerCreate,
+			.sampler_destroy = btrcMetalSamplerDestroy,
+			.compute_pipeline_create = btrcMetalComputePipelineCreate,
+			.render_pipeline_create = btrcMetalRenderPipelineCreate,
+			.pipeline_destroy = btrcMetalPipelineDestroy,
+			.batch_begin = btrcMetalBatchBegin,
+			.batch_discard = btrcMetalBatchDiscard,
+			.batch_submit = btrcMetalBatchSubmit,
+			.batch_dispatch = btrcMetalBatchDispatch,
+			.batch_dispatch_indirect = btrcMetalBatchDispatchIndirect,
+			.batch_copy_buffer = btrcMetalBatchCopyBuffer,
+			.batch_copy_texture = btrcMetalBatchCopyTexture,
+			.batch_copy_buffer_to_texture = btrcMetalBatchCopyBufferToTexture,
+			.batch_copy_texture_to_buffer = btrcMetalBatchCopyTextureToBuffer,
+			.batch_generate_mipmaps = btrcMetalBatchGenerateMipmaps,
+			.batch_render_begin = btrcMetalBatchRenderBegin,
+			.batch_render_end = btrcMetalBatchRenderEnd,
+			.batch_set_viewport = btrcMetalBatchSetViewport,
+			.batch_set_scissor = btrcMetalBatchSetScissor,
+			.batch_set_stencil_reference = btrcMetalBatchSetStencilReference,
+			.batch_set_vertex_buffer = btrcMetalBatchSetVertexBuffer,
+			.batch_set_index_buffer = btrcMetalBatchSetIndexBuffer,
+			.batch_draw = btrcMetalBatchDraw,
+			.batch_draw_indexed = btrcMetalBatchDrawIndexed,
+			.batch_draw_indirect = btrcMetalBatchDrawIndirect,
+			.batch_present = btrcMetalBatchPresent,
+			.fence_state = btrcMetalFenceState,
+			.fence_wait = btrcMetalFenceWait,
+			.fence_destroy = btrcMetalFenceDestroy,
+			.surface_create = btrcMetalSurfaceCreate,
+			.surface_configure = btrcMetalSurfaceConfigure,
+			.surface_acquire = btrcMetalSurfaceAcquire,
+			.surface_discard = btrcMetalSurfaceDiscard,
+			.surface_destroy = btrcMetalSurfaceDestroy,
+			.blas_gemm = btrcMetalBlasGemm,
+			.fused_pipeline_create = btrcMetalFusedPipelineCreate,
+			.surface_capabilities = btrcMetalSurfaceCapabilities,
+			.fence_gpu_time = btrcMetalFenceGpuTime,
+			/* DMA-BUF import is Linux-only. */
+			.texture_import_dmabuf = NULL,
+			.batch_present_damaged = NULL,
+			.texture_create_shared = btrcMetalTextureCreateShared,
+			.batch_texture_share = btrcMetalBatchTextureShare,
+			.batch_set_blend_constants = btrcMetalBatchSetBlendConstants,
+			.batch_set_stencil_reference_separate = btrcMetalBatchSetStencilReferenceSeparate,
+			.occlusion_pool_create = btrcMetalOcclusionPoolCreate,
+			.occlusion_pool_destroy = btrcMetalOcclusionPoolDestroy,
+			.occlusion_pool_reset = btrcMetalOcclusionPoolReset,
+			.batch_occlusion_reset = btrcMetalBatchOcclusionReset,
+			.batch_occlusion_begin = btrcMetalBatchOcclusionBegin,
+			.batch_occlusion_end = btrcMetalBatchOcclusionEnd,
+			.occlusion_pool_read = btrcMetalOcclusionPoolRead,
+			/* Metal SHARED buffers are directly host-mapped without a mirror copy. */
+			.buffer_set_readback_limit = NULL,
+			.batch_note_readback_range = NULL,
+		},
 	};
-	return &driver;
+	return &driver.base;
 }

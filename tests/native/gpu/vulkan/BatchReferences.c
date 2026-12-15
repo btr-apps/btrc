@@ -35,6 +35,7 @@ static unsigned descriptorSetsBound;
 static unsigned pushDescriptorsCalled;
 static uint32_t lastDynamicOffset;
 static uint32_t lastDynamicCount;
+static uint32_t lastSet;
 static unsigned fencesCreated;
 static unsigned fencesReset;
 static unsigned fencesDestroyed;
@@ -162,7 +163,7 @@ static VKAPI_ATTR void VKAPI_CALL probe_cmd_bind_descriptor_sets(VkCommandBuffer
     (void)cmd;
     (void)point;
     (void)layout;
-    (void)firstSet;
+    lastSet = firstSet;
     (void)setCount;
     (void)sets;
     descriptorSetsBound++;
@@ -383,9 +384,10 @@ static void check_descriptor_cache_and_push(BtrcGpuDevice* device) {
 
     BtrcGpuBuffer instances = {.object = {.kind = BVK_KIND_BUFFER, .id = ++device->nextObjectId}, .buffer = (VkBuffer)(uintptr_t)0x501u, .size = 4096u};
     BtrcGpuTexture atlas = {.object = {.kind = BVK_KIND_TEXTURE, .id = ++device->nextObjectId}, .view = (VkImageView)(uintptr_t)0x502u};
-    BtrcGpuBoundResource resources[2] = {
+    BtrcGpuBoundResource resources[3] = {
         {.slot = 1u, .stage = BTRC_GPU_STAGE_VERTEX, .buffer = &instances, .offset = 0u, .size = 4096u},
         {.slot = 1u, .stage = BTRC_GPU_STAGE_PIXEL, .texture = &atlas},
+        {.slot = 1u, .stage = BTRC_GPU_STAGE_GEOMETRY, .buffer = &instances, .offset = 0u, .size = 4096u},
     };
     BvkBindings bindings = {
         .pipeline = pipeline,
@@ -407,9 +409,29 @@ static void check_descriptor_cache_and_push(BtrcGpuDevice* device) {
     }
     CHECK(pushDescriptorsCalled == 64u);
     CHECK(descriptorSetsAllocated == 1u && descriptorSetsUpdated == 1u && descriptorSetsBound == 64u);
+
+    /* Identical bindings in vertex and geometry must occupy separate sets.
+     * Updating the geometry offset should still reuse both cached sets. */
+    BtrcGpuShaderDescriptor geometry = vert;
+    geometry.stage = BTRC_GPU_STAGE_GEOMETRY;
+    CHECK(bvk_shader_stage(geometry.stage) == VK_SHADER_STAGE_GEOMETRY_BIT);
+    CHECK(bvk_pipeline_stage(geometry.stage) == VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT);
+    pipeline->shaders[2] = &geometry;
+    pipeline->stageCount = 3u;
+    pipeline->setLayouts[2] = (VkDescriptorSetLayout)(uintptr_t)0x403u;
+    pipeline->dynamicUniform[2] = true;
+    bindings.resourceCount = 3u;
+    bindings.uniformBuffer[2] = bindings.uniformBuffer[0];
+    bindings.uniformBufferId[2] = bindings.uniformBufferId[0];
+    for (uint32_t draw = 0u; draw < 2u; draw++) {
+        bindings.uniformOffset[2] = (VkDeviceSize)draw * 256u;
+        CHECK(bvk_bind(&encoder, &bindings, &error));
+        CHECK(lastSet == 2u && lastDynamicCount == 1u && lastDynamicOffset == draw * 256u);
+        CHECK(descriptorSetsAllocated == 2u && descriptorSetsUpdated == 2u);
+    }
     bvk_batch_discard(batch);
     bvk_pipeline_free(pipeline);
-    CHECK(descriptorSetsFreed == 1u);
+    CHECK(descriptorSetsFreed == 2u);
 }
 
 /* Non-timeline fallback reuses pooled VkFence objects across sequential submits. */
