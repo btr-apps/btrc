@@ -593,17 +593,17 @@ int second() { return SECOND_LIMIT; }
 """,
     "Main.btrc": """import ./First.btrc;
 import ./Second.btrc;
+import Library.Core.Memory.RuntimeCounters;
 
 int main() {
-	print(f"{first() + second()}");
-	return 0;
+	return first() + second() + (int)RuntimeCounters.allocations();
 }
 """,
 }
 
 
 def test_swapping_two_imports_matches_a_clean_build(compiler: str, tmp_path, request):
-    """SB-D6: the import order decides every unit's directive and prototype order."""
+    """SB-D6: import order affects consumers of the directives, leaving closed units reusable."""
     cold, incremental, _ = _incremental_matches_clean(
         compiler,
         request,
@@ -615,9 +615,19 @@ def test_swapping_two_imports_matches_a_clean_build(compiler: str, tmp_path, req
                 "import ./Second.btrc;\nimport ./First.btrc;",
             )
         },
+        "--no-stdlib",
     )
-    assert cold.lowered >= 3
-    _lowered(incremental, cold.lowered)
+    for source in _IMPORT_ORDER_PROGRAM:
+        (name,) = (name for name in cold.units if name.startswith(f"p.unit-{Path(source).stem}-"))
+        before, after = cold.units[name], incremental.units[name]
+        assert before.index("#define FIRST_LIMIT") < before.index("#define SECOND_LIMIT")
+        assert after.index("#define SECOND_LIMIT") < after.index("#define FIRST_LIMIT")
+    (closed,) = (name for name in cold.units if name.startswith("p.unit-RuntimeCounters-"))
+    assert "#define FIRST_LIMIT" not in cold.units[closed]
+    assert "#define SECOND_LIMIT" not in cold.units[closed]
+    assert cold.units[closed] == incremental.units[closed]
+    _lowered(cold, len(_IMPORT_ORDER_PROGRAM) + 1)
+    _lowered(incremental, len(_IMPORT_ORDER_PROGRAM))
 
 
 _TUPLE_PROGRAM = {
@@ -829,7 +839,9 @@ def test_swapped_shared_declarations_keep_other_units_exact(compiler: str, tmp_p
     (lib_hdr,) = (name for name in cold.headers if name.startswith("unit-Lib-"))
     (use_hdr,) = (name for name in cold.headers if name.startswith("unit-Use-"))
     assert "extern int alpha;" in cold.headers[lib_hdr] and "extern int zeta;" in cold.headers[lib_hdr]
-    assert f'#include "{lib_hdr}"' in cold.headers[use_hdr]
+    # Only the implementation of combine() reads the globals.
+    assert f'#include "{lib_hdr}"' not in cold.headers[use_hdr]
+    assert f'#include "{lib_hdr}"' in cold.units[use]
     assert "extern int alpha;" not in cold.units[use] and "extern int zeta;" not in cold.units[use]
     changed = {name for name, text in incremental.units.items() if text != cold.units.get(name)}
     assert changed and all(name.startswith("p.unit-Lib-") for name in changed), changed

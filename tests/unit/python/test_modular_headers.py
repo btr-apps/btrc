@@ -117,6 +117,8 @@ def test_gpu_uniform_layout_only_published_by_descriptor_owner(
     owner = headers[owners[0]]
     assert f"_Static_assert(sizeof({tag})" in owner
     assert "extern const BtrcGpuShaderDescriptor twice__gpu;" in owner
+    consumer = next(text for name, text in headers.items() if name.startswith("unit-Use-"))
+    assert '#include "btrc_gpu_driver.h"' in consumer
     assert any("Use" in name and tag in text for name, text in units.items())
     # The fixture's dispatch method is a stub, so this checks the packing code without a GPU device.
     assert (

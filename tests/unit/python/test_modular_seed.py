@@ -1,5 +1,7 @@
 """An SDK contributes stdlib groups only. Each app owns the records it reopens."""
 
+import base64
+import hashlib
 import os
 import shutil
 import subprocess
@@ -9,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python import stdlib_seed
+from src.compiler.python.syntax.ast.interface_file import InterfaceIndex
+from tests.harness.native import NativeBindingPackage
 from tests.unit.python.test_modular_headers import ROOT, UNITS_RE, _compiler_cmd
 from tests.unit.python.test_modular_prebuilt_stdlib import _write_app
 
@@ -22,9 +26,12 @@ def test_installed_stdlib_seed_is_verified_and_promoted(frontend: str, request: 
         (home / directory).symlink_to(ROOT / "src" / directory, target_is_directory=True)
     seed = home / "prebuilt" / "modules-v1"
     producer = _write_app(tmp_path / "first", "int")
-    consumer = _write_app(tmp_path / "second", "double")
+    client = tmp_path / "second"
+    client.mkdir()
+    (client / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "Signal"\ndsp_only = true\n')
+    consumer = _write_app(client / "src", "double")
 
-    def build(entry: Path, name: str, *, batch: bool = True):
+    def build(entry: Path, name: str, *, batch: bool = True, error: str = ""):
         out = tmp_path / name
         out.mkdir(exist_ok=True)
         cmd = [
@@ -53,6 +60,9 @@ def test_installed_stdlib_seed_is_verified_and_promoted(frontend: str, request: 
         }
         env.pop("BTRC_MODULAR_ANALYSIS_ALWAYS", None)
         process = subprocess.run(cmd, cwd=entry.parent, env=env, capture_output=True, text=True, timeout=90)
+        if error:
+            assert process.returncode != 0 and error in process.stderr, process.stderr
+            return process.stderr, {}
         assert process.returncode == 0, process.stderr
         outputs = {path.name: path.read_bytes() for path in out.glob("*.[ch]")}
         return process.stderr, outputs
@@ -79,7 +89,17 @@ def test_installed_stdlib_seed_is_verified_and_promoted(frontend: str, request: 
         assert actual.stat().st_mode & 0o777 == 0o600
     mismatch, _ = build(consumer, "threaded", batch=False)
     assert "prebuilt-stdlib=" not in mismatch, mismatch
+    forbidden = consumer.with_name("Forbidden.btrc")
+    forbidden.write_text("#include <math.h>\n" + consumer.read_text())
+    build(forbidden, "forbidden", error="E_DSP_PACKAGE_NATIVE")
     assert snapshot() == before
+
+    # Losing Float's shard must leave its intact dependency available.
+    owner = next(p for p in seed.glob("*/record.txt") if b"/Float.btrc\nflags\t" in p.read_bytes())
+    owner.with_name("unit.c").write_bytes(b"corrupt")
+    log, partial = build(consumer, "partial")
+    assert "prebuilt-stdlib-miss=unit-Float-" in log and "prebuilt-stdlib=1" in log, log
+    assert partial == clean
 
     for record in records:
         record.with_name("unit.c").write_bytes(b"corrupt")
@@ -93,10 +113,7 @@ def test_installed_stdlib_seed_is_verified_and_promoted(frontend: str, request: 
     assert warm == clean
 
 
-@pytest.mark.skipif(os.name != "posix", reason="module publication requires private directories")
-def test_packaged_portable_exports_match_cold_source(
-    immutable_btrcc: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def _sdk(tmp_path: Path, immutable_btrcc: Path) -> tuple[Path, Path, Path]:
     out = tmp_path / "out"
     home = out / "share/btrc"
     home.mkdir(parents=True)
@@ -105,12 +122,21 @@ def test_packaged_portable_exports_match_cold_source(
     binary = out / "bin/btrcc"
     binary.parent.mkdir()
     binary.symlink_to(immutable_btrcc)
+    return out, home, binary
+
+
+@pytest.mark.skipif(os.name != "posix", reason="module publication requires private directories")
+def test_packaged_portable_exports_match_cold_source(
+    immutable_btrcc: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    out, home, binary = _sdk(tmp_path, immutable_btrcc)
     entry = tmp_path / "Client.btrc"
     exports = (*stdlib_seed.PORTABLE_EXPORTS, *stdlib_seed.UNIT_ONLY_EXPORTS)
     imports = "".join(f"import Library.{name};\n" for name in exports if not name.startswith("Core."))
     entry.write_text(
         imports
         + """import Library.Core.Text.Strings;
+#include <wchar.h>
 int main() {
     Fnv1a32 hash = Fnv1a32();
     hash.appendByte(1);
@@ -138,11 +164,14 @@ int main() {
         assert process.returncode == 0, process.stderr
         return process.stderr, {p.name: p.read_bytes() for p in work.glob("*.[ch]")}
 
+    program = entry.read_text()
     runtimes = ((), ("--batch-runtime",))
+    variants = [(flags, root) for flags in runtimes for root in ("", "@realtime int tick() { return 1; }\n")]
     clean = {}
-    for flags in runtimes:
+    for flags, root in variants:
+        entry.write_text(program + root)
         with tempfile.TemporaryDirectory(dir=tmp_path) as work:
-            clean[flags] = build(Path(work), flags)[1]
+            clean[flags, root] = build(Path(work), flags)[1]
     # macOS commonly exposes its temporary directory through the /var symlink.
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
@@ -152,7 +181,8 @@ int main() {
     monkeypatch.setattr(tempfile, "tempdir", None)
     stdlib_seed.install(out)
     assert not list(scratch.iterdir())
-    for flags in runtimes:
+    for flags, root in variants:
+        entry.write_text(program + root)
         with tempfile.TemporaryDirectory(dir=tmp_path) as work:
             log, seeded = build(Path(work), flags)
             assert "prebuilt-stdlib-miss" not in log, log
@@ -160,7 +190,83 @@ int main() {
             # The hash, HTTP, text, semantics and geometry calls use distinct units.
             counts = UNITS_RE.search(log)
             assert counts and int(counts[2]) >= 5, log
-            assert seeded == clean[flags]
+            assert seeded == clean[flags, root]
+            for owner in ("Semantics", "Text"):
+                unit = next(contents for name, contents in seeded.items() if name.startswith(f"program.unit-{owner}-"))
+                assert b"#include <wchar.h>" not in unit
             warm, repeated = build(Path(work), flags)
             assert "artifact-hit" in warm, warm
             assert repeated == seeded
+
+
+@pytest.mark.skipif(os.name != "posix", reason="module publication requires private directories")
+def test_installed_interfaces_match_a_native_client(immutable_btrcc: Path, tmp_path: Path):
+    """The SDK needs no header reader. The consumer still imports the actual bindings."""
+    NativeBindingPackage.require_reader()
+    out, home, binary = _sdk(tmp_path, immutable_btrcc)
+    entry = tmp_path / "Main.btrc"
+    entry.write_text(
+        "import Library.UI.Native.IRecycledRows;\n"
+        "int rows(IRecycledRows source) { return source.count(); }\n"
+        "int main() { return 0; }\n"
+    )
+
+    def build(name: str):
+        work = tmp_path / name
+        work.mkdir()
+        env = {
+            **os.environ,
+            "BTRC_HOME": str(home),
+            "BTRC_CACHE_DIR": str(work / "cache"),
+            "BTRC_STATE_DIR": str(work / "state"),
+            "BTRC_TIMING": "1",
+        }
+        env.pop("BTRC_MODULAR_ANALYSIS_ALWAYS", None)
+        cmd = [binary, "--module-units", "--batch-runtime", "--jobs", "1"]
+        cmd.extend(["--emit-units", work / "program", entry, "-o", work / "program.c"])
+        process = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=90)
+        assert process.returncode == 0, process.stderr
+        return process.stderr, {p.name: p.read_bytes() for p in work.glob("*.[ch]")}
+
+    _, clean = build("clean")
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    source = out / "Imports.btrc"
+    imports = "".join(f"import Library.{name};\n" for name in stdlib_seed.INTERFACE_ROOTS)
+    source.write_text(imports + "interface AppOnly { int value(); }\n")
+    stdlib_seed.compile_seed(out, source, prepared, {}, (), interfaces_only=True)
+    # Offer exactly one owner. A hit on a prelude interface would mask a missing UI export.
+    seed = home / "prebuilt/modules-v1"
+    seed.mkdir(parents=True)
+    digest = None
+    for record in prepared.glob("*/record.txt"):
+        if not record.read_bytes().endswith(b"group-interface-v2"):
+            continue
+        data = base64.b64decode(record.with_name("unit.c").read_bytes(), validate=True)
+        markers = {}
+        declarations = InterfaceIndex(data).decode_all(markers)
+        assert not markers
+        names = {getattr(decl, "name", "") for decl in declarations}
+        assert "AppOnly" not in names
+        if "IRecycledRows" in names:
+            digest = hashlib.sha256(data).hexdigest()
+            shutil.copytree(record.parent, seed / record.parent.name)
+    assert digest
+    receipts = [
+        record.parent.name
+        for record in prepared.glob("*/record.txt")
+        if record.read_bytes().endswith(b"stdlib-complete-interface-v1")
+        and record.with_name("unit.c").read_text().startswith(digest)
+    ]
+    assert len(receipts) == 2  # threaded and batch
+    for key in receipts:
+        shutil.copytree(prepared / key, seed / key)
+    seed.chmod(0o555)
+    seed.parent.chmod(0o555)
+    log, seeded = build("seeded")
+    assert "prebuilt-stdlib-interfaces=1" in log and "prebuilt-stdlib=" not in log, log
+    assert seeded == clean
+    for name in ("clean", "seeded"):
+        cache = tmp_path / name / "cache/modules-v1"
+        (key,) = [key for key in receipts if (cache / key / "unit.c").is_file()]
+        assert (cache / key / "unit.c").read_bytes() == (seed / key / "unit.c").read_bytes()
