@@ -1191,12 +1191,18 @@ class BoundsCheckVersioning {
 			for node in LoopIR.walk(body) {
 				if (node.kind == IRK_VAR) { LoopFunctionFacts.increment(uses, node.name); }
 				else if (node.kind == IRK_VAR_DECL) { declared.put(node.name, true); }
-				if (node.kind == IRK_BLOCK || node.kind == IRK_STMT_EXPR) { lists.push(node); }
+				if (node.kind == IRK_BLOCK || node.kind == IRK_STMT_EXPR || node.kind == IRK_COMMA_EXPR) { lists.push(node); }
 			}
 			Map<IRNode, bool> dead = {};
 			for container in lists {
-				for statement in container.stmts() {
-					IRNode? expression = statement.kind == IRK_EXPR_STMT ? statement.expr : null;
+				/* Nonthrowing stores keep receiver setup in a comma expression.
+				 * Only its prefix discards the assigned value. */
+				bool comma = container.kind == IRK_COMMA_EXPR;
+				Vector<IRNode> steps = comma ? container.args() : container.stmts();
+				int limit = comma ? steps.length - 1 : steps.length;
+				for (int i = 0; i < limit; i++) {
+					IRNode statement = steps.get(i);
+					IRNode? expression = statement.kind == IRK_EXPR_STMT ? statement.expr : statement;
 					if (expression != null && expression.kind == IRK_BINOP && expression.op == "=" && expression.left != null && expression.left.kind == IRK_VAR) {
 						string name = expression.left.name;
 						if (name.startsWith("__btrc_") && declared.has(name) && LoopFunctionFacts.count(uses, name) == 1 && BoundsCheckVersioning.pureLoad(expression.right)) { dead.put(statement, true); }
@@ -1208,17 +1214,20 @@ class BoundsCheckVersioning {
 			if (dead.length == 0) { return; }
 			for container in lists {
 				Vector<IRNode> kept = [];
-				for statement in container.stmts() {
-					if (!dead.has(statement)) { kept.push(statement); }
+				bool comma = container.kind == IRK_COMMA_EXPR;
+				Vector<IRNode> steps = comma ? container.args() : container.stmts();
+				for step in steps {
+					if (!dead.has(step)) { kept.push(step); }
 				}
-				((IRControlPayload)container.payload).stmtsStorage = kept;
+				if (comma) { container.argsStorage = kept; }
+				else { ((IRControlPayload)container.payload).stmtsStorage = kept; }
 			}
 		}
 	}
 
 	class bool pureLoad(IRNode? node) {
 		IRNode? current = LoopIR.unwrap(node);
-		while (LoopIR.isArrowField(current)) { current = LoopIR.unwrap(LoopIR.projectionObject(current)); }
+		while (current != null && current.kind == IRK_FIELD_ACCESS) { current = LoopIR.unwrap(LoopIR.projectionObject(current)); }
 		return current != null && (current.kind == IRK_VAR || current.kind == IRK_LITERAL);
 	}
 

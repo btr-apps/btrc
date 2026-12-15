@@ -397,6 +397,14 @@ def test_a_versioned_loop_keeps_its_checked_copy_and_its_errors(
     assert "(input != output)" in scaled
 
 
+def test_hoisted_span_stores_drop_only_the_fast_receiver_copy(generated: tuple[Path, str]) -> None:
+    _, text = generated
+    for name in ("spanGainMix", "spanCastZeroInit"):
+        fast, checked = _function(text, name).split("} else {", 1)
+        assert "__btrc_storage_receiver_" not in fast
+        assert "__btrc_span_rt_set_" in checked
+
+
 def test_versioned_program_behaves_as_with_every_access_checked(
     generated: tuple[Path, str],
 ) -> None:

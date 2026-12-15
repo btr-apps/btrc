@@ -1034,16 +1034,22 @@ class BoundsCheckVersioning:
         while True:
             uses: dict[str, int] = {}
             declared: set[str] = set()
+            sequences: list[IRBlock | IRStmtExpr | IRCommaExpr] = []
             for node in IRNode.walk_value(body):
                 if isinstance(node, IRVar):
                     uses[node.name] = uses.get(node.name, 0) + 1
                 elif isinstance(node, IRVarDecl):
                     declared.add(node.name)
+                elif isinstance(node, (IRBlock, IRStmtExpr, IRCommaExpr)):
+                    sequences.append(node)
             dead: set[int] = set()
-            lists = list(cls._statement_lists(body))
-            for stmts in lists:
-                for statement in stmts:
-                    expression = statement.expr if isinstance(statement, IRExprStmt) else None
+            for sequence in sequences:
+                # Nonthrowing stores keep receiver setup in a comma expression.
+                # Only its prefix discards the assigned value.
+                comma = isinstance(sequence, IRCommaExpr)
+                steps = sequence.expressions[:-1] if comma else sequence.stmts
+                for statement in steps:
+                    expression = statement.expr if isinstance(statement, IRExprStmt) else statement
                     if (
                         isinstance(expression, IRBinOp)
                         and expression.op == "="
@@ -1062,21 +1068,14 @@ class BoundsCheckVersioning:
                         dead.add(id(statement))
             if not dead:
                 return
-            for stmts in lists:
-                stmts[:] = [statement for statement in stmts if id(statement) not in dead]
-
-    @staticmethod
-    def _statement_lists(root: IRNode) -> list[list[IRNode]]:
-        lists: list[list[IRNode]] = []
-        for node in IRNode.walk_value(root):
-            if isinstance(node, (IRBlock, IRStmtExpr)):
-                lists.append(node.stmts)
-        return lists
+            for sequence in sequences:
+                steps = sequence.expressions if isinstance(sequence, IRCommaExpr) else sequence.stmts
+                steps[:] = [step for step in steps if id(step) not in dead]
 
     @classmethod
     def _pure_load(cls, node: IRNode | None) -> bool:
         node = cls._unwrap(node)
-        while isinstance(node, IRFieldAccess) and node.arrow:
+        while isinstance(node, IRFieldAccess):
             node = cls._unwrap(node.obj)
         return isinstance(node, (IRVar, IRLiteral))
 
