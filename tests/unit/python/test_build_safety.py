@@ -967,6 +967,14 @@ def test_strict_c11_target_treats_extensions_as_errors():
     assert "-std=c11 -pedantic-errors -Wall -Wextra -Werror -O2" in output
 
 
+def test_gcc16_c11_executables_keep_strict_warnings_with_startup_tls():
+    for opt in ("O0", "O1", "O2", "O3"):
+        row = _task_dry_run("test-c11-one", "C11_CC=gcc-16", f"C11_OPT={opt}")
+        assert f"-std=c11 -pedantic-errors -Wall -Wextra -Werror -{opt} -ftls-model=initial-exec" in row
+    for other in ("clang", "gcc"):
+        assert "-ftls-model=" not in _task_dry_run("test-c11-one", f"C11_CC={other}")
+
+
 def _c11_cells(output: str) -> list[tuple[str, str]]:
     return re.findall(r"--skip-report=build/skip-report-c11-([a-z0-9-]+)-(O[0-3])\.json", output)
 
