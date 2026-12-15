@@ -2452,6 +2452,8 @@ class ModularCompiler:
         updated_unit_rows: dict[str, ModularGenUnitRow] = {}
         updated_unit_texts: dict[str, str] = {}
         updated_header_texts: dict[str, str] = {}
+        pending_headers: list[tuple[str, str]] = []
+        pending_units: list[tuple[str, str, str, str, str]] = []
         releases_delta = 0
         helper_deltas: dict[str, int] = {}
         instance_ref_deltas: dict[str, int] = {}
@@ -2766,7 +2768,8 @@ class ModularCompiler:
                     su.header_exported,
                     self._freestanding_runtime,
                 )
-                hdigest, hkey = ModularHeaderIndex.store_header_blob(store, su.own_hdr, header_text, input_path)
+                hdigest, hkey = ModularHeaderIndex.header_identity(su.own_hdr, header_text)
+                pending_headers.append((hkey, header_text))
                 rec_headers = ((su.own_hdr, hdigest, hkey, su.header_pure),)
                 updated_header_texts[su.own_hdr] = header_text
 
@@ -2842,14 +2845,7 @@ class ModularCompiler:
             )
             rec_text = urec.to_text()
             if rec_text:
-                store.store_module_unit(
-                    unit_key,
-                    rec_text,
-                    text,
-                    input_path,
-                    interface_header=su.ag.header,
-                    link_plan_fragment=link_fragment,
-                )
+                pending_units.append((unit_key, rec_text, text, su.ag.header, link_fragment))
             updated_unit_rows[su.state_name] = ModularGenUnitRow(
                 state_name=su.state_name,
                 base_group=grp,
@@ -2977,6 +2973,14 @@ class ModularCompiler:
                         return None
 
         if analyzed_groups or reverted_groups:
+            # A failed scoped attempt must leave no artifacts for the fallback
+            # to mistake for units produced by a successful full pass.
+            for hkey, header_text in pending_headers:
+                store.store_module_unit(hkey, ModularHeaderIndex.HEADER_BLOB_KIND, header_text, input_path)
+            for unit_key, rec_text, text, header, link_fragment in pending_units:
+                store.store_module_unit(
+                    unit_key, rec_text, text, input_path, interface_header=header, link_plan_fragment=link_fragment
+                )
             prior_gen.releases_cyclable_count = next_releases_count
             prior_gen.program_error_atoms = next_program_error_atoms
             prior_gen.program_lexical_type_names = sorted(next_lexical_set)
