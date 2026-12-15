@@ -18,6 +18,7 @@ import Library.System.CloudFiles.CloudFileEvent;
 class CloudFileReader {
 	private CloudReaderProvider _source;
 
+	/// Wraps an open snapshot. The reader owns the handle until close.
 	public CloudFileReader(CloudReaderProvider source) { self._source = source; }
 
 	/// Reads up to amount bytes. An empty result means EOF. Read errors throw.
@@ -92,6 +93,7 @@ class CloudFiles {
 	/// Reports whether the platform exports the required Cloud Files operations.
 	class bool supported() { return CloudFileProvider.supported(); }
 
+	/// Rejects empty paths, invalid UTF-8, embedded NULs and identities outside 1 to 65,536 bytes.
 	class void validate(string path, Bytes identity) {
 		if (path.isEmpty() || !Bytes.fromString(path).isNulFreeUtf8() || identity.isEmpty() || identity.length > 65536) { throw "Invalid sync path or identity"; }
 	}

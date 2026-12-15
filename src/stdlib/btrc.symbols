@@ -1,4 +1,4 @@
-btrc-symbols 1 fc5fe19a-8614450-529
+btrc-symbols 1 a914e9cb-8701798-535
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -410,6 +410,7 @@ BTRC_REALTIME_AUDIO_ROUTER_STEADY	Media/Audio/RealtimeAudioRouter.btrc
 BUTTON_ROLE_DEFAULT	UI/Native/IButton.btrc
 BUTTON_ROLE_DESTRUCTIVE	UI/Native/IButton.btrc
 BUTTON_ROLE_PRIMARY	UI/Native/IButton.btrc
+BUTTON_ROLE_RECORD	UI/Native/IButton.btrc
 BUTTON_ROLE_SUBTLE	UI/Native/IButton.btrc
 BackgroundDispatchHandle	UI/Native/BackgroundDispatch.btrc
 BackgroundDispatchJob	UI/Native/BackgroundDispatch.btrc
@@ -543,6 +544,12 @@ CLIPBOARD_UTF8	UI/Native/ClipboardOffers.btrc
 CLIParsed	System/CLI/CLI.btrc
 CLIPositionalSpec	System/CLI/CLI.btrc
 CLISpec	System/CLI/CLI.btrc
+CLOUD_CANCEL	System/CloudFiles/CloudFileEvent.btrc
+CLOUD_CLOSE	System/CloudFiles/CloudFileEvent.btrc
+CLOUD_DELETE	System/CloudFiles/CloudFileEvent.btrc
+CLOUD_FETCH	System/CloudFiles/CloudFileEvent.btrc
+CLOUD_RENAME	System/CloudFiles/CloudFileEvent.btrc
+CLOUD_RESCAN	System/CloudFiles/CloudFileEvent.btrc
 COLOR_SCHEME_DARK	UI/Theme/SystemAppearance.btrc
 COLOR_SCHEME_LIGHT	UI/Theme/SystemAppearance.btrc
 COLOR_SPACE_DISPLAY_P3	UI/Theme/Color.btrc
@@ -673,6 +680,11 @@ ClipboardFormat	UI/Native/ClipboardOffers.btrc
 ClipboardOffer	UI/Native/ClipboardOffers.btrc
 ClipboardSubscription	UI/Native/Clipboard.btrc
 Closed	Net/IPC/LocalApplicationChannel.btrc
+CloudFileEvent	System/CloudFiles/CloudFileEvent.btrc
+CloudFileEventKind	System/CloudFiles/CloudFileEvent.btrc
+CloudFileReader	System/CloudFiles/CloudFiles.btrc
+CloudFileSession	System/CloudFiles/CloudFiles.btrc
+CloudFiles	System/CloudFiles/CloudFiles.btrc
 Collective	GPU/Collective.btrc
 Color	UI/Theme/Color.btrc
 ColorScheme	UI/Theme/SystemAppearance.btrc
@@ -865,6 +877,9 @@ DisplayFramePacing	UI/Native/IWindow.btrc
 DragAndDrop	UI/Interaction/DragAndDrop.btrc
 DragData	UI/Interaction/DragAndDrop.btrc
 DragSource	UI/Interaction/DragAndDrop.btrc
+DriveChannel	Media/DSP/RealtimeDrive.btrc
+DriveFilter	Media/DSP/RealtimeDrive.btrc
+DrivePath	Media/DSP/RealtimeDrive.btrc
 DropOperation	UI/Interaction/DragAndDrop.btrc
 DropTarget	UI/Interaction/DragAndDrop.btrc
 DspAggregationMode	Media/DSP/Signal.btrc
@@ -920,6 +935,10 @@ ENUM_ENTRY_SYMLINK	System/FileSystem/DirectoryEnumerator.btrc
 ENUM_ENTRY_UNKNOWN	System/FileSystem/DirectoryEnumerator.btrc
 Ed25519	Crypto/Primitives/Ed25519.btrc
 Edwards25519	Crypto/Primitives/Ed25519.btrc
+EffectControl	Media/DSP/EffectControls.btrc
+EffectControls	Media/DSP/EffectControls.btrc
+EffectRamp	Media/DSP/EffectControls.btrc
+EffectStereoFrame	Media/DSP/EffectControls.btrc
 EmbeddedWeb	UI/Native/WebView/EmbeddedWeb.btrc
 EmbeddingSettings	ML/Kernels.btrc
 EncodedImageDecodeLimits	Media/Image/EncodedImage.btrc
@@ -1008,6 +1027,8 @@ FileSnapshotRead	System/FileSystem/IO.btrc
 FileSnapshotReadKind	System/FileSystem/IO.btrc
 FileSnapshotResult	System/FileSystem/FileSystemTypes.btrc
 FileStatus	System/FileSystem/FileSystem.btrc
+FileStorage	System/FileSystem/FileSystemTypes.btrc
+FileStorageResult	System/FileSystem/FileSystemTypes.btrc
 FileSystem	System/FileSystem/FileSystem.btrc
 FileSystemCloseKind	System/FileSystem/FileSystemTypes.btrc
 FileSystemCloseResult	System/FileSystem/FileSystemTypes.btrc
@@ -1263,10 +1284,12 @@ GPU_FEATURE_HOST_NO_COPY	GPU/GPUDevice.btrc
 GPU_FEATURE_INDIRECT	GPU/GPUDevice.btrc
 GPU_FEATURE_INT64	GPU/GPUDevice.btrc
 GPU_FEATURE_MESH	GPU/GPUDevice.btrc
+GPU_FEATURE_MESH_INDIRECT	GPU/GPUDevice.btrc
 GPU_FEATURE_RENDER	GPU/GPUDevice.btrc
 GPU_FEATURE_SHARED_TEXTURE	GPU/GPUDevice.btrc
 GPU_FEATURE_STORAGE_16BIT	GPU/GPUDevice.btrc
 GPU_FEATURE_STORAGE_8BIT	GPU/GPUDevice.btrc
+GPU_FEATURE_TEXTURE_ATOMIC	GPU/GPUDevice.btrc
 GPU_FEATURE_UNIFIED_MEMORY	GPU/GPUDevice.btrc
 GPU_FENCE_FAILED	GPU/GPUFence.btrc
 GPU_FENCE_PENDING	GPU/GPUFence.btrc
@@ -1329,6 +1352,7 @@ GPU_SURFACE_FRAME_EMPTY	GPU/GPUSurfaceRenderer.btrc
 GPU_SURFACE_FRAME_READY	GPU/GPUSurfaceRenderer.btrc
 GPU_SURFACE_FRAME_RETRY	GPU/GPUSurfaceRenderer.btrc
 GPU_SURFACE_FRAME_UNAVAILABLE	GPU/GPUSurfaceRenderer.btrc
+GPU_TEXTURE_USE_ATOMIC	GPU/GPUTexture.btrc
 GPU_TEXTURE_USE_COPY_SOURCE	GPU/GPUTexture.btrc
 GPU_TEXTURE_USE_RENDER_TARGET	GPU/GPUTexture.btrc
 GPU_TEXTURE_USE_SAMPLED	GPU/GPUTexture.btrc
@@ -1900,6 +1924,7 @@ InputModality	UI/Native/ViewportMetrics.btrc
 InspectorPrefab	UI/Prefabs/InspectorPrefab.btrc
 InstalledFontCatalog	UI/Fonts/Linux/Fonts/InstalledFontCatalog.btrc
 InstalledFontFiles	UI/Fonts/Linux/Fonts/InstalledFontCatalog.btrc
+Int64ParseResult	Core/Text/Strings.btrc
 IntBufferBucket	Core/Memory/BufferPool.btrc
 InterfaceMonitor	UI/Interaction/InterfaceMonitor.btrc
 InterfacePreferences	UI/Interaction/InterfacePreferences.btrc
@@ -2656,6 +2681,11 @@ RESPONSIVE_REGULAR	Testing/ResponsiveMatrix.btrc
 RESPONSIVE_SQUARE	Testing/ResponsiveMatrix.btrc
 RESPONSIVE_ULTRAWIDE	Testing/ResponsiveMatrix.btrc
 RESPONSIVE_WIDE	Testing/ResponsiveMatrix.btrc
+REVERB_AMBIENCE	Media/DSP/RealtimeReverb.btrc
+REVERB_FDN	Media/DSP/RealtimeReverb.btrc
+REVERB_HALL	Media/DSP/RealtimeReverb.btrc
+REVERB_PLATE	Media/DSP/RealtimeReverb.btrc
+REVERB_ROOM	Media/DSP/RealtimeReverb.btrc
 RGBA	Media/Image/Pixels.btrc
 RSA	Crypto/Primitives/RSA.btrc
 Random	Core/Math/Random.btrc
@@ -2712,10 +2742,18 @@ RealtimeClipTransportTelemetry	Media/Transport/RealtimeClipTransport.btrc
 RealtimeClipTransportTelemetryResult	Media/Transport/RealtimeClipTransport.btrc
 RealtimeClockMapResult	Media/Realtime/RealtimeClock.btrc
 RealtimeClockMapping	Media/Realtime/RealtimeClock.btrc
+RealtimeDrive	Media/DSP/RealtimeDrive.btrc
+RealtimeDriveParams	Media/DSP/RealtimeDrive.btrc
+RealtimeDriveState	Media/DSP/RealtimeDrive.btrc
 RealtimeFrameRate	Media/Realtime/RealtimeClock.btrc
 RealtimePlaybackLoop	Media/Transport/RealtimeClipTransport.btrc
 RealtimePlaybackSpeed	Media/Realtime/RealtimeClock.btrc
 RealtimePlaybackVolume	Media/Transport/RealtimeClipTransport.btrc
+RealtimeReverb	Media/DSP/RealtimeReverb.btrc
+RealtimeReverbModel	Media/DSP/RealtimeReverb.btrc
+RealtimeReverbPlan	Media/DSP/RealtimeReverb.btrc
+RealtimeReverbProcessor	Media/DSP/RealtimeReverb.btrc
+RealtimeReverbState	Media/DSP/RealtimeReverb.btrc
 RealtimeRunStatus	Media/Realtime/RealtimeWorkerPool.btrc
 RealtimeTask	Media/Realtime/RealtimeWorkerPool.btrc
 RealtimeTaskGraph	Media/Realtime/RealtimeWorkerPool.btrc
@@ -3521,6 +3559,7 @@ TogglePrefab	UI/Prefabs/TogglePrefab.btrc
 TooLarge	Net/IPC/LocalApplicationChannel.btrc
 ToolbarEvent	UI/Native/IToolbar.btrc
 ToolbarEventKind	UI/Native/IToolbar.btrc
+ToolbarGroup	UI/Native/ToolbarGroup.btrc
 ToolbarPrefab	UI/Prefabs/ToolbarPrefab.btrc
 ToolkitCandidate	UI/Native/ToolkitChoice.btrc
 ToolkitChoice	UI/Native/ToolkitChoice.btrc
@@ -3901,6 +3940,7 @@ UI_VIRTUAL_GRID_VALID	UI/Canvas/Element.btrc
 UI_WINDOW_APPEARANCE_DARK	UI/Declarative/UIWindow.btrc
 UI_WINDOW_APPEARANCE_LIGHT	UI/Declarative/UIWindow.btrc
 UI_WINDOW_APPEARANCE_SYSTEM	UI/Declarative/UIWindow.btrc
+UInt64ParseResult	Core/Text/Strings.btrc
 USBBytes	Hardware/USB/USBDescriptors.btrc
 USBControlResult	Hardware/USB/USBVirtualDevice.btrc
 USBDescriptorKind	Hardware/USB/USBDescriptors.btrc
@@ -4253,6 +4293,12 @@ crossEntropyBackward	ML/Kernels.btrc
 crossEntropyForward	ML/Kernels.btrc
 dequantizeQ4	ML/Kernels.btrc
 dequantizeQ8	ML/Kernels.btrc
+dspDriveFuzz	Media/DSP/RealtimeDrive.btrc
+dspDriveOverdrive	Media/DSP/RealtimeDrive.btrc
+dspDrivePreamp	Media/DSP/RealtimeDrive.btrc
+dspDriveShape	Media/DSP/RealtimeDrive.btrc
+dspDriveSoftClip	Media/DSP/RealtimeDrive.btrc
+dspDriveTubeSat	Media/DSP/RealtimeDrive.btrc
 embeddingBackward	ML/Kernels.btrc
 embeddingForward	ML/Kernels.btrc
 encodedImageDecodeStatusMessage	Media/Image/EncodedImage.btrc
