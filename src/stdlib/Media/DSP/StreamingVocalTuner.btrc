@@ -1804,8 +1804,9 @@ class StreamingVocalTuners {
 		struct StreamingVocalTunerState* st = view.state;
 		if (st == null) { return frame; }
 		// Keep a bad input sample out of both channels' recursive filters.
-		if (!isfinite(left)) { left = 0.0f; }
-		if (!isfinite(right)) { right = 0.0f; }
+		float limit = (float)Math.maximumFiniteFloat();
+		if (!(fabsf(left) <= limit)) { left = 0.0f; }
+		if (!(fabsf(right) <= limit)) { right = 0.0f; }
 		long long wp = st->writePos;
 		int idx = (int)(wp & 4095LL);
 		frame.left = st->outRingL[idx];
@@ -1847,17 +1848,17 @@ class StreamingVocalTuners {
 	@realtime
 	class int processInterleaved(struct StreamingVocalTunerView view, Span<float> samples, int frameCount) {
 		if (view.state == null || frameCount <= 0) { return 0; }
-		size_t available = samples.length() >> 1;
+		size_t available = samples.length() >> (size_t)1;
 		int count = (size_t)frameCount < available ? frameCount : (int)available;
 		for (int i = 0; i < count; i++) {
-			size_t index = (size_t)i << 1;
+			size_t index = (size_t)i << (size_t)1;
 			float left = 0.0f;
 			float right = 0.0f;
 			samples.tryGet(index, &left);
-			samples.tryGet(index + 1, &right);
+			samples.tryGet(index + (size_t)1, &right);
 			struct StreamingVocalFrame frame = StreamingVocalTuners.processFrame(view, left, right);
 			samples.trySet(index, frame.left);
-			samples.trySet(index + 1, frame.right);
+			samples.trySet(index + (size_t)1, frame.right);
 		}
 		return count;
 	}

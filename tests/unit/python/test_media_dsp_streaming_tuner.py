@@ -30,6 +30,7 @@ DSP_DIR = ROOT / "src" / "stdlib" / "Media" / "DSP"
 STREAMING_TUNER_TEST_SOURCE = r"""
 import Library.Core.Collections.Array;
 import Library.Core.Math;
+import Library.Core.Math.Float;
 import Library.Core.Memory.RuntimeCounters;
 import Library.Media.DSP.StreamingVocalTuner;
 
@@ -187,6 +188,15 @@ int testLatencyAndZeroStTransparency() {
 	if (StreamingVocalTuners.latencyForRate(48000) != t48.latencySamples()) { return 14; }
 	if (StreamingVocalTuners.latencyForRate(96000) != t96.latencySamples()) { return 15; }
 	if (t48.prepareSampleRate(0) || t48.sampleRate() != 48000) { return 16; }
+	if (t48.hopSize() != 64 || StreamingVocalTuners.hopSize(t96.view()) != 128) { return 17; }
+	t96.setParams(StreamingVocalTuners.fixedShiftParams(0.0f, 0.0f));
+	struct StreamingVocalTunerView v96 = t96.view();
+	StreamingVocalTuners.processFrame(v96, Float.fromBits(0x7FC00000u), Float.fromBits(0xFF800000u));
+	for (int i = 1; i <= t96.latencySamples() + 1; i++) {
+		struct StreamingVocalFrame frame = StreamingVocalTuners.processFrame(v96, 0.25f, -0.125f);
+		if (i <= t96.latencySamples() && (frame.left != 0.0f || frame.right != 0.0f)) { return 18; }
+		if (i > t96.latencySamples() && (frame.left != 0.25f || frame.right != -0.125f)) { return 19; }
+	}
 	// <= 10 ms at both 48 kHz (8.0 ms) and 96 kHz (8.0 ms).
 	if ((double)t48.latencySamples() / 48.0 > 10.0) { return 12; }
 	if ((double)t96.latencySamples() / 96.0 > 10.0) { return 13; }
