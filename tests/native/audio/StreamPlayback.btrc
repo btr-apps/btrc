@@ -88,6 +88,45 @@ int playGap(StreamingCache cache) {
 	return 0;
 }
 
+@realtime int checkMixerRange(struct StreamingReaderView reader) {
+	float left[70];
+	float right[71];
+	for (int i = 0; i < 70; i++) {
+		left[i] = -9.0f;
+		right[i] = -9.0f;
+	}
+	right[70] = 1.0f;
+	int missed = StreamingReaders.readRange(reader, -3LL, Span(left), Span(right));
+	if (missed != 32 || right[70] != 1.0f) { return 50; }
+	for (int i = 0; i < 70; i++) {
+		int frame = i - 3;
+		float expected = (frame >= 16 && frame < 32) || (frame >= 48 && frame < 64) ? (float)frame * 0.01f : 0.0f;
+		if (left[i] != expected || right[i] != -expected) { return 51; }
+	}
+	if (StreamingReaders.readRange(reader, 9223372036854775807LL, Span(left), Span(right)) != 0 || right[65] != 0.0f) { return 52; }
+	if (StreamingReaders.readRange(reader, -9223372036854775807LL - 1LL, Span(left), Span(right)) != 0) { return 53; }
+	return 0;
+}
+
+int playSparseMixer(StreamingCache cache) {
+	var source = cache.source("trimmed", PureSpanToneDecoder());
+	var song = cache.openGroup(StreamingGroupOptions(48000));
+	song.beginSpans();
+	if (!song.addClipWindow(source, 0LL, 16LL, -8LL, 8LL, 1.0)) { return 54; }
+	if (!song.addClipWindow(source, 16LL, 24LL, 12LL, 40LL, 2.0) || !song.commitSpans()) { return 55; }
+	song.beginSpans();
+	if (song.addClipWindow(source, 0LL, 2LL, -9223372036854775807LL - 1LL, 0LL, 1.0) || song.commitSpans()) { return 56; }
+	var reader = song.reader(source);
+	if (!song.prefetch(0LL, 24LL, 3000)) { return 57; }
+	int result = checkMixerRange(reader.view());
+	var metrics = song.telemetry();
+	if (metrics.misses != 32LL || metrics.reads != 64LL) { return 58; }
+	reader.close();
+	song.close();
+	source.close();
+	return result;
+}
+
 int playPureSpanDecoder(StreamingCache cache) {
 	var source = cache.source("pure-tone", PureSpanToneDecoder());
 	var song = cache.openGroup(StreamingGroupOptions(48000));
@@ -145,6 +184,8 @@ int main() {
 	options.blockFrames = 16;
 	options.seekStartShare = 0.0;
 	var cache = StreamingCache.open(options).cache();
+	int sparse = playSparseMixer(cache);
+	if (sparse != 0) { return sparse; }
 	var region = PcmFileRegion("take.bin", 4LL, PCM_INT8, 3, 48000, 64LL);
 	var source = cache.pcmSource(region.channelPair(2, 0));
 	var song = cache.openGroup(StreamingGroupOptions(48000));

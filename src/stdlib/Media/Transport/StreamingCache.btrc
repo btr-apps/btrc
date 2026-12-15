@@ -2,8 +2,8 @@
 //!
 //! On the control thread, open a source and a group, register the source's
 //! spans and take a reader view. The audio thread publishes one playhead per
-//! callback and reads the resident prefix of each requested range. The
-//! remaining samples are silent. The scheduler reads and decodes on its I/O
+//! callback. Read a resident prefix for linear playback or a sparse range
+//! for a mixer with preroll. The scheduler reads and decodes on its I/O
 //! lane. The control thread closes the cache after all callbacks have stopped.
 
 import Library.Core.Collections.Vector;
@@ -72,6 +72,10 @@ struct StreamingGroupView {
 struct StreamingReaderView {
 	/// Opaque source and timeline handle.
 	void* storage;
+	/// Length of the source, excluding any silence around it.
+	long long frames;
+	/// Frames sharing one residency decision.
+	int blockFrames;
 };
 
 /// Operations on the callback's timeline view.
@@ -152,6 +156,51 @@ class StreamingReaders {
 			}
 		}
 		return resident;
+	}
+
+	/// Reads the common length of two mixer spans. Preroll and frames past
+	/// the end are silent. A missing block silences only its own samples so
+	/// a resident block later in the same callback still plays.
+	///
+	/// @returns missing in-source frames, or -1 for invalid spans or view
+	@realtime
+	class int readRange(struct StreamingReaderView reader, long long firstFrame, Span<float> left, Span<float> right) {
+		size_t count = left.length < right.length ? left.length : right.length;
+		if (!left.isValid() || !right.isValid() || count > (size_t)2147483647 || reader.blockFrames <= 0 || reader.frames < 0LL) { return -1; }
+		int total = (int)count;
+		int offset = 0;
+		int missed = 0;
+		long long frame = firstFrame;
+		long long index = StreamingReaders.scale(frame, reader.blockFrames, 1, false);
+		int block = frame > 0LL ? reader.blockFrames - (int)(frame - index * (long long)reader.blockFrames) : reader.blockFrames;
+		// Each run consumes at least one frame. No addition crosses EOF.
+		for (int run = 0; run < total; run++) {
+			if (offset == total) { break; }
+			int length = total - offset;
+			bool audio = frame >= 0LL && frame < reader.frames;
+			if (audio) {
+				if (length > block) { length = block; }
+				if ((long long)length > reader.frames - frame) { length = (int)(reader.frames - frame); }
+				// Account for every missing chunk in the reader's telemetry.
+				if (length > 128) { length = 128; }
+			} else if (frame < 0LL && frame > -(long long)length) { length = (int)(-frame); }
+			bool ok = false;
+			Span<float> l = left.trySlice((size_t)offset, (size_t)length, &ok);
+			if (!ok) { return -1; }
+			Span<float> r = right.trySlice((size_t)offset, (size_t)length, &ok);
+			if (!ok) { return -1; }
+			if (audio) {
+				missed += length - StreamingReaders.readInto(reader, frame, l, r);
+				block -= length;
+				if (block == 0) { block = reader.blockFrames; }
+			} else {
+				l.fill(0.0f);
+				r.fill(0.0f);
+			}
+			offset += length;
+			if (offset < total) { frame += (long long)length; }
+		}
+		return missed;
 	}
 }
 
@@ -235,13 +284,18 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	private NativeWorker _coordinator;
 	private Atomic<bool> _stop;
 	private int _client;
+	private int _blockFrames;
+
+	/// The immutable block width selected when the cache was opened.
+	public int blockFrames { get { return self._blockFrames; } }
 
 	/// The scheduler carrying this cache's I/O decode tasks.
 	public TaskScheduler scheduler { get { return self._scheduler; } }
 
 	/// Starts a planning thread and attaches to `scheduler`, or creates one.
-	public StreamingCoordinator(BtrcStreamCacheRef cache, int workers, TaskScheduler? scheduler = null) {
+	public StreamingCoordinator(BtrcStreamCacheRef cache, int workers, TaskScheduler? scheduler = null, int blockFrames = 8192) {
 		self.cache = cache;
+		self._blockFrames = blockFrames;
 		self.gate = MutexLock();
 		self._stop.init(false);
 		self._coordinator = NativeWorker();
@@ -498,6 +552,9 @@ class StreamingSource {
 	/// Length in source frames.
 	public long long frames() { return self._frames; }
 
+	/// Identity supplied at registration, including the revision for a PCM region.
+	public string key() { return self._key; }
+
 	/// Registered sample format.
 	public RealtimeAudioFormat format() {
 		var decoder = self._decoder.decoder;
@@ -572,7 +629,7 @@ class StreamingReader {
 
 	/// A borrowed handle for StreamingReaders.read.
 	public struct StreamingReaderView view() {
-		struct StreamingReaderView view = {(void*)self.native()};
+		struct StreamingReaderView view = {(void*)self.native(), self._source.frames(), self._owner.blockFrames};
 		return view;
 	}
 
@@ -670,6 +727,29 @@ class StreamingGroup {
 	public bool addSpan(StreamingSource source, long long songStart, long long offset, long long frames, double ratio) {
 		self._owner.gate.lock();
 		try { return btrcStreamAddSpan(self.native(), source.native(), songStart, offset, frames, ratio) != 0; } finally { self._owner.gate.unlock(); }
+	}
+
+	/// Registers the audible interval [start, end) of a trimmed clip. Its
+	/// source offset is measured at clipStart, which may precede song zero.
+	/// A fractional advance can touch one more sample on either side of a
+	/// block boundary. Schedule both possible blocks without expanding the
+	/// time window or losing a fractional frame when the window starts.
+	public bool addClipWindow(StreamingSource source, long long start, long long end, long long clipStart, long long offset, double ratio) {
+		if (start >= 0LL && end > start && clipStart <= start && (clipStart >= 0LL || start <= 9223372036854775807LL + clipStart) && offset >= 0LL && offset < source.frames() && ratio > 0.0) {
+			long long local = start - clipStart;
+			double advance = (double)local * ratio;
+			if (ratio == 1.0 || advance < 9223372036854775808.0) {
+				long long whole = ratio == 1.0 ? local : (long long)advance;
+				if (whole < source.frames() - offset) {
+					long long first = offset + whole;
+					if (!self.addSpan(source, start, first, end - start, ratio)) { return false; }
+					if (advance > (double)whole && first + 1LL < source.frames()) { return self.addSpan(source, start, first + 1LL, end - start, ratio); }
+					return true;
+				}
+			}
+		}
+		// Reject the entire pending edit just as addSpan does.
+		return self.addSpan(source, start, offset, 0LL, ratio);
 	}
 
 	/// Publishes all edits together. An invalid span leaves the previous set active.
@@ -800,7 +880,7 @@ class StreamingCache {
 		var cache = btrcStreamOpen(options.budgetBytes, options.maximumBudgetBytes, options.blockFrames, options.seekStartShare);
 		if (cache == null) { return StreamingCacheOpenResult(null, "Cannot reserve the audio streaming pool"); }
 		try {
-			var owner = StreamingCoordinator(cache, options.decodeWorkers, sharedScheduler);
+			var owner = StreamingCoordinator(cache, options.decodeWorkers, sharedScheduler, options.blockFrames);
 			return StreamingCacheOpenResult(StreamingCache(owner), "");
 		} catch (string error) {
 			btrcStreamClose(cache);
