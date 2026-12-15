@@ -321,6 +321,58 @@ def test_uncertified_c_for_has_reference_selfhost_parity(
     assert expected in selfhost.stderr
 
 
+def test_realtime_named_array_bound_emits_identical_c(semantic_btrcc: Path, tmp_path: Path) -> None:
+    source = tmp_path / "named_bound.btrc"
+    source.write_text(
+        """
+        const int WINDOW = 8;
+        struct FrameMemory { float values[8]; };
+        @realtime void reset(struct FrameMemory* s) {
+            for (int i = 0; i < WINDOW; i++) { s->values[i] = 0.0f; }
+            for (signed char j = 0; WINDOW > j; ++j) { s->values[j] += 1.0f; }
+        }
+        int main() {
+            struct FrameMemory s = {};
+            reset(&s);
+            return s.values[WINDOW - 1] == 1.0f ? 0 : 1;
+        }
+        """
+    )
+    output = tmp_path / "named_bound.c"
+    reference = run_reference(source, output)
+    selfhost = run_selfhost(semantic_btrcc, source)
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert selfhost.stdout == output.read_text()
+    assert compile_and_run(output, tmp_path / "named_bound").returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("declaration", "setup"),
+    (
+        ("const int limit = 200;", ""),
+        ("const int limit = 8;", "int limit = 200;"),
+        ("const int limit = 8;", "const int* ptr = &limit;"),
+        ("int limit = 8;", "{ signed char limit = 1; }"),
+        ("const volatile int limit = 8;", ""),
+    ),
+)
+def test_unproven_named_bound_diagnostics_match(
+    semantic_btrcc: Path, tmp_path: Path, declaration: str, setup: str
+) -> None:
+    source = tmp_path / "unsafe_bound.btrc"
+    source.write_text(
+        f"{declaration}\n@realtime void audio() {{ {setup}\n    for (signed char i = 0; i < limit; i++) {{}}\n}}\n"
+    )
+    reference = run_reference(source, tmp_path / "unsafe_bound.c")
+    selfhost = run_selfhost(semantic_btrcc, source)
+    assert reference.returncode == selfhost.returncode == 1
+    expected = "forbidden blocking operation 'unproven C-style loop' via audio"
+    for result in (reference, selfhost):
+        assert expected in result.stderr
+        assert "unsafe_bound.btrc:3:5" in result.stderr
+
+
 def test_implicit_operator_call_has_the_same_path(
     semantic_btrcc: Path,
     tmp_path: Path,

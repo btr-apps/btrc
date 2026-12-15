@@ -124,6 +124,13 @@ class RealtimeCallable {
 		}
 	}
 
+	/* Only active bindings hide a global. localNames also contains
+	 * declarations in disjoint blocks and declarations not yet reached. */
+	public bool shadowsGlobal(string name) {
+		for local in self.displacedNames { if (local == name) { return true; } }
+		return false;
+	}
+
 	/* Bind a local in the innermost scope; an unknown type hides the name's
 	 * enclosing type rather than leaving it visible. */
 	public void bindLocal(string? name, Node? typeExpr) {
@@ -1337,10 +1344,22 @@ class RealtimeAnalyzer {
 
 		string boundName = "";
 		if (bound.kind == NK_IDENTIFIER) {
-			Node? boundType = self.expressionTypes.infer(bound, callable.variables);
+			if (bound.name == declaration.name || callable.addressTakenNames.has(bound.name)) { return proof; }
+			Node? rawType = self.expressionTypes.infer(bound, callable.variables);
+			Node? boundType = SemanticTypeSystem.resolveTypedefType(rawType, self.analyzed.typedefTable);
 			RealtimeIntegralRange boundRange = self.integralRange(boundType, {});
-			if (bound.name == declaration.name || !callable.localNames.has(bound.name) || callable.addressTakenNames.has(bound.name) || !boundRange.valid) {
-				return proof;
+			if (boundType == null || boundType.isVolatile || !boundRange.valid) { return proof; }
+			if (!self.analyzed.globalVarTypes.has(bound.name)) {
+				if (!callable.localNames.has(bound.name)) { return proof; }
+			} else if (!callable.shadowsGlobal(bound.name)) {
+				if (!boundType.isConst || !self.analyzed.globalInitializers.has(bound.name)) { return proof; }
+				Node initializer = self.analyzed.globalInitializers.get(bound.name);
+				if (initializer.kind == NK_INT_LITERAL) {
+					IntegerLiteralInfo value = IntegerLiteral(initializer.raw).details();
+					if (!value.valid || !RealtimeIntegralRange.containsUnsigned(boundRange, value.magnitude)) { return proof; }
+					boundRange.maxUnsigned = value.magnitude;
+					boundRange.minSigned = 0LL;
+				}
 			}
 			if (direction == "++" && RealtimeIntegralRange.exceedsMax(boundRange, indRange)) { return proof; }
 			if (direction == "--" && RealtimeIntegralRange.belowMin(boundRange, indRange)) { return proof; }

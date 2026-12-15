@@ -105,6 +105,48 @@ def test_multi_update_c_for_must_step_only_its_induction(loop: str) -> None:
     assert "forbidden blocking operation 'unproven C-style loop' via audio" in errors[0]
 
 
+def test_immutable_integral_bounds_use_the_visible_declaration() -> None:
+    _, result = analyze_realtime(
+        """
+        typedef const int Count;
+        Count width = 8;
+        const int end = 2 * 8;
+        int limit = 300;
+        @realtime void audio() {
+            for (signed char i = 0; width > i; ++i) {}
+            for (int i = 32; i > end; i--) {}
+            { int limit = 4; for (int i = 0; i < limit; i++) {} }
+            for (int i = 0, limit = 4; i < limit; i++) {}
+        }
+        """
+    )
+    assert result.errors == []
+    assert len(result.realtime_bounded_loop_ids) == 4
+
+
+@pytest.mark.parametrize(
+    ("declaration", "setup", "loop"),
+    (
+        ("int n = 8;", "{ int n = 0; }", "for (int i = 0; i < n; i++) {}"),
+        ("int n = 8;", "for (int n = 0; n < 1; n++) {}", "for (int i = 0; i < n; i++) {}"),
+        ("const int n = 8;", "int n = 1;", "for (int i = 0; i < n; i++) { n++; }"),
+        ("const int n = 8;", "int n = 1;", "for (signed char i = 0; i < n; i++) {}"),
+        ("const int n = 8;", "const int* alias = &n;", "for (int i = 0; i < n; i++) {}"),
+        ("const int n = 8;", "int n = 1; int* alias = &n;", "for (int i = 0; i < n; i++) { (*alias)++; }"),
+        ("const int n = 200;", "", "for (signed char i = 0; i < n; i++) {}"),
+        ("const int n = -1;", "", "for (unsigned char i = 8; i > n; i--) {}"),
+        ("extern const int n;", "", "for (int i = 0; i < n; i++) {}"),
+        ("const volatile int n = 8;", "", "for (int i = 0; i < n; i++) {}"),
+        ("typedef volatile int Count; const Count n = 8;", "", "for (int i = 0; i < n; i++) {}"),
+        ("const float n = 8.0f;", "", "for (int i = 0; i < n; i++) {}"),
+    ),
+)
+def test_unsafe_identifier_loop_bounds_fail_closed(declaration: str, setup: str, loop: str) -> None:
+    errors = realtime_errors(f"{declaration} @realtime void audio() {{ {setup} {loop} }}")
+    assert len(errors) == 1
+    assert "forbidden blocking operation 'unproven C-style loop' via audio" in errors[0]
+
+
 def test_reachable_recursive_scc_fails_with_the_closing_call_path() -> None:
     errors = realtime_errors(
         """

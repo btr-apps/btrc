@@ -125,6 +125,7 @@ class RealtimeAnalyzer:
         self._declaration_keys: dict[int, str] = {}
         self._property_keys: dict[tuple[str, str, str], str] = {}
         self._loop_guards: list[RealtimeLoopGuard] = []
+        self._shadowed_globals: list[str] = []
         self._jump_root: ast.Block | None = None
         self._jump_indexes: dict[int, JumpScopeIndex] = {}
         self._external_blocking_effects: Mapping[str, str] = {}
@@ -396,6 +397,9 @@ class RealtimeAnalyzer:
             self._effect(callable_, "ARC", "managed return type", return_type)
         if callable_.settled or callable_.body is None:
             return
+        self._shadowed_globals = [p.name for p in getattr(declaration, "params", ())]
+        if callable_.key.endswith(":set"):
+            self._shadowed_globals.append("value")
         self._jump_root = callable_.body
         self._visit(callable_, callable_.body)
         self._jump_root = None
@@ -428,7 +432,13 @@ class RealtimeAnalyzer:
             self._visit(callable_, node.body)
             self._visit(callable_, node.condition)
             return
+        if isinstance(node, (ast.Block, ast.CaseClause)):
+            mark = len(self._shadowed_globals)
+            self._visit_children(callable_, node)
+            del self._shadowed_globals[mark:]
+            return
         if isinstance(node, ast.CForStmt):
+            mark = len(self._shadowed_globals)
             canonical = self._canonical_c_for(node, callable_)
             if canonical is None:
                 self._effect(callable_, "blocking", "unproven C-style loop", node)
@@ -468,6 +478,7 @@ class RealtimeAnalyzer:
                 self._loop_guards.pop()
             if not guard.violated:
                 self.session.realtime_bounded_loop_ids.add(id(node))
+            del self._shadowed_globals[mark:]
             return
         if isinstance(node, ast.CallExpr):
             self._visit(callable_, node.callee, callee=True)
@@ -530,6 +541,8 @@ class RealtimeAnalyzer:
                 self._value_effect(callable_, node, f"identifier '{node.name}'")
             return
         if isinstance(node, ast.VarDeclStmt):
+            if node.name in self.index.global_declarations:
+                self._shadowed_globals.append(node.name)
             self._guard_mutation_name(callable_, node.name)
             self._visit(callable_, node.initializer)
             declared_type = node.type or self.session.node_types.get(id(node.initializer))
@@ -932,15 +945,30 @@ class RealtimeAnalyzer:
 
         protected = {declaration.name}
         if isinstance(bound, ast.Identifier):
-            bound_type = self.session.node_types.get(id(bound))
-            bound_range = self._integral_range(bound_type)
-            if (
-                bound.name == declaration.name
-                or bound.name not in callable_.local_names
-                or bound.name in callable_.address_taken_names
-                or bound_range is None
-            ):
+            if bound.name == declaration.name or bound.name in callable_.address_taken_names:
                 return None
+            bound_type = TypeSystem.canonical_declaration_type(
+                self.session.node_types.get(id(bound)), self.index.typedef_table
+            )
+            bound_range = self._integral_range(bound_type)
+            if bound_range is None or bound_type.is_volatile:
+                return None
+            # A declaration elsewhere in the callable does not hide a global
+            # here. The loop header is in scope before its initializers are visited.
+            global_decl = self.index.global_declarations.get(bound.name)
+            if global_decl is None:
+                if bound.name not in callable_.local_names:
+                    return None
+            elif bound.name not in self._shadowed_globals and not any(
+                local.name == bound.name for local in loop.init.declarations
+            ):
+                initializer = global_decl.initializer
+                if not bound_type.is_const or initializer is None:
+                    return None
+                if isinstance(initializer, ast.IntLiteral):
+                    if not bound_range[0] <= initializer.value <= bound_range[1]:
+                        return None
+                    bound_range = (initializer.value, initializer.value)
             bound_min, bound_max = bound_range
             if direction == "++" and bound_max > ind_max:
                 return None
