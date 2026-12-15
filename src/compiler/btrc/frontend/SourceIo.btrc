@@ -263,6 +263,8 @@ class FeSourceReadIdentity {
 		self.immutable = FeSourceReadIdentity.immutableStoreFile(self.canonical);
 	}
 
+	public string canonicalPath() { return self.canonical; }
+
 	/* `directories` memoizes resolved parents across one validation pass. A
 	 * path that resolves to its name in its resolved parent needs no second
 	 * resolution: the unchanged canonical file shows its leaf is not now a
@@ -325,6 +327,14 @@ class FeSourceFileReader {
 		return provider == null ? SHA256.digest(text) : provider.digest(text);
 	}
 
+	/* Absolute names were resolved and checked on this read. The first
+	 * identity in readIdentities may belong to an earlier read. Preserve
+	 * the platform lookup for relative names and readers without snapshots. */
+	private string pathDigest(string path, FeSourceReadIdentity? identity) {
+		if (identity != null && PathTools.isAbsolute(path)) { return self.contentDigest(identity.canonicalPath()); }
+		return self.contentDigest(PathTools.absolute(path));
+	}
+
 	/* Copied inventory of successful reads, including grammar, manifests and
 	 * stdlib metadata as well as source text. Output validation consumes it. */
 	public Vector<string> inputPaths() { return self.readPaths.keys(); }
@@ -373,7 +383,7 @@ class FeSourceFileReader {
 		if (!valid || !closed || !identity.validate().isEmpty()) { return ""; }
 		if (!self.readIdentities.has(path)) { self.readIdentities.put(path, identity); }
 		self.readPaths.put(path, true);
-		self.contentDigests.put(path, self.contentDigest(PathTools.absolute(path)) + result);
+		self.contentDigests.put(path, self.pathDigest(path, identity) + result);
 		self.binaryIdentities.put(path, result);
 		return result;
 	}
@@ -392,7 +402,7 @@ class FeSourceFileReader {
 		exit(1);
 	}
 
-	private Bytes readRequiredBytes(string path) {
+	private string readRequiredValue(string path, bool rawDigest) {
 		File source = File(path, "rb");
 		if (!source.ok()) { self.fail(path, "open failed"); }
 		FeSourceReadIdentity? identity = null;
@@ -425,21 +435,20 @@ class FeSourceFileReader {
 			if (!self.readIdentities.has(path)) { self.readIdentities.put(path, identity); }
 		}
 		self.readPaths.put(path, true);
-		return encoded;
-	}
-
-	public string readRequired(string path) {
-		string decoded = self.decoder.decode(self.readRequiredBytes(path), path);
-		self.contentDigests.put(path, self.contentDigest(PathTools.absolute(path)) + self.contentDigest(decoded));
+		if (rawDigest) {
+			string digest = BtrccFastDigest.digestBytes(encoded);
+			self.contentDigests.put(path, self.pathDigest(path, identity) + digest);
+			return digest;
+		}
+		string decoded = self.decoder.decode(encoded, path);
+		self.contentDigests.put(path, self.pathDigest(path, identity) + self.contentDigest(decoded));
 		return decoded;
 	}
 
+	public string readRequired(string path) { return self.readRequiredValue(path, false); }
+
 	/* Native build plans bind raw source bytes, including BOM and newlines. */
-	public string digestRequired(string path) {
-		string digest = BtrccFastDigest.digestBytes(self.readRequiredBytes(path));
-		self.contentDigests.put(path, self.contentDigest(PathTools.absolute(path)) + digest);
-		return digest;
-	}
+	public string digestRequired(string path) { return self.readRequiredValue(path, true); }
 }
 
 /* Directory traversal streams through the operating system's own iterator.  The

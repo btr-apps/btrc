@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import configured_c_compiler, host_c_compiler
+from tests.unit.btrc.selfhost_snippet_harness import strict_build_and_run
 
 REPO = Path(__file__).resolve().parents[3]
 CC = configured_c_compiler()
@@ -819,6 +821,59 @@ def test_stdlib_symbol_index_detects_changes_and_recovers_atomically(
         timeout=120,
     )
     assert executed.returncode == 0, executed.stderr
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or host_c_compiler() is None,
+    reason="needs symbolic links and a C compiler",
+)
+def test_source_digest_tracks_each_read_but_publication_checks_the_first(tmp_path: Path) -> None:
+    """Retarget the same spelling to identical bytes at a new canonical path."""
+    source_io = REPO / "src/compiler/btrc/frontend/SourceIo.btrc"
+    original, replacement = tmp_path / "First.btrc", tmp_path / "Second.btrc"
+    alias, pending = tmp_path / "Source.btrc", tmp_path / "Pending.btrc"
+    raw = b"\xef\xbb\xbfint x;\r\n"
+    text = b"int x;\n"
+    for target in (original, replacement):
+        target.write_bytes(raw)
+    alias.symlink_to(original)
+    pending.symlink_to(replacement)
+
+    def expected(target: Path, payload: bytes) -> str:
+        parts = (os.fsencode(alias), os.fsencode(target.resolve()), payload)
+        record = "".join(hashlib.sha256(part).hexdigest() for part in parts)
+        return hashlib.sha256(record.encode("ascii")).hexdigest()
+
+    program = tmp_path / "ReadIdentity.btrc"
+    generated = tmp_path / "ReadIdentity.c"
+    program.write_text(
+        f"""#include <stdio.h>
+import {json.dumps(str(source_io))};
+
+int main() {{
+    string path = {json.dumps(str(alias))};
+    var sources = FeSourceFileReader();
+    sources.readRequired(path);
+    if (sources.contentIdentity() != "{expected(original, text)}") {{ return 1; }}
+    sources.digestRequired(path);
+    if (sources.contentIdentity() != "{expected(original, raw)}") {{ return 2; }}
+    if (!sources.validateInputs().isEmpty()) {{ return 3; }}
+    if (rename({json.dumps(str(pending))}, path) != 0) {{ return 4; }}
+    sources.readRequired(path);
+    if (sources.contentIdentity() != "{expected(replacement, text)}") {{ return 5; }}
+    string digest = sources.digestRequired(path);
+    if (sources.contentIdentity() != "{expected(replacement, raw)}") {{ return 6; }}
+    var tools = FeSourceFileReader();
+    if (tools.binaryIdentity(path) != digest || tools.contentIdentity() != sources.contentIdentity()) {{ return 7; }}
+    if (sources.validateInputs().isEmpty() || !tools.validateInputs().isEmpty()) {{ return 8; }}
+    return 0;
+}}
+""",
+        encoding="utf-8",
+    )
+    transpile = _reference(program, generated, timeout=300, no_stdlib=False)
+    assert transpile.returncode == 0, transpile.stderr
+    strict_build_and_run(generated, tmp_path / "ReadIdentity")
 
 
 @pytest.mark.skipif(
