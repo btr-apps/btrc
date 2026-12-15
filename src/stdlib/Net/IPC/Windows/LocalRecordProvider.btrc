@@ -1,0 +1,24 @@
+/* Windows has no Unix peer UID. Fail closed before opening any path. */
+import Library.Core.Bytes;
+
+class LocalRecordProvider {
+	class LocalRecordProvider? open(string path, bool listener, bool lengthPrefixed) { return null; }
+
+	public LocalRecordProvider? accept() { return null; }
+
+	public bool isOpen() { return false; }
+
+	public bool framed() { return false; }
+
+	public long peerUid() { return -1L; }
+
+	public void close() {}
+
+	public int read(Bytes data, int offset) { return -1; }
+
+	public void appendText(Bytes data, string text) {}
+
+	public int write(Bytes data, int offset) { return -1; }
+
+	class int wait(LocalRecordProvider? first, LocalRecordProvider? second, int external, bool writeFirst, bool writeSecond, int milliseconds) { return 0; }
+}
