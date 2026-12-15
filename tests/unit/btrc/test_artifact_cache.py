@@ -365,6 +365,36 @@ def test_selfhost_retains_owned_generation_with_and_without_cache(artifact_build
     build.execute(781)
 
 
+def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(artifact_build):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "1")
+    build.compile(hit=False, extra=flags)
+    units = json.loads(build.plan.read_text())["emitted-units"]
+    headers = sorted(build.root.glob("*.h"))
+    assert units and headers
+    receipt = next(build.root.glob("state/*/revisions.json"))
+    before = receipt.stat()
+    warm = build.compile(hit=True, extra=flags)
+    assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in warm.stderr
+    after = receipt.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    header = next(path for path in headers if path.name.startswith("unit-Helper-"))
+    original = header.read_bytes()
+    metadata = header.stat()
+    header.write_bytes(b"x" * len(original))
+    os.utime(header, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    repaired = build.compile(hit=True, extra=flags)
+    assert f"held-outputs=units:{len(units)},headers:{len(headers) - 1}" in repaired.stderr
+    assert header.read_bytes() == original
+
+    helper = build.root / "Helper.btrc"
+    helper.write_text(helper.read_text().replace("extra() { return 1;", "extra() { return 2;"))
+    edit = build.compile(hit=False, extra=flags)
+    assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in edit.stderr
+    assert header.read_bytes() == original
+
+
 @pytest.mark.parametrize("damage", ["content", "missing", "mode"])
 def test_selfhost_retention_checks_actual_output_before_reuse(artifact_build, damage):
     build = artifact_build

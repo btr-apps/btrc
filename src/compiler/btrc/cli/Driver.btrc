@@ -1700,70 +1700,47 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 		return self.receiptRows(loaded.bytes(), self.anchor);
 	}
 
-	/// Per unit name under `unitsPrefix`, the digest a previous publication for `primary` left at a destination that is still that revision.
-	///
-	/// A hint read without the owner lease: publication checks each unread
-	/// output again under the lease.
-	public Map<string, string> heldUnits(string primary, string unitsPrefix) {
-		Map<string, string> held = {};
-		try {
-			string configured = self.statePath();
-			if (primary.isEmpty() || unitsPrefix.isEmpty() || configured.isEmpty() || !PathTools.isAbsolute(configured)) { return held; }
-			string state = PathTools.join(PathTools.absolute(PathTools.dirname(configured)), PathTools.basename(configured));
-			string anchor = BtrccPathIdentity(primary).path;
-			var opened = FileSystem.openRegularFileSnapshot(PathTools.join(PathTools.join(state, SHA256.digest(anchor)), "revisions.json"), 67108864LL);
-			if (!opened.ok()) { return held; }
-			var file = opened.value();
-			var read = file.readExactAt(0LL, (int)file.size());
-			file.close();
-			if (!read.ok()) { return held; }
-			Map<string, string> rows = self.receiptRows(read.value(), anchor);
-			string stem = PathTools.basename(FeNativeLinkPlan.outputPrefix(unitsPrefix)) + ".";
-			for path in rows.keys() {
-				string name = PathTools.basename(path);
-				if (!name.startsWith(stem) || !name.endsWith(".c") || name.length <= stem.length + 2) { continue; }
-				string row = rows.get(path);
-				var current = FileSystem.inspectExact(path);
-				if (!current.ok() || row.substring(65, row.length - 65) != current.value().statusCacheToken().toHex()) { continue; }
-				held.put(name.substring(stem.length, name.length - stem.length - 2), row.substring(0, 64));
-			}
-		} catch (string error) {
-			Map<string, string> none = {};
-			return none;
-		}
-		return held;
+	/* A receipt includes the status-change time, so a write followed by
+	 * restoring the modification time still invalidates the old digest. */
+	private FileSnapshot? receiptRevision(string path, string row) {
+		var current = FileSystem.inspectExact(path);
+		if (!current.ok() || current.value().kind() != FILE_REGULAR) { return null; }
+		if (row.substring(65, row.length - 65) != current.value().statusCacheToken().toHex()) { return null; }
+		return current.value();
 	}
 
-	/// Per modular header filename in `unitsPrefix`'s directory, the digest a previous publication for `primary` left unchanged on disk.
-	public Map<string, string> heldHeaders(string primary, string unitsPrefix) {
-		Map<string, string> held = {};
+	/// Collects unchanged unit and header digests from one publication receipt.
+	/// Publication checks these hints again while holding the owner lease.
+	public void collectHeldOutputs(string primary, string unitsPrefix, Map<string, string> units, Map<string, string> headers) {
 		try {
 			string configured = self.statePath();
-			if (primary.isEmpty() || unitsPrefix.isEmpty() || configured.isEmpty() || !PathTools.isAbsolute(configured)) { return held; }
+			if (primary.isEmpty() || unitsPrefix.isEmpty() || configured.isEmpty() || !PathTools.isAbsolute(configured)) { return; }
 			string state = PathTools.join(PathTools.absolute(PathTools.dirname(configured)), PathTools.basename(configured));
 			string anchor = BtrccPathIdentity(primary).path;
 			var opened = FileSystem.openRegularFileSnapshot(PathTools.join(PathTools.join(state, SHA256.digest(anchor)), "revisions.json"), 67108864LL);
-			if (!opened.ok()) { return held; }
+			if (!opened.ok()) { return; }
 			var file = opened.value();
 			var read = file.readExactAt(0LL, (int)file.size());
 			file.close();
-			if (!read.ok()) { return held; }
+			if (!read.ok()) { return; }
 			Map<string, string> rows = self.receiptRows(read.value(), anchor);
-			string hdrDir = PathTools.dirname(FeNativeLinkPlan.outputPrefix(unitsPrefix));
+			string prefix = FeNativeLinkPlan.outputPrefix(unitsPrefix);
+			string directory = PathTools.dirname(prefix);
+			string stem = PathTools.basename(prefix) + ".";
 			for path in rows.keys() {
-				if (PathTools.dirname(path) != hdrDir) { continue; }
+				if (PathTools.dirname(path) != directory) { continue; }
 				string name = PathTools.basename(path);
-				if (!CEmitter.isModularHeaderName(name)) { continue; }
+				bool header = CEmitter.isModularHeaderName(name);
+				if (!header && (!name.startsWith(stem) || !name.endsWith(".c") || name.length <= stem.length + 2)) { continue; }
 				string row = rows.get(path);
-				var current = FileSystem.inspectExact(path);
-				if (!current.ok() || row.substring(65, row.length - 65) != current.value().cacheToken().toHex()) { continue; }
-				held.put(name, row.substring(0, 64));
+				if (self.receiptRevision(path, row) == null) { continue; }
+				if (header) { headers.put(name, row.substring(0, 64)); }
+				else { units.put(name.substring(stem.length, name.length - stem.length - 2), row.substring(0, 64)); }
 			}
 		} catch (string error) {
-			Map<string, string> none = {};
-			return none;
+			units.clear();
+			headers.clear();
 		}
-		return held;
 	}
 
 	/* Rows of a receipt for `anchor`: per destination, "<sha256> <revision>". */
@@ -1840,29 +1817,33 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 			if (!diagnostic.isEmpty()) { throw diagnostic; }
 			var targets = self.publicationTargets(destinations, committed);
 			transaction.replaceInventory(targets);
-			/* An unread output still at the revision this compiler's receipt
-			 * names for its digest is kept unread; any other is read now. */
+			/* A verified artifact hit already has the text, but the receipt
+			 * can still spare a second read of the published destination.
+			 * Fetch deferred text only if its destination stopped matching. */
 			Vector<FileSnapshot?> known = [];
 			Vector<bool> unread = [];
 			Map<string, string> receipt = {};
 			if (unreadOutputs != null) { receipt = self.readReceipt(lease); }
+			bool receiptCurrent = receipt.length == requested.length;
+			Vector<string> publishedDigests = [];
 			for (int index = 0; index < requested.length; index++) {
+				string path = destinations.get(index);
+				string digest = self.payloadDigest(index, contents.get(index));
+				publishedDigests.push(digest);
 				FileSnapshot? held = null;
+				if (receipt.has(path)) {
+					string row = receipt.get(path);
+					if (row.startsWith(digest + " ")) { held = self.receiptRevision(path, row); }
+				}
+				if (held == null) { receiptCurrent = false; }
 				bool left = unreadOutputs != null && unreadOutputs.unread(index);
-				if (left && unreadOutputs != null) {
-					string path = destinations.get(index);
-					string digest = self.payloadDigest(index, contents.get(index));
-					var current = FileSystem.inspectExact(path);
-					if (current.ok() && receipt.has(path) && receipt.get(path) == digest + " " + current.value().statusCacheToken().toHex()) {
-						held = current.value();
-					} else {
-						string? text = unreadOutputs.text(index);
-						if (text == null) { throw "cannot read cached module unit for " + path; }
-						contents.set(index, text);
-						var digests = self.artifactDigests;
-						if (digests != null) { digests.seed(index, text, digest); }
-						left = false;
-					}
+				if (left && held == null && unreadOutputs != null) {
+					string? text = unreadOutputs.text(index);
+					if (text == null) { throw "cannot read cached module unit for " + path; }
+					contents.set(index, text);
+					var digests = self.artifactDigests;
+					if (digests != null) { digests.seed(index, text, digest); }
+					left = false;
 				}
 				known.push(held);
 				unread.push(left);
@@ -1881,7 +1862,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 				var row = JSONValue.makeObject();
 				row.set("path", JSONValue.makeString(path));
 				row.set("role", JSONValue.makeString(roles.get(index)));
-				row.set("sha256", JSONValue.makeString(self.payloadDigest(index, contents.get(index))));
+				row.set("sha256", JSONValue.makeString(publishedDigests.get(index)));
 				row.set("mode", JSONValue.makeInt(mode));
 				files.push(row);
 				payloads.push(contents.get(index));
@@ -1905,7 +1886,8 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 			/* Retention verifies the committed manifest last, after every
 			 * output: a manifest that already differs cannot be retained. */
 			bool committedCurrent = self.committedDigest == SHA256.digest(encoded);
-			if (!committedCurrent || !transaction.retain(payloads, modes)) {
+			bool retained = committedCurrent && transaction.retain(payloads, modes);
+			if (!retained) {
 				if (!lease.replaceRegularChildDurably("candidate.json", Bytes.fromString(encoded)).ok()) { throw "cannot durably stage compiler generation manifest"; }
 				if (!lease.replaceRegularChildDurably("intent.json", Bytes.fromString(prepared.stringify() + "\n")).ok()) { throw "cannot durably prepare compiler generation intent"; }
 				diagnostic = self.validate();
@@ -1915,10 +1897,8 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 				if (!diagnostic.isEmpty()) { throw diagnostic; }
 				self.clearIntent(lease);
 			}
-			if (unreadOutputs != null) {
-				Vector<string> digests = [];
-				for (int index = 0; index < requested.length; index++) { digests.push(self.payloadDigest(index, contents.get(index))); }
-				self.writeReceipt(lease, destinations, digests);
+			if (unreadOutputs != null && (!retained || !receiptCurrent)) {
+				self.writeReceipt(lease, destinations, publishedDigests);
 			}
 		} catch (string error) { failure = error; }
 		var transaction = publication;
@@ -2995,8 +2975,8 @@ class BtrccDriver {
 			 * still holds it. */
 			if (options.moduleUnits) {
 				var ownerScan = BtrccGenerationOwner(null, null);
-				options.heldUnitOutputs = ownerScan.heldUnits(options.outputPath, options.unitsPrefix);
-				options.heldHeaderOutputs = ownerScan.heldHeaders(options.outputPath, options.unitsPrefix);
+				ownerScan.collectHeldOutputs(options.outputPath, options.unitsPrefix, options.heldUnitOutputs, options.heldHeaderOutputs);
+				BtrccPhaseTimer.note(f"held-outputs=units:{options.heldUnitOutputs.length},headers:{options.heldHeaderOutputs.length}");
 			}
 			var artifacts = BtrccArtifactCache(runtimePaths.executablePath(), self.sourceFiles, options.unitsPrefix, artifactDigests, dataPaths.root, sourcePath);
 			var directives = artifacts.directiveCache();
