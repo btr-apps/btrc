@@ -70,19 +70,19 @@ os = ["linux"]
 
 [[native.bindings]]
 module = "UserspaceForwarding"
-header = "Linux/Backing.h"
+header = "Unix/Backing.h"
 language = "c"
 standard = "c11"
 symbols = [
 	"BtrcBackingStatus", "btrcBackingInspect", "btrcBackingDescriptorLimit", "btrcBackingOpen", "btrcBackingRead", "btrcBackingWrite", "btrcBackingResize", "btrcBackingSynchronize", "btrcBackingTarget", "btrcBackingList", "btrcBackingListedNumber", "btrcBackingListedPosition", "btrcBackingListedLength", "btrcBackingListedKind", "btrcBackingListedName", "btrcBackingRename", "btrcBackingOwn", "btrcBackingPermit", "btrcBackingTimes", "btrcBackingSymbolicLink", "btrcBackingLink", "btrcBackingSeek", "btrcBackingAllocate",
 	"btrcBackingAttribute", "btrcBackingAttributeNames", "btrcBackingAttributeSet", "btrcBackingAttributeRemove", "btrcBackingRoom",
-	"O_PATH", "ENXIO", "ESTALE"
+	"btrcBackingRoot", "btrcBackingChild", "btrcBackingCreate", "btrcBackingMatches", "btrcBackingStartList", "btrcBackingCloseList", "btrcBackingPath", "ENXIO", "ESTALE"
 ]
 read-only-borrows = [
-	"btrcBackingRename.name", "btrcBackingRename.newName", "btrcBackingSymbolicLink.target", "btrcBackingSymbolicLink.name", "btrcBackingLink.newName", "btrcBackingAttribute.attribute",
+	"btrcBackingRoot.path", "btrcBackingChild.name", "btrcBackingCreate.name", "btrcBackingRename.name", "btrcBackingRename.newName", "btrcBackingSymbolicLink.target", "btrcBackingSymbolicLink.name", "btrcBackingLink.newName", "btrcBackingAttribute.attribute",
 	"btrcBackingAttributeSet.attribute", "btrcBackingAttributeRemove.attribute"
 ]
-os = ["linux"]
+os = ["linux", "macos"]
 
 [[native.defines]]
 name = "_GNU_SOURCE"

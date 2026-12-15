@@ -1,0 +1,186 @@
+import Library.Core.Bytes;
+import Library.System.FUSE.IUserspaceFileSystem;
+import Library.System.FUSE.UserspaceForwarding;
+import Library.System.FUSE.UserspaceRequest;
+import Library.Testing.Expect;
+
+// Exercise the actual forwarder and native backing store without a kernel mount.
+class RecordedForwarding implements IUserspaceChannel {
+	public int status = -1;
+	public long node = 0L;
+	public long openedFile = -1L;
+	public string contents = "";
+	public Vector<UserspaceListed> names = [];
+	public long number = 0L;
+
+	public UserspaceAnswer request() {
+		self.status = -1;
+		return UserspaceAnswer(1L, UserspaceCaller(-1, -1, 0), self);
+	}
+
+	public UserspaceDoneReply change() { return UserspaceDoneReply(self.request()); }
+
+	public void ok(string operation) { Expect.intEq(self.status, 0, operation); }
+
+	public void fail(long unique, int native) { self.status = native; }
+
+	public void done(long unique) { self.status = 0; }
+
+	public void entry(long unique, UserspaceEntry entry) { self.node = entry.node; self.status = 0; }
+
+	public void missing(long unique, long rememberMilliseconds) { self.status = UserspaceError.notFound().native(); }
+
+	public void attributes(long unique, UserspaceAttributes attributes, long rememberMilliseconds) { self.status = 0; }
+
+	public void opened(long unique, long handle, bool keepCache, int direct) { self.openedFile = handle; self.status = 0; }
+
+	public void created(long unique, UserspaceEntry entry, long handle, int direct) { self.node = entry.node; self.openedFile = handle; self.status = 0; }
+
+	public void data(long unique, Bytes data) { self.contents = data.toString(); self.status = 0; }
+
+	public void listing(long unique, Vector<UserspaceListed> names, int capacity, bool withEntries) { self.names = names; self.status = 0; }
+
+	public void written(long unique, long count) { self.number = count; self.status = 0; }
+
+	public void statistics(long unique, UserspaceStatistics statistics) { self.status = 0; }
+
+	public void size(long unique, long size) { self.number = size; self.status = 0; }
+
+	public void offset(long unique, long offset) { self.number = offset; self.status = 0; }
+
+	public long lookup(UserspaceForwarding tree, string name) {
+		tree.lookup(UserspaceEntryReply(self.request()), 1L, name);
+		self.ok(f"lookup {name}");
+		return self.node;
+	}
+
+	public long open(UserspaceForwarding tree, long node) {
+		tree.open(UserspaceOpenReply(self.request()), node, 0);
+		self.ok("open");
+		return self.openedFile;
+	}
+
+	public string read(UserspaceForwarding tree, long node, long handle) {
+		tree.read(UserspaceDataReply(self.request()), node, handle, 0L, 128);
+		self.ok("read");
+		return self.contents;
+	}
+}
+
+void heldFiles(UserspaceForwarding tree, RecordedForwarding r) {
+	long left = r.lookup(tree, "left");
+	long right = r.lookup(tree, "right");
+	long held = r.open(tree, right);
+	tree.rename(r.change(), 1L, "left", 1L, "right", true, false);
+	Expect.intEq(r.status, UserspaceError.exists().native(), "exclusive rename");
+	tree.rename(r.change(), 1L, "left", 1L, "right", false, true);
+	r.ok("exchange");
+	Expect.intEq(r.lookup(tree, "right"), left, "node follows the file across exchange");
+	Expect.intEq(r.lookup(tree, "left"), right);
+	tree.rename(r.change(), 1L, "right", 1L, "left", false, false);
+	r.ok("replace");
+	Expect.strEq(r.read(tree, right, held), "original right", "replaced file remains readable on its open descriptor");
+	tree.close(r.change(), right, held);
+	r.ok("close replaced file");
+	Expect.isTrue(tree.nodePath(left).endsWith("/left"), "held name reflects the move");
+	long reopened = r.open(tree, left);
+	Expect.strEq(r.read(tree, left, reopened), "original left");
+	tree.close(r.change(), left, reopened);
+
+	var truncate = UserspaceChanges();
+	truncate.hasSize = true;
+	truncate.size = 4L;
+	tree.change(UserspaceAttributesReply(r.request()), right, 0L, truncate);
+	// An unlinked file can be reopened on Linux. Neither outcome may truncate its replacement.
+	reopened = r.open(tree, left);
+	Expect.strEq(r.read(tree, left, reopened), "original left", "truncation never follows a replacement");
+	tree.close(r.change(), left, reopened);
+	truncate.hasModified = true;
+	truncate.modified = 123456789L;
+	tree.change(UserspaceAttributesReply(r.request()), left, 0L, truncate);
+	r.ok("truncate the renamed file and set its modification time");
+	tree.setAttribute(r.change(), left, "user.forwarded", Bytes.fromString("first"), 1);
+	r.ok("create attribute");
+	tree.setAttribute(r.change(), left, "user.forwarded", Bytes.fromString("again"), 1);
+	Expect.isTrue(r.status > 0, "cannot create an existing attribute");
+	tree.setAttribute(r.change(), left, "user.forwarded", Bytes.fromString("replaced"), 2);
+	r.ok("replace attribute");
+	var answer = r.request();
+	tree.attribute(UserspaceDataReply(answer), UserspaceSizeReply(answer), left, "user.forwarded", 16);
+	r.ok("read attribute");
+	Expect.strEq(r.contents, "replaced");
+	tree.removeAttribute(r.change(), left, "user.forwarded");
+	r.ok("remove attribute");
+}
+
+void bounds(UserspaceForwarding tree, RecordedForwarding r) {
+	for name in ["", ".", "..", "../outside", "nested/child", "/absolute"] {
+		tree.lookup(UserspaceEntryReply(r.request()), 1L, name);
+		Expect.intEq(r.status, UserspaceError.invalid().native(), f"reject lookup {name}");
+		tree.remove(r.change(), 1L, name);
+		Expect.intEq(r.status, UserspaceError.invalid().native(), f"reject removal {name}");
+		tree.rename(r.change(), 1L, "left", 1L, name, false, false);
+		Expect.intEq(r.status, UserspaceError.invalid().native(), f"reject rename {name}");
+	}
+	long link = r.lookup(tree, "link");
+	tree.readLink(UserspaceDataReply(r.request()), link);
+	r.ok("read held symlink");
+	Expect.strEq(r.contents, "../outside");
+	tree.open(UserspaceOpenReply(r.request()), link, 0);
+	Expect.isTrue(r.status > 0, "do not open through a symlink");
+	tree.create(UserspaceCreateReply(r.request()), 1L, "link", 0o600, 2);
+	Expect.isTrue(r.status > 0, "do not create through a symlink");
+	tree.create(UserspaceCreateReply(r.request()), 1L, "fresh", 0o600, 2);
+	r.ok("create");
+	long handle = r.openedFile;
+	long node = r.node;
+	tree.write(UserspaceWriteReply(r.request()), node, handle, 0L, Bytes.fromString("saved"));
+	r.ok("write");
+	Expect.intEq(r.number, 5L);
+	tree.synchronize(r.change(), node, handle, false);
+	r.ok("sync");
+	tree.close(r.change(), node, handle);
+	tree.forget(node, 1L);
+	Expect.intEq(tree.descriptor(node), -1, "forget releases the node");
+}
+
+void pages(UserspaceForwarding tree, RecordedForwarding r, bool reopen) {
+	long folder = r.lookup(tree, "catalog");
+	long handle = -1L;
+	long cursor = 0L;
+	Vector<string> found = [];
+	for (int turn = 0; turn < 10; turn++) {
+		if (handle < 0L) {
+			tree.openDirectory(UserspaceOpenReply(r.request()), folder);
+			r.ok("open directory");
+			handle = r.openedFile;
+		}
+		tree.list(UserspaceListReply(r.request(), 32, false), folder, handle, cursor);
+		r.ok("read one row");
+		if (reopen || r.names.length == 0) {
+			tree.closeDirectory(r.change(), folder, handle);
+			r.ok("close directory");
+			handle = -1L;
+		}
+		if (r.names.length == 0) { break; }
+		Expect.intEq(r.names.length, 1);
+		var row = r.names.get(0);
+		Expect.isTrue(row.next != 0L && !found.contains(row.name), "directory cookies advance");
+		found.push(row.name);
+		cursor = row.next;
+	}
+	found.sort();
+	Expect.strEq(Strings.join(found, ","), ".,..,a,b,c");
+}
+
+int main() {
+	var tree = UserspaceForwarding("source");
+	var replies = RecordedForwarding();
+	heldFiles(tree, replies);
+	bounds(tree, replies);
+	pages(tree, replies, false);
+	pages(tree, replies, true);
+	tree.shutdown();
+	Expect.intEq(tree.nodeCount(), 0);
+	return 0;
+}
