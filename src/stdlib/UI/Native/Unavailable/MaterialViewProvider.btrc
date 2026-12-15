@@ -1,9 +1,19 @@
+import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IMaterialView;
+import Library.UI.Native.IStack;
 
 /* No native material can show behind GPU content here (see MaterialView's
  * platform notes); callers draw a frosted fill instead. */
 class MaterialViewProvider {
+	class IContainer toolbarGroup() { return GUIApplicationSlot.require().createContainer(); }
+
+	class IStack? toolbarRow(double spacing) { return null; }
+
+	class void toolbarAction(IButton button) {}
+
 	class IMaterialView? tryCreate(MaterialViewKind kind) { return null; }
 
 	class bool showThrough(IGPUView view) { return false; }

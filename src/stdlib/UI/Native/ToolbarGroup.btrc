@@ -1,0 +1,136 @@
+//! Inline groups of native toolbar actions. Each control keeps its own
+//! target, keyboard behavior and accessibility identity.
+
+import Library.Core.Math;
+import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IStack;
+import Library.UI.Native.IView;
+import Library.UI.Native.MaterialView;
+
+/// Related commands in an application toolbar. Window chrome and overflow
+/// menus remain independent of the group.
+///
+/// @example Arrange an existing symbol button inside one group
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ToolbarGroup;
+///
+/// GUI.initialize();
+/// var parent = GUI.createContainer();
+/// var group = ToolbarGroup.create();
+/// parent.attach(group);
+/// var play = GUI.createButton("");
+/// play.setSystemSymbol("play.fill");
+/// ToolbarGroup.add(group, play, "Play");
+/// ToolbarGroup.arrange(group, 0.0, 8.0, ToolbarGroup.width(44.0, 1), 32.0);
+/// ToolbarGroup.place(play, 0.0, 44.0, 32.0);
+/// GUI.close();
+/// ```
+class ToolbarGroup {
+	private IContainer _group;
+	private double _height;
+	private double _buttonWidths = 0.0;
+	private int _count = 0;
+
+	/// Attaches one group of equal-height actions. Append the actions before moving it.
+	public ToolbarGroup(IContainer parent, double buttonHeight) {
+		if (!Math.isFinite(buttonHeight) || buttonHeight <= 0.0) { throw "A toolbar button needs a positive height"; }
+		self._height = buttonHeight;
+		self._group = ToolbarGroup.create();
+		parent.attach(self._group);
+	}
+
+	/// Adds an action after the previous one, preserving its entire hit target.
+	public void append(IButton button, string accessibilityLabel, double width) {
+		if (!Math.isFinite(width) || width <= 0.0) { throw "A toolbar button needs a positive width"; }
+		ToolbarGroup.add(self._group, button, accessibilityLabel);
+		double offset = self._buttonWidths + (double)self._count * ToolbarGroup.spacing();
+		ToolbarGroup.place(button, offset, width, self._height);
+		self._buttonWidths += width;
+		self._count++;
+	}
+
+	/// Places the whole group. The buttons begin at y in the parent.
+	public void move(double x, double y) { ToolbarGroup.arrange(self._group, x, y, self.fittingWidth(), self._height); }
+
+	/// Total width including the group's outer padding.
+	public double fittingWidth() { return ToolbarGroup.width(self._buttonWidths, self._count); }
+
+	/// Whether the owning container still has this group open.
+	public bool isOpen() { return self._group.isOpen(); }
+
+	/// Creates a group with manual frames. Arrange its buttons in local coordinates.
+	class IContainer create() { return MaterialView.toolbarGroup(); }
+
+	/// Attaches an existing action with its localized accessible name. Its
+	/// title, symbol, tooltip, role, selection and callback stay intact.
+	/// Only call setSelected on controls that should toggle.
+	class void add(IContainer group, IButton button, string accessibilityLabel) {
+		if (accessibilityLabel == null || accessibilityLabel.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		button.setBordered(true);
+		button.setTransparent(false);
+		button.setAccessibilityLabel(accessibilityLabel);
+		MaterialView.toolbarAction(button);
+		group.attach(button);
+	}
+
+	/// Inset between the group's edge and each outer button's full hit target.
+	class double padding() { return 4.0; }
+
+	/// Gap between adjacent hit targets, in logical points.
+	class double spacing() { return 2.0; }
+
+	/// Width of the group given the sum of visible button widths and their count.
+	class double width(double buttonWidths, int count) {
+		if (count <= 0) { return 0.0; }
+		return buttonWidths + 2.0 * ToolbarGroup.padding() + (double)(count - 1) * ToolbarGroup.spacing();
+	}
+
+	/// Positions the group at x, keeping the buttons at y with their full height.
+	/// Pass the complete group width returned by width().
+	class void arrange(IContainer group, double x, double y, double width, double height) {
+		double pad = ToolbarGroup.padding();
+		group.arrange(x, y - pad, width, height + 2.0 * pad);
+	}
+
+	/// Left edge of the button in the group's parent coordinates.
+	class double buttonX(double x, double offset) { return x + ToolbarGroup.padding() + offset; }
+
+	/// Positions a button and returns the offset for the next one. Start at zero.
+	class double place(IButton button, double offset, double width, double height) {
+		button.arrange(ToolbarGroup.buttonX(0.0, offset), ToolbarGroup.padding(), width, height);
+		return offset + width + ToolbarGroup.spacing();
+	}
+
+	/// A toolbar row sized by the native stack and its controls.
+	class IStack row() {
+		var native = MaterialView.toolbarRow(ToolbarGroup.spacing());
+		if (native == null) {
+			var ordinary = GUIApplicationSlot.require().createRow(10.0);
+			ordinary.setPadding(8.0, 8.0, 8.0, 8.0);
+			return ordinary;
+		}
+		double pad = ToolbarGroup.padding();
+		native.setPadding(pad, pad, pad, pad);
+		native.setAlignment(STACK_ALIGN_CENTER);
+		return native;
+	}
+
+	/// Mounts a prefab's content without replacing its reactive labels or callbacks.
+	class void addContent(IStack row, IView content) {
+		ToolbarGroup.prepare(content);
+		row.attach(content);
+	}
+
+	/* Follow layout rows, stopping at panels and independent editing controls. */
+	private class void prepare(IView view) {
+		var button = (IButton?)view;
+		if (button != null) { MaterialView.toolbarAction(button); return; }
+		var stack = (IStack?)view;
+		if (stack != null) {
+			for (int index = 0; index < stack.childCount(); index++) { ToolbarGroup.prepare(stack.childAt(index)); }
+		}
+	}
+}

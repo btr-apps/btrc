@@ -14,7 +14,9 @@ enum ButtonRole {
 	BUTTON_ROLE_DEFAULT,
 	BUTTON_ROLE_PRIMARY,
 	BUTTON_ROLE_DESTRUCTIVE,
-	BUTTON_ROLE_SUBTLE
+	BUTTON_ROLE_SUBTLE,
+	/// Recording control. Selection means recording is in progress.
+	BUTTON_ROLE_RECORD
 };
 
 /// Typography limits every provider enforces rather than clipping text.
@@ -73,7 +75,7 @@ interface IButton extends IView {
 	void setSystemSymbol(string name);
 	/// Reports whether the active provider can render the named system symbol.
 	bool supportsSystemSymbol(string name);
-	/// Sets the button's semantic visual role (default, primary, destructive or subtle).
+	/// Sets the button's semantic visual role without changing its action.
 	void setRole(ButtonRole role);
 	/// Returns the button's current semantic visual role.
 	ButtonRole role();

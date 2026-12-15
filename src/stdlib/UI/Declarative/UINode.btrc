@@ -292,6 +292,9 @@ class UIButton implements IUINode {
 		return self;
 	}
 
+	/// Identifies a recording control. Selection indicates active recording.
+	public UIButton record() { return self.role(BUTTON_ROLE_RECORD); }
+
 	/// Sets an explicit semantic button role.
 	public UIButton role(ButtonRole role) {
 		self._hasRole = true;

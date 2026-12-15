@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GPUViewOverlay", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISegmentedControl", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GPUViewOverlay", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISegmentedControl", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolbarGroup", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -641,7 +641,7 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "+[NSButton new]", "-[NSButton title]", "-[NSButton setTitle:]", "-[NSButton setButtonType:]", "-[NSButton setBezelStyle:]", "-[NSButton setContinuous:]",
-	"NSButtonTypeMomentaryPushIn", "NSButtonTypePushOnPushOff", "NSBezelStyleRounded", "-[NSButton setEnabled:]", "-[NSButton isEnabled]", "-[NSButton performClick:]",
+	"NSButtonTypeMomentaryPushIn", "NSButtonTypePushOnPushOff", "NSBezelStyleRounded", "NSBezelStyleToolbar", "-[NSButton setEnabled:]", "-[NSButton isEnabled]", "-[NSButton performClick:]",
 	"-[NSButton setFont:]", "+[NSFont systemFontOfSize:]", "-[NSButton setState:]", "-[NSButton state]", "NSControlStateValueOn", "NSControlStateValueOff",
 	"+[NSImage imageWithSystemSymbolName:accessibilityDescription:]", "-[NSButton setImage:]", "-[NSButton setImagePosition:]", "NSImageLeading",
 	"-[NSButton setImageHugsTitle:]", "-[NSButton setAlignment:]", "NSTextAlignmentLeft", "NSTextAlignmentCenter", "-[NSButton setTransparent:]", "-[NSButton setBordered:]",
@@ -2826,7 +2826,7 @@ module = "MacOS.MacOSMaterialView"
 header = "MacOS/AppKitMaterial.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[BTRCMaterialHost makeViewWithKind:]", "+[BTRCMaterialHost showThrough:]", "-[BTRCMaterialHost isGlass]", "-[BTRCMaterialHost setTintRed:green:blue:alpha:]", "-[BTRCMaterialHost setMaterialCornerRadius:]"]
+symbols = ["+[BTRCMaterialHost makeToolbarGroup]", "-[BTRCMaterialHost toolbarContent]", "+[BTRCMaterialHost makeViewWithKind:]", "+[BTRCMaterialHost showThrough:]", "-[BTRCMaterialHost isGlass]", "-[BTRCMaterialHost setTintRed:green:blue:alpha:]", "-[BTRCMaterialHost setMaterialCornerRadius:]"]
 os = ["macos"]
 
 [[native.sources]]

@@ -324,7 +324,25 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 }
 
 - (void)btrcSetButtonRole:(int)role bordered:(BOOL)bordered {
-	if (role == 1) {
+	BOOL toolbar = self.bezelStyle == NSBezelStyleToolbar;
+	BOOL recording = role == 4;
+	BOOL selected = self.state == NSControlStateValueOn;
+	self.contentTintColor = nil;
+	/* A hover-only toolbar bezel hides the selected state when the pointer
+	 * leaves. AppKit draws its filled bezel for selected commands instead. */
+	if (selected && (recording || (toolbar && role != 2))) {
+		self.hasDestructiveAction = NO;
+		self.showsBorderOnlyWhileMouseInside = NO;
+		self.bordered = YES;
+		if (toolbar) { self.bezelStyle = NSBezelStyleFlexiblePush; }
+		self.bezelColor = recording ? NSColor.systemRedColor : NSColor.controlAccentColor;
+	} else if (recording) {
+		self.hasDestructiveAction = NO;
+		self.showsBorderOnlyWhileMouseInside = NO;
+		self.bezelColor = nil;
+		self.bordered = NO;
+		self.contentTintColor = NSColor.systemRedColor;
+	} else if (role == 1) {
 		if (@available(macOS 11.0, *)) { self.hasDestructiveAction = NO; }
 		if (@available(macOS 10.14, *)) { self.bezelColor = [NSColor controlAccentColor]; }
 		self.showsBorderOnlyWhileMouseInside = NO;
@@ -342,7 +360,7 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 	} else {
 		if (@available(macOS 11.0, *)) { self.hasDestructiveAction = NO; }
 		if (@available(macOS 10.12.2, *)) { self.bezelColor = nil; }
-		self.showsBorderOnlyWhileMouseInside = NO;
+		self.showsBorderOnlyWhileMouseInside = self.bezelStyle == NSBezelStyleToolbar;
 		self.bordered = bordered;
 	}
 }

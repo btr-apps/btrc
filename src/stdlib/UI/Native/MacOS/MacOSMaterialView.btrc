@@ -1,5 +1,34 @@
 import Library.UI.Native.IMaterialView;
+import Library.UI.Native.MacOS.MacOSContainer;
 import Library.UI.Native.MacOS.MacOSView;
+
+/* The glass owns its content view. MacOSContainer still manages the native
+ * buttons and their usual attachment, eligibility and teardown. */
+class MacOSToolbarLayout implements IMacOSContainerLayout {
+	private BTRCMaterialHost _host;
+
+	public MacOSToolbarLayout() {
+		var host = BTRCMaterialHost.makeToolbarGroup();
+		if (host == null) { throw "Cannot create native toolbar group"; }
+		self._host = host;
+	}
+
+	public NSView nativeView() { return self._host; }
+
+	public NSView childParent() {
+		var content = self._host.toolbarContent();
+		if (content == null) { throw "Native toolbar group has no content view"; }
+		return content;
+	}
+
+	public MacOSContainerPlacement captureChild(NSView child) { return MacOSContainerPlacement(); }
+
+	public MacOSContainerPlacement insertionPlacement(int index) { return MacOSContainerPlacement(); }
+
+	public void placeChild(NSView child, int index, MacOSContainerPlacement placement) {}
+
+	public void forgetChild(NSView child) {}
+}
 
 /* A system material in an AppKit view (AppKitMaterial.m). */
 class MacOSMaterialView implements IMaterialView, IMacOSView {

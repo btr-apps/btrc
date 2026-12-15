@@ -326,20 +326,49 @@ def test_macos_panel_and_progress_controls(
         (root / "ButtonAlignmentProbe.h").write_text(
             "#import <AppKit/AppKit.h>\n@interface ButtonAlignmentProbe : NSObject\n"
             "+ (NSInteger)alignment:(NSView*)view;\n"
-            "+ (BOOL)symbolMatches:(NSView*)view hasTitle:(BOOL)titled;\n@end\n"
+            "+ (BOOL)symbolMatches:(NSView*)view hasTitle:(BOOL)titled;\n"
+            "+ (BOOL)usesToolbarStyle:(NSView*)view;\n"
+            "+ (BOOL)recordMatches:(NSView*)view selected:(BOOL)selected;\n"
+            "+ (BOOL)toolbarMatches:(NSView*)view;\n@end\n"
         )
         (root / "ButtonAlignmentProbe.m").write_text(
             '#import "ButtonAlignmentProbe.h"\n@implementation ButtonAlignmentProbe\n'
             "+ (NSInteger)alignment:(NSView*)view { return [(NSButton*)view alignment]; }\n"
             "+ (BOOL)symbolMatches:(NSView*)view hasTitle:(BOOL)titled { NSButton *button = (NSButton*)view; "
             "return button.image != nil && button.imagePosition == (titled ? NSImageLeading : NSImageOnly) "
-            "&& button.imageHugsTitle == titled; }\n@end\n"
+            "&& button.imageHugsTitle == titled; }\n"
+            "+ (BOOL)usesToolbarStyle:(NSView*)view {\n"
+            "    return [view isKindOfClass:NSButton.class] && ((NSButton*)view).bezelStyle == NSBezelStyleToolbar;\n"
+            "}\n"
+            "+ (BOOL)recordMatches:(NSView*)view selected:(BOOL)selected {\n"
+            "    NSButton *button = (NSButton*)view;\n"
+            "    if (button.hasDestructiveAction || !button.image || button.isBordered != selected) return NO;\n"
+            "    NSColor *tint = selected ? button.bezelColor : button.contentTintColor;\n"
+            "    return [tint isEqual:NSColor.systemRedColor];\n"
+            "}\n"
+            "+ (BOOL)toolbarMatches:(NSView*)view {\n"
+            "    if (![view isKindOfClass:NSButton.class]) return NO;\n"
+            "    NSButton *button = (NSButton*)view;\n"
+            "    if (button.isTransparent || !button.image) return NO;\n"
+            "    if (button.showsBorderOnlyWhileMouseInside || !button.isBordered || button.hasDestructiveAction) return NO;\n"
+            "    if (![button.bezelColor isEqual:NSColor.controlAccentColor]) return NO;\n"
+            '    Class glass = NSClassFromString(@"NSGlassEffectView");\n'
+            "    NSView *effect = view.superview.superview;\n"
+            "    while (effect && ![effect isKindOfClass:(glass ? glass : NSVisualEffectView.class)]) effect = effect.superview;\n"
+            '    if (!effect || (glass && [effect valueForKey:@"contentView"] != view.superview)) return NO;\n'
+            "    NSView *host = effect.superview;\n"
+            "    [host layoutSubtreeIfNeeded];\n"
+            "    NSPoint center = NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds));\n"
+            "    return [host hitTest:[view convertPoint:center toView:host.superview]] == button;\n"
+            "}\n@end\n"
         )
         manifest = root / "btrc.toml"
         manifest.write_text(
             manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "ButtonAlignmentProbe.h"\n'
             'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
-            'symbols = ["+[ButtonAlignmentProbe alignment:]", "+[ButtonAlignmentProbe symbolMatches:hasTitle:]"]\n'
+            'symbols = ["+[ButtonAlignmentProbe alignment:]", "+[ButtonAlignmentProbe symbolMatches:hasTitle:]", '
+            '"+[ButtonAlignmentProbe usesToolbarStyle:]", "+[ButtonAlignmentProbe recordMatches:selected:]", '
+            '"+[ButtonAlignmentProbe toolbarMatches:]"]\n'
             '[[native.sources]]\npath = "ButtonAlignmentProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
         )
     if fixture_name == "NativeStacks":

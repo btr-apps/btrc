@@ -4,8 +4,11 @@ import Library.Core.Math;
 import Library.Core.Text.Strings;
 import Library.Interop.Callback;
 import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IMaterialView;
+import Library.UI.Native.IStack;
 import Library.UI.Native.Web.WebGPUCanvas;
 import Library.UI.Native.Web.WebView;
 
@@ -74,6 +77,12 @@ class WebMaterialView extends WebDomView implements IMaterialView {
 
 /// Package provider behind `Library.UI.Native.MaterialView` on `web-wasm32`.
 class MaterialViewProvider {
+	class IContainer toolbarGroup() { return GUIApplicationSlot.require().createContainer(); }
+
+	class IStack? toolbarRow(double spacing) { return null; }
+
+	class void toolbarAction(IButton button) {}
+
 	/// A material `<div>` for the active GUI application, or null when the
 	/// browser has no `backdrop-filter`.
 	class IMaterialView? tryCreate(MaterialViewKind kind) {

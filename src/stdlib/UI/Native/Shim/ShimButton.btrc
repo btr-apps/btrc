@@ -165,11 +165,12 @@ class ShimButton extends ShimNodeView implements IButton {
 	}
 
 	public void setRole(ButtonRole role) {
-		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_SUBTLE) { throw "Invalid native button role"; }
+		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_RECORD) { throw "Invalid native button role"; }
 		if (self._role == role) { return; }
 		self._role = role;
 		self.invalidateMeasure();
-		btrcShimButtonSetRole(self.control(), (int)role);
+		/* Recording uses the platform's ordinary toggle, never a destructive action. */
+		btrcShimButtonSetRole(self.control(), role == BUTTON_ROLE_RECORD ? (int)BUTTON_ROLE_DEFAULT : (int)role);
 		self.node().invalidate();
 	}
 

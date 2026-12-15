@@ -24,14 +24,14 @@ class MacOSStackLayout implements IMacOSContainerLayout {
 	private double _horizontalPadding = 0.0;
 	private double _verticalPadding = 0.0;
 
-	public MacOSStackLayout(bool vertical, double spacing) {
+	public MacOSStackLayout(bool vertical, double spacing, IMacOSContainerLayout? shell = null) {
 		if (!NSThread.isMainThread()) { throw "Native stacks require the main thread"; }
 		self.validateLength(spacing);
 		self._vertical = vertical;
-		self._host = NSView.new();
+		self._host = shell == null ? NSView.new() : shell.nativeView();
 		self._stack = NSStackView.new();
 		if (self._host == null || self._stack == null) { throw "Cannot create native stack"; }
-		var host = self.nativeView();
+		var host = shell == null ? self.nativeView() : shell.childParent();
 		var stack = self.control();
 		NSView pinned = stack;
 		pinned.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -127,7 +127,7 @@ class MacOSStack implements IStack, IMacOSView {
 	private MacOSContainer _container;
 	private MacOSStackLayout _layout;
 
-	public MacOSStack(bool vertical, double spacing) { self._layout = MacOSStackLayout(vertical, spacing); self._container = MacOSContainer(self._layout); }
+	public MacOSStack(bool vertical, double spacing, IMacOSContainerLayout? shell = null) { self._layout = MacOSStackLayout(vertical, spacing, shell); self._container = MacOSContainer(self._layout); }
 
 	public MacOSViewState stateNode() { return self._container.stateNode(); }
 

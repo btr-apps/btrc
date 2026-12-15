@@ -6,13 +6,29 @@ import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSActionQueue;
 
-class MacOSButton implements IButton, IMacOSView {
+interface IMacOSToolbarAction {
+	void useToolbarStyle();
+}
+
+class MacOSButtonFeedback implements IMacOSButtonFeedback {
+	private weak MacOSButton? _owner;
+
+	public MacOSButtonFeedback(MacOSButton owner) { self._owner = owner; }
+
+	public void selectionChanged() {
+		var owner = self._owner;
+		if (owner != null) { owner.updateSelectionAppearance(); }
+	}
+}
+
+class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 	private NSButton? _button;
 	private MacOSView _view;
 	private MacOSActionQueue? _actions;
 	private MacOSAction? _action;
 	private bool _closing = false;
 	private bool _selectable = false;
+	private bool _toolbar = false;
 	private bool _bordered = true;
 	private bool _transparent = false;
 	private bool _symbol = false;
@@ -150,7 +166,7 @@ class MacOSButton implements IButton, IMacOSView {
 		self._fittingValid = false;
 		button.setBordered(bordered);
 		self._bordered = bordered;
-		if (self._role != BUTTON_ROLE_DEFAULT) { button.btrcSetButtonRole((int)self._role, self._bordered); }
+		if (self._role != BUTTON_ROLE_DEFAULT || self._toolbar) { self.updateSelectionAppearance(); }
 	}
 
 	public void setCentered(bool centered) {
@@ -188,9 +204,12 @@ class MacOSButton implements IButton, IMacOSView {
 	 * the application republishes selection from its authoritative model. */
 	public void setSelected(bool selected) {
 		var button = self.control();
-		if (!self._selectable) { button.setButtonType(NSButtonTypePushOnPushOff); self._selectable = true; }
+		bool first = !self._selectable;
+		if (first) { button.setButtonType(NSButtonTypePushOnPushOff); self._selectable = true; }
 		var state = selected ? NSControlStateValueOn : NSControlStateValueOff;
 		if (button.state() != state) { button.setState(state); }
+		else if (!first) { return; }
+		if (self._toolbar || self._role == BUTTON_ROLE_RECORD) { self.updateSelectionAppearance(); }
 	}
 
 	public bool isSelected() { return self.control().state() == NSControlStateValueOn; }
@@ -230,13 +249,30 @@ class MacOSButton implements IButton, IMacOSView {
 		button.setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft);
 	}
 
+	public void useToolbarStyle() {
+		self.stateNode().requireMutation();
+		self._toolbar = true;
+		self.updateSelectionAppearance();
+	}
+
+	public void updateSelectionAppearance() {
+		var button = self.control();
+		var action = self._action;
+		if (action != null && action.feedback == null && (self._toolbar || self._role == BUTTON_ROLE_RECORD)) {
+			action.feedback = MacOSButtonFeedback(self);
+		}
+		if (self._toolbar) { button.setBezelStyle(NSBezelStyleToolbar); }
+		button.btrcSetButtonRole((int)self._role, self._bordered);
+		self._fittingValid = false;
+	}
+
 	public void setRole(ButtonRole role) {
 		self.stateNode().requireMutation();
-		var button = self.control();
-		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_SUBTLE) { throw "Invalid native button role"; }
+		self.control();
+		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_RECORD) { throw "Invalid native button role"; }
 		if (role == self._role) { return; }
 		self._role = role;
-		button.btrcSetButtonRole((int)role, self._bordered);
+		self.updateSelectionAppearance();
 	}
 
 	public ButtonRole role() { self.control(); return self._role; }
@@ -249,6 +285,7 @@ class MacOSButton implements IButton, IMacOSView {
 		var control = self.control();
 		if (!control.isEnabled()) { return false; }
 		control.performClick(null);
+		if (self._action == null && (self._toolbar || self._role == BUTTON_ROLE_RECORD)) { self.updateSelectionAppearance(); }
 		return true;
 	}
 
