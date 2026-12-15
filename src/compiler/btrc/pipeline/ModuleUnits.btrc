@@ -2913,6 +2913,7 @@ class ModuleUnitCompiler {
 		}
 		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v2");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
+		ModuleUnitCompiler.appendKeyField(digest, "m5-stdlib-groups-v2");
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
