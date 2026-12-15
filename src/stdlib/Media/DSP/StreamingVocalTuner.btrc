@@ -580,9 +580,14 @@ class StreamingVocalTuners {
 		return pc;
 	}
 
-	/// Finds the nearest MIDI integer note enabled in `scaleMask`.
+	/// Finds the nearest enabled MIDI note. Equidistant notes resolve downward.
+	///
+	/// @param midi fractional MIDI pitch from 0 through 127
+	/// @param scaleMask pitch classes with C at bit zero, or zero for chromatic
+	/// @returns nearest playable note, or -1 if the input is outside the MIDI range
 	@realtime
-	private class int nearestScaleMidi(float midi, int scaleMask) {
+	class int nearestScaleMidi(float midi, int scaleMask) {
+		if (!(midi >= 0.0f && midi <= 127.0f)) { return -1; }
 		int mask = scaleMask & 4095;
 		if (mask == 0) { mask = 4095; }
 		int base = (int)floorf(midi + 0.5f);
@@ -591,6 +596,7 @@ class StreamingVocalTuners {
 		for (int offset = 0; offset < 25; offset++) {
 			int delta = offset - 12;
 			int cand = base + delta;
+			if (cand < 0 || cand > 127) { continue; }
 			int pc = StreamingVocalTuners.pitchClass(cand);
 			if (((mask >> pc) & 1) != 0) {
 				float dist = fabsf(midi - (float)cand);

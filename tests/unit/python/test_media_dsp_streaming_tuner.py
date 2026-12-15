@@ -401,6 +401,12 @@ int testFormantPreservationAndFormantShift() {
 }
 
 int testScaleQuantizationHysteresisAndVibrato() {
+	if (StreamingVocalTuners.nearestScaleMidi(61.0f, 5) != 60) { return 173; }
+	if (StreamingVocalTuners.nearestScaleMidi(61.1f, 5) != 62) { return 174; }
+	if (StreamingVocalTuners.nearestScaleMidi(61.0f, 0) != 61) { return 175; }
+	if (StreamingVocalTuners.nearestScaleMidi(0.0f, 2048) != 11) { return 176; }
+	if (StreamingVocalTuners.nearestScaleMidi(127.0f, 256) != 116) { return 177; }
+	if (StreamingVocalTuners.nearestScaleMidi(Float.fromBits(0x7FC00000u), 0) != -1) { return 178; }
 	int sr = 48000;
 	int n = 28800; // 600 ms
 	StreamingVocalTuner tuner = StreamingVocalTuner(sr);
