@@ -1123,10 +1123,12 @@ class ExpressionLowerer:
 
     def _array_span(self, source, span_type, provenance) -> IRExpr | None:
         """`Span(values)` over a named Array<T>: its slots and length, read without a retain."""
-        if self._types.canonical_type(self._session.type_of(source)).base != "Array":
+        source_type = self._types.canonical_type(self._session.type_of(source))
+        if source_type.base != "Array":
             return None
         if span_type is None or span_type.base != "Span" or len(span_type.generic_args) != 1:
             raise CodegenError("Span construction has no concrete analyzed element type")
+        self._types.require_instance_layout(source_type)
         owner = self.lower_expr(source, provenance)
         length = IRFieldAccess(obj=self.lower_expr(source, provenance), field="len", arrow=True)
         return IRCompoundLiteral(
@@ -2839,10 +2841,11 @@ class ExpressionLowerer:
         if gpu_member is not None:
             return gpu_member
         field_name = provenance.source_field_c_name(node.obj, node.field)
-        if isinstance(node.obj, SelfExpr) and self._session.current_property_backing == node.field:
-            return IRFieldAccess(obj=obj, field=f"_prop_{node.field}", arrow=True)
         resolved_obj_type = self._types.resolve_active_type(obj_type) if obj_type is not None else None
         canonical_obj_type = self._types.canonical_type(resolved_obj_type) if resolved_obj_type is not None else None
+        self._types.require_instance_layout(canonical_obj_type)
+        if isinstance(node.obj, SelfExpr) and self._session.current_property_backing == node.field:
+            return IRFieldAccess(obj=obj, field=f"_prop_{node.field}", arrow=True)
         if canonical_obj_type and self._values.is_string(canonical_obj_type) and node.field == "length":
             self._session.require_helper("__btrc_string_length")
             if node.optional:

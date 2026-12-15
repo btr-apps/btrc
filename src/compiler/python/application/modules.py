@@ -2097,6 +2097,7 @@ class ModularHeaderIndex:
         self.stdlib_groups: set[str] = set()
         self.class_and_interface_owner: dict[str, str] = {}
         self._index_program_symbols(analyzed, groups, facts)
+        self.instance_layout_headers = frozenset(self.inst_header_by_class.values())
         self._prologue_digest_cache = ""
 
     @staticmethod
@@ -2937,7 +2938,9 @@ class ModularHeaderIndex:
                     final_preproc.append(IRInclude(header=hdr, is_system=False))
 
         # Step 8: Generic instance headers (class headers first, then method headers).
-        class_inst_hdrs: set[str] = set()
+        class_inst_hdrs = {
+            self.inst_header_by_class[sym] for sym in unit.required_instance_layouts if sym in self.inst_header_by_class
+        }
         method_inst_hdrs: set[str] = set()
         for hdr in owned_inst_headers:
             if hdr:
@@ -3140,7 +3143,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v2")
+        cls._append_key_field(digest, "m4-headers-v3")
         return digest.hexdigest()
 
     @classmethod
@@ -5009,6 +5012,9 @@ class ModuleUnitCompiler:
         for entry in sorted(extra_includes):
             is_sys = entry.startswith("1:")
             hdr = entry[2:]
+            if not is_sys and hdr in header_index.instance_layout_headers:
+                owned_inst_headers.append(hdr)
+                continue
             inc = IRInclude(header=hdr, is_system=is_sys)
             if inc not in preamble_preproc:
                 preamble_preproc.append(inc)
@@ -5606,11 +5612,15 @@ class ModuleUnitWorker:
                 }
                 | {f"0:{inc.header}" for inc in self._header_index.native_includes}
             )
-            text = (
-                CEmitter().emit_fragment(unit, header_provided, skip_includes, header_guards=True).encode()
-                if kept
-                else ""
-            )
+            text = ""
+            if kept:
+                payload = CEmitter().emit_fragment(unit, header_provided, skip_includes, header_guards=True)
+                # Shard assembly sees the cached C sections, not the typed receiver.
+                layouts = self._header_index.inst_header_by_class
+                payload.extra_includes += tuple(
+                    f"0:{layouts[sym]}" for sym in unit.required_instance_layouts if sym in layouts
+                )
+                text = payload.encode()
             pkg_headers = ()
         else:
             if kept:

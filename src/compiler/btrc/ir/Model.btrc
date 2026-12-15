@@ -2122,6 +2122,9 @@ class IRTemporaryNames {
 }
 
 class IRModule {
+	/* A field projection can require a concrete layout without naming the
+	 * receiver's type in C. Retain its symbol for modular header selection. */
+	public Map<string, bool> requiredInstanceLayouts = {};
 	public Vector<string> archiveErrorClauses = [];
 	public Map<IRNode, string>? archiveEntryRefs = null;
 	public Map<string, IRFunction> errorDefinitions = {};

@@ -3323,10 +3323,19 @@ class ExpressionLowerer {
 		return self.calls.materializeArguments(plan, evaluated);
 	}
 
+	/* Preserve a generic receiver's concrete layout even when C only spells
+	 * the field names, as in owner->items->len. */
+	private void requireInstanceLayout(Node? receiver) {
+		if (self.context.modularHeaders && receiver != null && receiver.genericArgs().length > 0 && self.analyzed.isGenericClass(receiver.base)) {
+			self.context.activeModule().requiredInstanceLayouts.put(TypeIdentity.mangleGenericType(receiver.base, receiver.genericArgs()), true);
+		}
+	}
+
 	/* `Span(values)` over a named Array<T>: its slots and length, read without a retain. */
 	private IRNode? lowerArraySpan(Node node, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		Node? sourceType = self.resolvedExpressionType(node.args().get(0), varTypes);
 		if (sourceType == null || sourceType.base != "Array") { return null; }
+		self.requireInstanceLayout(sourceType);
 		Node spanType = self.operandPlanner.requireType(self.resolvedExpressionType(node, varTypes), node);
 		IRNode owner = self.lowerExpr(node.args().get(0), varTypes, callableFlow);
 		IRNode length = IRNode.fieldAccess(self.lowerExpr(node.args().get(0), varTypes, callableFlow), "len", true);
@@ -3551,6 +3560,7 @@ class ExpressionLowerer {
 						la.push(args.get(0));
 						return IRNode.call("__btrc_string_length", la);
 					}
+					self.requireInstanceLayout(SemanticTypeSystem.resolveTypedefType(at, self.analyzed.typedefTable));
 					return IRNode.fieldAccess(args.get(0), "len", true);
 				}
 			}
@@ -3875,6 +3885,7 @@ class ExpressionLowerer {
 		if (gpuMember != null) { return gpuMember; }
 		Node? resolvedOt = self.cTypes.resolveBodyType(ot, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0);
 		resolvedOt = SemanticTypeSystem.resolveTypedefType(resolvedOt, self.analyzed.typedefTable);
+		self.requireInstanceLayout(resolvedOt);
 		if (resolvedOt != null && self.managedValues.isString(resolvedOt) && node.field == "length") {
 			self.context.referenceHelper("__btrc_string_length");
 			if (node.optional) {

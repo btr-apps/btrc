@@ -3129,6 +3129,7 @@ class CallLowerer:
             helper = "__btrc_string_length"
             self._session.require_helper(helper)
             return IRCall(callee=helper, args=[receiver], helper_ref=helper)
+        self._types.require_instance_layout(receiver_type)
         return IRFieldAccess(obj=receiver, field="len", arrow=True)
 
     def _materialize_builtin_print(self, plan: CallPlan, operands: list[IRExpr]) -> IRExpr:

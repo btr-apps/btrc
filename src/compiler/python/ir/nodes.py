@@ -1698,6 +1698,11 @@ class IRModule(IRNode):
     consulted_sources: set[str] = field(
         default_factory=set, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
     )
+    # A field projection can require a concrete layout without naming the
+    # receiver's type in C. Retain its symbol for modular header selection.
+    required_instance_layouts: set[str] = field(
+        default_factory=set, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
+    )
     # Program definitions visible to this Stage 4 unit through prototypes.
     error_definitions: frozenset[str] = field(
         default_factory=frozenset, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}

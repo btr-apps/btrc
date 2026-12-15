@@ -1267,6 +1267,13 @@ class CTypeLowerer:
         info = self._analyzed.class_table.get(t.base)
         return info is not None and bool(info.generic_params)
 
+    def require_instance_layout(self, concrete: TypeExpr | None) -> None:
+        """Keep a dereferenced canonical receiver's layout visible to its module unit."""
+        if self._session.modular_headers and concrete is not None and self.is_generic_class_type(concrete):
+            self._session.module.required_instance_layouts.add(
+                self._identity.specialization_symbol(concrete.base, concrete.generic_args)
+            )
+
     def is_direct_generic_instance_reference(self, t: TypeExpr | None) -> bool:
         """Whether ``t`` is one generic heap reference, not storage around it."""
         if not self.is_generic_class_type(t) or t.is_array:
