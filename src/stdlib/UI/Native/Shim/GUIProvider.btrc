@@ -48,6 +48,8 @@ class GUIProvider {
 
 	class string toolkitReason() { return ShimToolkits.why; }
 
+	class void arrangeFormControl(IView view, double x, double y, double width, double height) { view.arrange(x, y, width, height); }
+
 	class AppTouchCapability touchCapability() {
 		int bits = btrcShimTouchCapability();
 		return AppTouchCapability((bits & (int)BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT) != 0, (bits & (int)BTRC_SHIM_TOUCH_SUPPORTS_DIRECT) != 0, Strings.copy((char*)btrcShimTouchLimitation()));

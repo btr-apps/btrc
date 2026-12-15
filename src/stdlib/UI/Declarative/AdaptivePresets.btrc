@@ -2025,7 +2025,7 @@ class UIInspectorForm implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			AdaptiveRect? r = snap.findRect(self._mountedRectIds.get(i));
 			if (r != null && r.visible) {
 				view.setVisible(true);
-				view.arrange(r.x, r.y, r.width, r.height);
+				GUI.arrangeFormControl(view, r.x, r.y, r.width, r.height);
 				maxBottom = Math.maxDouble(maxBottom, r.bottom() + self._pad);
 			}
 		}

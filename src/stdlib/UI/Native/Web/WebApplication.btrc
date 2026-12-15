@@ -1666,6 +1666,9 @@ class GUIProvider {
 	/// Why that toolkit was chosen.
 	class string toolkitReason() { return "the DOM is the web's only native toolkit"; }
 
+	/// Browser controls use the column's CSS box directly.
+	class void arrangeFormControl(IView view, double x, double y, double width, double height) { view.arrange(x, y, width, height); }
+
 	/// Initializes the browser DOM bridge and creates a `WebApplication`.
 	class IApplication createApplication(int workCapacity) {
 		if (!btrcWebDomInit()) { throw "Cannot initialize browser DOM provider"; }

@@ -418,7 +418,7 @@ module = "MacOS.GUIProvider"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]"]
+symbols = ["+[NSThread isMainThread]", "-[NSView frameForAlignmentRect:]"]
 os = ["macos"]
 
 [[native.bindings]]

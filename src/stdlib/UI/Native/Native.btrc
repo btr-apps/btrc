@@ -7,6 +7,7 @@ import Library.UI.Native.IApplication;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.BackgroundDispatch;
 import Library.UI.Native.IWindow;
+import Library.UI.Native.IView;
 import Library.UI.Native.IClipboard;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
@@ -188,6 +189,18 @@ class GUI {
 	/// Creates a native selection control with an initially empty option model.
 	@RequireUIThread
 	class ISelect createSelect() { return GUIApplicationSlot.require().createSelect(); }
+
+	/// Aligns the visible edges of a text field or pop-up to a form column.
+	/// The native frame may extend past the column to accommodate decoration.
+	/// Other views keep their ordinary frame. Use arrange() for tight slots.
+	///
+	/// @param view an attached control
+	/// @param x left edge of the column in logical points
+	/// @param y top of the row
+	/// @param width visible column width
+	/// @param height height available to the control
+	@RequireUIThread
+	class void arrangeFormControl(IView view, double x, double y, double width, double height) { GUIProvider.arrangeFormControl(view, x, y, width, height); }
 
 	/// Creates a view that scrolls attached content within its viewport.
 	@RequireUIThread
