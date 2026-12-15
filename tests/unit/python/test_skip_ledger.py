@@ -2160,3 +2160,17 @@ def test_section_9_7_gpu_skip_rules_cover_the_right_runners_and_never_admit_spir
     for runner in ("macos", "macos-hosted", "linux", "linux-devcontainer", "windows"):
         rule = manifests[runner].classify(web_node, web_reason)
         assert rule is not None and rule.id == "target-abi-emscripten-bound", runner
+
+
+def test_digest_skip_requires_both_a_foreign_target_and_its_exact_reader():
+    for runner in ("linux", "linux-hosted", "linux-devcontainer", "macos", "macos-hosted", "windows"):
+        manifest = ExpectedSkipManifest.load(MANIFEST_ROOT / f"{runner}.json")
+        for target, triple in (("linux", "x86_64-unknown-linux-gnu"), ("windows", "x86_64-w64-windows-gnu")):
+            node = "tests/unit/btrc/test_native_digest.py::test_digest_owns_result_and_matches_binary_vectors"
+            reason = f"{target}-x64 needs a header reader configured for {triple}"
+            for frontend in ("reference", "selfhost"):
+                case = f"{node}[{target}-x64-{frontend}-65]"
+                rule = manifest.classify(case, reason)
+                assert (rule is None) == runner.startswith(target), (runner, case)
+                assert manifest.classify(case, "missing native header reader") is None
+                assert manifest.classify(f"{node}[native-{frontend}-65]", reason) is None

@@ -5,6 +5,34 @@
   "description": "GitHub's hosted macos-15 runners: every macos.yml job sets BTRC_TEST_RUNNER=macos-hosted (Stage 38, CL-R-36). A hosted runner expects only platform skips (tests for another OS or toolchain) and hardware skips (a device the image lacks, covered by the acceptance Mac); tests/harness/skips.py enforces both. Classified from macOS runs 37110991739 (main, 5b57618) and 37099829848 (stage30/ci-codex-lanes, 379ab93): unit 86 and btrc 3 skips, the corpus, bootstrap and strict-C11 shards none, all of them platform. Unlike the acceptance Mac, a hosted runner has no capability or runtime-probe rule: macos.yml enables developer mode, so a DAP session skip is a defect, ThreadSanitizer starts there, and clang's ASan+UBSan runtime runs. The two hardware rules matched nothing in those runs.",
   "rules": [
     {
+      "id": "digest-reader-linux-x64",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "nodes": [
+        "*::test_digest_*linux-x64*"
+      ],
+      "reason": "^linux-x64 needs a header reader configured for x86_64-unknown-linux-gnu$",
+      "category": "platform",
+      "covered_by": [
+        "linux-devcontainer"
+      ],
+      "note": "The linux-x64 SHA provider uses its target's instruction headers. This host has a different native reader."
+    },
+    {
+      "id": "digest-reader-windows-x64",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "nodes": [
+        "*::test_digest_*windows-x64*"
+      ],
+      "reason": "^windows-x64 needs a header reader configured for x86_64-w64-windows-gnu$",
+      "category": "platform",
+      "covered_by": [],
+      "note": "The windows-x64 SHA provider uses its target's instruction headers. This host has a different native reader."
+    },
+    {
       "id": "realtime-glibc-count",
       "files": [
         "tests/unit/python/test_native_realtime_pool.py"

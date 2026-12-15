@@ -5,6 +5,31 @@
   "description": "Direct pytest sessions on GitHub's hosted Ubuntu runners, including Android JNI and Windows cross-builds. Native reports separately identify their execution target. Only the exact Windows runtime-only cases below may skip; Android JNI admits no skips. This does not claim podman execution or physical Linux desktop qualification.",
   "rules": [
     {
+      "id": "digest-reader-windows-x64",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "nodes": [
+        "*::test_digest_*windows-x64*"
+      ],
+      "reason": "^windows-x64 needs a header reader configured for x86_64-w64-windows-gnu$",
+      "category": "platform",
+      "covered_by": [],
+      "note": "The windows-x64 SHA provider uses its target's instruction headers. This host has a different native reader."
+    },
+    {
+      "id": "native-digest-macos-only",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "reason": "^native SHA requires macOS and the configured SDK reader$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "CommonCrypto requires the macOS SDK."
+    },
+    {
       "id": "drawn-ui-cross-toolchains",
       "files": [
         "tests/unit/python/test_ui_drawn_compile.py"
