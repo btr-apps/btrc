@@ -1326,9 +1326,9 @@ class CompilationPipeline:
             and options.summaries_dir is None
         ):
             prebuilt = PrebuiltStdlib(source, self.frontend)
-            if allow_prebuilt and modular is not None and module_store is not None:
+            if modular is not None and module_store is not None:
                 started = time.perf_counter()
-                prebuilt.load(module_store, modular_context, input_path)
+                prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt)
                 prebuilt_time = time.perf_counter() - started
 
         original_source = source
@@ -1475,6 +1475,11 @@ class CompilationPipeline:
             if prebuilt and prebuilt.records:
                 return retry_from_source()
             return self._result(source, options, profile, **common)
+
+        if prebuilt and prebuilt.records and not prebuilt.verify(analyzed, prepared_modular_interfaces):
+            if profile is not None:
+                profile["prebuilt-stdlib-miss=dependency"] = prebuilt_time
+            return retry_from_source()
 
         if module_units_active:
             if not source.strict_imports:
