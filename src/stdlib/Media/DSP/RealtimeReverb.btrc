@@ -381,6 +381,89 @@ class RealtimeReverb {
 		return y;
 	}
 
+	// Ambience taps the raw linear delays for the return and feeds their
+	// damped history through the matrix. Select this topology once per pair.
+	@realtime
+	private class void ambienceTank(struct RealtimeReverbState* s, int base, float l, float r) {
+		float c = (float)s->cosine[0];
+		float v = (float)s->sine[0];
+		float p = dspFdnLineSin(c, v, 1);
+		float m = dspFdnLineSin(c, v, 3);
+		float phase[8] = {c, v, -c, -v, p, -m, -p, m};
+		RealtimeReverb.advance(s, 0);
+		s->phaseFrames = (s->phaseFrames + 1) & 255;
+		float wet[8];
+		float h[8];
+		int lineBase = base;
+		for (int i = 0; i < 8; i++) {
+			int length = s->plan.line[i];
+			float delay = s->plan.delay[i] + s->plan.depth * phase[i];
+			wet[i] = RealtimeReverb.tap(s->memory + base, length, s->cursor[i], s->written, delay, REVERB_AMBIENCE);
+			s->low[i] = dspSanitizeSample(s->low[i] + s->plan.damping * (wet[i] - s->low[i]));
+			base += length;
+		}
+		RealtimeReverb.butterfly(s->low, h);
+		for (int i = 0; i < 8; i++) {
+			int cursor = s->cursor[i];
+			int length = s->plan.line[i];
+			float input = ((i & 1) == 0 ? l : r) * 0.5f;
+			float value = dspSanitizeSample(input + h[i] * (DSP_INV_SQRT8 * s->plan.gain[i]));
+			s->memory[lineBase + cursor] = clamp(value, -4.0f, 4.0f);
+			s->cursor[i] = cursor + 1 == length ? 0 : cursor + 1;
+			lineBase += length;
+		}
+		s->wetLeft = (wet[0] + wet[2] - wet[4] + wet[6]) * DSP_INV_SQRT8;
+		s->wetRight = (wet[1] - wet[3] + wet[5] + wet[7]) * DSP_INV_SQRT8;
+	}
+
+	@realtime
+	private class void modulatedTank(struct RealtimeReverbState* s, int base, float l, float r, bool classic) {
+		float c = (float)s->cosine[0];
+		float v = (float)s->sine[0];
+		float wet[8];
+		float h[8];
+		int lineBase = base;
+		for (int i = 0; i < 8; i++) {
+			float phase;
+			if (classic) {
+				phase = dspFdnLineSin(c, v, i);
+			} else {
+				RealtimeReverb.advance(s, i);
+				phase = (float)s->sine[i];
+			}
+			float delay = s->plan.delay[i] + s->plan.depth * phase;
+			float raw = RealtimeReverb.tap(s->memory + base, s->plan.line[i], s->cursor[i], s->written, delay, s->plan.model);
+			base += s->plan.line[i];
+			float weight = s->plan.damping;
+			float low = dspSanitizeSample(classic ? s->low[i] + weight * (raw - s->low[i]) : s->low[i] * weight + raw * (1.0f - weight));
+			s->low[i] = low;
+			wet[i] = classic ? low * s->plan.gain[i] : RealtimeReverb.highPass(s, i, low);
+		}
+		if (classic) { RealtimeReverb.advance(s, 0); }
+		s->phaseFrames = (s->phaseFrames + 1) & 255;
+		RealtimeReverb.butterfly(wet, h);
+		float mid = (l + r) * 0.25f;
+		float side = (l - r) * 0.25f;
+		float injection[8] = {l * 0.35f, r * 0.35f, mid, side, -l * 0.30f, r * 0.30f, -side, mid};
+		for (int i = 0; i < 8; i++) {
+			int cursor = s->cursor[i];
+			float input = classic ? l * DSP_INV_SQRT8 : injection[i];
+			float gain = classic ? 1.0f : s->plan.gain[i];
+			float value = dspSanitizeSample(input + h[i] * DSP_INV_SQRT8 * gain);
+			s->memory[lineBase + cursor] = value;
+			int length = s->plan.line[i];
+			s->cursor[i] = cursor + 1 == length ? 0 : cursor + 1;
+			lineBase += length;
+		}
+		if (classic) {
+			s->wetLeft = RealtimeReverb.highPass(s, 0, (wet[0] + wet[2] - wet[4] - wet[6]) * DSP_INV_SQRT8);
+			s->wetRight = RealtimeReverb.highPass(s, 1, (wet[1] - wet[3] + wet[5] - wet[7]) * DSP_INV_SQRT8);
+		} else {
+			s->wetLeft = (wet[0] + wet[2] - wet[4] + wet[6]) * 0.45f;
+			s->wetRight = (wet[1] - wet[3] + wet[5] + wet[7]) * 0.45f;
+		}
+	}
+
 	/// Render one stereo pair. Feed silence to let a released voice decay.
 	@realtime
 	class struct EffectStereoFrame processFrame(struct RealtimeReverbState* s, float left, float right) {
@@ -443,62 +526,9 @@ class RealtimeReverb {
 			}
 		}
 
-		// Ambience and batch share a quadrature phasor, with different tap order.
-		// Studio advances one independent oscillator per line.
-		float c = (float)s->cosine[0];
-		float v = (float)s->sine[0];
-		int order[8] = {2, 0, 6, 4, 1, 7, 5, 3};
-		float wet[8];
-		float feedback[8];
-		float h[8];
-		int lineBase = base;
-		for (int i = 0; i < 8; i++) {
-			float phase;
-			if (classic || ambience) {
-				phase = dspFdnLineSin(c, v, classic ? i : order[i]);
-			} else {
-				RealtimeReverb.advance(s, i);
-				phase = (float)s->sine[i];
-			}
-			float delay = s->plan.delay[i] + s->plan.depth * phase;
-			float raw = RealtimeReverb.tap(s->memory + base, s->plan.line[i], s->cursor[i], s->written, delay, s->plan.model);
-			base += s->plan.line[i];
-			float weight = s->plan.damping;
-			float low = dspSanitizeSample(classic || ambience ? s->low[i] + weight * (raw - s->low[i]) : s->low[i] * weight + raw * (1.0f - weight));
-			s->low[i] = low;
-			if (ambience) {
-				feedback[i] = low;
-				wet[i] = raw;
-			} else {
-				wet[i] = classic ? low * s->plan.gain[i] : RealtimeReverb.highPass(s, i, low);
-				feedback[i] = wet[i];
-			}
-		}
-		if (classic || ambience) { RealtimeReverb.advance(s, 0); }
-		s->phaseFrames = (s->phaseFrames + 1) & 255;
-		RealtimeReverb.butterfly(feedback, h);
-		float mid = (l + r) * 0.25f;
-		float side = (l - r) * 0.25f;
-		float injection[8] = {l * 0.35f, r * 0.35f, mid, side, -l * 0.30f, r * 0.30f, -side, mid};
-		for (int i = 0; i < 8; i++) {
-			int cursor = s->cursor[i];
-			float input = classic ? l * DSP_INV_SQRT8 : (ambience ? ((i & 1) == 0 ? l : r) * 0.5f : injection[i]);
-			float gain = classic ? 1.0f : s->plan.gain[i];
-			float value = dspSanitizeSample(input + (ambience ? h[i] * (DSP_INV_SQRT8 * gain) : h[i] * DSP_INV_SQRT8 * gain));
-			s->memory[lineBase + cursor] = ambience ? clamp(value, -4.0f, 4.0f) : value;
-			int length = s->plan.line[i];
-			s->cursor[i] = cursor + 1 == length ? 0 : cursor + 1;
-			lineBase += length;
-		}
+		if (ambience) { RealtimeReverb.ambienceTank(s, base, l, r); }
+		else { RealtimeReverb.modulatedTank(s, base, l, r, classic); }
 		if (s->written < s->plan.sampleRate) { s->written++; }
-		if (classic) {
-			s->wetLeft = RealtimeReverb.highPass(s, 0, (wet[0] + wet[2] - wet[4] - wet[6]) * DSP_INV_SQRT8);
-			s->wetRight = RealtimeReverb.highPass(s, 1, (wet[1] - wet[3] + wet[5] - wet[7]) * DSP_INV_SQRT8);
-		} else {
-			float level = ambience ? DSP_INV_SQRT8 : 0.45f;
-			s->wetLeft = (wet[0] + wet[2] - wet[4] + wet[6]) * level;
-			s->wetRight = (wet[1] - wet[3] + wet[5] + wet[7]) * level;
-		}
 		output.left = dspSanitizeSample(left * (1.0f - mix) + s->wetLeft * mix);
 		output.right = dspSanitizeSample(right * (1.0f - mix) + s->wetRight * mix);
 		return output;
