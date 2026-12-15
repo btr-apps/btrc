@@ -106,6 +106,32 @@ class NativePlanError(ValueError):
     """A plan or build input violated the closed adapter contract."""
 
 
+@dataclass(frozen=True, slots=True)
+class ModularSections:
+    """Keep modular application roots while the linker discards unused library code."""
+
+    compile_flags: tuple[str, ...] = ()
+    link_flags: tuple[str, ...] = ()
+
+    @classmethod
+    def for_output(cls, plan: NativeBuildPlan, output_kind: str) -> ModularSections:
+        # A library's clients are unknown. Only a final executable with the
+        # compiler's complete root set can discard unreferenced definitions.
+        if output_kind != "executable" or plan.module_roots is None:
+            return cls()
+        roots = sorted(set(plan.module_roots).union(plan.exports))
+        if plan.operating_system in APPLE_OPERATING_SYSTEMS:
+            # Mach-O already divides generated code and data by symbol.
+            return cls(link_flags=("-Wl,-dead_strip", *(f"-Wl,-u,_{name}" for name in roots)))
+        sections = ("-ffunction-sections", "-fdata-sections")
+        if plan.row.sysroot_kind == "windows-sdk":
+            return cls(sections, ("-Wl,/OPT:REF", *(f"-Wl,/INCLUDE:{name}" for name in roots)))
+        if plan.operating_system in {"android", "linux", "windows"}:
+            # GCC, clang and Zig's Linux and MinGW drivers all accept -u.
+            return cls(sections, ("-Wl,--gc-sections", *(f"-Wl,-u,{name}" for name in roots)))
+        return cls()
+
+
 class SharedExports:
     """What makes a shared library's @export functions its only visible symbols.
 
@@ -2898,6 +2924,7 @@ class NativePlanBuilder:
                 else tools["cxx" if plan.linker_language == "c++" else "cc"]
             )
             apple = plan.operating_system in APPLE_OPERATING_SYSTEMS
+            sections = ModularSections.for_output(plan, output_kind)
             pic_flags = (
                 ("-fPIC",) if output_kind == "shared" and plan.operating_system not in {"windows", "web"} else ()
             )
@@ -3064,6 +3091,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *defines,
                                 *package_compile,
+                                *sections.compile_flags,
                                 *TargetToolchain.optimization_flags(generated_level),
                                 *compile_flags,
                                 "-c",
@@ -3186,6 +3214,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *_stdlib_defines(),
                                 *package_compile,
+                                *sections.compile_flags,
                                 *TargetToolchain.optimization_flags(stdlib_level),
                                 *compile_flags,
                                 "-c",
@@ -3415,6 +3444,7 @@ class NativePlanBuilder:
                             *toolchain.arguments,
                             *target_link_flags,
                             *shared_flags,
+                            *sections.link_flags,
                             *(str(path) for path in objects),
                             *(str(lib) for lib in archive_libraries),
                             *package_link,
@@ -4381,7 +4411,7 @@ class _DarwinLinkReceipt:
                     )
                 ):
                     index += 1
-                elif arg in scalar:
+                elif arg in scalar or (arg == "-u" and C_IDENTIFIER.fullmatch(expanded[index + 1])):
                     index += 2
                 elif arg == "-platform_version":
                     index += 4
