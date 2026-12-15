@@ -25,13 +25,19 @@ symbols = [
 	"btrcStreamOpen", "btrcStreamClose", "btrcStreamSetBudget",
 	"btrcStreamSourceOpen", "btrcStreamDecoder", "btrcStreamFrames", "btrcStreamInvalidate", "btrcStreamSourceClose",
 	"btrcStreamGroupOpen", "btrcStreamGroupClose", "btrcStreamWindow", "btrcStreamBeginSpans", "btrcStreamAddSpan",
+	"btrcStreamPrepareSpans", "btrcStreamCancelSpans", "btrcStreamReadRange", "btrcStreamReaderVersion",
 	"btrcStreamCommitSpans", "btrcStreamPin", "btrcStreamCue", "btrcStreamReaderOpen", "btrcStreamReaderClose",
 	"btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric", "btrcStreamReadPcm", "btrcStreamPrefetch",
 	"btrcStreamPlan", "btrcStreamSlot", "btrcStreamDeadline", "btrcStreamJobDecoder", "btrcStreamJobStart",
 	"btrcStreamJobFrames", "btrcStreamJobChannel", "btrcStreamComplete"
 ]
 read-only-borrows = ["btrcStreamSourceOpen.key", "btrcStreamReadPcm.path"]
-realtime-safe = ["btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric"]
+realtime-safe = ["btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamReadRange", "btrcStreamReaderVersion", "btrcStreamMetric"]
+
+[[native.include-directories]]
+path = "Native"
+modules = ["StreamingCache"]
+os = ["macos", "ios", "linux", "windows", "android", "web"]
 
 [[native.sources]]
 path = "Native/StreamingCache.c"
