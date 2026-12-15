@@ -631,6 +631,14 @@ int main() {
 	string svg = Strings.copy((char*)btrcWebDomElementButtonSvg(cellBtn.elementId()));
 	string rawTxt = Strings.copy((char*)btrcWebDomElementText(cellBtn.elementId()));
 	if (sym != "terminal" || !svg.startsWith("<svg ") || rawTxt == "terminal") { return 16; }
+	double symbolWidth = cellBtn.fittingWidth();
+	cellBtn.arrange(0.0, 0.0, 1.0, 1.0);
+	if (symbolWidth <= 1.0 || cellBtn.fittingWidth() != symbolWidth) { return 160; }
+	cellBtn.setSystemSymbol("");
+	if (!Strings.copy((char*)btrcWebDomElementButtonSymbol(cellBtn.elementId())).isEmpty()) { return 161; }
+	if (!Strings.copy((char*)btrcWebDomElementButtonSvg(cellBtn.elementId())).isEmpty()) { return 162; }
+	cellBtn.setTitle("A longer button title for content measurement");
+	if (cellBtn.fittingWidth() <= symbolWidth || cellBtn.fittingHeight() <= 1.0) { return 163; }
 
 	// 6. WebSlider double-click default reset
 	var slider = WebSlider(0.0, 100.0, 0);

@@ -45,8 +45,9 @@ class ButtonTypography {
 /// line.3.horizontal.decrease, xmark, magnifyingglass, tuningfork,
 /// quote.bubble, terminal, pianokeys, scissors, slider.horizontal.3,
 /// music.note, plus, trash, arrow.uturn.backward, arrow.uturn.forward,
-/// square.and.arrow.up and waveform.path.ecg; a name the provider cannot
-/// draw throws "Native button system symbol is unavailable".
+/// square.and.arrow.up, waveform.path.ecg, line.3.horizontal, square.and.arrow.down,
+/// arrow.counterclockwise, record.circle, record.circle.fill and stop.circle.fill.
+/// A nonempty name the provider cannot draw throws "Native button system symbol is unavailable".
 ///
 /// @example Configure a native toolbar button
 /// ```btrc no-run
@@ -71,7 +72,7 @@ interface IButton extends IView {
 	void setFont(double size);
 	/// Selects centered alignment for the control's text.
 	void setCentered(bool centered);
-	/// Selects a named system symbol. The provider reports an error for unsupported names.
+	/// Selects a named system symbol. An empty string clears the image and preserves the title.
 	void setSystemSymbol(string name);
 	/// Reports whether the active provider can render the named system symbol.
 	bool supportsSystemSymbol(string name);

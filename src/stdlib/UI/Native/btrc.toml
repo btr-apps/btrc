@@ -645,7 +645,7 @@ symbols = [
 	"-[NSButton setFont:]", "+[NSFont systemFontOfSize:]", "-[NSButton setState:]", "-[NSButton state]", "NSControlStateValueOn", "NSControlStateValueOff",
 	"+[NSImage imageWithSystemSymbolName:accessibilityDescription:]", "-[NSButton setImage:]", "-[NSButton setImagePosition:]", "NSImageLeading",
 	"-[NSButton setImageHugsTitle:]", "-[NSButton setAlignment:]", "NSTextAlignmentLeft", "NSTextAlignmentCenter", "-[NSButton setTransparent:]", "-[NSButton setBordered:]",
-	"-[NSButton setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge", "NSImageOnly",
+	"-[NSButton setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge", "NSImageOnly", "NSNoImage",
 	"-[NSButton btrcConfigureTruncation]", "-[NSButton btrcSetButtonRole:bordered:]"
 ]
 os = ["macos"]
@@ -2133,7 +2133,7 @@ symbols = [
 	"btrcWebDomElementSetPixelCursor",
 	"btrcWebDomElementSetFont", "btrcWebDomElementSetText", "btrcWebDomElementSetPlaceholder",
 	"btrcWebDomElementSetTooltip", "btrcWebDomElementSetAccessibilityLabel", "btrcWebDomElementFocus",
-	"btrcWebDomElementSetButtonRole", "btrcWebDomElementSetButtonSymbol", "btrcWebDomElementSetMonospacedDigits", "btrcWebDomElementSetTextColor",
+	"btrcWebDomElementSetButtonRole", "btrcWebDomElementSetButtonSymbol", "btrcWebDomElementButtonSize", "btrcWebDomElementSetMonospacedDigits", "btrcWebDomElementSetTextColor",
 	"btrcWebDomElementSetAlignment", "btrcWebDomElementSetSelected", "btrcWebDomElementSetCentered",
 	"btrcWebDomElementSetWrapping", "btrcWebDomElementSetSecondary", "btrcWebDomElementSetBordered",
 	"btrcWebDomElementSetTransparent", "btrcWebDomElementSetProgressColor",

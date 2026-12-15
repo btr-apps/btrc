@@ -1,6 +1,8 @@
 import Library.Interop.Callback;
 import Library.UI.Native;
 import Library.UI.Native.IButton;
+import Library.UI.Native.ToolbarGroup;
+import Library.UI.Native.ViewportMetrics;
 import Library.Testing;
 
 import ./Probe.btrc;
@@ -15,6 +17,41 @@ class CountedAction implements IButtonAction {
 /* IButton's own state: what is set is what is read, and no setter acts. */
 class ButtonState implements IConformanceCase {
 	public string name() { return "button.state"; }
+
+	private void measuredActions(CountedAction action, CallbackScope scope) {
+		var parent = GUI.createContainer();
+		var group = ToolbarGroup(parent, ControlMetrics.minimumHitTarget());
+		var first = group.appendAction("Count in", "", "Count in before playback", action, scope, title="1234", reserveTitle="1234 5678");
+		var next = GUI.createButton("");
+		next.onAction(action, scope);
+		next.setRole(BUTTON_ROLE_RECORD);
+		next.setSelected(true);
+		group.appendButton(next, "Record", "record.circle", "Start recording");
+		group.move(10.0, 8.0);
+		double reserved = group.widthFor(first);
+		Expect.isTrue(reserved >= first.fittingWidth() && group.fittingHeight() >= next.fittingHeight(), "reserve native size");
+		Expect.isTrue(first.title() == "1234" && first.accessibilityLabel() == "Count in");
+		group.updateAction(first, "Count in", "", "Two bars", title="1234 5678");
+		Expect.isTrue(group.widthFor(first) == reserved, "alternate title fits its original slot");
+		group.updateAction(first, "Choose a preset", "unavailable.test.symbol", "Browse", fallbackTitle="A much longer preset name for testing");
+		Expect.isTrue(first.title() == "A much longer preset name for testing" && first.toolTip() == "Browse");
+		Expect.isTrue(group.widthFor(first) >= first.fittingWidth() && group.offsetFor(next) == ToolbarGroup.padding() + group.widthFor(first) + ToolbarGroup.spacing(), "title growth moves the next action");
+		group.updateAction(next, "Recording", "stop.circle.fill", "Stop recording");
+		Expect.isTrue(next.isSelected() && next.role() == BUTTON_ROLE_RECORD && next.title().isEmpty(), "record state and symbol-only presentation");
+		group.updateAction(next, "More commands", "unavailable.test.symbol", "Open options", fallbackSymbol="gearshape", fallbackTitle="More");
+		Expect.isTrue(next.title().isEmpty(), "try the secondary symbol before text");
+		group.updateAction(next, "More commands", "", "Open options", fallbackTitle="More");
+		Expect.isTrue(next.title() == "More" && next.accessibilityLabel() == "More commands" && next.isSelected());
+		double full = group.fittingWidth();
+		first.setVisible(false);
+		group.move(10.0, 8.0);
+		Expect.isTrue(group.offsetFor(first) < 0.0 && group.offsetFor(next) == ToolbarGroup.padding(), "hidden actions reserve no space");
+		Expect.isTrue(group.fittingWidth() == ToolbarGroup.width(group.widthFor(next), 1));
+		first.setVisible(true);
+		group.move(10.0, 8.0);
+		Expect.isTrue(group.fittingWidth() == full, "restore original slots");
+		parent.close();
+	}
 
 	public void run(Turns turns) {
 		var button = GUI.createButton("Save");
@@ -33,6 +70,7 @@ class ButtonState implements IConformanceCase {
 		Expect.isTrue(button.isSelected());
 		button.setToolTip("Writes every open document");
 		Expect.strEq(button.toolTip(), "Writes every open document");
+		self.measuredActions(action, scope);
 		turns.settle();
 		Expect.intEq((long long)action.count, 0LL, "setting a button's state never invokes its action");
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);

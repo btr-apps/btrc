@@ -212,7 +212,16 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 
 	public void setSystemSymbol(string name) {
 		var button = self.control();
-		if (self._symbol && name != null && name == self._symbolName) { return; }
+		if (name != null && name == self._symbolName) { return; }
+		if (name != null && name.isEmpty()) {
+			button.setImage(null);
+			button.setImagePosition(NSNoImage);
+			if (!self._explicitAlignment) { button.setAlignment(NSTextAlignmentCenter); }
+			self._symbol = false;
+			self._symbolName = "";
+			self._fittingValid = false;
+			return;
+		}
 		var image = NSImage.imageWithSystemSymbolName(AppKitText.nativeValue(name), null);
 		if (image == null) { throw "Native button system symbol is unavailable"; }
 		button.setImage(image);

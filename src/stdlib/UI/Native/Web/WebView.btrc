@@ -1162,6 +1162,8 @@ class WebGrid extends WebDomView implements IGrid {
 class WebButton extends WebDomView implements IButton {
 	private string _title;
 	private string _symbolName = "";
+	private double _naturalWidth = -1.0;
+	private double _naturalHeight = -1.0;
 	private ButtonRole _role = BUTTON_ROLE_DEFAULT;
 	private double _fontSize = 14.0;
 	private bool _fontApplied = false;
@@ -1185,10 +1187,27 @@ class WebButton extends WebDomView implements IButton {
 	/// Reports whether the browser button renderer supports the named portable symbol.
 	class bool symbolSupported(string name) {
 		if (name == null) { return false; }
-		return name == "gearshape" || name == "chevron.left" || name == "chevron.right" || name == "play.fill" || name == "pause.fill" || name == "stop.fill" || name == "waveform" || name == "folder" || name == "paintbrush" || name == "metronome" || name == "repeat" || name == "speaker.wave.2.fill" || name == "speaker.slash.fill" || name == "speedometer" || name == "line.3.horizontal.decrease" || name == "xmark" || name == "magnifyingglass" || name == "tuningfork" || name == "quote.bubble" || name == "terminal" || name == "pianokeys" || name == "scissors" || name == "slider.horizontal.3" || name == "music.note" || name == "plus" || name == "trash" || name == "arrow.uturn.backward" || name == "arrow.uturn.forward" || name == "square.and.arrow.up" || name == "waveform.path.ecg" || name == "line.3.horizontal" || name == "square.and.arrow.down" || name == "arrow.counterclockwise";
+		return name == "record.circle" || name == "record.circle.fill" || name == "stop.circle.fill" || name == "gearshape" || name == "chevron.left" || name == "chevron.right" || name == "play.fill" || name == "pause.fill" || name == "stop.fill" || name == "waveform" || name == "folder" || name == "paintbrush" || name == "metronome" || name == "repeat" || name == "speaker.wave.2.fill" || name == "speaker.slash.fill" || name == "speedometer" || name == "line.3.horizontal.decrease" || name == "xmark" || name == "magnifyingglass" || name == "tuningfork" || name == "quote.bubble" || name == "terminal" || name == "pianokeys" || name == "scissors" || name == "slider.horizontal.3" || name == "music.note" || name == "plus" || name == "trash" || name == "arrow.uturn.backward" || name == "arrow.uturn.forward" || name == "square.and.arrow.up" || name == "waveform.path.ecg" || name == "line.3.horizontal" || name == "square.and.arrow.down" || name == "arrow.counterclockwise";
 	}
 
 	private bool isSupportedSymbol(string name) { return WebButton.symbolSupported(name); }
+
+	private void measure() {
+		self.requireOpen();
+		if (self._naturalWidth >= 0.0) { return; }
+		int width = 0;
+		int height = 0;
+		if (btrcWebDomElementButtonSize(self.elementId(), &width, &height)) {
+			self._naturalWidth = (double)width;
+			self._naturalHeight = (double)height;
+		}
+	}
+
+	/// Native content width independent of the assigned rectangle.
+	public double fittingWidth() { self.measure(); return Math.maxDouble(0.0, self._naturalWidth); }
+
+	/// Native content height independent of the assigned rectangle.
+	public double fittingHeight() { self.measure(); return Math.maxDouble(0.0, self._naturalHeight); }
 
 	/// Returns the visible title of the button.
 	public string title() { self.requireOpen(); return self._title; }
@@ -1199,6 +1218,7 @@ class WebButton extends WebDomView implements IButton {
 		if (title == null) { throw "Button title is missing"; }
 		if (title == self._title) { return; }
 		self._title = title;
+		self._naturalWidth = -1.0;
 		btrcWebDomElementSetText(self.elementId(), title);
 	}
 
@@ -1219,6 +1239,7 @@ class WebButton extends WebDomView implements IButton {
 		double limit = self._bordered ? ButtonTypography.borderedMaximumSize() : ButtonTypography.maximumSize();
 		if (!Math.isFinite(size) || size <= 0.0 || size > limit) { throw "Button font size exceeds supported typography"; }
 		if (self._fontApplied && size == self._fontSize) { return; }
+		self._naturalWidth = -1.0;
 		self._fontSize = size;
 		self._fontApplied = true;
 		btrcWebDomElementSetFont(self.elementId(), size, false);
@@ -1268,6 +1289,9 @@ class WebButton extends WebDomView implements IButton {
 		if (name == "waveform.path.ecg") { return head + "<path d=\"M1.5 8.5h3.2l1.8-5.5 2.5 10 1.8-4.5h3.7\"/>" + tail; }
 		if (name == "line.3.horizontal") { return head + "<path d=\"M2.5 4h11M2.5 8h11M2.5 12h11\"/>" + tail; }
 		if (name == "square.and.arrow.down") { return head + "<path d=\"M8 2.5V10M5.5 7.5L8 10l2.5-2.5M3 7.5V13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7.5\"/>" + tail; }
+		if (name == "record.circle") { return head + "<circle cx=\"8\" cy=\"8\" r=\"7\"/><circle cx=\"8\" cy=\"8\" r=\"3.4\" fill=\"currentColor\" stroke=\"none\"/>" + tail; }
+		if (name == "record.circle.fill") { return head + "<circle cx=\"8\" cy=\"8\" r=\"7\"/><circle cx=\"8\" cy=\"8\" r=\"4.8\" fill=\"currentColor\" stroke=\"none\"/>" + tail; }
+		if (name == "stop.circle.fill") { return head + "<circle cx=\"8\" cy=\"8\" r=\"7\"/><rect x=\"4.9\" y=\"4.9\" width=\"6.2\" height=\"6.2\" rx=\"0.8\" fill=\"currentColor\" stroke=\"none\"/>" + tail; }
 		if (name == "arrow.counterclockwise") { return head + "<path d=\"M3 6.5A5.5 5.5 0 1 1 4.2 12M3 3v3.5h3.5\"/>" + tail; }
 		return "";
 	}
@@ -1281,8 +1305,10 @@ class WebButton extends WebDomView implements IButton {
 	/// Selects a portable system symbol name and renders its inline vector SVG glyph on the button.
 	public void setSystemSymbol(string name) {
 		self.requireOpen();
-		if (name == null || !self.isSupportedSymbol(name)) { throw "Native button system symbol is unavailable"; }
-		string svg = self.symbolSvgMarkup(name);
+		if (name == null || (!name.isEmpty() && !self.isSupportedSymbol(name))) { throw "Native button system symbol is unavailable"; }
+		if (name == self._symbolName) { return; }
+		self._naturalWidth = -1.0;
+		string svg = name.isEmpty() ? "" : self.symbolSvgMarkup(name);
 		self._symbolName = name;
 		btrcWebDomElementSetButtonSymbol(self.elementId(), name, svg);
 		if (self._title.isEmpty() && self.accessibilityLabel().isEmpty()) {
@@ -1296,6 +1322,7 @@ class WebButton extends WebDomView implements IButton {
 	/// Sets the button's semantic role for visual emphasis.
 	public void setRole(ButtonRole role) {
 		self.requireOpen();
+		self._naturalWidth = -1.0;
 		self._role = role;
 		int code = 0;
 		if (role == BUTTON_ROLE_PRIMARY) { code = 1; }
@@ -1330,6 +1357,7 @@ class WebButton extends WebDomView implements IButton {
 		if (bordered && self._fontSize > ButtonTypography.borderedMaximumSize()) {
 			throw "Button font size exceeds bordered typography";
 		}
+		self._naturalWidth = -1.0;
 		self._bordered = bordered;
 		btrcWebDomElementSetBordered(self.elementId(), bordered);
 	}

@@ -2042,6 +2042,32 @@ EM_JS(void, btrcJsElementSetText, (int elementId, int kind, const char* textPtr)
 	}
 });
 
+/* Measure a detached button too, without changing the live element's frame,
+ * focus or visibility. The caller caches both dimensions until its content changes. */
+EM_JS(int, btrcJsButtonSize, (int elementId, int* outW, int* outH), {
+	if (typeof document === "undefined" || !document.body || !window.__btrcWebDom) return 0;
+	var button = window.__btrcWebDom.nodes[elementId];
+	if (!button) return 0;
+	var sample = button.cloneNode(true);
+	sample.removeAttribute("id");
+	sample.setAttribute("aria-hidden", "true");
+	sample.tabIndex = -1;
+	Object.assign(sample.style, {
+		position: "absolute", visibility: "hidden", pointerEvents: "none",
+		left: "0", top: "0", transform: "none", whiteSpace: "nowrap",
+		width: "max-content", height: "max-content"
+	});
+	document.body.appendChild(sample);
+	try {
+		var rect = sample.getBoundingClientRect();
+		HEAP32[outW >> 2] = Math.ceil(rect.width);
+		HEAP32[outH >> 2] = Math.ceil(rect.height);
+		return 1;
+	} finally {
+		sample.remove();
+	}
+});
+
 EM_JS(void, btrcJsElementSetButtonSymbol, (int elementId, const char* namePtr, const char* svgPtr, const char* titlePtr), {
 	if (typeof window === "undefined" || typeof document === "undefined" || !window.__btrcWebDom) return;
 	var el = window.__btrcWebDom.nodes[elementId];
@@ -5190,6 +5216,25 @@ void btrcWebDomElementSetButtonRole(int elementId, int role) {
 	node->buttonRole = (role >= 0 && role <= 3) ? role : 0;
 #ifdef __EMSCRIPTEN__
 	btrcJsElementSetButtonRole(elementId, node->buttonRole);
+#endif
+}
+
+bool btrcWebDomElementButtonSize(int elementId, int* width, int* height) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == NULL || node->kind != BTRC_WEB_DOM_ELEMENT_BUTTON || width == NULL || height == NULL) { return false; }
+#ifdef __EMSCRIPTEN__
+	return btrcJsButtonSize(elementId, width, height) != 0;
+#else
+	/* Match the fixed glyph advance used by btrcHostDrawText. */
+	int glyphH = btrcWebDomCeilPositive(node->fontSize > 7.0 ? node->fontSize * 0.72 : 7.0);
+	if (glyphH < 7) glyphH = 7;
+	int glyphW = btrcWebDomCeilPositive((double)glyphH * 5.0 / 7.0);
+	int count = btrcHostCountUtf8Codepoints(node->text);
+	int gap = glyphW / 4;
+	*width = 4 + count * glyphW + (count > 0 ? (count - 1) * gap : 0);
+	if (node->symbolName[0] != 0) { *width += count > 0 ? 19 : 14; }
+	*height = glyphH < 14 ? 14 : glyphH;
+	return true;
 #endif
 }
 
