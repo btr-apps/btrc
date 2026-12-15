@@ -252,12 +252,13 @@ def test_computed_definitions_share_only_verified_immutable_inputs(tmp_path, mon
     assert records._definitions(str(mutable), digest, "PICK") is None
 
 
-def test_computed_include_follows_its_macro(program):
+@pytest.mark.parametrize("splice", [b"", b"\\\n", b"\\\r\n"], ids=["plain", "lf", "crlf"])
+def test_computed_include_follows_its_macro(program, splice):
     early, late = program.tmp / "early", program.tmp / "late"
     early.mkdir()
     late.mkdir()
     (late / "config.h").write_text("#define VALUE 1\n")
-    (late / "select.h").write_text("#define CONFIG_HEADER <config.h>\n")
+    (late / "select.h").write_bytes(b"#define CONFIG_HEA" + splice + b"DER <config.h>\n")
     program.source.write_text(
         '#include <stdio.h>\n#include "select.h"\n#include CONFIG_HEADER\nint main(void) { printf("%d\\n", VALUE); }\n'
     )

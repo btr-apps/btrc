@@ -5074,6 +5074,9 @@ class _HeaderNames:
     __TIMESTAMP__) reads as None.
     """
 
+    # Older command records may lack the search places of macro names
+    # split across lines. The shared file sets and object format are unchanged.
+    VERSION = 2
     _KEYWORDS = (b"include", b"import", b"embed")
     _COMMENTS = rb"(?:/\*(?:(?!\*/)[^\n])*\*/[ \t]*)*"
     # What may stand between a line's start and a directive keyword: the end
@@ -5206,12 +5209,16 @@ class _HeaderNames:
     @classmethod
     def definitions(cls, data: bytes, macro: str) -> list[tuple[str, str] | None]:
         """Each definition of `macro` in `data`: the header name it spells, or None."""
+        text = cls._spliced(data)
+        token = macro.encode()
+        if token not in text:
+            return []
         pattern = re.compile(
-            rb"^[ \t]*#[ \t]*define[ \t]+" + re.escape(macro.encode()) + rb"(\(|[ \t][^\n]*|$)",
+            rb"^[ \t]*#[ \t]*define[ \t]+" + re.escape(token) + rb"(\(|[ \t][^\n]*|$)",
             re.M,
         )
         found: list[tuple[str, str] | None] = []
-        for match in pattern.finditer(cls._spliced(data)):
+        for match in pattern.finditer(text):
             replacement = cls._COMMENT.sub(b" ", match[1]).strip(b" \t\r")
             name = cls._NAME.fullmatch(replacement)
             found.append(None if match[1].startswith(b"(") or name is None else cls._named(name))
@@ -5385,7 +5392,9 @@ class _DirectRecords:
 
     def lookup(self, identity: dict[str, object]) -> str:
         return hashlib.sha256(
-            _ObjectCache._encoded({"schema": self.SCHEMA, "target": self._target, **identity})
+            _ObjectCache._encoded(
+                {"schema": self.SCHEMA, "target": self._target, "header_names": _HeaderNames.VERSION, **identity}
+            )
         ).hexdigest()
 
     def _read_json(self, path: Path) -> object:
@@ -5625,11 +5634,10 @@ class _DirectRecords:
         if hashlib.sha256(data).hexdigest() != digest:
             return None
         names: list[tuple[str, str]] = []
-        if macro.encode() in data:
-            for name in _HeaderNames.definitions(data, macro):
-                if name is None:
-                    return None
-                names.append(name)
+        for name in _HeaderNames.definitions(data, macro):
+            if name is None:
+                return None
+            names.append(name)
         result = tuple(names)
         if self.immutable(path):
             self._fixed_definitions[key] = result
