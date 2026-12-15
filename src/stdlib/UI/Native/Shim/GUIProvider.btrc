@@ -8,6 +8,7 @@ import Library.UI.Native.IApplication;
 import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.ISwitch;
 import Library.UI.Native.IImageHandle;
+import Library.UI.Native.DirectorySelection;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
 import Library.UI.Native.GUICaptureLayer;
@@ -72,16 +73,7 @@ class GUIProvider {
 
 	class ISegmentedControl createSegmentedControl(IApplication application, Vector<string> labels, int selectedIndex) { return GUIProvider.shimApplication(application).createSegmentedControl(labels, selectedIndex); }
 
-	class string? chooseDirectory(IApplication application, DirectoryPickerRequest request) {
-		var shim = GUIProvider.shimApplication(application);
-		shim.context().requireNoCloseDecision();
-		var window = shim.firstWindow();
-		var pump = (IShimDialogPump?)shim;
-		if (pump == null) { throw "GUI application cannot run native dialogs"; }
-		if (request == null || !request.isValid()) { throw "invalid directory picker request"; }
-		if (pump.isDispatching()) { throw "Native event dispatch is already active"; }
-		return ShimFeatures.chooseDirectory(window, pump, request);
-	}
+	class string? chooseDirectory(IApplication application, DirectoryPickerRequest request) { return DirectorySelection.path(GUIProvider.chooseFile(application, DirectorySelection.open(request))); }
 
 	class Vector<string>? chooseFile(IApplication application, FilePickerRequest request) {
 		var shim = GUIProvider.shimApplication(application);

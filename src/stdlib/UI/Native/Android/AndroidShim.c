@@ -10,6 +10,7 @@
 #include "AndroidShimPrivate.h"
 #include "JavaText.h"
 #include "../Shim/ShimInjectUtil.h"
+#include "../Shim/FolderDialogAdapter.h"
 #include "../Shim/ShimAccessibility.h"
 
 #include <fcntl.h>
@@ -39,12 +40,6 @@ _Static_assert(BTRC_SHIM_WINDOW_MODE_FULL_SCREEN == 0 && BTRC_SHIM_WINDOW_MODE_P
 _Static_assert(BTRC_SHIM_WINDOW_MODE_REQUESTED == 0 && BTRC_SHIM_WINDOW_MODE_USER == 1 && BTRC_SHIM_WINDOW_MODE_FOCUS_LOST == 2 && BTRC_SHIM_WINDOW_MODE_REFUSED == 3, "ShimModes.java's reasons");
 
 enum { BTRC_ANDROID_QUEUE = 16384 };
-
-struct BtrcShimFolderDialog {
-	int id;
-	char* path;
-	bool pathLoaded;
-};
 
 struct BtrcShimFileDialog {
 	int id;
@@ -873,69 +868,6 @@ bool btrcShimPushWake(void) {
 
 /* Android brings an activity forward only at the person's request. */
 bool btrcShimApplicationActivate(void) { return false; }
-
-/* Directory selection uses Storage Access Framework ACTION_OPEN_DOCUMENT_TREE. */
-BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title) {
-	(void)window;
-	(void)initialDirectory;
-	JNIEnv* env = btrcAndroidEnv();
-	if (env == NULL || btrcAndroidShim == NULL) {
-		btrcAndroidFail("Android UI is not attached");
-		return NULL;
-	}
-	jmethodID method = btrcAndroidMethod(env, btrcAndroidShim, "openFolderDialog", "(Ljava/lang/String;)I");
-	jstring jTitle = btrcAndroidString(env, title);
-	jint id = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, jTitle);
-	(*env)->DeleteLocalRef(env, jTitle);
-	if (btrcAndroidFailed(env) || id <= 0) {
-		btrcAndroidFail("Android folder picker failed to open");
-		return NULL;
-	}
-	BtrcShimFolderDialog* dialog = calloc(1, sizeof *dialog);
-	if (dialog == NULL) { return NULL; }
-	dialog->id = (int)id;
-	return dialog;
-}
-
-static void btrcAndroidCopyFileDialogError(JNIEnv* env, int id);
-
-int btrcShimFolderDialogState(BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL) { return 3; }
-	JNIEnv* env = btrcAndroidEnv();
-	if (env == NULL || btrcAndroidShim == NULL) { return 3; }
-	jmethodID method = btrcAndroidMethod(env, btrcAndroidShim, "fileDialogState", "(I)I");
-	jint state = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, (jint)dialog->id);
-	if (btrcAndroidFailed(env)) { return 3; }
-	if (state == 1 && !dialog->pathLoaded) {
-		dialog->pathLoaded = true;
-		jmethodID atMethod = btrcAndroidMethod(env, btrcAndroidShim, "fileDialogPathAt", "(II)Ljava/lang/String;");
-		jstring value = (jstring)(*env)->CallStaticObjectMethod(env, btrcAndroidShim, atMethod, (jint)dialog->id, (jint)0);
-		if (!btrcAndroidFailed(env) && value != NULL) {
-			dialog->path = btrcAndroidText(env, value);
-			(*env)->DeleteLocalRef(env, value);
-		}
-	} else if (state == 3 || state == 4) {
-		btrcAndroidCopyFileDialogError(env, dialog->id);
-		return 3;
-	}
-	return (int)state;
-}
-
-const char* btrcShimFolderDialogPath(const BtrcShimFolderDialog* dialog) {
-	return (dialog == NULL || dialog->path == NULL) ? "" : dialog->path;
-}
-
-void btrcShimFolderDialogRelease(BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL) { return; }
-	JNIEnv* env = btrcAndroidEnv();
-	if (env != NULL && btrcAndroidShim != NULL && dialog->id > 0) {
-		jmethodID method = btrcAndroidMethod(env, btrcAndroidShim, "fileDialogRelease", "(I)V");
-		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)dialog->id);
-		btrcAndroidFailed(env);
-	}
-	free(dialog->path);
-	free(dialog);
-}
 
 BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* window, int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories) {
 	(void)window;

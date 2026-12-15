@@ -10,6 +10,7 @@
 #include "Clipboard.h"
 #include "TextField.h"
 #include "../../Shim/ShimInjectUtil.h"
+#include "../../Shim/FolderDialogAdapter.h"
 #include "../../Shim/ShimAccessibility.h"
 #include "../../EmbeddedWebHost/BtrcEmbeddedWebHost.h"
 #include <errno.h>
@@ -243,18 +244,8 @@ void btrcShimWindowEndBatchUpdates(BtrcShimWindow *window) {
     btrcWaylandWindowEndBatch(window->native);
 }
 
-/* Directory selection on Linux uses org.freedesktop.portal.FileChooser via
- * Linux.PortalDirectoryPickerProvider; no toolkit folder dialog exists here. */
-BtrcShimFolderDialog *btrcShimFolderDialogOpen(BtrcShimWindow *window, const char *initialDirectory, const char *title) {
-    (void)window;
-    (void)initialDirectory;
-    (void)title;
-    return NULL;
-}
-int btrcShimFolderDialogState(BtrcShimFolderDialog *dialog) { (void)dialog; return 3; }
-const char *btrcShimFolderDialogPath(const BtrcShimFolderDialog *dialog) { (void)dialog; return ""; }
-void btrcShimFolderDialogRelease(BtrcShimFolderDialog *dialog) { (void)dialog; }
-
+/* Linux file and folder selection use org.freedesktop.portal.FileChooser via
+ * Linux.PortalFilePickerProvider; Wayland has no built-in chooser. */
 BtrcShimFileDialog *btrcShimFileDialogOpen(BtrcShimWindow *window, int mode, const char *title, const char *initialDirectory, const char *defaultName, const char *filters, bool canCreateDirectories) {
     (void)window;
     (void)mode;

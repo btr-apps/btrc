@@ -1,0 +1,27 @@
+import Library.Core.Collections.Vector;
+import Library.UI.Native.IDirectoryPicker;
+import Library.UI.Native.IFilePicker;
+
+/* The directory API is the single-folder form of the file chooser. Only the
+ * public result differs: dismissing returns null, selecting returns a path. */
+class DirectorySelection implements IFilePickerHandler {
+	private IDirectoryPickerHandler _handler;
+
+	public DirectorySelection(IDirectoryPickerHandler handler) {
+		if (handler == null) { throw "directory picker requires a completion handler"; }
+		self._handler = handler;
+	}
+
+	class FilePickerRequest open(DirectoryPickerRequest request) {
+		if (request == null || !request.isValid()) { throw "invalid directory picker request"; }
+		return FilePickerRequest.openDirectory(request.title, request.initialDirectory);
+	}
+
+	class string? path(Vector<string>? paths) {
+		if (paths == null) { return null; }
+		if (paths.length != 1 || paths.get(0).isEmpty()) { throw "directory picker requires one selected path"; }
+		return paths.get(0);
+	}
+
+	public void filePickerCompleted(Vector<string>? paths) { self._handler.directoryPickerCompleted(DirectorySelection.path(paths)); }
+}

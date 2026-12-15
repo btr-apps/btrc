@@ -245,7 +245,7 @@ BtrcMacFilePickerResult* btrcMacFilePickerRun(
 				mode, title, prompt, initialDirectory, defaultName, filters,
 				canCreateDirectories, maximumPathBytes, &panel, &openPanel, &allowsMultiple
 			);
-			if (failure != NULL) { return failure; }
+			if (failure != NULL || panel == nil) { return failure; }
 			NSModalResponse response = [panel runModal];
 			return collectPanelResult(panel, openPanel, allowsMultiple, maximumPathBytes, response);
 		} @catch (NSException* exception) {
@@ -312,7 +312,7 @@ BtrcMacFilePickerSession* btrcMacFilePickerStartAsync(
 				mode, title, prompt, initialDirectory, defaultName, filters,
 				canCreateDirectories, maximumPathBytes, &panel, &openPanel, &allowsMultiple
 			);
-			if (failure != NULL) {
+			if (failure != NULL || panel == nil) {
 				session->result = failure;
 				return session;
 			}
@@ -335,6 +335,13 @@ BtrcMacFilePickerSession* btrcMacFilePickerStartAsync(
 			return session;
 		} @catch (NSException* exception) {
 			const char* reason = [[exception reason] UTF8String];
+			/* beginWithCompletionHandler: threw before it could own its reference. */
+			if (session->refCount == 2) {
+				[session->panel release];
+				session->panel = nil;
+				dropSessionRef(session);
+			}
+			btrcMacFilePickerRelease(session->result);
 			session->result = makeResult(3, reason != NULL && reason[0] != '\0' ? reason : "file picker raised a native exception");
 			return session;
 		}
@@ -344,36 +351,17 @@ BtrcMacFilePickerSession* btrcMacFilePickerStartAsync(
 int btrcMacFilePickerAsyncState(const BtrcMacFilePickerSession* session) {
 	if (session == NULL) { return 3; }
 	if (session->cancelled) { return 2; }
-	if (session->result == NULL) { return 0; }
+	if (session->result == NULL) { return session->panel == nil ? 3 : 0; }
 	return session->result->state;
 }
 
-int btrcMacFilePickerAsyncPathCount(const BtrcMacFilePickerSession* session) {
-	if (session == NULL || session->result == NULL) { return 0; }
-	return btrcMacFilePickerPathCount(session->result);
-}
-
-const char* btrcMacFilePickerAsyncPathAt(const BtrcMacFilePickerSession* session, int index) {
-	if (session == NULL || session->result == NULL) { return ""; }
-	return btrcMacFilePickerPathAt(session->result, index);
-}
-
-const char* btrcMacFilePickerAsyncError(const BtrcMacFilePickerSession* session) {
-	if (session == NULL || session->result == NULL) { return ""; }
-	return btrcMacFilePickerError(session->result);
-}
-
-void btrcMacFilePickerAsyncCancel(BtrcMacFilePickerSession* session) {
-	if (session == NULL || session->cancelled) { return; }
-	session->cancelled = true;
-	NSSavePanel* panel = session->panel;
-	if (panel != nil) {
-		[panel cancel:nil];
-	}
+BtrcMacFilePickerResult* btrcMacFilePickerAsyncResult(const BtrcMacFilePickerSession* session) {
+	return session == NULL ? NULL : session->result;
 }
 
 void btrcMacFilePickerAsyncRelease(BtrcMacFilePickerSession* session) {
 	if (session == NULL) { return; }
-	btrcMacFilePickerAsyncCancel(session);
+	session->cancelled = true;
+	if (session->panel != nil) { [session->panel cancel:nil]; }
 	dropSessionRef(session);
 }

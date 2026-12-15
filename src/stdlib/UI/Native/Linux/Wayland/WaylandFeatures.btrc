@@ -9,9 +9,8 @@ import Library.UI.Native.Shim.ShimContext;
 import Library.UI.Native.Shim;
 import Library.UI.Native.Shim.DialogPump;
 import Library.UI.Native.Shim.ShimWindow;
-import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
-import Library.UI.Native.Linux.PortalDirectoryPickerProvider;
+import Library.UI.Native.Linux.PortalFilePickerProvider;
 import Library.UI.Native.App;
 import Library.UI.Fonts.Linux.Fonts.SystemTextABI;
 import Library.UI.Native.Shim.ShimToolkits;
@@ -47,11 +46,7 @@ class ShimFeatures {
 		if (btrcWaylandShowAlert(window, title, message) == 0) { throw "Cannot display native Wayland alert"; }
 	}
 
-	class string? chooseDirectory(ShimWindow? window, IShimDialogPump pump, DirectoryPickerRequest request) { return DirectoryPickerProvider.choose(window, pump, request); }
+	class Vector<string>? chooseFile(ShimWindow? window, IShimDialogPump pump, FilePickerRequest request) { return PortalFilePickerProvider.chooseFile(window, pump, request); }
 
-	class ICallbackRegistration chooseDirectoryAsync(ShimWindow? window, IShimDialogPump pump, IApplication application, DirectoryPickerRequest request, IDirectoryPickerHandler handler, CallbackScope owner) { return DirectoryPickerProvider.chooseAsync(window, pump, application, request, handler, owner); }
-
-	class Vector<string>? chooseFile(ShimWindow? window, IShimDialogPump pump, FilePickerRequest request) { return DirectoryPickerProvider.chooseFile(window, pump, request); }
-
-	class ICallbackRegistration chooseFileAsync(ShimWindow? window, IShimDialogPump pump, IApplication application, FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) { return DirectoryPickerProvider.chooseFileAsync(window, pump, application, request, handler, owner); }
+	class ICallbackRegistration chooseFileAsync(ShimWindow? window, IShimDialogPump pump, IApplication application, FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) { return PortalFilePickerProvider.chooseFileAsync(window, pump, application, request, handler, owner); }
 }

@@ -4,6 +4,7 @@
  * set to use it. An alert runs the loop until it is answered, as the shim's
  * contract says; a file dialog is a transaction BTRC polls. */
 #include "Qt.h"
+#include "../../Shim/FolderDialogAdapter.h"
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QInputDialog>
 #include <QtWidgets/QLineEdit>
@@ -62,10 +63,6 @@ struct BtrcShimFileDialog {
 	int owners = 1;
 	QStringList paths;
 	QList<QByteArray> encoded;
-};
-
-struct BtrcShimFolderDialog {
-	BtrcShimFileDialog* dialog = nullptr;
 };
 
 static void releaseDialog(BtrcShimFileDialog* dialog) {
@@ -145,20 +142,4 @@ const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index
 
 void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
 	if (dialog != nullptr) { releaseDialog(dialog); }
-}
-
-BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title) {
-	auto* folder = new BtrcShimFolderDialog;
-	folder->dialog = btrcShimFileDialogOpen(window, OPEN_DIRECTORY, title, initialDirectory, "", "", true);
-	return folder;
-}
-
-int btrcShimFolderDialogState(BtrcShimFolderDialog* folder) { return folder == nullptr ? 3 : btrcShimFileDialogState(folder->dialog); }
-
-const char* btrcShimFolderDialogPath(const BtrcShimFolderDialog* folder) { return folder == nullptr ? "" : btrcShimFileDialogPathAt(folder->dialog, 0); }
-
-void btrcShimFolderDialogRelease(BtrcShimFolderDialog* folder) {
-	if (folder == nullptr) { return; }
-	btrcShimFileDialogRelease(folder->dialog);
-	delete folder;
 }

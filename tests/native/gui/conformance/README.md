@@ -102,7 +102,7 @@ An alert and the folder chooser run a loop of their own, so the program that
 opened one cannot press its keys. `probes/shim/ModalProbe.h` starts a helper
 thread that presses Escape, with the same real input as the rest of the
 probe, to whatever window is in front, until the modal has returned
-(`Modals/ShimCases.btrc`; the cases need `modal`). Android has no folder to
+(`Modal.btrc`; the cases need `modal`). Android has no folder to
 choose by path: its case holds the chooser to saying so.
 `IApplication.pollClose` is the application's own to call: `app.run` quits
 while a GPU view's work is in flight, so the loop has to poll the close to

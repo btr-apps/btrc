@@ -473,7 +473,7 @@ bool btrcShimPushWake(void);
  * window is shown, or the platform lets no app take the front. */
 bool btrcShimApplicationActivate(void);
 
-/* One folder-dialog transaction: 0 while pending, then 1 selected,
+/* Toolkit ABI v1 adapter for single-directory selection: 0 while pending, then 1 selected,
  * 2 cancelled, 3 failed. The caller releases what Open returned. */
 typedef struct BtrcShimFolderDialog BtrcShimFolderDialog;
 BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title);

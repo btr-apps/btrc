@@ -37,42 +37,16 @@ class ShimAsyncFilePicker implements ICallbackRegistration, IApplicationWork {
 			self.schedulePoll(0.016);
 			return;
 		}
+		var handler = self._handler;
+		self._handler = null;
 		Vector<string>? paths = null;
-		string failure = "";
 		try {
-			if (state == 1) {
-				int count = btrcShimFileDialogPathCount(self._dialog);
-				Vector<string> collected = [];
-				for (int index = 0; index < count; index++) {
-					string path = Strings.copy((char*)btrcShimFileDialogPathAt(self._dialog, index));
-					if (path.isEmpty()) {
-						failure = "file picker selected an empty path";
-						break;
-					}
-					collected.push(path);
-				}
-				if (failure.isEmpty()) {
-					if (collected.isEmpty()) { failure = "file picker selected no path"; }
-					else if (!self._allowsMultiple && collected.length > 1) { failure = "file picker returned multiple paths for a single-selection request"; }
-					else { paths = collected; }
-				}
-			} else if (state == 2) {
-				paths = null;
-			} else if (state == 4) {
-				string detail = Strings.copy((char*)btrcShimError());
-				failure = detail.isEmpty() ? "file picker mode is unavailable" : detail;
-			} else {
-				string detail = Strings.copy((char*)btrcShimError());
-				failure = detail.isEmpty() ? "file picker failed" : "file picker failed: " + detail;
-			}
+			paths = ShimFilePicker.readResult(self._dialog, state, self._allowsMultiple);
 		} finally {
 			btrcShimFileDialogRelease(self._dialog);
 			self._dialog = null;
 			self._open = false;
 		}
-		var handler = self._handler;
-		self._handler = null;
-		if (!failure.isEmpty()) { throw failure; }
 		if (handler != null) { self.notifyHandler(handler, paths); }
 	}
 
@@ -109,36 +83,45 @@ class ShimFilePicker implements IFilePicker {
 		self._application = application;
 	}
 
+	private BtrcShimFileDialog* openDialog(FilePickerRequest request) {
+		var parent = self._parent;
+		var dialog = btrcShimFileDialogOpen(parent != null && parent.isOpen() ? parent.nativeWindow() : null, (int)request.mode, request.title, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, request.encodedFilters(), request.canCreateDirectories);
+		if (dialog == null) {
+			string detail = Strings.copy((char*)btrcShimError());
+			throw detail.isEmpty() ? "file picker is unavailable" : detail;
+		}
+		return dialog;
+	}
+
+	class Vector<string>? readResult(BtrcShimFileDialog* dialog, int state, bool allowsMultiple) {
+		if (state == 2) { return null; }
+		if (state != 1) {
+			string detail = Strings.copy((char*)btrcShimError());
+			if (state == 4) { throw detail.isEmpty() ? "file picker mode is unavailable" : detail; }
+			throw detail.isEmpty() ? "file picker failed" : f"file picker failed: {detail}";
+		}
+		int count = btrcShimFileDialogPathCount(dialog);
+		if (count <= 0) { throw "file picker selected no path"; }
+		if (!allowsMultiple && count > 1) { throw "file picker returned multiple paths for a single-selection request"; }
+		Vector<string> paths = [];
+		for (int index = 0; index < count; index++) {
+			string path = Strings.copy((char*)btrcShimFileDialogPathAt(dialog, index));
+			if (path.isEmpty()) { throw "file picker selected an empty path"; }
+			paths.push(path);
+		}
+		return paths;
+	}
+
 	@AllowUIBlocking
 	private Vector<string>? runDialog(BtrcShimFileDialog* dialog, FilePickerRequest request) {
 		try {
-			while (btrcShimFileDialogState(dialog) == 0) {
+			int state = btrcShimFileDialogState(dialog);
+			while (state == 0) {
 				if (self._pump.quitRequested()) { return null; }
 				self._pump.pumpOnce(50);
+				state = btrcShimFileDialogState(dialog);
 			}
-			int state = btrcShimFileDialogState(dialog);
-			if (state == 1) {
-				int count = btrcShimFileDialogPathCount(dialog);
-				Vector<string> paths = [];
-				for (int index = 0; index < count; index++) {
-					string path = Strings.copy((char*)btrcShimFileDialogPathAt(dialog, index));
-					if (path.isEmpty()) {
-						throw "file picker selected an empty path";
-					}
-					paths.push(path);
-				}
-				if (paths.isEmpty()) { throw "file picker selected no path"; }
-				if (!request.allowsMultiple() && paths.length > 1) { throw "file picker returned multiple paths for a single-selection request"; }
-				return paths;
-			} else if (state == 2) {
-				return null;
-			} else if (state == 4) {
-				string detail = Strings.copy((char*)btrcShimError());
-				throw detail.isEmpty() ? "file picker mode is unavailable" : detail;
-			} else {
-				string detail = Strings.copy((char*)btrcShimError());
-				throw detail.isEmpty() ? "file picker failed" : "file picker failed: " + detail;
-			}
+			return ShimFilePicker.readResult(dialog, state, request.allowsMultiple());
 		} finally { btrcShimFileDialogRelease(dialog); }
 	}
 
@@ -148,12 +131,7 @@ class ShimFilePicker implements IFilePicker {
 		if (self._pump.isDispatching()) { throw "Native event dispatch is already active"; }
 		var parent = self._parent;
 		if (parent != null && !parent.isOpen()) { return null; }
-		var dialog = btrcShimFileDialogOpen(parent == null ? null : parent.nativeWindow(), (int)request.mode, request.title, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, request.encodedFilters(), request.canCreateDirectories);
-		if (dialog == null) {
-			string detail = Strings.copy((char*)btrcShimError());
-			throw detail.isEmpty() ? "file picker is unavailable" : detail;
-		}
-		return self.runDialog(dialog, request);
+		return self.runDialog(self.openDialog(request), request);
 	}
 
 	public ICallbackRegistration chooseFileAsync(FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) {
@@ -164,12 +142,7 @@ class ShimFilePicker implements IFilePicker {
 		if (!owner.isOpen()) { throw "file picker callback scope is closing"; }
 		var boundApplication = self._application;
 		IApplication application = boundApplication != null ? boundApplication : GUIApplicationSlot.require();
-		var parent = self._parent;
-		var dialog = btrcShimFileDialogOpen(parent != null && parent.isOpen() ? parent.nativeWindow() : null, (int)request.mode, request.title, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, request.encodedFilters(), request.canCreateDirectories);
-		if (dialog == null) {
-			string detail = Strings.copy((char*)btrcShimError());
-			throw detail.isEmpty() ? "file picker is unavailable" : detail;
-		}
+		var dialog = self.openDialog(request);
 		var registration = ShimAsyncFilePicker(application, handler, dialog, request.allowsMultiple());
 		try {
 			owner.track(registration);

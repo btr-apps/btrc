@@ -1549,10 +1549,6 @@ public final class Shim {
         return treeUri.toString();
     }
 
-    static int openFolderDialog(final String title) {
-        return openFileDialog(3, title, "");
-    }
-
     private static String[] mimeTypesFromFilters(String filters) {
         if (filters == null || filters.isEmpty()) {
             return new String[0];
