@@ -1397,6 +1397,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("supportsVirtualPorts", "bool", "method", (), "Whether this platform's MIDI service lets a program create ports."),
         BuiltinMemberSpec("watchDevices", "MidiDeviceWatcherOpenResult", "method", (), "Starts watching for ports arriving and leaving."),
         BuiltinMemberSpec("backendName", "string", "method", (), "The name of the platform's MIDI service: \"CoreMIDI\", \"ALSA sequencer\", \"WinMM\", \"AMidi\" or \"Web MIDI\"."),
+        BuiltinMemberSpec("receive", "struct MidiMessage", "method", (("struct MidiRealtimeQueue", "queue"),), "Takes the oldest message by value without waiting. An empty or null queue returns a zeroed message of kind MIDI_MESSAGE_NONE. Check the kind, since an aborted System Exclusive chunk can have length zero."),
         BuiltinMemberSpec("tryReceive", "bool", "method", (("struct MidiRealtimeQueue", "queue"), ("struct MidiMessage*", "message"),), "Takes the oldest message from an input's queue, in a realtime callback. It does not lock, allocate or block."),
         BuiltinMemberSpec("pendingMessages", "uint", "method", (("struct MidiRealtimeQueue", "queue"),), "How many messages an input's queue holds now."),
         BuiltinMemberSpec("hostNanoseconds", "unsigned long long", "method", (), "The current time on the clock that stamps messages, in nanoseconds. The same clock stamps `AudioBlockView.hostNanoseconds`."),
@@ -1527,6 +1528,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("locatePosition", "struct StreamingSamplePosition", "method", (("long long", "frame"), ("int", "fromRate"), ("int", "toRate"),), "Returns the whole source frame and its interpolation fraction without raw pointers."),
         BuiltinMemberSpec("read", "int", "method", (("struct StreamingReaderView", "reader"), ("long long", "frame"), ("float*", "left"), ("float*", "right"), ("int", "frames"),), "Copies the resident prefix into stereo buffers and clears the rest."),
         BuiltinMemberSpec("readInto", "int", "method", (("struct StreamingReaderView", "reader"), ("long long", "frame"), ("Span<float>", "left"), ("Span<float>", "right"),), "Copies the resident prefix into stereo spans and clears the rest."),
+        BuiltinMemberSpec("readRange", "int", "method", (("struct StreamingReaderView", "reader"), ("long long", "firstFrame"), ("Span<float>", "left"), ("Span<float>", "right"),), "Reads the common length of two mixer spans. Preroll and frames past the end are silent. A missing block silences only its own samples so a resident block later in the same callback still plays."),
     )),
     ("HTTP", (
         BuiltinMemberSpec("get", "HTTPClientResponse", "method", (("string", "url"), ("int", "timeoutSecs"),), "Performs a synchronous HTTP GET request to `url`."),

@@ -17542,6 +17542,41 @@ name = "textureFormatForDepth"
 doc = "The texture format of a depth attachment. Throws for GPU_DEPTH_NONE."
 
 [[members]]
+type = "GPUWorkerContext"
+name = "cancel"
+doc = "Drops pending work. Keep polling until the slot retires before reusing the job's resources."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "close"
+doc = "Cancels and drains the slot at teardown. May wait for a running callback."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "poll"
+doc = "Advances the operation without waiting for the CPU task or GPU."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "readback"
+doc = "Issues an asynchronous RGBA8 read into the reserved pixel pack buffer."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "result"
+doc = "The handler's return code, valid only after poll reports GPU_WORKER_READY."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "shareCurrent"
+doc = "Opens a surfaceless sibling of the current CGL, desktop EGL or direct GLX context."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "submit"
+doc = "Runs a job with the shared GL context current. The job must leave it current."
+
+[[members]]
 type = "GUI"
 name = "activateApplication"
 doc = "Brings the application forward: unhides it, raises and focuses its frontmost window, and restores that window when every window is minimized. Call it when the person asked for the app, such as after a choice in its tray menu; systems refuse focus to an app the person did not just use."
@@ -28188,6 +28223,11 @@ doc = "How many messages an input's queue holds now."
 
 [[members]]
 type = "Midi"
+name = "receive"
+doc = "Takes the oldest message by value without waiting. An empty or null queue returns a zeroed message of kind MIDI_MESSAGE_NONE. Check the kind, since an aborted System Exclusive chunk can have length zero."
+
+[[members]]
+type = "Midi"
 name = "supportsVirtualPorts"
 doc = "Whether this platform's MIDI service lets a program create ports."
 
@@ -29972,6 +30012,81 @@ name = "snapshot"
 doc = "File identity and revision at registration time."
 
 [[members]]
+type = "PeakCache"
+name = "close"
+doc = "Releases the mapping after the last worker read."
+
+[[members]]
+type = "PeakCache"
+name = "copyTile"
+doc = "Copies min L, max L, min R, max R. Returns the valid bucket count or zero when unavailable or corrupt. Never exposes a partial tile."
+
+[[members]]
+type = "PeakCache"
+name = "open"
+doc = "Returns null for a missing, stale or incomplete sidecar. No tile is decoded until copyTile is called."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "cancel"
+doc = "Abandon queued work without affecting the previous revision."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "framesDone"
+doc = "Number of source frames reduced so far."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "publish"
+doc = "After the last step, publish from the owner while its revision is current."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "step"
+doc = "Decodes at most one pair of scratch spans. Returns true at EOF. Decode and sink errors abandon the build without replacing a sidecar."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "bucketCount"
+doc = "Valid buckets in this tile, or zero for an invalid address."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "header"
+doc = "The version and revision token."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "offset"
+doc = "Tile offsets need no index proportional to the duration. A child precedes its parent when both end on the same frame, including EOF."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "size"
+doc = "Exact file length, including the final partial tiles."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "tileCount"
+doc = "Count of tiles covering the source at this level."
+
+[[members]]
+type = "PeakCacheWriter"
+name = "cancel"
+doc = "Discards only the unpublished staging file."
+
+[[members]]
+type = "PeakCacheWriter"
+name = "publish"
+doc = "Publish only a complete file for the current source revision."
+
+[[members]]
+type = "PeakCacheWriter"
+name = "writePeakTile"
+doc = "Accepts complete tiles in order and forwards each one to the preview."
+
+[[members]]
 type = "PeakPyramid"
 name = "finish"
 doc = "Flushes the final partial bucket and tiles. Repeated calls do nothing."
@@ -29985,6 +30100,11 @@ doc = "Width of a bucket in source frames, or zero outside levels 0 to 6."
 type = "PeakPyramid"
 name = "push"
 doc = "Appends planar samples. Blocks may start or end inside a bucket."
+
+[[members]]
+type = "PeakPyramid"
+name = "pushStereo"
+doc = "Appends equally sized stereo decoder outputs."
 
 [[members]]
 type = "PeakPyramid"
@@ -42693,6 +42813,11 @@ doc = "Whether all stems were registered."
 
 [[members]]
 type = "StreamingCoordinator"
+name = "blockFrames"
+doc = "The immutable block width selected when the cache was opened."
+
+[[members]]
+type = "StreamingCoordinator"
 name = "cache"
 doc = "Native storage, or null once all workers have stopped."
 
@@ -42755,6 +42880,11 @@ doc = "Lets the next registration reuse this slot after the last job."
 type = "StreamingDecoderSlot"
 name = "references"
 doc = "Live registrations plus queued or running jobs."
+
+[[members]]
+type = "StreamingGroup"
+name = "addClipWindow"
+doc = "Registers the audible interval [start, end) of a trimmed clip. Its source offset is measured at clipStart, which may precede song zero. A fractional advance can touch one more sample on either side of a block boundary. Schedule both possible blocks without expanding the time window or losing a fractional frame when the window starts."
 
 [[members]]
 type = "StreamingGroup"
@@ -42888,6 +43018,11 @@ doc = "Copies the resident prefix into stereo spans and clears the rest."
 
 [[members]]
 type = "StreamingReaders"
+name = "readRange"
+doc = "Reads the common length of two mixer spans. Preroll and frames past the end are silent. A missing block silences only its own samples so a resident block later in the same callback still plays."
+
+[[members]]
+type = "StreamingReaders"
 name = "scale"
 doc = "Converts a frame number between sample rates without floating-point rounding. Saturates on overflow and returns zero for invalid rates."
 
@@ -42925,6 +43060,11 @@ doc = "Length in source frames."
 type = "StreamingSource"
 name = "invalidate"
 doc = "Releases all blocks and rejects old decodes still in flight."
+
+[[members]]
+type = "StreamingSource"
+name = "key"
+doc = "Identity supplied at registration, including the revision for a PCM region."
 
 [[members]]
 type = "StreamingSource"
@@ -59715,6 +59855,16 @@ doc = "How many steps can be undone, counting a barrier."
 type = "UndoHistory"
 name = "undoTitle"
 doc = "The name of the step `undo` would undo, or \"\"."
+
+[[members]]
+type = "Unicode"
+name = "nfc"
+doc = "Returns the canonically composed spelling of the input (NFC)."
+
+[[members]]
+type = "Unicode"
+name = "nfd"
+doc = "Returns the canonically decomposed spelling of the input (NFD)."
 
 [[members]]
 type = "UnixShell"
