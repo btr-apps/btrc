@@ -1100,7 +1100,7 @@ class ModularGroupScan {
 class PrebuiltStdlib {
 	public ModularGroupScan scan;
 	public Map<string, ModularGroupRecord> records = {};
-	public Map<string, bool> loaded = {};
+	public Map<string, int> shards = {};
 	public Map<Node, Vector<string>> independent = {};
 	private Map<string, bool> stdlib = {};
 	private bool requireReachability;
@@ -1141,7 +1141,7 @@ class PrebuiltStdlib {
 		}
 	}
 
-	private class string kind() { return "stdlib-prebuilt-v2"; }
+	private class string kind() { return "stdlib-prebuilt-v3"; }
 
 	private class string interfaceKind() { return "stdlib-complete-interface-v1"; }
 
@@ -1298,7 +1298,7 @@ class PrebuiltStdlib {
 			/* A live owner still supplies the same methods to every importer. */
 			for (int i = 0; i < own.length; i++) { self.independent.put(own.get(i), i == 0 ? mentioned : []); }
 		}
-		for group in self.loaded.keys() { if (!self.eligible.has(group)) { return false; } }
+		for group in self.records.keys() { if (!self.eligible.has(group)) { return false; } }
 		return true;
 	}
 
@@ -1358,6 +1358,13 @@ class PrebuiltStdlib {
 		if (payload.text.substring(0, 128) != ModuleUnitInterfaces.inputReceipt(receipt, BtrccFastDigest.digest(text))) { return; }
 		ModularTextReader reader = ModularTextReader(text);
 		string key = reader.readStr();
+		/* Match the canonical decimal spelling before it can control a loop. */
+		string count = reader.readStr();
+		int shardCount = 0;
+		for (int n = 1; n <= ModuleUnitCompiler.maxGroupShards(); n++) {
+			if (Strings.fromInt(n) == count) { shardCount = n; break; }
+		}
+		if (shardCount == 0) { return; }
 		Vector<string> mentioned = [];
 		if (key.isEmpty() || !reader.readStrings(mentioned)) { return; }
 		ModularGroupRecord? record = ModularGroupRecord.readFrom(reader);
@@ -1368,11 +1375,11 @@ class PrebuiltStdlib {
 		Vector<Node> decls = InterfaceIndex(data, self.scan.lineNumbers.merged(group)).decodeAll(markers);
 		Bytes summaries = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btrsKind(), "group:" + group, record.btrsDigest, ModuleUnitInterfaces.maxSnapshotBytes());
 		Vector<CallableSummary> rows = SummaryFile.read(summaries);
-		if (markers.length == 0 || rows.length != markers.length || !PrebuiltStdlib.ownsBodies(decls) || !PrebuiltStdlib.elidable(decls)) { return; }
+		if (shardCount > markers.length || rows.length != markers.length || !PrebuiltStdlib.ownsBodies(decls) || !PrebuiltStdlib.elidable(decls)) { return; }
 		self.records.put(group, record);
 		self.analysisKeys.put(group, key);
 		self.mentions.put(group, mentioned);
-		self.loaded.put(group, true);
+		self.shards.put(group, shardCount);
 		self.declarations.put(group, decls);
 		self.bodyMarkers.put(group, markers);
 		self.summaries.put(group, rows);
@@ -1418,11 +1425,11 @@ class PrebuiltStdlib {
 	}
 
 	public string remainingSource(FeResolvedSource resolved) {
-		if (self.loaded.length == 0 && self.completeInterfaces.length == 0) { return resolved.source; }
+		if (self.records.length == 0 && self.completeInterfaces.length == 0) { return resolved.source; }
 		Vector<string> lines = [];
 		for line in resolved.userLines {
 			string group = self.scan.groupOfFile.has(line.sourceFile) ? self.scan.groupOfFile.get(line.sourceFile) : "";
-			lines.push(self.loaded.has(group) || self.completeInterfaces.has(group) ? "" : line.text);
+			lines.push(self.records.has(group) || self.completeInterfaces.has(group) ? "" : line.text);
 		}
 		return FeSourceText.joinLines(lines);
 	}
@@ -1433,14 +1440,17 @@ class PrebuiltStdlib {
 			for decl in self.completeInterfaces.get(group) { program.declarationsMut().push(decl); }
 		}
 		Map<string, bool> required = {};
-		if (self.loaded.length > 0) {
+		if (self.records.length > 0) {
 			Map<string, bool> invocations = self.scan.invocationOwners(resolved);
 			for decl in program.declarations() {
 				bool direct = ModularCompiler.declarationsNeedForeignBodies([decl]);
 				if (!direct && (invocations.length == 0 || !ModularCompiler.declarationsNeedForeignBodies([decl], true))) { continue; }
 				FeLine? line = resolved.userLineForCombined(decl.line);
 				string owner = line != null && self.scan.groupOfFile.has(line.sourceFile) ? self.scan.groupOfFile.get(line.sourceFile) : "";
-				if (owner.isEmpty() || decl.kind == NK_ANNOTATION_DECL) { required = self.loaded; break; }
+				if (owner.isEmpty() || decl.kind == NK_ANNOTATION_DECL) {
+					for group in self.records.keys() { required.put(group, true); }
+					break;
+				}
 				if (!direct && !self.scan.reachesInvocation(owner, invocations)) { continue; }
 				for dep in self.scan.reached.get(owner).keys() { required.put(dep, true); }
 			}
@@ -1451,7 +1461,7 @@ class PrebuiltStdlib {
 				Node? parsed = outcome.program;
 				if (parsed == null) { return false; }
 				for decl in parsed.declarations() { program.declarationsMut().push(decl); }
-				self.loaded.remove(group);
+				self.shards.remove(group);
 				self.records.remove(group);
 				continue;
 			}
@@ -1464,7 +1474,7 @@ class PrebuiltStdlib {
 
 	public void configure(SemanticAnalyzer analyzer) { analyzer.configureModularSummaries(self.elided, self.blocking, self.realtime, self.diverges, self.borrow); }
 
-	public void publish(IBtrccArtifactCache store, ModularGroupRecord record, string key) {
+	public void publish(IBtrccArtifactCache store, ModularGroupRecord record, string key, int shardCount) {
 		if (self.pendingInterfaces.has(record.group)) {
 			string input = self.interfaceKey(record.group);
 			string payload = ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btriKind(), "group:" + record.group, self.pendingInterfaces.get(record.group));
@@ -1473,9 +1483,11 @@ class PrebuiltStdlib {
 		}
 		if (!self.eligible.has(record.group) || self.records.has(record.group) || !self.inputs.has(record.group)) { return; }
 		if (record.hasPrunedBodies || record.needsForeignBodies || record.warnings.length > 0 || record.weakTargets.length > 0) { return; }
+		if (shardCount < 1 || shardCount > ModuleUnitCompiler.maxGroupShards()) { return; }
 		string receipt = self.inputs.get(record.group);
 		ModularTextWriter writer = ModularTextWriter();
 		writer.writeStr(key);
+		writer.writeStr(Strings.fromInt(shardCount));
 		writer.writeStrings(self.mentions.get(record.group));
 		record.writeTo(writer);
 		string text = writer.finish();
@@ -1890,7 +1902,7 @@ class ModularCompiler {
 					store.storeModuleUnit(akey, BtrccModuleUnitPayload(ModularGroupRecord.recordKind(), rec.toText()));
 				}
 				analysisKeys.put(grp, akey);
-				if (prebuilt != null && resolved.qualifiedNames.isEmpty()) { prebuilt.publish(store, rec, akey); }
+				if (prebuilt != null && resolved.qualifiedNames.isEmpty()) { prebuilt.publish(store, rec, akey, snap.groupShards.has(grp) ? snap.groupShards.get(grp) : 0); }
 			}
 		}
 		ModularGenerationRecord gen = ModularGenerationRecord();
@@ -2690,7 +2702,7 @@ class ModularCompiler {
 		if (count >= 120) {
 			int s = count / 45;
 			if (s < 2) { s = 2; }
-			if (s > 12) { s = 12; }
+			if (s > ModuleUnitCompiler.maxGroupShards()) { s = ModuleUnitCompiler.maxGroupShards(); }
 			return s;
 		}
 		if (count >= 8 && weight >= 1200) {

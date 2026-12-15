@@ -2735,7 +2735,7 @@ class StdlibArchivePartition {
 /* The analyzed program and services each module-unit lowering consumes. */
 /// Bundles the analyzed program and services shared by module-unit lowering and workers.
 class ModuleUnitProgram {
-	public Map<string, bool> prebuiltGroups = {};
+	public Map<string, int> prebuiltShards = {};
 	public Node program;
 	public Analyzed analyzed;
 	public DeclarationRegistry declarations;
@@ -3833,9 +3833,10 @@ class ModuleUnitCompiler {
 	private Map<string, int> groupShards = {};
 	private Map<string, int> groupClassPlans = {};
 
-	/* Deterministically partition giant compilation groups (e.g. a 1000-method
-	 * UI monolith or a heavily instantiated generic container) into balanced
-	 * shards independent of --jobs so worker pools and clang stay saturated. */
+	/// Upper bound on shards emitted for a single group.
+	class int maxGroupShards() { return 12; }
+
+	/* Partition groups independently of --jobs so clients share unit keys. */
 	private void planShards() {
 		Map<string, int> callables = {};
 		Map<string, int> stmtWeights = {};
@@ -3886,7 +3887,7 @@ class ModuleUnitCompiler {
 			if (count >= 120) {
 				shards = count / 45;
 				if (shards < 2) { shards = 2; }
-				if (shards > 12) { shards = 12; }
+				if (shards > ModuleUnitCompiler.maxGroupShards()) { shards = ModuleUnitCompiler.maxGroupShards(); }
 			} else if (count >= 8 && weight >= 1200) {
 				shards = weight / 650;
 				if (shards < 2) { shards = 2; }
@@ -3897,6 +3898,9 @@ class ModuleUnitCompiler {
 				if (shards < 2) { shards = 2; }
 				if (shards > 8) { shards = 8; }
 			}
+			/* Elided blocks have no statement weights. Use the producer's layout
+			 * and require a complete set of checked unit keys for that layout. */
+			if (self.input.prebuiltShards.has(group)) { shards = self.input.prebuiltShards.get(group); }
 			self.groupShards.put(group, shards);
 			self.groupClassPlans.put(group, plans);
 		}
@@ -4907,9 +4911,9 @@ class ModuleUnitCompiler {
 			Vector<ModuleUnitGroupState> active = self.activeStates(states);
 			Vector<ModuleUnitGroupState> toLower = [];
 			for state in active { if (state.record == null && !state.stale) { toLower.push(state); } }
-			if (input.prebuiltGroups.length > 0) {
+			if (input.prebuiltShards.length > 0) {
 				for state in toLower {
-					if (input.prebuiltGroups.has(state.baseGroup)) {
+					if (input.prebuiltShards.has(state.baseGroup)) {
 						IWorkerPool? pool = self.workerPool;
 						if (pool != null) { pool.terminate(); self.workerPool = null; }
 						build.prebuiltMiss = true;

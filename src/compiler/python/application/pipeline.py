@@ -1529,7 +1529,7 @@ class CompilationPipeline:
                     input_path=input_path,
                     interface_digest=interface_digest,
                     interfaces=interfaces,
-                    prebuilt_groups=frozenset(prebuilt.records) if prebuilt else frozenset(),
+                    prebuilt_shards=prebuilt.shards if prebuilt else None,
                     profile=profile,
                     timed=self._timed,
                 )

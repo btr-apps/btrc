@@ -1156,7 +1156,7 @@ class CompilerPipeline {
 				prebuilt.prepare(store, modularContext, allowPrebuilt, retryGroups);
 			}
 		}
-		bool restoredSyntax = prebuilt != null && (prebuilt.loaded.length > 0 || prebuilt.completeInterfaces.length > 0);
+		bool restoredSyntax = prebuilt != null && (prebuilt.records.length > 0 || prebuilt.completeInterfaces.length > 0);
 		IRModule? loweredModule = null;
 		RuntimeHelperCatalog? loweredHelpers = null;
 		string loweredWarnings = "";
@@ -1197,7 +1197,7 @@ class CompilerPipeline {
 			if (restoredSyntax && prebuilt != null && modular != null && !prebuilt.restore(program, resolved, modular)) {
 				return self.compileResolved(input, options, summaryIdentity, false);
 			}
-			bool reusedStdlib = prebuilt != null && prebuilt.loaded.length > 0;
+			bool reusedStdlib = prebuilt != null && prebuilt.records.length > 0;
 			self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory());
 			Vector<Node> sourceDeclarations = program.declarations();
 			Vector<Node> declarations = [];
@@ -1332,7 +1332,7 @@ class CompilerPipeline {
 				}
 				StdlibClassification? stdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders, independent) : null;
 				ModuleUnitProgram unitProgram = ModuleUnitProgram(program, analyzed, analyzer, self.hostedAbi, runtimeHelpers, resolved, sourcePath, stdlibKeys, packages.linkPlan.target.label());
-				if (prebuilt != null) { unitProgram.prebuiltGroups = prebuilt.loaded; }
+				if (prebuilt != null) { unitProgram.prebuiltShards = prebuilt.shards; }
 				unitProgram.nativeDefines = packages.linkPlan.preprocessorDefinitions();
 				unitProgram.gpuPayloads = gpuPayloads;
 				unitProgram.gpuMetallib = options.gpuMetallib;
@@ -1394,7 +1394,7 @@ class CompilerPipeline {
 				if (modular != null && store != null && interfaces != null) {
 					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces, prebuilt);
 				}
-				if (prebuilt != null && reusedStdlib) { BtrccPhaseTimer.note(f"prebuilt-stdlib={prebuilt.loaded.length}"); }
+				if (prebuilt != null && reusedStdlib) { BtrccPhaseTimer.note(f"prebuilt-stdlib={prebuilt.records.length}"); }
 				if (prebuilt != null && prebuilt.completeInterfaces.length > 0) { BtrccPhaseTimer.note(f"prebuilt-stdlib-interfaces={prebuilt.completeInterfaces.length}"); }
 				BtrccPhaseTimer.print();
 				return moduleResult;

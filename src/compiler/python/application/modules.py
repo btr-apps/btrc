@@ -3158,6 +3158,8 @@ class ModuleUnitCompiler:
     Reused units are lowered again if a consulted atom or thunk owner changes.
     """
 
+    MAX_GROUP_SHARDS = 12
+
     def __init__(
         self,
         lower: Callable[..., IRModule],
@@ -4000,7 +4002,7 @@ class ModuleUnitCompiler:
             plans = gen_plans.get(group, 0)
             shards = 1
             if count >= 120:
-                shards = max(2, min(12, count // 45))
+                shards = max(2, min(ModuleUnitCompiler.MAX_GROUP_SHARDS, count // 45))
             elif count >= 8 and weight >= 1200:
                 shards = min(count, max(2, min(6, weight // 650)))
             elif plans >= 32:
@@ -4023,7 +4025,7 @@ class ModuleUnitCompiler:
         input_path: str | None = None,
         profile: dict[str, float] | None = None,
         timed: Callable[[dict[str, float] | None, str, float], None] | None = None,
-        prebuilt_groups: frozenset[str] = frozenset(),
+        prebuilt_shards: Mapping[str, int] | None = None,
     ) -> ModuleUnitBuild:
         if not interface_digest:
             raise CodegenError("module units require a pre-analysis interface snapshot")
@@ -4088,6 +4090,10 @@ class ModuleUnitCompiler:
         group_sources, group_lines = self._group_sources(source, groups)
         context = self._cache_context(options, source.native_plan.target.label, self._native_defines, archive_digest)
         group_shards, group_class_plans = self._plan_shards(analyzed, groups, facts)
+        # Elided blocks have no statement weights. Use the producer's layout
+        # and require a complete set of checked unit keys for that layout.
+        if prebuilt_shards:
+            group_shards.update(prebuilt_shards)
         shard_facts = self._prepare_shard_facts(
             analyzed, facts, source, groups, dependencies, interfaces, visitors, archive_digest, group_shards
         )
@@ -4178,7 +4184,7 @@ class ModuleUnitCompiler:
                 active = self._active_states(states)
                 to_lower = [state for state in active if state.record is None and not state.stale]
                 if to_lower:
-                    if prebuilt_groups and any(state.base_group in prebuilt_groups for state in to_lower):
+                    if prebuilt_shards and any(state.base_group in prebuilt_shards for state in to_lower):
                         raise PrebuiltMiss
                     self._lower_groups(self._pool(local, lowering, header_index, options, len(to_lower)), to_lower)
                     lowered.update(state.name for state in to_lower)

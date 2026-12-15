@@ -1,5 +1,6 @@
 """Closed stdlib groups are reusable by a second app with no prior generation."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -8,8 +9,10 @@ import pytest
 from src.compiler.python.analyzer.analyzer import SemanticAnalyzer
 from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.modular import ModularCompiler, ModularGroupRecord, PrebuiltStdlib
+from src.compiler.python.application.modules import ProgramInterface
 from src.compiler.python.application.pipeline import CompilationPipeline
 from src.compiler.python.application.results import CompilerOptions
+from src.compiler.python.artifacts.cache import AtomicFileStore, CompilerCache, ModuleUnitStore
 from src.compiler.python.frontend import stage
 from src.compiler.python.frontend.sources import StdlibRepository
 from src.compiler.python.lexer.lexer import Lexer
@@ -351,3 +354,90 @@ def test_prebuilt_group_bodies_are_absent_and_corrupt_payloads_miss(
         if kind in (PrebuiltStdlib.INTERFACE_KIND, ModularGroupRecord.BTRI_KIND):
             assert not any(name.startswith("prebuilt-stdlib-interfaces=") for name in fallback.profile)
         assert emitted(fallback) == emitted(clean)
+
+
+def test_prebuilt_shards_survive_body_elision(compiler, request, tmp_path, monkeypatch):
+    """A fresh client must restore the splits chosen from the original method bodies."""
+    library = tmp_path / "src" / "stdlib"
+    library.mkdir(parents=True)
+    (library / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = ["Heavy"]\n'
+    )
+    test_modular_headers._write_heavy_multishard_file(library / "Heavy.btrc", "", "x")
+    if compiler != "python":
+        compiler_environment(library)
+        monkeypatch.setattr(test_modular_headers, "ROOT", tmp_path)
+    for name in ("Seed", "Client", "Invalid", "Recovery"):
+        (tmp_path / f"{name}.btrc").write_text(
+            "import Library.Heavy;\nint main() { return (new HeavyController()).runAll(2); }\n"
+        )
+
+    shared = RecordingCache()
+    options = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(tmp_path / "app"), profile=True)
+
+    def reference(entry, cache):
+        pipeline = CompilationPipeline(frontend=stage.FrontendStage(StdlibRepository(directory=str(library))))
+        result = Compiler(pipeline, cache).compile(entry.read_text(), str(entry), options)
+        assert result.successful, (result.failure, result.diagnostics)
+        return "\n".join(result.profile), (result.c_unit_names, result.c_units, result.c_headers, result.c_source)
+
+    def build(app, store):
+        entry = tmp_path / f"{app}.btrc"
+        if compiler == "python":
+            return reference(entry, shared if store == "reuse" else RecordingCache())
+        proc, units, headers, primary = _run_compile(
+            compiler, request, tmp_path, entry.name, tmp_path / f"{app}-{store}", tmp_path / store, ["--no-stdlib"]
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, (tuple(units), tuple(units.values()), headers, primary)
+
+    _, seed = build("Seed", "reuse")
+    assert len([name for name in seed[0] if "Heavy" in name]) > 1, seed[0]
+    receipt = None
+    if compiler != "python":
+        records = {p: p.read_text().split("\n", 3)[-1] for p in (tmp_path / "reuse").glob("modules-v1/*/record.txt")}
+        receipt = next(p for p, record in records.items() if record == PrebuiltStdlib.KIND)
+        reference(tmp_path / "Seed.btrc", shared)
+
+    identity, row = next((k, r) for k, r in shared.records.items() if r[0] == PrebuiltStdlib.KIND)
+
+    def publish(payload):
+        if receipt is None:
+            shared.records[identity] = [PrebuiltStdlib.KIND, payload]
+        else:
+            store = ModuleUnitStore(AtomicFileStore(), CompilerCache.MAX_ENTRY_BYTES)
+            store.store(tmp_path / "reuse", receipt.parent.name, PrebuiltStdlib.KIND, payload)
+
+    # Both frontends write identical receipts. Reuse the reference writer's
+    # bytes for an unrelated client, including in the self-hosted compiler.
+    if receipt is not None:
+        assert receipt.with_name("unit.c").read_text() == row[1]
+        publish(row[1])
+    log, reused = build("Client", "reuse")
+    assert "prebuilt-stdlib=1" in log, log
+    _, clean = build("Client", "fresh")
+    assert reused == clean
+
+    # Even with a valid checksum the count must not wrap to the real layout.
+    analysis, count, body = row[1][128:].split("\n", 2)
+    invalid = str((1 << 32) + int(count.split(":")[1]))
+    changed = f"{analysis}\n{len(invalid)}:{invalid}\n{body}"
+    bound = ProgramInterface.input_receipt(identity, hashlib.sha256(changed.encode()).hexdigest())
+    publish(bound + changed)
+    log, fallback = build("Invalid", "reuse")
+    assert "prebuilt-stdlib=" not in log, log
+    _, clean = build("Invalid", "fresh")
+    assert fallback == clean
+
+    # A valid owner receipt cannot cover a missing secondary shard.
+    publish(row[1])
+    if receipt is None:
+        key = next(key for key, unit in shared.records.items() if "Heavy.btrc#shard:" in unit[0])
+        del shared.records[key]
+    else:
+        shard = next(p for p, record in records.items() if "Heavy.btrc#shard:" in record)
+        shard.with_name("unit.c").unlink()
+    log, fallback = build("Recovery", "reuse")
+    assert "prebuilt-stdlib=" not in log, log
+    _, clean = build("Recovery", "fresh")
+    assert fallback == clean

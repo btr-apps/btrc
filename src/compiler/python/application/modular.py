@@ -1030,7 +1030,7 @@ class PrebuiltStdlib:
     The module store still checks the exact lowering key, headers and effects.
     """
 
-    KIND = "stdlib-prebuilt-v2"
+    KIND = "stdlib-prebuilt-v3"
     INTERFACE_KIND = "stdlib-complete-interface-v1"
 
     def __init__(self, source: ResolvedSource, frontend: FrontendStage, *, require_reachability: bool = False):
@@ -1050,6 +1050,7 @@ class PrebuiltStdlib:
         self.retry_groups: frozenset[str] = frozenset()
         self.eligible: set[str] = set()
         self.records: dict[str, ModularGroupRecord] = {}
+        self.shards: dict[str, int] = {}
         self.interfaces: dict[str, list[Any]] = {}
         self.pending_interfaces: dict[str, bytes] = {}
         self._context = ""
@@ -1410,6 +1411,11 @@ class PrebuiltStdlib:
                 continue
             reader = ModularTextReader(text)
             key = reader.read_str()
+            # Match the canonical decimal spelling before it can control a loop.
+            count = reader.read_str()
+            shards = next((n for n in range(1, ModuleUnitCompiler.MAX_GROUP_SHARDS + 1) if str(n) == count), 0)
+            if not shards:
+                continue
             mentions = reader.read_strings()
             record = ModularGroupRecord.read_from(reader)
             if (
@@ -1446,7 +1452,7 @@ class PrebuiltStdlib:
                     )
                 )
                 if (
-                    not markers
+                    shards > len(markers)
                     or len(summaries) != len(markers)
                     or not self._owns_bodies(decls)
                     or not self._elidable(decls)
@@ -1455,6 +1461,7 @@ class PrebuiltStdlib:
             except ValueError, OSError, RecursionError, OverflowError:
                 continue
             self.records[group] = record
+            self.shards[group] = shards
             self._analysis_keys[group] = key
             self._mentions[group] = tuple(mentions)
             self._bodies[group] = (decls, markers, summaries)
@@ -1482,6 +1489,7 @@ class PrebuiltStdlib:
                 parsed = ModularCompiler._parse_single_group(group, source, self.scan, filename)
                 program.declarations.extend(parsed.declarations)
                 del self.records[group]
+                del self.shards[group]
                 continue
             program.declarations.extend(decls)
             self.elided.update(markers)
@@ -1505,7 +1513,9 @@ class PrebuiltStdlib:
                 lines[start:end] = [""] * (end - start)
         return "\n".join(lines)
 
-    def publish(self, store: ModuleUnitStore, record: ModularGroupRecord, key: str, input_path: str | None) -> None:
+    def publish(
+        self, store: ModuleUnitStore, record: ModularGroupRecord, key: str, input_path: str | None, shards: int
+    ) -> None:
         if self._context and record.group in self.pending_interfaces:
             receipt = self._interface_key(record.group)
             digest = ProgramInterface.store_binary(
@@ -1523,9 +1533,12 @@ class PrebuiltStdlib:
             return
         if record.has_pruned_bodies or record.needs_foreign_bodies or record.warnings or record.weak_targets:
             return
+        if not 1 <= shards <= ModuleUnitCompiler.MAX_GROUP_SHARDS:
+            return
         receipt = self._inputs[record.group]
         writer = ModularTextWriter()
         writer.write_str(key)
+        writer.write_str(str(shards))
         writer.write_strings(self._mentions[record.group])
         record.write_to(writer)
         text = writer.finish()
@@ -2301,7 +2314,7 @@ class ModularCompiler:
                     store.store_module_unit(akey, ModularGroupRecord.RECORD_KIND, rec.to_text(), input_path)
                 analysis_keys[grp] = akey
                 if prebuilt is not None and not source.qualified_names:
-                    prebuilt.publish(store, rec, akey, input_path)
+                    prebuilt.publish(store, rec, akey, input_path, snap.group_shards.get(grp, 0))
 
         gen = ModularGenerationRecord()
         gen.context = context
@@ -2978,7 +2991,7 @@ class ModularCompiler:
                         count += 1
                         weight += ClassLowerer.method_shard_weight(mem.body)
         if count >= 120:
-            return max(2, min(12, count // 45))
+            return max(2, min(ModuleUnitCompiler.MAX_GROUP_SHARDS, count // 45))
         if count >= 8 and weight >= 1200:
             return min(count, max(2, min(6, weight // 650)))
         return 1
