@@ -77,7 +77,7 @@ class ToolbarGroup {
 	/// title, fallbackTitle or the accessible label, in that order.
 	public void appendButton(IButton button, string label, string symbol, string tip, string title = "", string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
 		ToolbarGroup.style(button, label);
-		string visible = ToolbarGroup.present(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		string visible = ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
 		double height = ControlMetrics.fit(ControlMetrics.minimumHitTarget(), button.fittingHeight());
 		double width = ControlMetrics.fit(Math.maxDouble(self._height, height), button.fittingWidth());
 		if (reserveTitle != null && !reserveTitle.isEmpty() && reserveTitle != visible) {
@@ -94,7 +94,7 @@ class ToolbarGroup {
 	/// moves its neighbours. Shorter content keeps the reserved hit target.
 	public void updateAction(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "") {
 		int index = self.indexOf(button);
-		ToolbarGroup.present(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
 		double height = ControlMetrics.fit(self._height, button.fittingHeight());
 		double previous = self._widths.get(index);
 		double width = ControlMetrics.fit(previous, button.fittingWidth());
@@ -102,22 +102,6 @@ class ToolbarGroup {
 		self._widths.set(index, width);
 		self._height = height;
 		self.layout(true);
-	}
-
-	private class string present(IButton button, string label, string symbol, string tip, string title, string fallbackSymbol, string fallbackTitle) {
-		if (label == null || label.isEmpty()) { throw "A toolbar action needs an accessible name"; }
-		string icon = "";
-		if (symbol != null && !symbol.isEmpty() && button.supportsSystemSymbol(symbol)) { icon = symbol; }
-		else if (fallbackSymbol != null && !fallbackSymbol.isEmpty() && button.supportsSystemSymbol(fallbackSymbol)) { icon = fallbackSymbol; }
-		string visible = title == null ? "" : title;
-		if (visible.isEmpty() && icon.isEmpty()) {
-			visible = fallbackTitle != null && !fallbackTitle.isEmpty() ? fallbackTitle : label;
-		}
-		button.setAccessibilityLabel(label);
-		button.setToolTip(tip);
-		button.setTitle(visible);
-		button.setSystemSymbol(icon);
-		return visible;
 	}
 
 	private void remember(IButton button, double width, double height) {
@@ -342,9 +326,7 @@ class WindowCommandGroup {
 		if (self._items.has(id)) { throw f"The toolbar already has an item '{id}'"; }
 		var button = GUIApplicationSlot.require().createButton("");
 		try {
-			if (symbol != null && !symbol.isEmpty() && button.supportsSystemSymbol(symbol)) { button.setSystemSymbol(symbol); }
-			else { button.setTitle(label); }
-			button.setToolTip(toolTip);
+			ButtonPresentation.apply(button, label, symbol, toolTip);
 			button.onAction(WindowCommandAction(id, pressed), self._actions);
 			ToolbarGroup.add(row, button, label);
 		} catch (string error) { button.close(); throw error; }

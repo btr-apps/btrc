@@ -211,11 +211,13 @@ class SearchField {
 		if (installed != null) { return installed; }
 		var button = GUI.createButton("");
 		button.setBordered(false);
-		button.setAccessibilityLabel("Clear search");
-		button.setToolTip("Clear search");
+		string label = "Clear search";
 		if (self._clearIcon == null) {
-			if (button.supportsSystemSymbol("xmark.circle.fill")) { button.setSystemSymbol("xmark.circle.fill"); }
-			else { button.setTitle("×"); }
+			ButtonPresentation.apply(button, label, "xmark.circle.fill", label, fallbackTitle="×");
+		} else {
+			// A separate image already draws the custom clear control.
+			button.setAccessibilityLabel(label);
+			button.setToolTip(label);
 		}
 		button.onAction(SearchFieldClearAdapter(self), self._owner);
 		self._root.attach(button);

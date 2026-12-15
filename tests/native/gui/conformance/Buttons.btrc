@@ -70,6 +70,20 @@ class ButtonState implements IConformanceCase {
 		Expect.isTrue(button.isSelected());
 		button.setToolTip("Writes every open document");
 		Expect.strEq(button.toolTip(), "Writes every open document");
+		button.setRole(BUTTON_ROLE_PRIMARY);
+		button.setEnabled(false);
+		var visible = ButtonPresentation.apply(button, "Settings", "unavailable.test.symbol", "Open settings", fallbackSymbol="gearshape", fallbackTitle="Options");
+		Expect.isTrue(visible.isEmpty() && button.title().isEmpty());
+		Expect.strEq(button.accessibilityLabel(), "Settings");
+		Expect.strEq(button.toolTip(), "Open settings");
+		visible = ButtonPresentation.apply(button, "Preferences", "", "");
+		Expect.strEq(visible, "Preferences");
+		Expect.strEq(button.title(), visible);
+		Expect.strEq(button.accessibilityLabel(), visible);
+		Expect.isTrue(button.toolTip().isEmpty() && button.isSelected() && !button.isEnabled() && button.role() == BUTTON_ROLE_PRIMARY);
+		bool refused = false;
+		try { ButtonPresentation.apply(button, "", "play.fill", "Start"); } catch (string error) { refused = true; }
+		Expect.isTrue(refused && button.title() == visible && button.accessibilityLabel() == visible, "refuse an unnamed action before changing the button");
 		self.measuredActions(action, scope);
 		turns.settle();
 		Expect.intEq((long long)action.count, 0LL, "setting a button's state never invokes its action");
@@ -123,6 +137,7 @@ class ButtonActivate implements IConformanceCase {
 		window.show();
 		turns.settle();
 		Expect.isTrue(button.activate(), "an enabled, shown button accepts a programmatic press");
+		ButtonPresentation.apply(button, "Run task", "", "Run the task", title="Run");
 		Expect.intEq((long long)action.count, 0LL, "the action is delivered on a later turn");
 		turns.settle();
 		Expect.intEq((long long)action.count, 1LL);
@@ -144,8 +159,12 @@ class ButtonActivate implements IConformanceCase {
 		Expect.isTrue(refused, "a bordered button refuses a font that would overflow its border");
 		button.setCentered(true);
 		double titled = button.fittingWidth();
-		button.setSystemSymbol("play.fill");
+		var title = ButtonPresentation.apply(button, "Run task", "play.fill", "Start", title="Run", fallbackTitle="Start");
+		Expect.strEq(title, "Run");
 		Expect.isTrue(button.fittingWidth() > titled, "a symbol takes room beside the title");
+		ButtonPresentation.apply(button, "Run task", "unavailable.test.symbol", "Start", fallbackTitle="Run");
+		Expect.isTrue(button.title() == "Run" && button.fittingWidth() == titled, "text fallback clears the old image");
+		button.setSystemSymbol("play.fill");
 		button.setBordered(false);
 		button.setFont(ButtonTypography.borderedMaximumSize() + 1.0);
 		double unbordered = button.fittingHeight();
