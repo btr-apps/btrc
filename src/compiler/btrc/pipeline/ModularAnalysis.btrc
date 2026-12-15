@@ -182,7 +182,7 @@ class ModularGroupRecord {
 
 	public ModularGroupRecord() {}
 
-	class string recordKind() { return "group-analysis-v2"; }
+	class string recordKind() { return "group-analysis-v3"; }
 
 	class string btriKind() { return "group-interface-v2"; }
 
@@ -263,7 +263,7 @@ class ModularGroupRecord {
 	/// Encodes this record as canonical flat text.
 	public string toText() {
 		ModularTextWriter w = ModularTextWriter();
-		w.writeStr("btrc-modgrp-v2");
+		w.writeStr("btrc-modgrp-v3");
 		self.writeTo(w);
 		return w.finish();
 	}
@@ -271,7 +271,7 @@ class ModularGroupRecord {
 	/// Decodes a `ModularGroupRecord` from flat text, or returns null when malformed.
 	class ModularGroupRecord? fromText(string text) {
 		ModularTextReader r = ModularTextReader(text);
-		if (r.readStr() != "btrc-modgrp-v2" || !r.ok) { return null; }
+		if (r.readStr() != "btrc-modgrp-v3" || !r.ok) { return null; }
 		ModularGroupRecord? rec = ModularGroupRecord.readFrom(r);
 		return (rec != null && r.atEnd()) ? rec : null;
 	}
@@ -1242,7 +1242,11 @@ class ModularCompiler {
 				}
 			}
 		}
-		for wt in analyzed.weakTargetBases.keys() { weakSeen.put(wt, true); }
+		/* Only the last consumer of a weak target can remove its detach path. */
+		for site in analyzed.weakTargetSites {
+			FeLine? fline = resolved.userLineForCombined(site.line);
+			if (fline != null && groupFileIds.has(paths.identity(fline.sourceFile))) { weakSeen.put(site.base, true); }
+		}
 		rec.weakTargets = weakSeen.keys();
 		rec.weakTargets.sort();
 		rec.exports = expSeen.keys();
@@ -2333,8 +2337,6 @@ class ModularCompiler {
 			}
 		}
 
-		Map<string, bool> priorWeakSet = {};
-		for w in priorGen.programWeakTargets { priorWeakSet.put(w, true); }
 		Map<string, bool> priorCycRtSet = {};
 		for c in priorGen.programCyclableRuntimeTypes { priorCycRtSet.put(c, true); }
 		Map<string, bool> priorVisSet = {};
@@ -2370,7 +2372,7 @@ class ModularCompiler {
 			if (oldRec.hasPrunedBodies || newRec.hasPrunedBodies) { return null; }
 			if (Strings.join(newRec.exports, "\t") != Strings.join(oldRec.exports, "\t")) { return null; }
 			if (Strings.join(newRec.preprocTexts, "\n") != Strings.join(oldRec.preprocTexts, "\n")) { return null; }
-			for wt in newRec.weakTargets { if (!priorWeakSet.has(wt)) { return null; } }
+			if (!self.sameStrings(newRec.weakTargets, oldRec.weakTargets)) { return null; }
 			Map<string, bool> newTypeSet = {};
 			for tn in newRec.typeNames { newTypeSet.put(tn, true); }
 			for tn in oldRec.typeNames {
@@ -2471,7 +2473,7 @@ class ModularCompiler {
 			if (oldRec.hasPrunedBodies || newRec.hasPrunedBodies) { return null; }
 			if (Strings.join(newRec.exports, "\t") != Strings.join(oldRec.exports, "\t")) { return null; }
 			if (Strings.join(newRec.preprocTexts, "\n") != Strings.join(oldRec.preprocTexts, "\n")) { return null; }
-			for wt in newRec.weakTargets { if (!priorWeakSet.has(wt)) { return null; } }
+			if (!self.sameStrings(newRec.weakTargets, oldRec.weakTargets)) { return null; }
 		}
 
 		/* Rebuild the whole-program content keys before lowering. Reanalysis
@@ -2506,8 +2508,10 @@ class ModularCompiler {
 			int shards = priorGroupRows.get(grp).shards;
 			Map<string, bool> dependencies = scan.reached.get(grp);
 			if (analyzedGroups.has(grp)) {
+				ModularAnalyzedGroup ag = analyzedGroups.get(grp);
+				for wt in priorGen.programWeakTargets { ag.analyzed.weakTargetBases.put(wt, true); }
 				string scopedInterface = ModuleUnitInterfaces.scopedInterface(dependencies, interfaces, priorGen.nativeDigests, priorGen.unownedNativesDigest, priorGen.othersDigest);
-				string shardDigest = ModuleUnitCompiler.nonGenericShardDigest(grp, dependencies, priorGen.shardFlags, priorGen.reachRows, cycles, priorGen.nativeRows);
+				string shardDigest = ModuleUnitCompiler.nonGenericShardDigest(grp, dependencies, priorGen.shardFlags, priorGen.reachRows, cycles, priorGen.nativeRows, ModuleUnitCompiler.weakDetachRows(ag.analyzed, ag.ownDeclarations));
 				shardDigests.put(grp, shardDigest);
 				scopeIds.put(grp, ModuleUnitCompiler.scopedProgramIdentity(scopedInterface, shardDigest));
 			} else {
@@ -2602,7 +2606,6 @@ class ModularCompiler {
 			if (!analyzedGroups.has(grp) || (cacheHits.has(grp) && !sigChangedGroups.has(grp))) { continue; }
 			ModularAnalyzedGroup ag = analyzedGroups.get(grp);
 			int shards = priorGroupRows.get(grp).shards;
-			for wt in priorGen.programWeakTargets { ag.analyzed.weakTargetBases.put(wt, true); }
 			for tn in nextLexicalList { ag.analyzed.externalLexicalTypeNames.put(tn, true); }
 
 			Map<Node, bool> lowerStdlibNatives = {};

@@ -454,7 +454,7 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
     assert cc_cold_proc.returncode == 0, cc_cold_proc.stderr
     cc_cold = json.loads(cc_cold_proc.stdout)
     m4_kinds = {
-        "group-analysis-v2",
+        "group-analysis-v3",
         "group-interface-v2",
         "group-summary-v2",
         "modular-generation-v2",

@@ -231,7 +231,7 @@ def test_cross_compiler_modular_cache_interchange(
     cc_records: dict[str, list[str]] = cc_cold["records"]
 
     m2_kinds = {
-        "group-analysis-v2",
+        "group-analysis-v3",
         "group-interface-v2",
         "group-summary-v2",
         "modular-generation-v2",
@@ -550,7 +550,7 @@ def test_modular_warnings_visibility_generics_and_corrupt_cache_recovery(
     for path in list(cache.rglob("*")):
         if path.is_file() and path.name in ("record.txt", "unit.c"):
             text = path.read_text(encoding="utf-8", errors="ignore")
-            if "modular-generation-v2" in text or "group-analysis-v2" in text:
+            if "modular-generation-v2" in text or "group-analysis-v3" in text:
                 path.write_text("CORRUPTED_MODULAR_RECORD\n", encoding="utf-8")
     (src / "Leaf.btrc").write_text(
         'import "./Box.btrc";\nint useBox() {\n\tBox<int> b = new Box<int>(4);\n\tBox<double> d = new Box<double>(2.0);\n\treturn b.get() + (int)d.get();\n}\n',

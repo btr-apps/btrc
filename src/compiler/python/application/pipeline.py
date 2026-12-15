@@ -1271,7 +1271,6 @@ class CompilationPipeline:
             and options.use_cache
             and module_store is not None
             and source.strict_imports
-            and options.summaries_dir is None
             and not uses_archive
             and not source.stdlib_source
         ):

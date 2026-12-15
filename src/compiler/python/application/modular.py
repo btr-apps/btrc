@@ -1,7 +1,7 @@
 """Per-group modular frontend, bottom-up DAG analysis with early cutoff, and scoped incremental lowering (M2).
 
 Mirrors `src/compiler/btrc/pipeline/ModularAnalysis.btrc` with identical flat-text wire format
-(`btrc-modgrp-v2` / `btrc-modgen-v6`) and identical cache keys so `btrcpy` and `btrcc` share
+(`btrc-modgrp-v3` / `btrc-modgen-v6`) and identical cache keys so `btrcpy` and `btrcc` share
 modular analysis and unit caches seamlessly.
 """
 
@@ -203,7 +203,7 @@ class ModularCachedWarning:
 class ModularGroupRecord:
     """Persisted per-group analysis record (M2) enabling cache reuse and early cutoff."""
 
-    RECORD_KIND = "group-analysis-v2"
+    RECORD_KIND = "group-analysis-v3"
     BTRI_KIND = "group-interface-v2"
     BTRS_KIND = "group-summary-v2"
 
@@ -310,14 +310,14 @@ class ModularGroupRecord:
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgrp-v2")
+        w.write_str("btrc-modgrp-v3")
         self.write_to(w)
         return w.finish()
 
     @classmethod
     def from_text(cls, text: str) -> ModularGroupRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgrp-v2" or not r.ok:
+        if r.read_str() != "btrc-modgrp-v3" or not r.ok:
             return None
         rec = cls.read_from(r)
         return rec if rec is not None and r.at_end() else None
@@ -1291,7 +1291,14 @@ class ModularCompiler:
                     rec.qualifiable_names.append(decl.name)
                     rec.qualifiable_files.append(fid)
 
-        rec.weak_targets = sorted(analyzed.weak_target_bases)
+        # Keep the sites owned by this group. An unrelated consumer may be
+        # the last remaining source of a weak target in the program.
+        local_weak_targets: set[str] = set()
+        for line, base in analyzed.weak_target_sites:
+            pos = source.map_line(line, "combined")
+            if pos is not None and SourceDependencyGraph.canonical_file(pos[0]) in group_file_ids:
+                local_weak_targets.add(base)
+        rec.weak_targets = sorted(local_weak_targets)
         rec.exports = sorted(exp_seen)
         user_lines = source.user_source.split("\n") if source.user_source else []
         stdlib_lines = source.stdlib_source.count("\n") + 1 if source.stdlib_source else 0
@@ -2437,7 +2444,7 @@ class ModularCompiler:
                 or new_rec.preproc_texts != old_rec.preproc_texts
             ):
                 return None
-            if any(wt not in prior_weak_set for wt in new_rec.weak_targets):
+            if new_rec.weak_targets != old_rec.weak_targets:
                 return None
             old_type_set = set(old_rec.type_names)
             new_type_set = set(new_rec.type_names)
@@ -2544,7 +2551,7 @@ class ModularCompiler:
                 or new_rec.preproc_texts != old_rec.preproc_texts
             ):
                 return None
-            if any(wt not in prior_weak_set for wt in new_rec.weak_targets):
+            if new_rec.weak_targets != old_rec.weak_targets:
                 return None
 
         # Reconstruct the very same content key as the whole-program pass.
@@ -2576,6 +2583,8 @@ class ModularCompiler:
             shards = prior_group_rows[grp].shards
             dependencies = frozenset(scan.reached[grp])
             if grp in analyzed_groups:
+                ag = analyzed_groups[grp]
+                ag.analyzed.weak_target_bases = ag.analyzed.weak_target_bases | prior_weak_set
                 interface = ProgramInterface.scoped_interface(
                     dependencies,
                     interfaces,
@@ -2584,7 +2593,13 @@ class ModularCompiler:
                     prior_gen.others_digest,
                 )
                 shard_digests[grp] = ModuleUnitCompiler.non_generic_shard_digest(
-                    grp, dependencies, prior_gen.shard_flags, prior_gen.reach_rows, cycles, prior_gen.native_rows
+                    grp,
+                    dependencies,
+                    prior_gen.shard_flags,
+                    prior_gen.reach_rows,
+                    cycles,
+                    prior_gen.native_rows,
+                    ModuleUnitCompiler.weak_detach_rows(ag.analyzed, ag.own_declarations),
                 )
                 scope_ids[grp] = ModuleUnitCompiler.scoped_program_identity(interface, shard_digests[grp])
             else:
@@ -2689,7 +2704,6 @@ class ModularCompiler:
             if grp in cache_hits and grp not in sig_changed_groups:
                 continue
             shards = prior_group_rows[grp].shards
-            ag.analyzed.weak_target_bases = ag.analyzed.weak_target_bases | prior_weak_set
             ag.analyzed.external_lexical_type_names.update(next_lexical_set)
 
             facts = ProgramLoweringFacts()
