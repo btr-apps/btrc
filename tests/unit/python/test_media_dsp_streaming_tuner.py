@@ -184,6 +184,9 @@ int testLatencyAndZeroStTransparency() {
 	StreamingVocalTuner t96 = StreamingVocalTuner(96000);
 	if (t48.latencySamples() != 384) { return 10; }
 	if (t96.latencySamples() != 768) { return 11; }
+	if (StreamingVocalTuners.latencyForRate(48000) != t48.latencySamples()) { return 14; }
+	if (StreamingVocalTuners.latencyForRate(96000) != t96.latencySamples()) { return 15; }
+	if (t48.prepareSampleRate(0) || t48.sampleRate() != 48000) { return 16; }
 	// <= 10 ms at both 48 kHz (8.0 ms) and 96 kHz (8.0 ms).
 	if ((double)t48.latencySamples() / 48.0 > 10.0) { return 12; }
 	if ((double)t96.latencySamples() / 96.0 > 10.0) { return 13; }
@@ -622,18 +625,34 @@ int testBlockInvarianceStereoAndZeroAllocations() {
 	StreamingVocalTuner tSt = StreamingVocalTuner(sr);
 	tSt.setParams(StreamingVocalTuners.fixedShiftParams(2.0f, 0.0f));
 	struct StreamingVocalTunerView vSt = tSt.view();
+	StreamingVocalTuner packed = StreamingVocalTuner(96000);
+	packed.setParams(tSt.params());
+	struct StreamingVocalTunerView packedView = packed.view();
+	float interleaved[257];
+	Span<float> samples = Span(interleaved);
 	float stInL[128];
 	float stInR[128];
 	float stOutL[128];
 	float stOutR[128];
 	double diffSq = 0.0;
 	unsigned long long stAllocBefore = RuntimeCounters.allocations();
+	if (!packed.prepareSampleRate(sr) || packed.latencySamples() != tSt.latencySamples()) { return 167; }
+	if (StreamingVocalTuners.processInterleaved(packedView, samples, 0) != 0) { return 168; }
 	for (int pos = 0; pos < n; pos += 128) {
 		for (int i = 0; i < 128; i++) {
 			stInL[i] = inArr[pos + i];
 			stInR[i] = 0.7f * inArr[pos + i];
+			interleaved[2 * i] = stInL[i];
+			interleaved[2 * i + 1] = stInR[i];
 		}
 		rtCallbackStereo(vSt, stInL, stInR, stOutL, stOutR, 128);
+		interleaved[256] = 0.125f;
+		if (!StreamingVocalTuners.prepareSampleRate(packedView, sr)) { return 169; }
+		if (StreamingVocalTuners.processInterleaved(packedView, samples, 129) != 128) { return 170; }
+		if (interleaved[256] != 0.125f) { return 171; }
+		for (int i = 0; i < 128; i++) {
+			if (interleaved[2 * i] != stOutL[i] || interleaved[2 * i + 1] != stOutR[i]) { return 172; }
+		}
 		if (pos >= 2048) {
 			for (int i = 0; i < 128; i++) {
 				double d = (double)stOutL[i] - (double)stOutR[i];

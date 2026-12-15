@@ -381,11 +381,72 @@ struct StreamingVocalTunerView {
 	struct StreamingVocalTunerState* state;
 };
 
+/// One pair of phase-aligned output samples from the vocal tuner.
+struct StreamingVocalFrame {
+	/// Left channel.
+	float left;
+	/// Right channel.
+	float right;
+};
+
 /// Realtime-safe DSP kernels operating on `StreamingVocalTunerView`.
 ///
 /// Every method in this class is statically proven `@realtime`: zero heap
 /// allocation, zero locks, zero I/O, zero integer division, and bounded loops.
 class StreamingVocalTuners {
+	/// Returns the tuner delay in frames for compensation before the audio graph starts.
+	///
+	/// @param sampleRate sample rate in Hz
+	/// @returns delay in frames, or zero for an unsupported rate
+	@realtime
+	class int latencyForRate(int sampleRate) {
+		if (sampleRate < 16000 || sampleRate > 192000) { return 0; }
+		if (sampleRate <= 36000) { return 256; }
+		return sampleRate > 64000 ? 768 : 384;
+	}
+
+	/// Changes the sample rate without reallocating the FFT plans or audio rings.
+	/// Call between blocks on the processing thread, or while the stream is stopped.
+	/// A rate change clears the audio history and preserves the tuning controls.
+	///
+	/// @param view borrowed tuner state
+	/// @param sampleRate new rate in Hz
+	/// @returns false without changing state for an empty view or unsupported rate
+	@realtime
+	class bool prepareSampleRate(struct StreamingVocalTunerView view, int sampleRate) {
+		struct StreamingVocalTunerState* st = view.state;
+		if (st == null) { return false; }
+		int lat = StreamingVocalTuners.latencyForRate(sampleRate);
+		if (lat == 0) { return false; }
+		if (st->sampleRate == sampleRate) { return true; }
+		int hop = sampleRate > 64000 ? 128 : 64;
+		st->sampleRate = sampleRate;
+		st->hopSize = hop;
+		st->hopMask = hop - 1;
+		st->latencySamples = lat;
+		st->lookaheadSamples = lat - hop;
+
+		// Precompute 2nd-order Butterworth 2.5 kHz low-pass biquad coefficients.
+		float sr = (float)sampleRate;
+		float fcLp = 2500.0f;
+		if (fcLp > 0.40f * sr) { fcLp = 0.40f * sr; }
+		float kLp = tanf(3.141592653589793f * fcLp / sr);
+		float k2 = kLp * kLp;
+		float normLp = 1.0f / (1.0f + 1.4142135623730951f * kLp + k2);
+		st->lpB0 = k2 * normLp;
+		st->lpB1 = 2.0f * st->lpB0;
+		st->lpB2 = st->lpB0;
+		st->lpA1 = 2.0f * (k2 - 1.0f) * normLp;
+		st->lpA2 = (1.0f - 1.4142135623730951f * kLp + k2) * normLp;
+
+		// Precompute 1st-order ~3.2 kHz high-pass coefficient for sibilance tracking.
+		float fcHp = 3200.0f;
+		if (fcHp > 0.42f * sr) { fcHp = 0.42f * sr; }
+		st->hpAlpha = expf(-6.283185307179586f * fcHp / sr);
+		StreamingVocalTuners.reset(view);
+		return true;
+	}
+
 	/// Returns default chromatic vocal-tuning parameters (`15 ms` retune, natural formant preservation).
 	///
 	/// @param retuneSpeedMs retune time constant in milliseconds
@@ -1724,6 +1785,73 @@ class StreamingVocalTuners {
 		st->prevTgtCount = currTgtCount;
 	}
 
+	/// Processes one stereo frame. Both channels share one pitch and phase estimate.
+	///
+	/// @param view borrowed tuner state
+	/// @param left left input sample
+	/// @param right right input sample
+	/// @returns the delayed output pair, or the input pair for an empty view
+	@realtime
+	class struct StreamingVocalFrame processFrame(struct StreamingVocalTunerView view, float left, float right) {
+		struct StreamingVocalFrame frame = {left, right};
+		struct StreamingVocalTunerState* st = view.state;
+		if (st == null) { return frame; }
+		long long wp = st->writePos;
+		int idx = (int)(wp & 4095LL);
+		frame.left = st->outRingL[idx];
+		frame.right = st->outRingR[idx];
+		st->outRingL[idx] = 0.0f;
+		st->outRingR[idx] = 0.0f;
+		float mono = 0.5f * (left + right);
+		float diff = left - right;
+		st->ringL[idx] = left;
+		st->ringR[idx] = right;
+		st->ringMono[idx] = mono;
+		st->stereoDiffEnergy = 0.995f * st->stereoDiffEnergy + 0.005f * (diff * diff);
+
+		// Butterworth low-pass for pitch tracking and high-pass for sibilance.
+		float lp = st->lpB0 * mono + st->lpB1 * st->lpX1 + st->lpB2 * st->lpX2 - st->lpA1 * st->lpY1 - st->lpA2 * st->lpY2;
+		st->lpX2 = st->lpX1;
+		st->lpX1 = mono;
+		st->lpY2 = st->lpY1;
+		st->lpY1 = lp;
+		st->ringLp[idx] = lp;
+		float hp = st->hpAlpha * (st->hpY1 + mono - st->hpX1);
+		st->hpX1 = mono;
+		st->hpY1 = hp;
+		st->ringHp[idx] = hp;
+
+		if ((wp & (long long)st->hopMask) == (long long)st->hopMask) {
+			StreamingVocalTuners.processHop(st);
+		}
+		st->writePos = wp + 1LL;
+		return frame;
+	}
+
+	/// Processes complete left/right pairs in place. A trailing unpaired sample stays untouched.
+	///
+	/// @param view borrowed tuner state
+	/// @param samples interleaved stereo samples, starting with the left channel
+	/// @param frameCount maximum number of frames to process
+	/// @returns number of complete frames processed
+	@realtime
+	class int processInterleaved(struct StreamingVocalTunerView view, Span<float> samples, int frameCount) {
+		if (view.state == null || frameCount <= 0) { return 0; }
+		size_t available = samples.length() >> 1;
+		int count = (size_t)frameCount < available ? frameCount : (int)available;
+		for (int i = 0; i < count; i++) {
+			size_t index = (size_t)i << 1;
+			float left = 0.0f;
+			float right = 0.0f;
+			samples.tryGet(index, &left);
+			samples.tryGet(index + 1, &right);
+			struct StreamingVocalFrame frame = StreamingVocalTuners.processFrame(view, left, right);
+			samples.trySet(index, frame.left);
+			samples.trySet(index + 1, frame.right);
+		}
+		return count;
+	}
+
 	/// Processes `frameCount` mono samples with bit-exact block-size invariance.
 	///
 	/// Safe for in-place processing (`input == output`). Zero allocations, locks, or I/O.
@@ -1736,40 +1864,9 @@ class StreamingVocalTuners {
 	class void processMono(struct StreamingVocalTunerView view, const float* input, float* output, int frameCount) {
 		struct StreamingVocalTunerState* st = view.state;
 		if (st == null || input == null || output == null || frameCount <= 0) { return; }
-		int hopMask = st->hopMask;
 		for (int i = 0; i < frameCount; i++) {
 			float x = input[i];
-			long long wp = st->writePos;
-			int idx = (int)(wp & 4095LL);
-			float yOut = st->outRingL[idx];
-			st->outRingL[idx] = 0.0f;
-			st->outRingR[idx] = 0.0f;
-
-			st->ringL[idx] = x;
-			st->ringR[idx] = x;
-			st->ringMono[idx] = x;
-			st->stereoDiffEnergy *= 0.995f;
-
-			// 2nd-order Butterworth 2.5 kHz low-pass for clean pitch tracking.
-			float lp = st->lpB0 * x + st->lpB1 * st->lpX1 + st->lpB2 * st->lpX2 - st->lpA1 * st->lpY1 - st->lpA2 * st->lpY2;
-			st->lpX2 = st->lpX1;
-			st->lpX1 = x;
-			st->lpY2 = st->lpY1;
-			st->lpY1 = lp;
-			st->ringLp[idx] = lp;
-
-			// 1st-order ~3.2 kHz high-pass for sibilance tracking.
-			float hp = st->hpAlpha * (st->hpY1 + x - st->hpX1);
-			st->hpX1 = x;
-			st->hpY1 = hp;
-			st->ringHp[idx] = hp;
-
-			output[i] = yOut;
-
-			if (((int)(wp & (long long)hopMask)) == hopMask) {
-				StreamingVocalTuners.processHop(st);
-			}
-			st->writePos = wp + 1LL;
+			output[i] = StreamingVocalTuners.processFrame(view, x, x).left;
 		}
 	}
 
@@ -1788,43 +1885,10 @@ class StreamingVocalTuners {
 	class void processStereo(struct StreamingVocalTunerView view, const float* inL, const float* inR, float* outL, float* outR, int frameCount) {
 		struct StreamingVocalTunerState* st = view.state;
 		if (st == null || inL == null || inR == null || outL == null || outR == null || frameCount <= 0) { return; }
-		int hopMask = st->hopMask;
 		for (int i = 0; i < frameCount; i++) {
-			float xL = inL[i];
-			float xR = inR[i];
-			float mono = 0.5f * (xL + xR);
-			float diff = xL - xR;
-			long long wp = st->writePos;
-			int idx = (int)(wp & 4095LL);
-			float yL = st->outRingL[idx];
-			float yR = st->outRingR[idx];
-			st->outRingL[idx] = 0.0f;
-			st->outRingR[idx] = 0.0f;
-
-			st->ringL[idx] = xL;
-			st->ringR[idx] = xR;
-			st->ringMono[idx] = mono;
-			st->stereoDiffEnergy = 0.995f * st->stereoDiffEnergy + 0.005f * (diff * diff);
-
-			float lp = st->lpB0 * mono + st->lpB1 * st->lpX1 + st->lpB2 * st->lpX2 - st->lpA1 * st->lpY1 - st->lpA2 * st->lpY2;
-			st->lpX2 = st->lpX1;
-			st->lpX1 = mono;
-			st->lpY2 = st->lpY1;
-			st->lpY1 = lp;
-			st->ringLp[idx] = lp;
-
-			float hp = st->hpAlpha * (st->hpY1 + mono - st->hpX1);
-			st->hpX1 = mono;
-			st->hpY1 = hp;
-			st->ringHp[idx] = hp;
-
-			outL[i] = yL;
-			outR[i] = yR;
-
-			if (((int)(wp & (long long)hopMask)) == hopMask) {
-				StreamingVocalTuners.processHop(st);
-			}
-			st->writePos = wp + 1LL;
+			struct StreamingVocalFrame frame = StreamingVocalTuners.processFrame(view, inL[i], inR[i]);
+			outL[i] = frame.left;
+			outR[i] = frame.right;
 		}
 	}
 
@@ -1842,39 +1906,10 @@ class StreamingVocalTuners {
 		size_t outLen = output.length();
 		size_t countSz = inLen < outLen ? inLen : outLen;
 		int count = (int)countSz;
-		int hopMask = st->hopMask;
 		for (int i = 0; i < count; i++) {
 			float x = 0.0f;
 			input.tryGet((size_t)i, &x);
-			long long wp = st->writePos;
-			int idx = (int)(wp & 4095LL);
-			float yOut = st->outRingL[idx];
-			st->outRingL[idx] = 0.0f;
-			st->outRingR[idx] = 0.0f;
-
-			st->ringL[idx] = x;
-			st->ringR[idx] = x;
-			st->ringMono[idx] = x;
-			st->stereoDiffEnergy *= 0.995f;
-
-			float lp = st->lpB0 * x + st->lpB1 * st->lpX1 + st->lpB2 * st->lpX2 - st->lpA1 * st->lpY1 - st->lpA2 * st->lpY2;
-			st->lpX2 = st->lpX1;
-			st->lpX1 = x;
-			st->lpY2 = st->lpY1;
-			st->lpY1 = lp;
-			st->ringLp[idx] = lp;
-
-			float hp = st->hpAlpha * (st->hpY1 + x - st->hpX1);
-			st->hpX1 = x;
-			st->hpY1 = hp;
-			st->ringHp[idx] = hp;
-
-			output.trySet((size_t)i, yOut);
-
-			if (((int)(wp & (long long)hopMask)) == hopMask) {
-				StreamingVocalTuners.processHop(st);
-			}
-			st->writePos = wp + 1LL;
+			output.trySet((size_t)i, StreamingVocalTuners.processFrame(view, x, x).left);
 		}
 		return count;
 	}
@@ -1899,7 +1934,8 @@ class StreamingVocalTuner {
 	/// @param sampleRate audio sample rate in Hz (`16000` to `192000`)
 	/// @throws "StreamingVocalTuner: ..." when `sampleRate` is out of range
 	public StreamingVocalTuner(int sampleRate) {
-		if (sampleRate < 16000 || sampleRate > 192000) {
+		int lat = StreamingVocalTuners.latencyForRate(sampleRate);
+		if (lat == 0) {
 			throw f"StreamingVocalTuner: sample rate {sampleRate} is out of range (16000..192000)";
 		}
 		self._fftYin = RealFft(2048);
@@ -1910,43 +1946,10 @@ class StreamingVocalTuner {
 		ArenaBytes block = self._arena.allocBytes(stateBytes, 16);
 		self._state = (struct StreamingVocalTunerState*)block.data;
 
-		int hop = 64;
-		int lat = 384;
-		if (sampleRate > 64000) {
-			hop = 128;
-			lat = 768;
-		} else if (sampleRate <= 36000) {
-			hop = 64;
-			lat = 256;
-		}
-
-		self._state->sampleRate = sampleRate;
-		self._state->hopSize = hop;
-		self._state->hopMask = hop - 1;
-		self._state->latencySamples = lat;
-		self._state->lookaheadSamples = lat - hop;
 		self._state->fftYin = self._fftYin.view();
 		self._state->fftPs = self._fftPs.view();
 		self._state->fftEnv = self._fftEnv.view();
 		self._state->params = StreamingVocalTuners.chromaticParams(15.0f);
-
-		// Precompute 2nd-order Butterworth 2.5 kHz low-pass biquad coefficients.
-		float sr = (float)sampleRate;
-		float fcLp = 2500.0f;
-		if (fcLp > 0.40f * sr) { fcLp = 0.40f * sr; }
-		float kLp = tanf(3.141592653589793f * fcLp / sr);
-		float k2 = kLp * kLp;
-		float normLp = 1.0f / (1.0f + 1.4142135623730951f * kLp + k2);
-		self._state->lpB0 = k2 * normLp;
-		self._state->lpB1 = 2.0f * self._state->lpB0;
-		self._state->lpB2 = self._state->lpB0;
-		self._state->lpA1 = 2.0f * (k2 - 1.0f) * normLp;
-		self._state->lpA2 = (1.0f - 1.4142135623730951f * kLp + k2) * normLp;
-
-		// Precompute 1st-order ~3.2 kHz high-pass coefficient for sibilance tracking.
-		float fcHp = 3200.0f;
-		if (fcHp > 0.42f * sr) { fcHp = 0.42f * sr; }
-		self._state->hpAlpha = expf(-6.283185307179586f * fcHp / sr);
 
 		// Precompute 1024-pt periodic Hann window.
 		float twoPiOver1024 = 6.283185307179586f / 1024.0f;
@@ -1955,7 +1958,18 @@ class StreamingVocalTuner {
 		}
 
 		struct StreamingVocalTunerView v = {self._state};
-		StreamingVocalTuners.reset(v);
+		self._state->sampleRate = 0;
+		StreamingVocalTuners.prepareSampleRate(v, sampleRate);
+	}
+
+	/// Reuses the existing storage at a new rate. Changing rate clears the audio history.
+	///
+	/// @param sampleRate new rate in Hz
+	/// @returns false if the rate is unsupported or the tuner is closed
+	@realtime
+	public bool prepareSampleRate(int sampleRate) {
+		struct StreamingVocalTunerView v = {self._state};
+		return StreamingVocalTuners.prepareSampleRate(v, sampleRate);
 	}
 
 	/// Returns the plain-data handle for `@realtime` audio callbacks.
