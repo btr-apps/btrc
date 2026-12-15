@@ -19,7 +19,9 @@
  *
  * Threading. A device and every object created from it are externally
  * synchronized: one thread at a time. The exceptions are named on the
- * function: fence status and wait, and `btrc_gpu_device_wait_idle`.
+ * function: fence status and wait, device wait/retain/release and, only
+ * with RENDER_PREPARATION, independent render pipeline creation and
+ * destruction. A pipeline must still have one owner at a time.
  *
  * Ownership. Every `*_create`, `*_open`, `*_wrap_host` and `*_map_file`
  * result is owned by the caller and released with the matching `*_destroy`
@@ -163,7 +165,8 @@ typedef enum BtrcGpuFeature {
     BTRC_GPU_FEATURE_GEOMETRY = 1u << 12,        /* vertex -> geometry -> rasterization */
     BTRC_GPU_FEATURE_MESH = 1u << 13,            /* optional object -> mesh -> rasterization */
     BTRC_GPU_FEATURE_MESH_INDIRECT = 1u << 14,   /* GPU-buffer grid dimensions for mesh draws */
-    BTRC_GPU_FEATURE_TEXTURE_ATOMIC = 1u << 15   /* atomic operations on 2D R32_UINT/SINT storage textures */
+    BTRC_GPU_FEATURE_TEXTURE_ATOMIC = 1u << 15,  /* atomic operations on 2D R32_UINT/SINT storage textures */
+    BTRC_GPU_FEATURE_RENDER_PREPARATION = 1u << 16 /* independent render creation and release on workers */
 } BtrcGpuFeature;
 
 typedef enum BtrcGpuStage {
@@ -1216,6 +1219,10 @@ const BtrcGpuDriver* btrc_gpu_d3d12_driver(void);
 bool btrc_gpu_available(uint32_t backend);
 
 BtrcGpuDevice* btrc_gpu_device_open(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error);
+/* Hold a live device across a scheduler handoff. Pair each retain with one
+ * close. Only RENDER_PREPARATION devices allow a worker to take the final
+ * release, including a pipeline abandoned by its owner. */
+void btrc_gpu_device_retain(BtrcGpuDevice* device);
 void btrc_gpu_device_close(BtrcGpuDevice* device);
 void btrc_gpu_device_info(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info);
 bool btrc_gpu_device_wait_idle(BtrcGpuDevice* device, uint64_t timeoutNanoseconds, BtrcGpuError* error);
@@ -1299,6 +1306,9 @@ uint32_t btrc_gpu_format_texel_size(uint32_t format);
  * in-place (`destination == source`). Any thread. */
 void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount);
 
+/* With RENDER_PREPARATION a retained device can build independent render
+ * pipelines concurrently with other calls. The worker may destroy its
+ * unpublished result. Draws and specialization stay on the owner. */
 BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error);
 BtrcGpuPipeline* btrc_gpu_render_pipeline_create_stages(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error);
 void btrc_gpu_pipeline_destroy(BtrcGpuPipeline* pipeline);

@@ -94,7 +94,7 @@
 /* ------------------------------------------------------------------ */
 
 #define FRONT_MAX_RESOURCES (3u * BTRC_GPU_MAX_BINDING_SLOTS)
-#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_TEXTURE_ATOMIC << 1) - 1u))
+#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_RENDER_PREPARATION << 1) - 1u))
 #define FRONT_BUFFER_USAGE_MASK ((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))
 #define FRONT_TEXTURE_USAGE_MASK ((uint32_t)((BTRC_GPU_TEXTURE_ATOMIC << 1) - 1u))
 
@@ -169,6 +169,7 @@ typedef struct FrontUploadCopy {
 #define FRONT_UPLOAD_PAGE (4u * 1024u * 1024u)
 
 typedef struct FrontDevice {
+    atomic_uint refs; /* one owner plus any render preparations on scheduler workers */
     const BtrcGpuDriver* driver;
     BtrcGpuDevice* backend;
     BtrcGpuDeviceInfo info;
@@ -582,6 +583,7 @@ static const char* front_feature_name(uint32_t feature) {
     case BTRC_GPU_FEATURE_MESH: return "MESH";
     case BTRC_GPU_FEATURE_MESH_INDIRECT: return "MESH_INDIRECT";
     case BTRC_GPU_FEATURE_TEXTURE_ATOMIC: return "TEXTURE_ATOMIC";
+    case BTRC_GPU_FEATURE_RENDER_PREPARATION: return "RENDER_PREPARATION";
     default: return "an unknown feature";
     }
 }
@@ -932,6 +934,7 @@ BtrcGpuDevice* btrc_gpu_device_adopt(const BtrcGpuDriver* driver, BtrcGpuDevice*
         front_out_of_memory(error);
         return NULL;
     }
+    atomic_init(&device->refs, 1u);
     device->driver = driver;
     device->backend = backendDevice;
 #if defined(BTRC_GPU_THREADS_WIN32)
@@ -1048,9 +1051,14 @@ static void front_compute_broadcast(FrontDevice* device) {
 static void front_upload_close(FrontDevice* device);
 static void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer* buffer, const BtrcGpuTexture* texture);
 
+void btrc_gpu_device_retain(BtrcGpuDevice* handle) {
+    FrontDevice* device = front_device(handle);
+    if (device != NULL) { atomic_fetch_add_explicit(&device->refs, 1u, memory_order_relaxed); }
+}
+
 void btrc_gpu_device_close(BtrcGpuDevice* handle) {
     FrontDevice* device = front_device(handle);
-    if (device == NULL) { return; }
+    if (device == NULL || atomic_fetch_sub_explicit(&device->refs, 1u, memory_order_acq_rel) != 1u) { return; }
 #if defined(BTRC_GPU_THREADS_WIN32) || defined(BTRC_GPU_THREADS_POSIX)
     if (device->computeSyncReady) {
         front_compute_lock(device);

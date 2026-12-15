@@ -1,0 +1,115 @@
+/* The owner controls the recording driver's compile gate. If prepare, poll
+ * or close joins the compiler, the owner cannot reach the release call. */
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.System.Concurrency.TaskScheduler;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPUTexture;
+
+import ./Fake.btrc;
+
+struct PreparedVertex {
+	@position Float4 position;
+};
+
+@gpu(vertex) PreparedVertex preparedVertex(VertexContext context) {
+	PreparedVertex vertex;
+	vertex.position = Float4((float)context.vertexIndex, 0.0f, 0.0f, 1.0f);
+	return vertex;
+}
+
+@gpu(pixel) Float4 preparedPixel(PreparedVertex vertex) { return Float4(0.0f, 1.0f, 0.0f, 1.0f); }
+
+bool waitForCalls(string member, uint count) {
+	for (int i = 0; i < 5000; i++) {
+		if (fakeGpuCallCount(member) >= count) { return true; }
+		Timer.sleepMillis(1);
+	}
+	return false;
+}
+
+bool waitForPipeline(GPURenderPipeline pipeline) {
+	for (int i = 0; i < 5000; i++) {
+		if (pipeline.isPrepared()) { return true; }
+		Timer.sleepMillis(1);
+	}
+	return false;
+}
+
+int main() {
+	fakeGpuInstall();
+	var state = GPURenderState().colorTarget(GPU_FORMAT_BGRA8_UNORM);
+	var serial = GPUDevice.open();
+	if (serial.supportsRenderPreparation()) { return 8; }
+	bool refused = false;
+	try {
+		GPURenderPipeline.prepareAsync(serial, preparedVertex, preparedPixel, state);
+	} catch (string unsupported) {
+		refused = true;
+	}
+	if (!refused || fakeGpuCallCount("render_pipeline_create") != 0u) { return 9; }
+	var sync = GPURenderPipeline.create(serial, preparedVertex, preparedPixel, state);
+	if (!sync.isPrepared()) { return 10; }
+	sync.close();
+	serial.close();
+
+	fakeGpuInstall();
+	fakeGpuSetRenderMode(1u);
+	var first = GPUDevice.open();
+	GPURenderPipeline<preparedVertex, preparedPixel> stale = GPURenderPipeline.prepareAsync(first, preparedVertex, preparedPixel, state);
+	if (!waitForCalls("render_pipeline_create", 1u) || stale.isPrepared()) { return 1; }
+	stale.close();
+	stale.close();
+	first.close();
+	if (stale.isOpen() || stale.isPrepared() || fakeGpuCallCount("device_close") != 0u) { return 2; }
+	fakeGpuSetRenderMode(0u);
+	if (!waitForCalls("device_close", 1u) || stale.isPrepared() || fakeGpuCallCount("pipeline_destroy") != 1u) { return 3; }
+
+	var second = GPUDevice.open();
+	var next = GPURenderPipeline.prepareAsync(second, preparedVertex, preparedPixel, state);
+	if (!waitForPipeline(next) || !next.isPrepared() || fakeGpuCallCount("render_pipeline_create") != 2u) { return 4; }
+	next.close();
+	if (fakeGpuCallCount("pipeline_destroy") != 2u) { return 5; }
+
+	fakeGpuSetRenderMode(2u);
+	var failed = GPURenderPipeline.prepareAsync(second, preparedVertex, preparedPixel, state);
+	string reason = "";
+	try {
+		(void)waitForPipeline(failed);
+	} catch (string error) {
+		reason = error;
+	}
+	if (reason != "recording driver rejected the render pipeline" || failed.isOpen() || failed.isPrepared()) { return 6; }
+	if (fakeGpuCallCount("render_pipeline_create") != 4u) { return 11; }
+	fakeGpuSetRenderMode(3u);
+	var retry = GPURenderPipeline.prepareAsync(second, preparedVertex, preparedPixel, state);
+	if (!waitForPipeline(retry) || fakeGpuCallCount("render_pipeline_create") != 6u) { return 12; }
+	retry.close();
+
+	/* Stop dispatch, fill the compiler slots, then verify every abandoned
+	 * scheduler task returns its id before the class is allowed to run. */
+	TaskScheduler.shared().close();
+	var scheduler = TaskScheduler.shared();
+	scheduler.setClassLimit(TASK_VISIBLE, 0);
+	int before = scheduler.freeTasks;
+	Vector<GPURenderPipeline> queued = [];
+	while (true) {
+		int available = scheduler.freeTasks;
+		var pending = GPURenderPipeline.prepareAsync(second, preparedVertex, preparedPixel, state);
+		queued.push(pending);
+		if (scheduler.freeTasks == available) { break; }
+	}
+	var deferred = queued.pop();
+	if (queued.isEmpty() || deferred.isPrepared()) { return 13; }
+	for pending in queued { pending.close(); }
+	if (scheduler.freeTasks != before || deferred.isPrepared()) { return 14; }
+	if (scheduler.freeTasks != before - 1) { return 15; }
+	scheduler.close();
+	if (!waitForPipeline(deferred) || fakeGpuCallCount("render_pipeline_create") != 7u) { return 16; }
+	deferred.close();
+	second.close();
+	if (!waitForCalls("device_close", 2u) || fakeGpuCallCount("pipeline_destroy") != 4u) { return 7; }
+	print("render preparation passed");
+	return 0;
+}

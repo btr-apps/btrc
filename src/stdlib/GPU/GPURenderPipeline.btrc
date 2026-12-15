@@ -1,8 +1,10 @@
 //! Raster state and pipelines assembled from typed vertex and fragment shaders.
 
+import Library.Core.Collections.Vector;
 import Library.GPU.Driver;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUTexture;
+import Library.System.Concurrency.TaskScheduler;
 
 /// Source and destination blend operation for a color attachment.
 enum GPUBlend { GPU_BLEND_NONE, GPU_BLEND_ALPHA, GPU_BLEND_PREMULTIPLIED, GPU_BLEND_ADDITIVE };
@@ -90,6 +92,174 @@ class GPURenderState {
 	}
 }
 
+/* A worker sees a snapshot of the descriptor and a retained native device,
+ * never the UI-owned GPUDevice or its dependent count. Only the winner of
+ * the publication/cancellation race owns the result. */
+class GPURenderPreparation {
+	private BtrcGpuDevice* _driver;
+	private BtrcGpuRenderPipelineDescriptor _descriptor;
+	private BtrcGpuPipeline* _result = null;
+	private BtrcGpuError _error;
+	private Atomic<int> _state;
+	public int slot = -1;
+	public int task = -1;
+	public long long generation = 0LL;
+
+	public GPURenderPreparation(BtrcGpuDevice* driver, BtrcGpuRenderPipelineDescriptor descriptor) {
+		self._driver = driver;
+		self._descriptor = descriptor;
+		self._error = GPUDriver.noError();
+		self._state.init(0);
+	}
+
+	public GPURenderPreparation replacement() { return GPURenderPreparation(self._driver, self._descriptor); }
+
+	public void retainDriver() { btrc_gpu_device_retain(self._driver); }
+
+	public void releaseDriver() { btrc_gpu_device_close(self._driver); }
+
+	public void compile() {
+		if (self._state.load(MemoryOrder.ACQUIRE) == 0) {
+			BtrcGpuRenderPipelineDescriptor descriptor = self._descriptor;
+			BtrcGpuError error = GPUDriver.noError();
+			self._result = btrc_gpu_render_pipeline_create(self._driver, &descriptor, &error);
+			self._error = error;
+			int pending = 0;
+			if (!self._state.compareExchangeStrong(&pending, 1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+				if (self._result != null) { btrc_gpu_pipeline_destroy(self._result); }
+			}
+		}
+		self.releaseDriver();
+	}
+
+	public void cancel() {
+		if (self._state.exchange(2, MemoryOrder.ACQ_REL) == 1 && self._result != null) { btrc_gpu_pipeline_destroy(self._result); }
+	}
+
+	public bool ready() { return self._state.load(MemoryOrder.ACQUIRE) == 1; }
+
+	public BtrcGpuPipeline* take() {
+		if (!self.ready()) { throw "GPU render pipeline is still preparing"; }
+		if (self._result == null) { throw GPUDriver.describe(self._error); }
+		BtrcGpuPipeline* pipeline = self._result;
+		self._result = null;
+		return pipeline;
+	}
+}
+
+/* A contended registration or full scheduler is retried on the next
+ * display tick. Slot handoff uses a separate guard, never held during
+ * client registration, dispatch, compilation or a driver call. */
+static Atomic<bool> btrcRenderRegistration;
+
+class GPURenderCompiler implements ITaskHandler {
+	private class GPURenderCompiler? _shared = null;
+	private TaskScheduler _scheduler;
+	private int _client = -1;
+	private Atomic<int> _guard;
+	private Vector<GPURenderPreparation?> _slots = [];
+	private long long _generation = 0LL;
+
+	private GPURenderCompiler(TaskScheduler scheduler) {
+		self._scheduler = scheduler;
+		self._guard.init(0);
+		self._slots.reserve(64);
+		for (int i = 0; i < 64; i++) { self._slots.push(null); }
+	}
+
+	private bool tryEnter() {
+		int unlocked = 0;
+		return self._guard.compareExchangeStrong(&unlocked, 1, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED);
+	}
+
+	private void leave() { self._guard.store(0, MemoryOrder.RELEASE); }
+
+	class GPURenderCompiler? shared() {
+		if (btrcRenderRegistration.exchange(true, MemoryOrder.ACQUIRE)) { return null; }
+		try {
+			var scheduler = TaskScheduler.shared();
+			var current = GPURenderCompiler._shared;
+			if (current == null || current._scheduler != scheduler) {
+				current = GPURenderCompiler(scheduler);
+				GPURenderCompiler._shared = current;
+			}
+			if (current._client < 0) {
+				try {
+					current._client = scheduler.addClient(current);
+				} catch (string unavailable) {
+					/* A closing scheduler or a full client table. */
+					return null;
+				}
+			}
+			return current;
+		} finally {
+			btrcRenderRegistration.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	public bool isClosed() { return self._scheduler.isClosed; }
+
+	public void pump() {
+		self._scheduler.pump();
+		while (self._scheduler.poll(self._client).task >= 0) {}
+	}
+
+	public bool submit(GPURenderPreparation job, TaskPriority priority) {
+		self.pump();
+		if (!self.tryEnter()) { return false; }
+		try {
+			for (int slot = 0; slot < self._slots.length; slot++) {
+				if (self._slots.get(slot) != null) { continue; }
+				self._generation++;
+				job.slot = slot;
+				job.generation = self._generation;
+				self._slots.set(slot, job);
+				break;
+			}
+		} finally {
+			self.leave();
+		}
+		if (job.slot < 0) { return false; }
+		job.retainDriver();
+		job.task = self._scheduler.submit(self._client, priority, 0.0, job.generation, job.slot);
+		if (job.task < 0) {
+			self.claim(job.generation, job.slot, false);
+			job.slot = -1;
+			job.releaseDriver();
+			return false;
+		}
+		self._scheduler.pump();
+		return true;
+	}
+
+	private GPURenderPreparation? claim(long long generation, int slot, bool cancel) {
+		while (!self.tryEnter()) { btrcSyncThreadYield(); }
+		try {
+			var job = self._slots.get(slot);
+			if (job == null || job.generation != generation) { return null; }
+			/* A worker has to claim this same slot before it can complete.
+			 * Cancel before releasing it so no owner can recycle the task id. */
+			if (cancel) { self._scheduler.cancelTask(job.task); }
+			self._slots.set(slot, null);
+			return job;
+		} finally {
+			self.leave();
+		}
+	}
+
+	public void cancel(GPURenderPreparation job) {
+		job.cancel();
+		if (job.slot >= 0 && self.claim(job.generation, job.slot, true) != null) { job.releaseDriver(); }
+		self.pump();
+	}
+
+	public int runTask(long long subject, int argument, int worker) {
+		var job = self.claim(subject, argument, false);
+		if (job != null) { job.compile(); }
+		return 0;
+	}
+}
+
 /// A vertex and a pixel shader with fixed-function state, compiled for one
 /// device. Written GPURenderPipeline<vertexFunction, pixelFunction> where a
 /// draw needs to know the shaders (gpu-native.md, 2.10); the compiler checks
@@ -97,6 +267,10 @@ class GPURenderState {
 class GPURenderPipeline {
 	private GPUDevice _device;
 	private BtrcGpuPipeline* _pipeline = null;
+	private GPURenderPreparation? _pending = null;
+	private GPURenderCompiler? _compiler = null;
+	private TaskPriority _priority = TASK_VISIBLE;
+	private bool _retried = false;
 
 	private GPURenderPipeline(GPUDevice device, BtrcGpuPipeline* pipeline) {
 		device.driverRetain();
@@ -114,23 +288,88 @@ class GPURenderPipeline {
 		return GPURenderPipeline(device, pipeline);
 	}
 
+	/// Schedules a render pipeline on a device with supportsRenderPreparation().
+	/// Poll isPrepared on the owner thread before drawing. Closing abandons
+	/// this request without waiting. Specialization still occurs at draw time.
+	class GPURenderPipeline prepareAsync(GPUDevice device, GPUVertexShader vertex, GPUPixelShader pixel, GPURenderState state, TaskPriority priority = TASK_VISIBLE) {
+		if (vertex == null || pixel == null) { throw "A GPU render pipeline needs a vertex and a pixel shader"; }
+		if (!device.supportsRenderPreparation()) { throw "GPU device does not support background render preparation"; }
+		var job = GPURenderPreparation(device.driverDevice(), state.driverDescriptor(vertex, pixel));
+		var pipeline = GPURenderPipeline(device, null);
+		pipeline._priority = priority;
+		pipeline.schedule(job);
+		return pipeline;
+	}
+
+	private void schedule(GPURenderPreparation job) {
+		self._pending = job;
+		self._compiler = null;
+		var compiler = GPURenderCompiler.shared();
+		if (compiler != null && compiler.submit(job, self._priority)) { self._compiler = compiler; }
+	}
+
+	/// Never waits. Resubmits a dropped request after scheduler shutdown,
+	/// retries a failed compilation once and reports a persistent error once.
+	/// Closing the device or pipeline prevents publication of a late result.
+	public bool isPrepared() {
+		var job = self._pending;
+		if (job == null) { return self._pipeline != null; }
+		if (self._device.state() != GPU_DEVICE_READY) { self.close(); return false; }
+		var compiler = self._compiler;
+		if (compiler == null) {
+			self.schedule(job);
+			return false;
+		}
+		compiler.pump();
+		if (!job.ready()) {
+			if (compiler.isClosed()) {
+				compiler.cancel(job);
+				self.schedule(job.replacement());
+			}
+			return false;
+		}
+		try {
+			self._pipeline = job.take();
+		} catch (string error) {
+			if (!self._retried) {
+				self._retried = true;
+				self.schedule(job.replacement());
+				return false;
+			}
+			self.close();
+			throw error;
+		}
+		self._pending = null;
+		self._compiler = null;
+		return true;
+	}
+
 	/// Returns the GPU device that owns this resource.
 	public GPUDevice device() { return self._device; }
 
-	/// Reports whether the resource still has its native handle.
-	public bool isOpen() { return self._pipeline != null; }
+	/// Reports whether the resource is pending or has its native handle.
+	public bool isOpen() { return self._pending != null || self._pipeline != null; }
 
 	/// Borrows the compiled native graphics pipeline while it remains open.
 	public BtrcGpuPipeline* driverPipeline() {
+		if (self._pending != null) { throw "GPU render pipeline is still preparing"; }
 		if (self._pipeline == null) { throw "GPU render pipeline is closed"; }
 		return self._pipeline;
 	}
 
 	/// Idempotent; safe while submitted draws still use the pipeline.
 	public void close() {
-		if (self._pipeline == null) { return; }
-		btrc_gpu_pipeline_destroy(self._pipeline);
-		self._pipeline = null;
+		var job = self._pending;
+		var compiler = self._compiler;
+		if (job != null) {
+			if (compiler != null) { compiler.cancel(job); }
+			self._pending = null;
+			self._compiler = null;
+		} else {
+			if (self._pipeline == null) { return; }
+			btrc_gpu_pipeline_destroy(self._pipeline);
+			self._pipeline = null;
+		}
 		self._device.driverRelease();
 	}
 

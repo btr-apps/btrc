@@ -116,8 +116,9 @@ class GalleryThumbnailSource implements IThumbnailSource {
 
 /// The gallery owns the window, gestures and viewer. Its grid delegates
 /// layout, streaming and the base draw here, all in physical pixels.
-class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBinding {
+class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBinding, IImageGridPreparation {
 	private ThumbnailGridOptions _options;
+	private bool _prepareAsync;
 	private ThumbnailGrid? _grid = null;
 	private IImageGridSource? _source = null;
 	private Map<int, int> _positions = {};
@@ -131,15 +132,17 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 	/// Records the pool and worker limits for the first GPU frame.
 	///
 	/// @param options thumbnail settings
-	public GalleryThumbnailContent(ThumbnailGridOptions options) {
+	/// @param prepareAsync enable only when the owner polls readyForFormat before drawing
+	public GalleryThumbnailContent(ThumbnailGridOptions options, bool prepareAsync = false) {
 		self._options = options;
+		self._prepareAsync = prepareAsync;
 		self._order = Array(0);
 		self._catalogAspects = Array(0);
 	}
 
 	/// Creates the pools on the gallery's GPU device.
 	public void open(GPUDevice device, GPUTextureFormat format, IImageGridSource source) {
-		var grid = ThumbnailGrid(device, format, GalleryThumbnailSource(source), self._options);
+		var grid = ThumbnailGrid(device, format, GalleryThumbnailSource(source), self._options, null, self._prepareAsync);
 		self._grid = grid;
 		self._source = source;
 		self._catalogAspects = Array(source.itemCount());
@@ -305,6 +308,12 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 		return rects.length;
 	}
 
+	/// Keeps the last presented frame until this format's base layer is ready.
+	public bool readyForFormat(GPUTextureFormat format) {
+		var grid = self._grid;
+		return grid != null && grid.readyForFormat(format);
+	}
+
 	/// Draws the base layer before the gallery records its overlays.
 	public void draw(GPURenderPass pass, GPUTextureFormat format) {
 		var grid = self._grid;
@@ -381,8 +390,8 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	/// @param options pool and scheduler settings, or null for the defaults
 	class void attachToGallery(ImageGallery gallery, ThumbnailGridOptions? options = null) {
 		var settings = options ?? ThumbnailGridOptions();
-		var content = GalleryThumbnailContent(settings);
-		gallery.setGridContent(content, content);
+		var content = GalleryThumbnailContent(settings, true);
+		gallery.setGridContent(content, content, content);
 	}
 
 	/// Hosts a grid in `view`, which `window` shows, and starts receiving

@@ -284,6 +284,7 @@ class ThumbnailGrid {
 	private int _client;
 	private ThumbnailLoader _loader;
 	private GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> _pipeline;
+	private bool _background = false;
 	private GPUTextureFormat _format;
 	/* One pool and its slot headers per stage, held in fields so the frame
 	 * path reaches them without reference counting. */
@@ -398,7 +399,8 @@ class ThumbnailGrid {
 	/// @param options sizes and behaviour; the defaults when null
 	/// @param scheduler a shared scheduler to run on; the grid starts its
 	/// own when null
-	public ThumbnailGrid(GPUDevice device, GPUTextureFormat format, IThumbnailSource source, ThumbnailGridOptions? options = null, TaskScheduler? scheduler = null) {
+	/// @param prepareAsync prepare the render pipeline on a capable GPU worker, requiring readyForFormat before drawing
+	public ThumbnailGrid(GPUDevice device, GPUTextureFormat format, IThumbnailSource source, ThumbnailGridOptions? options = null, TaskScheduler? scheduler = null, bool prepareAsync = false) {
 		var settings = options ?? ThumbnailGridOptions();
 		self._device = device;
 		self._layout = GridLayout(settings.arrangement);
@@ -470,7 +472,8 @@ class ThumbnailGrid {
 		self._loader = ThumbnailLoader(source, pools, jobs, self._scheduler.workerCount);
 		self._client = self._scheduler.addClient(self._loader);
 		self._format = format;
-		self._pipeline = ThumbnailGrid.pipeline(device, format);
+		self._background = prepareAsync && device.supportsRenderPreparation();
+		self._pipeline = ThumbnailGrid.pipeline(device, format, self._background);
 		int instanceCapacity = 16384;
 		self._instances = Array(instanceCapacity);
 		self._buffer0 = new GPUBuffer<ThumbnailInstance>(device, instanceCapacity, GPU_BUFFER_SHARED, GPU_BUFFER_USE_STORAGE);
@@ -1656,20 +1659,30 @@ class ThumbnailGrid {
 		self._instanceCount = index;
 	}
 
-	private class GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> pipeline(GPUDevice device, GPUTextureFormat format) { return GPURenderPipeline.create(device, thumbnailGridVertex, thumbnailGridPixel, GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE)); }
+	private class GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> pipeline(GPUDevice device, GPUTextureFormat format, bool background) {
+		var state = GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE);
+		if (background) { return GPURenderPipeline.prepareAsync(device, thumbnailGridVertex, thumbnailGridPixel, state); }
+		return GPURenderPipeline.create(device, thumbnailGridVertex, thumbnailGridPixel, state);
+	}
+
+	/// Polls the pipeline without drawing or waiting for an outstanding compile.
+	public bool readyForFormat(GPUTextureFormat format) {
+		if (self._closed) { return false; }
+		if (format != self._format) {
+			var next = ThumbnailGrid.pipeline(self._device, format, self._background);
+			self._pipeline.close();
+			self._pipeline = next;
+			self._format = format;
+		}
+		return self._pipeline.isPrepared();
+	}
 
 	/// Draws on a surface whose format may settle at the first frame.
 	///
 	/// @param pass the render pass of the target
 	/// @param format the actual color format of this frame
 	public void drawInto(GPURenderPass pass, GPUTextureFormat format) {
-		if (format != self._format) {
-			var next = ThumbnailGrid.pipeline(self._device, format);
-			self._pipeline.close();
-			self._pipeline = next;
-			self._format = format;
-		}
-		self.draw(pass);
+		if (self.readyForFormat(format)) { self.draw(pass); }
 	}
 
 	/// Draws the frame `update` prepared: one instanced draw.

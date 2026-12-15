@@ -20,6 +20,7 @@ import Library.GPU.GPURenderPass;
 import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
+import Library.System.Concurrency.TaskScheduler;
 import Library.UI.Native.FilmstripScrubber;
 import Library.UI.Native.GPUFrameStream;
 import Library.UI.Native.ImageTileCache;
@@ -400,6 +401,12 @@ interface IImageGridOrderBinding {
 	void anchorPreparedItem(ImageGrid grid, int itemIndex, float centerY, float width, float height);
 }
 
+/// Optional pipeline preparation for a gallery's replacement grid.
+interface IImageGridPreparation {
+	/// Polls the renderer for this frame's actual surface format.
+	bool readyForFormat(GPUTextureFormat format);
+}
+
 /// A replacement for the gallery's grid layout and tile storage. The
 /// gallery retains the pager, gesture handlers and presentation surface.
 interface IImageGridContent {
@@ -431,7 +438,8 @@ interface IImageGridContent {
 class ImageGrid {
 	private GPUDevice _device;
 	private GPUTextureFormat _format;
-	private GPURenderPipeline<imageGridVertex, imageGridPixel> _gridPipeline;
+	private bool _background = false;
+	private GPURenderPipeline<imageGridVertex, imageGridPixel>? _gridPipeline = null;
 	private GPURenderPipeline<imagePreviewVertex, imagePreviewPixel> _previewPipeline;
 
 	/* Each draw of a frame reads its own tiles: the grid, the viewer's
@@ -523,7 +531,15 @@ class ImageGrid {
 	/// another format than it asked for.
 	class ImageGrid createForSurface(GPUSurfaceRenderer surface, int maxVisibleInstances = 2048) { return ImageGrid(surface.device(), surface.format(), maxVisibleInstances); }
 
-	private ImageGrid(GPUDevice device, GPUTextureFormat format, int maxVisibleInstances = 2048) {
+	/// Creates a gallery whose layout and hit testing can run while its Metal
+	/// pipelines compile. Poll readyForSurface before recording a frame.
+	class ImageGrid prepareForSurface(GPUSurfaceRenderer surface, int maxVisibleInstances = 2048, bool replacementGrid = false) {
+		var device = surface.device();
+		return ImageGrid(device, surface.format(), maxVisibleInstances, device.supportsRenderPreparation(), replacementGrid);
+	}
+
+	private ImageGrid(GPUDevice device, GPUTextureFormat format, int maxVisibleInstances = 2048, bool background = false, bool replacementGrid = false) {
+		self._background = background;
 		self._device = device;
 		self._format = format;
 		self._maxVisibleInstances = maxVisibleInstances < 64 ? 64 : maxVisibleInstances;
@@ -544,23 +560,60 @@ class ImageGrid {
 		self._viewerTiles = new GPUFrameStream<ImageGridTile>(device, 4);
 		self._scrubberTiles = new GPUFrameStream<ImageGridTile>(device, self._maxScrubberInstances);
 		self._backdropTexture = GPUTexture2D.create(device, 1, 1, GPU_FORMAT_RGBA8_UNORM);
-		self._gridPipeline = ImageGrid.gridPipeline(device, format);
-		self._previewPipeline = ImageGrid.previewPipeline(device, format);
+		if (!replacementGrid) { self._gridPipeline = ImageGrid.gridPipeline(device, format, background); }
+		try {
+			self._previewPipeline = ImageGrid.previewPipeline(device, format, background);
+		} catch (string error) {
+			if (self._gridPipeline != null) { self._gridPipeline.close(); }
+			throw error;
+		}
 	}
 
 	/// Both draws blend straight alpha over what is below them.
-	class GPURenderPipeline<imageGridVertex, imageGridPixel> gridPipeline(GPUDevice device, GPUTextureFormat format) { return GPURenderPipeline.create(device, imageGridVertex, imageGridPixel, GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE)); }
+	class GPURenderPipeline<imageGridVertex, imageGridPixel> gridPipeline(GPUDevice device, GPUTextureFormat format, bool background = false) {
+		var state = GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE);
+		if (background) { return GPURenderPipeline.prepareAsync(device, imageGridVertex, imageGridPixel, state); }
+		return GPURenderPipeline.create(device, imageGridVertex, imageGridPixel, state);
+	}
 
 	/// Creates the typed preview pipeline for a device and target format.
-	class GPURenderPipeline<imagePreviewVertex, imagePreviewPixel> previewPipeline(GPUDevice device, GPUTextureFormat format) { return GPURenderPipeline.create(device, imagePreviewVertex, imagePreviewPixel, GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE)); }
+	class GPURenderPipeline<imagePreviewVertex, imagePreviewPixel> previewPipeline(GPUDevice device, GPUTextureFormat format, bool background = false) {
+		var state = GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE);
+		if (background) { return GPURenderPipeline.prepareAsync(device, imagePreviewVertex, imagePreviewPixel, state, TASK_NEAR); }
+		return GPURenderPipeline.create(device, imagePreviewVertex, imagePreviewPixel, state);
+	}
+
+	/// A replacement surface may reuse this grid only on the original device.
+	public bool matchesDevice(GPUDevice device) { return self._device == device && device.state() == GPU_DEVICE_READY; }
+
+	/* A replacement grid needs this shader only for the pager's fallback
+	 * tiles and edited overrides, not for drawing its own thumbnails. */
+	private GPURenderPipeline<imageGridVertex, imageGridPixel> tilePipeline() {
+		var current = self._gridPipeline;
+		if (current != null) { return current; }
+		var created = ImageGrid.gridPipeline(self._device, self._format, self._background);
+		self._gridPipeline = created;
+		return created;
+	}
+
+	/// Polls only the pipelines required by this frame. Resizing on the same
+	/// device and format leaves pending work and ready pipelines intact.
+	public bool readyForSurface(GPUSurfaceRenderer surface, bool viewer) {
+		if (!self.matchesDevice(surface.device())) { return false; }
+		self.drawInto(surface.format());
+		bool needsTiles = viewer || self._content == null || self._thumbnailOverrides.length != 0;
+		if (needsTiles && !self.tilePipeline().isPrepared()) { return false; }
+		return !viewer || self._previewPipeline.isPrepared();
+	}
 
 	/* The target's format, which a surface may settle on only at its first frame. */
 	private void drawInto(GPUTextureFormat format) {
 		if (format == self._format) { return; }
-		self._gridPipeline.close();
+		var preview = ImageGrid.previewPipeline(self._device, format, self._background);
+		if (self._gridPipeline != null) { self._gridPipeline.close(); }
+		self._gridPipeline = null;
 		self._previewPipeline.close();
-		self._gridPipeline = ImageGrid.gridPipeline(self._device, format);
-		self._previewPipeline = ImageGrid.previewPipeline(self._device, format);
+		self._previewPipeline = preview;
 		self._format = format;
 	}
 
@@ -1271,7 +1324,7 @@ class ImageGrid {
 		self.drawInto(format);
 		var params = self.gridParams(width, height, micro, thumbs, self.fit, self.shape, self.cornerRadiusPx);
 		var tiles = self._gridTiles.upload(self._staging, count);
-		pass.draw(self._gridPipeline, 6, count, params, tiles, micro.texture, thumbs.texture);
+		pass.draw(self.tilePipeline(), 6, count, params, tiles, micro.texture, thumbs.texture);
 	}
 
 	/// Renders the visible thumbnails into a caller-supplied GPU texture.
@@ -1309,7 +1362,7 @@ class ImageGrid {
 	private void drawViewerTiles(GPUSurfaceRenderer surface, Array<ImageGridTile> tiles, int count, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, float viewportW, float viewportH) {
 		var buffer = self._viewerTiles.upload(tiles, count);
 		var params = self.gridParams(viewportW, viewportH, microAtlas, thumbnailAtlas, IMAGE_FIT_COVER, IMAGE_SHAPE_RECT, 0.0f);
-		surface.pass().draw(self._gridPipeline, 6, count, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
+		surface.pass().draw(self.tilePipeline(), 6, count, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
 	}
 
 	private float aspectForItem(IImageGridSource source, int itemIdx, ImagePreviewCache previewCache, int overrideItemIdx = -1, GPUTexture2D? overrideTex = null) {
@@ -1475,7 +1528,7 @@ class ImageGrid {
 		}
 		var buffer = self._scrubberTiles.upload(tiles, count);
 		var params = self.gridParams(viewportW, viewportH, microAtlas, thumbnailAtlas, IMAGE_FIT_COVER, IMAGE_SHAPE_RECT, (float)(5.0 * s));
-		surface.pass().draw(self._gridPipeline, 6, count, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
+		surface.pass().draw(self.tilePipeline(), 6, count, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
 	}
 
 	/// Draws one image using the best available cached tier on a presentation surface.
@@ -1540,7 +1593,7 @@ class ImageGrid {
 		one.set(0, ImageGrid.tile(x0, y0, drawW, drawH, ImageGrid.microSlotOf(microAtlas, itemIdx), thumbnailAtlas.lookupSlot(itemIdx), aspect));
 		var buffer = self._viewerTiles.upload(one, 1);
 		var params = self.gridParams(viewportW, viewportH, microAtlas, thumbnailAtlas, IMAGE_FIT_COVER, IMAGE_SHAPE_RECT, 0.0f);
-		pass.draw(self._gridPipeline, 6, 1, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
+		pass.draw(self.tilePipeline(), 6, 1, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
 		pass.end();
 		return thumbnailAtlas.lookupSlot(itemIdx) >= 0 ? IMAGE_TILE_THUMBNAIL : IMAGE_TILE_MICRO;
 	}
@@ -1550,7 +1603,8 @@ class ImageGrid {
 		var content = self._content;
 		if (content != null) { content.close(); }
 		self._content = null;
-		self._gridPipeline.close();
+		if (self._gridPipeline != null) { self._gridPipeline.close(); }
+		self._gridPipeline = null;
 		self._previewPipeline.close();
 		self._gridTiles.close();
 		self._viewerTiles.close();
