@@ -4357,7 +4357,7 @@ class _DarwinLinkReceipt:
 
     def context(self) -> dict[str, object] | None:
         # The same environment policy as the header reader's receipts.
-        from src.compiler.python.frontend.native_imports import NativeToolEnvironment
+        from src.compiler.python.frontend.native.environment import NativeToolEnvironment
 
         try:
             if os.environ.get("DYLD_DIAGNOSTICS_FILE"):
@@ -5982,7 +5982,7 @@ class _ObjectCache:
         return self._receipts.provider
 
     def _environment_digest(self, command: list[str]) -> str:
-        from src.compiler.python.frontend.native_imports import NativeToolEnvironment
+        from src.compiler.python.frontend.native.environment import NativeToolEnvironment
 
         scan_env = TargetToolchain.darwin_asan_environment(command)
         if scan_env is not None:
@@ -6118,7 +6118,7 @@ class _ObjectCache:
         return self._ordinary_probe(command, source)
 
     def _ordinary_probe(self, command: list[str], source: Path) -> _CacheProbe:
-        from src.compiler.python.frontend.native_imports import NativeToolEnvironment
+        from src.compiler.python.frontend.native.environment import NativeToolEnvironment
 
         result = _CacheProbe()
         try:

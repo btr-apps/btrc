@@ -413,8 +413,8 @@
         };
         # Exactly the import closure of src/runtime/link_plan/native_plan.py,
         # its lazy imports and the package initializers they execute included.
-        # The adapter imports the header reader's owner while it keys cached
-        # objects, so a missing module fails only builds that pass --object-cache.
+        # Object cache keys use the environment policy. Native sysroots
+        # and preprocessing receipts also need the header reader's owner.
         # test_flake_installs_adapter_and_runs_native_plan_check recomputes it.
         nativePlanSource = sourceSubset {
           # TargetToolchain force-includes the Windows compatibility overlay
@@ -445,6 +445,7 @@
             "src/compiler/python/frontend/native/callbacks.py"
             "src/compiler/python/frontend/native/com.py"
             "src/compiler/python/frontend/native/cpp.py"
+            "src/compiler/python/frontend/native/environment.py"
             "src/compiler/python/frontend/native/java.py"
             "src/compiler/python/frontend/native/models.py"
             "src/compiler/python/frontend/native/objc.py"

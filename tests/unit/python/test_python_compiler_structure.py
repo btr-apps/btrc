@@ -77,6 +77,7 @@ EXPECTED_FILES = frozenset(
         "src/compiler/python/frontend/native/callbacks.py",
         "src/compiler/python/frontend/native/com.py",
         "src/compiler/python/frontend/native/cpp.py",
+        "src/compiler/python/frontend/native/environment.py",
         "src/compiler/python/frontend/native/java.py",
         "src/compiler/python/frontend/native/models.py",
         "src/compiler/python/frontend/native/objc.py",
