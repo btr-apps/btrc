@@ -314,7 +314,8 @@ def test_cross_compiler_modular_cache_interchange(
     py_inc = Compiler(cache=py_from_cc).compile(main.read_text(encoding="utf-8"), str(main), py_inc_opts)
     assert py_inc.successful, py_inc.failure
     assert (len(py_inc.module_units_lowered), len(py_inc.module_units_reused)) == (1, 3)
-    assert any(k == "modular-analysis=analyzed:1,reused:3,early-cutoff:2" for k in py_inc.profile), py_inc.profile
+    assert py_inc.profile["m2-analyze(modular-analysis=analyzed:1,reused:3,early-cutoff:2)"] > 0
+    assert py_inc.profile["m2-scoped-lower"] > 0
 
     # Verify byte-identical C against clean build.
     clean_opts = CompilerOptions(

@@ -69,6 +69,7 @@ from tests.harness.toolchains import TOOL_TIMEOUT, ZIG_CROSS_COMPILE_TIMEOUT
 
 REPO = Path(__file__).resolve().parents[2]
 PHASES = ("analyze", "lower", "optimize", "emit")
+MODULAR_PHASES = {"m2-analyze": "analyze", "m2-scoped-lower": "lower"}
 FRONTEND_PHASES = frozenset(
     {
         "grammar",
@@ -152,6 +153,7 @@ class CompilerRun:
     def phase_totals(self) -> dict[str, float]:
         totals = dict.fromkeys(("frontend", *PHASES, "other"), 0.0)
         for name, seconds in self.phases_s.items():
+            name = MODULAR_PHASES.get(name, name)
             if name in PHASES:
                 totals[name] += seconds
             elif self.frontend == "btrcc" and name.startswith(("a-", "l-", "o-")):
@@ -1283,6 +1285,7 @@ class ReferenceAttribution:
 
     @staticmethod
     def phase_group(name: str) -> str:
+        name = MODULAR_PHASES.get(name, name)
         if name in FRONTEND_PHASES:
             return "frontend"
         if name in PHASES:

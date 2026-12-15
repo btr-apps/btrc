@@ -1252,7 +1252,9 @@ class ModularCompiler:
         names.update(analyzed.enum_table)
         names.update(analyzed.rich_enum_table)
         names.update(analyzed.struct_table)
-        names.update(decl.alias for decl in analyzed.program.declarations if isinstance(decl, TypedefDecl) and decl.alias)
+        names.update(
+            decl.alias for decl in analyzed.program.declarations if isinstance(decl, TypedefDecl) and decl.alias
+        )
         for table in (analyzed.class_table, analyzed.interface_table):
             for info in table.values():
                 names.update(info.generic_params)
@@ -1636,7 +1638,7 @@ class ModularCompiler:
         prior_generic_set = frozenset(prior_gen.program_generic_instances) if prior_gen is not None else frozenset()
         stdlib_symbols = self.frontend.stdlib.symbol_files()
 
-        start_analyze = time.perf_counter()
+        start_analyze = time.perf_counter() if profile is not None else 0.0
         for grp in scan.topo_order:
             prev_rec = prior_group_records.get(grp)
             prev_needs_foreign = prev_rec.needs_foreign_bodies if prev_rec is not None else False
@@ -1934,16 +1936,14 @@ class ModularCompiler:
                     if demand not in prior_generic_set:
                         return miss
 
-        if prior_gen is None:
-            if profile is not None and force_always:
-                profile[
-                    f"modular-analysis=analyzed:{analyzed_count},reused:{reused_count},early-cutoff:{early_cutoff_count}"
-                ] = time.perf_counter() - start_analyze
-            return miss
         if profile is not None:
-            profile[
+            counts = (
                 f"modular-analysis=analyzed:{analyzed_count},reused:{reused_count},early-cutoff:{early_cutoff_count}"
-            ] = time.perf_counter() - start_analyze
+            )
+            analysis_mark = f"m2-analyze({counts})"
+            profile[analysis_mark] = time.perf_counter() - start_analyze
+        if prior_gen is None:
+            return miss
         scoped = self._try_scoped_lowering(
             store,
             context,
@@ -1963,10 +1963,7 @@ class ModularCompiler:
         if scoped is not None:
             return ModularCompileAttempt(True, scoped, analyzed_count, reused_count, early_cutoff_count)
         if profile is not None and not force_always:
-            profile.pop(
-                f"modular-analysis=analyzed:{analyzed_count},reused:{reused_count},early-cutoff:{early_cutoff_count}",
-                None,
-            )
+            profile.pop(analysis_mark)
         return miss
 
     def _try_scoped_lowering(
@@ -1986,6 +1983,7 @@ class ModularCompiler:
         analyzed_groups: Mapping[str, ModularAnalyzedGroup],
         reverted_groups: Mapping[str, str],
     ) -> CompilerResult | None:
+        start_lower = time.perf_counter() if profile is not None else 0.0
         if not options.dce:
             return None
         current_order = list(scan.groups.names())
@@ -2507,6 +2505,8 @@ class ModularCompiler:
 
         lowered_list = tuple(sorted(analyzed_groups))
         reused_list = tuple(sorted(grp for grp in current_order if grp not in analyzed_groups))
+        if profile is not None:
+            profile["m2-scoped-lower"] = time.perf_counter() - start_lower
         return CompilerResult(
             options=options,
             source_bundle=source,

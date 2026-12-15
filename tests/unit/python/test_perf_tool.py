@@ -59,7 +59,9 @@ def test_phase_times_parses_every_mark_the_compilers_print():
     python_labels = set()
     for source in sorted((ROOT / "src/compiler/python").rglob("*.py")):
         python_labels.update(re.findall(r'_timed\([^,]+, "([^"]+)"', source.read_text()))
-    assert any("(" in mark for mark in marks) and notes and python_labels
+    assert {"m2-analyze", "m2-scoped-lower"} <= marks
+    assert any(note.startswith("modular-analysis=") for note in notes)
+    assert {"analyze", "lower"} <= python_labels
     for mark in sorted(marks):
         name = mark.split("(", 1)[0]
         assert perf.phase_times(f"btrcc timing: {mark}=3us") == {name: 0.000003}, mark
@@ -640,13 +642,14 @@ def test_cprofile_stand_in_attributes_the_reference_compiler(tmp_path, capsys):
     for name, scenario in report["scenarios"].items():
         (sample,) = scenario["samples"]
         assert (work / sample["profile"]).is_file()
-        assert sample["plain_phases_s"]["analyze"] > 0.0 and sample["profiled_phases_s"]["lower"] > 0.0
         # Phase marks never overlap: what no mark covers is a nonnegative remainder.
         for phases, wall in (
             (sample["plain_phases_s"], sample["plain_wall_s"]),
             (sample["profiled_phases_s"], sample["profiled_wall_s"]),
         ):
-            assert perf.ReferenceAttribution.grouped_phases(phases, wall)["outside"] >= 0.0
+            grouped = perf.ReferenceAttribution.grouped_phases(phases, wall)
+            assert grouped["analyze"] > 0.0 and grouped["lower"] > 0.0
+            assert grouped["outside"] >= 0.0
         owners = scenario["attribution"]["owners_s"]
         assert sum(owners.values()) == pytest.approx(scenario["profile_total_s"])
         assert owners["analyzer"] > 0.0 and owners["frontend"] > 0.0 and owners["startup"] > 0.0
