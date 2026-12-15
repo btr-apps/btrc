@@ -1370,6 +1370,7 @@ class CompilerPipeline {
 				BtrccCompilationResult moduleResult = BtrccCompilationResult(true, build.primary, self.renderedWarnings(analyzed, resolved, sourcePath), packages.linkPlan.canonicalJson());
 				moduleResult.units = build.units;
 				moduleResult.unitKeys = build.unitKeys;
+				moduleResult.workerRevisions = build.workerRevisions;
 				moduleResult.unitDeferred = build.unitDeferred;
 				moduleResult.unitPaths = packages.linkPlan.emittedUnits;
 				moduleResult.unitDigests = packages.linkPlan.emittedUnitDigests;

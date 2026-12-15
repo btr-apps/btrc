@@ -203,6 +203,8 @@ class ModuleHeaderRef {
 	public string digest;
 	public string key;
 	public bool pure;
+	/* Write-time proof only, never serialized in the module record. */
+	public string writtenRevision = "";
 
 	public ModuleHeaderRef(string name, string digest, string key, bool pure) {
 		self.name = name;
@@ -2234,6 +2236,7 @@ class ModularHeaderIndex {
 			BtrccModuleUnitPayload payload = BtrccModuleUnitPayload(ModularHeaderIndex.headerBlobKind(), headerText);
 			payload.textDigest = identity.digest;
 			store.storeModuleUnit(identity.key, payload);
+			identity.writtenRevision = payload.writtenRevision;
 		}
 		return identity;
 	}
@@ -2490,6 +2493,7 @@ class ModuleUnitGroupState {
 	public Map<string, bool> keptInstances = {};
 	public bool hasHeader = false;
 	public bool headerPure = false;
+	public string requestedHeader = "";
 
 	/// Creates per-group compilation state for `name` and cache `key`.
 	public ModuleUnitGroupState(string name, string key, string baseGroup = "", int shardIndex = 0, int shardCount = 1) {
@@ -2591,6 +2595,7 @@ class ModuleUnitBuild {
 	public Vector<string> unitDigests = [];
 	/* Per unit, the module-unit identity its text is stored under, or empty. */
 	public Vector<string> unitKeys = [];
+	public Map<string, string> workerRevisions = {};
 	/* Per unit, whether its text stayed in the store (`units` holds ""). */
 	public Vector<bool> unitDeferred = [];
 	public Vector<string> headers = [];
@@ -5163,6 +5168,7 @@ class ModuleUnitCompiler {
 			message.set("unneeded", ModuleUnitRecord.stringsJson(unneeded));
 			message.set("realtime-safe", ModuleUnitRecord.stringsJson(state.realtimeReached));
 			message.set("realtime-proofs", JSONValue.makeString(ModuleUnitRecord.encodeProofs(state.realtimeProofs)));
+			state.requestedHeader = hdrName;
 			message.set("header-name", JSONValue.makeString(hdrName));
 			message.set("own-header", JSONValue.makeString(ownHdr));
 			message.set("dep-headers", ModuleUnitRecord.stringsJson(depHdrs));
@@ -5214,11 +5220,13 @@ class ModuleUnitCompiler {
 			state.helpers = record.helpers;
 			if (!state.isFragment) { for helper in record.helpers { helperNames.put(helper, true); } }
 			hostedReferences.extend(hosted);
-			string rHdrName = header.get("header-name").isString() ? header.get("header-name").asString() : "";
+			/* A worker only attests its own writes. The owner supplies the
+			 * unit key and derives the header key from its original request. */
+			string rHdrName = state.requestedHeader;
 			bool rHdrPure = header.get("header-pure").isBool() && header.get("header-pure").asBool();
 			bool rHdrStored = header.get("header-stored").isBool() && header.get("header-stored").asBool();
 			string rHdrDigest = header.get("header-digest").isString() ? header.get("header-digest").asString() : "";
-			string rHdrKey = header.get("header-key").isString() ? header.get("header-key").asString() : "";
+			string rHdrKey = "";
 			Vector<string> rPkgHeaders = [];
 			ModuleUnitRecord.stringsFrom(header.get("pkg-headers"), rPkgHeaders);
 			bool rUsesProgramHeader = header.get("uses-program-header").isBool() && header.get("uses-program-header").asBool();
@@ -5231,7 +5239,10 @@ class ModuleUnitCompiler {
 					rHdrStored = true;
 				} else {
 					if (rHdrDigest.isEmpty()) { rHdrDigest = BtrccFastDigest.digest(rHdrText); }
-					if (rHdrKey.isEmpty()) { rHdrKey = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), rHdrName, rHdrDigest); }
+					rHdrKey = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), rHdrName, rHdrDigest);
+					if (rHdrStored && header.get("header-revision").isString()) {
+						build.workerRevisions.put(rHdrKey, header.get("header-revision").asString());
+					}
 				}
 				headerTexts.put(rHdrName, rHdrText);
 				headerDigests.put(rHdrName, rHdrDigest);
@@ -5244,6 +5255,9 @@ class ModuleUnitCompiler {
 			record.declarationTable = headerIndex.groupPrologueDigest(state.baseGroup);
 			bool storedInWorker = header.get("stored").isBool() && header.get("stored").asBool();
 			if (storedInWorker) {
+				if (!state.isFragment && !state.key.isEmpty() && header.get("unit-revision").isString()) {
+					build.workerRevisions.put(state.key, header.get("unit-revision").asString());
+				}
 				state.stored = true;
 				record.hasRaise = state.errorInputs.hasRaise;
 				record.effectClauses = state.errorInputs.clauses;
@@ -5855,11 +5869,14 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		string headerDigest = "";
 		string headerKey = "";
 		bool headerStored = false;
+		string headerRevision = "";
+		string unitRevision = "";
 		if (!headerName.isEmpty() && !headerText.isEmpty()) {
 			if (store != null && hosted.length == 0) {
 				ModuleHeaderRef storedRef = ModularHeaderIndex.storeHeaderBlob(store, headerName, headerText, headerPure);
 				headerDigest = storedRef.digest;
 				headerKey = storedRef.key;
+				headerRevision = storedRef.writtenRevision;
 				headerStored = true;
 			} else {
 				headerDigest = BtrccFastDigest.digest(headerText);
@@ -5918,6 +5935,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 				BtrccModuleUnitPayload stored = BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment);
 				stored.textDigest = textDigest;
 				store.storeModuleUnit(cacheKey, stored);
+				unitRevision = stored.writtenRevision;
 				storedInWorker = true;
 			}
 		}
@@ -5934,11 +5952,13 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		header.set("releases", JSONValue.makeBool(releasesCyclable));
 		header.set("entry", JSONValue.makeBool(definesEntry));
 		header.set("sources", ModuleUnitRecord.stringsJson(sources));
-		header.set("header-name", JSONValue.makeString(headerText.isEmpty() ? "" : headerName));
+		if (Platform.pid() != self.ownerProcess) {
+			if (!unitRevision.isEmpty()) { header.set("unit-revision", JSONValue.makeString(unitRevision)); }
+			if (!headerRevision.isEmpty()) { header.set("header-revision", JSONValue.makeString(headerRevision)); }
+		}
 		header.set("header-pure", JSONValue.makeBool(headerPure));
 		header.set("header-stored", JSONValue.makeBool(headerStored));
 		header.set("header-digest", JSONValue.makeString(headerDigest));
-		header.set("header-key", JSONValue.makeString(headerKey));
 		header.set("pkg-headers", ModuleUnitRecord.stringsJson(pkgHeaders));
 		header.set("uses-program-header", JSONValue.makeBool(usesProgramHeader));
 		if (!storedInWorker) {

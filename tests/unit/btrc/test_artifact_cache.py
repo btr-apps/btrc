@@ -365,10 +365,12 @@ def test_selfhost_retains_owned_generation_with_and_without_cache(artifact_build
     build.execute(781)
 
 
-def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(artifact_build):
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(artifact_build, jobs):
     build = artifact_build
-    flags = ("--module-units", "--strict-imports", "--jobs", "1")
-    build.compile(hit=False, extra=flags)
+    flags = ("--module-units", "--strict-imports", "--jobs", str(jobs))
+    cold = build.compile(hit=False, extra=flags)
+    assert f"module-unit-workers={jobs}" in cold.stderr
     units = json.loads(build.plan.read_text())["emitted-units"]
     headers = sorted(build.root.glob("*.h"))
     assert units and headers
@@ -376,13 +378,28 @@ def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(ar
     before = receipt.stat()
     warm = build.compile(hit=True, extra=flags)
     assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in warm.stderr
-    manifest = json.loads(next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json")).read_text())
+    path = next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json"))
+    manifest = json.loads(path.read_text())
+    proofs = manifest["moduleRevisions"]
+    references = manifest["units"] + manifest["headerKeys"]
+    for key, proof in zip(references, proofs, strict=True):
+        assert len(proof) == 64 if key else proof == ""
     referenced_units = sum(bool(key) for key in manifest["units"])
     referenced_headers = sum(bool(key) for key in manifest["headerKeys"])
     assert referenced_units and referenced_headers
     assert f"held-artifacts=units:{referenced_units},headers:{referenced_headers}" in warm.stderr
     after = receipt.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    # A proof for another entry cannot authorize skipping either read.
+    first = next(i for i, key in enumerate(manifest["units"]) if key)
+    other = len(manifest["units"]) + next(i for i, key in enumerate(manifest["headerKeys"]) if key)
+    proofs[first], proofs[other] = proofs[other], proofs[first]
+    path.write_text(json.dumps(manifest))
+    swapped = build.compile(hit=True, extra=flags)
+    assert f"held-artifacts=units:{referenced_units - 1},headers:{referenced_headers - 1}" in swapped.stderr
+    proofs[first], proofs[other] = proofs[other], proofs[first]
+    path.write_text(json.dumps(manifest))
 
     header = next(path for path in headers if path.name.startswith("unit-Helper-"))
     original = header.read_bytes()

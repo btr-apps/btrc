@@ -2464,7 +2464,8 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 
 	/* Only attest files verified under their write lease. A concurrent change
 	 * during verification leaves the generation on the normal read path. */
-	private void rememberModule(string identity, string digest, Bytes record, Bytes text, ExclusiveFileLease lease) {
+	private void rememberModule(string identity, BtrccModuleUnitPayload payload, Bytes record, Bytes text, ExclusiveFileLease lease) {
+		string digest = payload.textDigest;
 		Vector<int> size = [0];
 		string before = self.moduleRevision(identity, digest, size);
 		if (before.isEmpty() || size.get(0) != text.length) { return; }
@@ -2472,7 +2473,10 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (!stored.isRead() || stored.bytes() != record) { return; }
 		var unit = lease.readRegularChild("unit.c", text.length);
 		if (!unit.isRead() || unit.bytes() != text || BtrccFastDigest.digestBytes(unit.bytes()) != digest) { return; }
-		if (before == self.moduleRevision(identity, digest, size)) { self.writtenRevisions.put(identity, before); }
+		if (before == self.moduleRevision(identity, digest, size)) {
+			self.writtenRevisions.put(identity, before);
+			payload.writtenRevision = before;
+		}
 	}
 
 	private bool canDefer(string identity, string digest, string name, Map<string, string> held, JSONValue revisions, int slot, Vector<int> remaining) {
@@ -2618,6 +2622,16 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		return result;
 	}
 
+	/* Only final manifest references can claim worker proofs. canDefer
+	 * rechecks the module identity, digest and file revisions on every use. */
+	private string publicationRevision(string key, BtrccCompilationResult result) {
+		if (key.isEmpty()) { return ""; }
+		if (self.writtenRevisions.has(key)) { return self.writtenRevisions.get(key); }
+		if (!result.workerRevisions.has(key)) { return ""; }
+		string proof = result.workerRevisions.get(key);
+		return BtrccArtifactCache.digestText(proof) ? proof : "";
+	}
+
 	private void write(string identity, BtrccCompilationResult result) {
 		var lease = self.lease;
 		if (lease == null) { return; }
@@ -2646,7 +2660,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			int unit = index - 1;
 			string reference = unit >= 0 && unit < result.units.length && unit < result.unitKeys.length ? result.unitKeys.get(unit) : "";
 			references.push(JSONValue.makeString(reference));
-			revisions.push(JSONValue.makeString(self.writtenRevisions.has(reference) ? self.writtenRevisions.get(reference) : ""));
+			revisions.push(JSONValue.makeString(self.publicationRevision(reference, result)));
 			if (!reference.isEmpty()) { continue; }
 			if (!lease.replaceRegularChildAtomically(f"part-{index}", Bytes.fromString(payload)).ok()) { return; }
 		}
@@ -2663,7 +2677,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 				hnames.push(JSONValue.makeString(result.headerNames.get(hi)));
 				hhashes.push(JSONValue.makeString(hdig));
 				hkeys.push(JSONValue.makeString(href));
-				revisions.push(JSONValue.makeString(self.writtenRevisions.has(href) ? self.writtenRevisions.get(href) : ""));
+				revisions.push(JSONValue.makeString(self.publicationRevision(href, result)));
 				if (!href.isEmpty()) { continue; }
 				if (!lease.replaceRegularChildAtomically(f"header-{hi}", Bytes.fromString(htext)).ok()) { return; }
 			}
@@ -2671,7 +2685,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			manifest.set("headerHashes", hhashes);
 			manifest.set("headerKeys", hkeys);
 		}
-		if (self.writtenRevisions.length > 0) { manifest.set("moduleRevisions", revisions); }
+		if (self.writtenRevisions.length > 0 || result.workerRevisions.length > 0) { manifest.set("moduleRevisions", revisions); }
 		if (!self.sourceFiles.validateInputs().isEmpty()) { return; }
 		lease.replaceRegularChildAtomically("manifest.json", Bytes.fromString(manifest.stringify()));
 	}
@@ -2964,11 +2978,12 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		string framed = version + self.key(identity, true) + "\n" + Strings.join(hashes, " ") + "\n" + payload.record;
 		Bytes record = Bytes.fromString(framed);
 		if (!lease.replaceRegularChildAtomically("record.txt", record).ok()) { return; }
-		if (payload.textDigest.length == 64) { self.rememberModule(identity, payload.textDigest, record, rawContents.get(1), lease); }
+		if (payload.textDigest.length == 64) { self.rememberModule(identity, payload, record, rawContents.get(1), lease); }
 	}
 
 	/// Stores a module-unit `payload` under `identity`.
 	public void storeModuleUnit(string identity, BtrccModuleUnitPayload payload) {
+		payload.writtenRevision = "";
 		try {
 			if (!payload.record.isEmpty() && self.open(identity, false, true)) {
 				var lease = self.lease;
