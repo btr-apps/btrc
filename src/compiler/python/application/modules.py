@@ -31,6 +31,7 @@ from ..frontend.native.models import NativeHeaderSource
 from ..frontend.packages import NativeLinkPlan
 from ..frontend.sources import CompilationGroups, CompilerStdlibSource, ResolvedSource, SourceDependencyGraph
 from ..ir.lowering.classes import ClassLowerer
+from ..ir.lowering.gpu import GpuLowerer
 from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
 from ..ir.lowering.types import CodegenError
 from ..ir.nodes import (
@@ -2367,6 +2368,17 @@ class ModularHeaderIndex:
             ).hexdigest()
         return self._prologue_digest_cache
 
+    @staticmethod
+    def imported_declarations(unit: IRModule) -> tuple[set[str], ...]:
+        """Seed the declarations supplied by imported headers, including on shards without a header."""
+        provided: tuple[set[str], ...] = tuple(set() for _ in range(8))
+        # Typed GPU calls lower a local copy for argument packing. Only the
+        # descriptor owner publishes the block layout and its ABI checks.
+        if unit.external_gpu_entries:
+            imported = {f"{entry}__GpuUniforms" for entry in unit.external_gpu_entries}
+            provided[5].update(sd.name for sd in unit.struct_defs if sd.is_gpu_uniform_block and sd.name in imported)
+        return provided
+
     def extract_header_ir(
         self, unit: IRModule, group: str = ""
     ) -> tuple[IRModule, tuple[set[str], ...], frozenset[str], bool]:
@@ -2376,7 +2388,7 @@ class ModularHeaderIndex:
             freestanding=unit.freestanding,
             batch_runtime=unit.batch_runtime,
         )
-        provided: tuple[set[str], ...] = tuple(set() for _ in range(8))
+        provided = self.imported_declarations(unit)
 
         for fwd in unit.struct_forwards:
             if fwd.name not in private_structs and fwd.name not in provided[0]:
@@ -2412,9 +2424,11 @@ class ModularHeaderIndex:
                 header_mod.struct_defs.append(copy.copy(sd))
                 provided[5].add(sd.name)
 
-        for check in unit.static_asserts:
-            if check.record_name and check.record_name in provided[5]:
-                header_mod.static_asserts.append(copy.copy(check))
+        if unit.static_asserts:
+            owned_structs = {sd.name for sd in header_mod.struct_defs}
+            for check in unit.static_asserts:
+                if check.record_name in owned_structs:
+                    header_mod.static_asserts.append(copy.copy(check))
 
         for fd in unit.function_decls:
             if (
@@ -2531,7 +2545,7 @@ class ModularHeaderIndex:
 
     def header_is_pure(self, header_mod: IRModule, is_empty: bool) -> bool:
         """Whether a group header has no native includes, no user macros, and no unit-program.h dependency."""
-        if is_empty or self.freestanding:
+        if is_empty or self.freestanding or header_mod.gpu_descriptors:
             return False
         tokens = self._header_referenced_tokens(header_mod)
         if self.user_macro_names and (tokens & self.user_macro_names):
@@ -2673,6 +2687,8 @@ class ModularHeaderIndex:
         preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
         if not self.freestanding:
             preproc.append(IRInclude(header=self.RUNTIME_HEADER, is_system=False))
+            if header_mod.gpu_descriptors:
+                preproc.append(IRInclude(header=GpuLowerer.DRIVER_HEADER, is_system=False))
             if tokens & {
                 "pthread_t",
                 "pthread_mutex_t",
@@ -2793,6 +2809,8 @@ class ModularHeaderIndex:
         body_text: str = "",
     ) -> tuple[str, bool]:
         """Attach the 10-step modular prologue to `unit` (or shard preamble) and emit C text."""
+        if header_provided is None and unit.external_gpu_entries:
+            header_provided = self.imported_declarations(unit)
         raw_preproc = list(unit.preprocessor_decls)
         # Extract this unit's own user directives (preserving `.c` includes at their exact source order).
         unit_user_directives: list[IRInclude | IRMacroDef | IRMacroUndef] = []
@@ -3110,7 +3128,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v1")
+        cls._append_key_field(digest, "m4-headers-v2")
         return digest.hexdigest()
 
     @classmethod
@@ -5565,7 +5583,8 @@ class ModuleUnitWorker:
         pkg_headers: tuple[str, ...] = tuple(request.get("pkg_headers", ()))
         uses_program_header = False
         if is_fragment:
-            empty_sets: tuple[set[str], ...] = tuple(set() for _ in range(8))
+            if header_provided is None:
+                header_provided = self._header_index.imported_declarations(unit)
             skip_includes = (
                 {f"1:{h}" for h in _STANDARD_INCLUDE_SET}
                 | {
@@ -5576,9 +5595,7 @@ class ModuleUnitWorker:
                 | {f"0:{inc.header}" for inc in self._header_index.native_includes}
             )
             text = (
-                CEmitter()
-                .emit_fragment(unit, header_provided or empty_sets, skip_includes, header_guards=True)
-                .encode()
+                CEmitter().emit_fragment(unit, header_provided, skip_includes, header_guards=True).encode()
                 if kept
                 else ""
             )

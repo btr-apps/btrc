@@ -29,10 +29,12 @@ from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, _ObjectCache, _PreludeAccelerator
 from tests.harness.module_records import RecordingCache
+from tests.harness.toolchains import configured_c_compiler
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
 )
+from tests.unit.python.test_module_unit_staleness import _GPU_PROGRAM
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULAR_RE = re.compile(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)")
@@ -89,6 +91,48 @@ def _run_compile(
         for path in sorted(out_dir.glob("*.h")):
             headers[path.name] = path.read_text(encoding="utf-8")
     return proc, units, headers, primary
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_gpu_uniform_layout_only_published_by_descriptor_owner(
+    frontend: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    """A typed dispatch packs the kernel's uniform layout without redefining it in the caller."""
+    source = tmp_path / "src"
+    source.mkdir()
+    for name, text in _GPU_PROGRAM.items():
+        (source / name).write_text(text, encoding="utf-8")
+    out = tmp_path / "out"
+    proc, units, headers, primary = _run_compile(
+        frontend, request, source, "Main.btrc", out, tmp_path / "cache", ["--strict-imports", "--no-cache"]
+    )
+    assert proc.returncode == 0, proc.stderr
+    files = {"program.c": primary, **units, **headers}
+    tag = "struct twice__gpu__GpuUniforms"
+    owners = [name for name, text in files.items() if f"{tag} {{" in text]
+    assert len(owners) == 1 and owners[0].startswith("unit-Kernel-"), owners
+    owner = headers[owners[0]]
+    assert f"_Static_assert(sizeof({tag})" in owner
+    assert "extern const BtrcGpuShaderDescriptor twice__gpu;" in owner
+    assert any("Use" in name and tag in text for name, text in units.items())
+    checked = subprocess.run(
+        [
+            *configured_c_compiler(),
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic-errors",
+            "-fsyntax-only",
+            f"-I{ROOT / 'src/runtime/gpu'}",
+            f"-I{ROOT / 'src/stdlib'}",
+            *map(str, sorted(out.glob("program*.c"))),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert checked.returncode == 0, checked.stderr
 
 
 def _parse_modular(stderr: str) -> tuple[int, int, int] | None:

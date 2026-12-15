@@ -14,6 +14,7 @@ import ../frontend/Timing.btrc;
 import ../syntax/AstBinary.btrc;
 import ../syntax/InterfaceFile.btrc;
 import ../syntax/Literals.btrc;
+import ../ir/gpu/Pipeline.btrc;
 import ../ir/gpu/Shaders.btrc;
 import ../ir/Stage.btrc;
 import ./Models.btrc;
@@ -1486,13 +1487,28 @@ class ModularHeaderIndex {
 
 	class bool headerModuleIsEmpty(IRModule headerMod) { return headerMod.structForwards.length == 0 && headerMod.enumDefs.length == 0 && headerMod.functionPointerTypedefs.length == 0 && headerMod.typedefDefs.length == 0 && headerMod.taggedUnionDefs.length == 0 && headerMod.structDefs.length == 0 && headerMod.functionDecls.length == 0 && headerMod.globalDecls.length == 0 && headerMod.gpuDescriptors.length == 0; }
 
+	/// Seeds the declarations supplied by imported headers, even on shards without a header.
+	class Vector<Map<string, bool>> importedDeclarations(IRModule unit) {
+		Vector<Map<string, bool>> provided = [];
+		for (int k = 0; k < 8; k++) { Map<string, bool> empty = {}; provided.push(empty); }
+		/* A typed GPU call packs arguments using a local copy of the layout.
+		 * Only the descriptor owner publishes the block and its ABI checks. */
+		if (unit.externalGpuEntries.length > 0) {
+			Map<string, bool> imported = {};
+			for entry in unit.externalGpuEntries.keys() { imported.put(entry + "__GpuUniforms", true); }
+			for sd in unit.structDefs {
+				if (sd.isGpuUniformBlock && imported.has(sd.name)) { provided.get(5).put(sd.name, true); }
+			}
+		}
+		return provided;
+	}
+
 	public ModularExtractedHeader extractHeaderIR(IRModule unit, string group = "") {
 		Map<string, bool> privateStructs = {};
 		for sd in unit.structDefs { if (sd.isPrivate) { privateStructs.put(sd.name, true); } }
 		IRModule headerMod = IRModule();
 		headerMod.batchRuntime = unit.batchRuntime;
-		Vector<Map<string, bool>> provided = [];
-		for (int k = 0; k < 8; k++) { Map<string, bool> empty = {}; provided.push(empty); }
+		Vector<Map<string, bool>> provided = ModularHeaderIndex.importedDeclarations(unit);
 
 		for fwd in unit.structForwards {
 			if (!privateStructs.has(fwd.name) && !provided.get(0).has(fwd.name)) {
@@ -1530,9 +1546,12 @@ class ModularHeaderIndex {
 				provided.get(5).put(sd.name, true);
 			}
 		}
-		for check in unit.staticAsserts {
-			string rec = check.recordName();
-			if (!rec.isEmpty() && provided.get(5).has(rec)) { headerMod.staticAsserts.push(check); }
+		if (unit.staticAsserts.length > 0) {
+			Map<string, bool> ownedStructs = {};
+			for sd in headerMod.structDefs { ownedStructs.put(sd.name, true); }
+			for check in unit.staticAsserts {
+				if (ownedStructs.has(check.recordName())) { headerMod.staticAsserts.push(check); }
+			}
 		}
 		for fd in unit.functionDecls {
 			if (fd.isStatic || fd.name == "main" || fd.name == "btrc_main" || fd.name.startsWith("__btrc_entry_") || fd.name.startsWith("__btrc_interface_impl_")) { continue; }
@@ -1633,7 +1652,7 @@ class ModularHeaderIndex {
 	}
 
 	public bool headerIsPure(IRModule headerMod, bool isEmpty) {
-		if (isEmpty) { return false; }
+		if (isEmpty || headerMod.gpuDescriptors.length > 0) { return false; }
 		Map<string, bool> tokens = ModularHeaderIndex.headerReferencedTokens(headerMod);
 		if (self.userMacroNames.length > 0) {
 			for tok in tokens.keys() { if (self.userMacroNames.has(tok)) { return false; } }
@@ -1800,6 +1819,7 @@ class ModularHeaderIndex {
 		}
 		if (tokens.has("jmp_buf") || tokens.has("sigjmp_buf")) { extraSysMap.put("setjmp.h", true); }
 		Vector<IRPreprocessorDecl> preproc = [IRPreprocessorDecl.include(ModularHeaderIndex.runtimeHeader(), false)];
+		if (headerMod.gpuDescriptors.length > 0) { preproc.push(IRPreprocessorDecl.include(GpuLowerer.driverHeader(), false)); }
 		Vector<string> sortedSys = extraSysMap.keys();
 		sortedSys.sort();
 		for hdr in sortedSys { preproc.push(IRPreprocessorDecl.include(hdr, true)); }
@@ -1907,6 +1927,7 @@ class ModularHeaderIndex {
 	}
 
 	public ModularUnitEmission emitModularUnit(IRModule unit, string group, string ownHeader, Vector<string> depHeaders, Vector<string> pkgHeaders, Map<string, bool> emptyGroups, Vector<Map<string, bool>>? headerProvided, bool isProgramUnit, Vector<string> ownedInstHeaders, Map<string, bool>? extraExported, string bodyText, CEmitter emitter) {
+		if (headerProvided == null && unit.externalGpuEntries.length > 0) { headerProvided = ModularHeaderIndex.importedDeclarations(unit); }
 		Vector<IRPreprocessorDecl> rawPreproc = [];
 		for d in unit.preprocessorDecls { rawPreproc.push(d); }
 		Vector<IRPreprocessorDecl> unitUserDirectives = [];
@@ -2860,7 +2881,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
-		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v1");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v2");
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
@@ -5513,7 +5534,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			if (kept) {
 				Vector<Map<string, bool>> provSets = [];
 				if (headerProvided != null) { provSets = headerProvided; }
-				else { for (int k = 0; k < 8; k++) { Map<string, bool> empty = {}; provSets.push(empty); } }
+				else { provSets = ModularHeaderIndex.importedDeclarations(unit); }
 				Map<string, bool> skipIncludes = {};
 				for hdr in ModularHeaderIndex.standardIncludeList() { skipIncludes.put("1:" + hdr, true); }
 				for d in self.headerIndex.userDirectives {
