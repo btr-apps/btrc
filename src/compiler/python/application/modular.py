@@ -1,7 +1,7 @@
 """Per-group modular frontend, bottom-up DAG analysis with early cutoff, and scoped incremental lowering (M2).
 
 Mirrors `src/compiler/btrc/pipeline/ModularAnalysis.btrc` with identical flat-text wire format
-(`btrc-modgrp-v2` / `btrc-modgen-v2`) and identical cache keys so `btrcpy` and `btrcc` share
+(`btrc-modgrp-v2` / `btrc-modgen-v6`) and identical cache keys so `btrcpy` and `btrcc` share
 modular analysis and unit caches seamlessly.
 """
 
@@ -453,10 +453,18 @@ class ModularGenerationRecord:
     program_header_structs: list[str] = field(default_factory=list)
     package_headers: dict[str, list[str]] = field(default_factory=dict)
     group_packages: dict[str, str] = field(default_factory=dict)
+    shard_flags: tuple[str, ...] = ()
+    cycle_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    native_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    reach_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    interface_digests: dict[str, str] = field(default_factory=dict)
+    native_digests: dict[str, str] = field(default_factory=dict)
+    unowned_natives_digest: str = ""
+    others_digest: str = ""
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgen-v5")
+        w.write_str("btrc-modgen-v6")
         w.write_str(self.context)
         w.write_str(self.stdlib_source_digest)
         w.write_str(self.native_identity)
@@ -491,6 +499,7 @@ class ModularGenerationRecord:
             w.write_str(row.text_digest)
             w.write_bool(row.kept)
             w.write_str(row.scoped_program_identity)
+            w.write_str(row.shard_program_digest)
             w.write_bool(row.has_raise)
             w.write_str(row.clauses_digest)
             w.write_bool(row.releases_cyclable)
@@ -560,12 +569,25 @@ class ModularGenerationRecord:
         for k in gpkeys:
             w.write_str(k)
             w.write_str(self.group_packages[k])
+        w.write_strings(self.shard_flags)
+        for rows in (self.cycle_rows, self.native_rows, self.reach_rows):
+            w.write_int(len(rows))
+            for group in sorted(rows):
+                w.write_str(group)
+                w.write_strings(rows[group])
+        for digests in (self.interface_digests, self.native_digests):
+            w.write_int(len(digests))
+            for group in sorted(digests):
+                w.write_str(group)
+                w.write_str(digests[group])
+        w.write_str(self.unowned_natives_digest)
+        w.write_str(self.others_digest)
         return w.finish()
 
     @classmethod
     def from_text(cls, text: str) -> ModularGenerationRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgen-v5" or not r.ok:
+        if r.read_str() != "btrc-modgen-v6" or not r.ok:
             return None
         rec = cls()
         rec.context = r.read_str()
@@ -616,6 +638,7 @@ class ModularGenerationRecord:
             td = r.read_str()
             kept = r.read_bool()
             sp = r.read_str()
+            shard_digest = r.read_str()
             hr = r.read_bool()
             cd = r.read_str()
             rc = r.read_bool()
@@ -643,6 +666,7 @@ class ModularGenerationRecord:
                     text_digest=td,
                     kept=kept,
                     scoped_program_identity=sp,
+                    shard_program_digest=shard_digest,
                     has_raise=hr,
                     clauses_digest=cd,
                     releases_cyclable=rc,
@@ -742,6 +766,29 @@ class ModularGenerationRecord:
             if not r.ok:
                 return None
             rec.group_packages[k] = v
+        rec.shard_flags = tuple(r.read_strings())
+        for rows in (rec.cycle_rows, rec.native_rows, rec.reach_rows):
+            count = r.read_int()
+            if not r.ok or count < 0:
+                return None
+            for _ in range(count):
+                group = r.read_str()
+                values = tuple(r.read_strings())
+                if not r.ok or group in rows:
+                    return None
+                rows[group] = values
+        for digests in (rec.interface_digests, rec.native_digests):
+            count = r.read_int()
+            if not r.ok or count < 0:
+                return None
+            for _ in range(count):
+                group = r.read_str()
+                digest = r.read_str()
+                if not r.ok or group in digests:
+                    return None
+                digests[group] = digest
+        rec.unowned_natives_digest = r.read_str()
+        rec.others_digest = r.read_str()
         return rec if r.at_end() else None
 
 
@@ -1634,6 +1681,14 @@ class ModularCompiler:
         gen.program_header_structs = list(snap.program_header_structs)
         gen.package_headers = {k: list(v) for k, v in snap.package_headers.items()}
         gen.group_packages = dict(snap.group_packages)
+        gen.shard_flags = snap.shard_flags
+        gen.cycle_rows = snap.cycle_rows
+        gen.native_rows = snap.native_rows
+        gen.reach_rows = snap.reach_rows
+        gen.interface_digests = snap.interface_digests
+        gen.native_digests = snap.native_digests
+        gen.unowned_natives_digest = snap.unowned_natives_digest
+        gen.others_digest = snap.others_digest
 
         gen_text = gen.to_text()
         gen_digest = ModularTextWriter.sha256_text(gen_text)
@@ -2441,11 +2496,13 @@ class ModularCompiler:
             return None
         primary_tokens = frozenset(IROptimizer.identifier_tokens(primary_text)) if sig_changed_groups else frozenset()
 
+        if len(prior_gen.shard_flags) != 3:
+            return None
         unit_context = ModuleUnitCompiler._cache_context(
             options,
             source.native_plan.target.label,
             source.native_plan.preprocessor_definitions(),
-            "",
+            prior_gen.shard_flags[2],
         )
         source_map = source.source_map(split_spaces=False)
         native_defines = source.native_plan.preprocessor_definitions()
@@ -2491,74 +2548,134 @@ class ModularCompiler:
                 return None
             if any(wt not in prior_weak_set for wt in new_rec.weak_targets):
                 return None
-            old_row = unit_by_group[grp]
-            rev_key = ModuleUnitCompiler._cache_key(
-                unit_context, grp, scan.source_digests[grp], old_row.scoped_program_identity
+
+        # Reconstruct the very same content key as the whole-program pass.
+        # A signature edit can reanalyze a consumer without changing any bytes
+        # that were used to lower it, including when undo restores an old key.
+        interfaces = dict(prior_gen.interface_digests)
+        cycles = dict(prior_gen.cycle_rows)
+        for grp in sig_changed_groups:
+            changed = analyzed_groups[grp]
+            if changed.own_declarations:
+                interfaces["group:" + grp] = changed.record.header_hash
+            else:
+                interfaces.pop("group:" + grp, None)
+            cycles[grp] = tuple(
+                f"{decl.name}:{int(decl.name in prior_vis_set)}"
+                for decl in changed.own_declarations
+                if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect
             )
-            rev_payload = store.load_module_unit(rev_key, input_path)
-            if rev_payload is None:
-                return None
-            rev_rec = ModuleUnitRecord.from_text(rev_payload[0], rev_payload[1], grp)
-            if rev_rec is None or rev_rec.kept_instances:
-                return None
-            if (
-                rev_rec.has_raise != old_row.has_raise
-                or ModuleUnitCompiler.clauses_digest(rev_rec.effect_clauses) != old_row.clauses_digest
-            ):
-                return None
-            if (
-                ModuleUnitCompiler.realtime_digest(rev_rec.realtime_roots, rev_rec.realtime_proofs)
-                != old_row.realtime_digest
-            ):
-                return None
-            if (
-                rev_rec.program_release != prior_gen.program_releases_cyclable
-                or rev_rec.defines_entry != old_row.defines_entry
-            ):
-                return None
-            if prior_gen.program_declaration_table and rev_rec.declaration_table != prior_gen.program_declaration_table:
-                return None
-            if rev_rec.headers != old_row.headers or rev_rec.pkg_headers != old_row.pkg_headers:
-                return None
-            if rev_rec.uses_program_header and not prior_gen.program_header_key:
-                return None
-            if not ModularHeaderIndex.load_cached_headers(rev_rec, store, input_path, updated_header_texts):
-                return None
-            for h in rev_rec.helpers:
-                helper_deltas[h] = helper_deltas.get(h, 0) + 1
-            for old_h in old_row.helpers:
-                helper_deltas[old_h] = helper_deltas.get(old_h, 0) - 1
-            rev_inst_refs = ModuleUnitCompiler.external_instance_refs(rev_rec.graph, prior_kept_inst_set)
-            for iref in rev_inst_refs:
-                instance_ref_deltas[iref] = instance_ref_deltas.get(iref, 0) + 1
-            for old_ref in old_row.instance_refs:
-                instance_ref_deltas[old_ref] = instance_ref_deltas.get(old_ref, 0) - 1
-            for cg, cdig in rev_rec.consulted_sources.items():
-                if scan.source_digests.get(cg, "") != cdig:
+
+        scope_ids: dict[str, str] = {}
+        shard_digests: dict[str, str] = {}
+        unit_keys: dict[str, str] = {}
+        cache_hits: set[str] = set()
+        cached_reads: dict[str, bool] = {}
+        prior_solution = ErrorEffectSolution(frozenset(prior_gen.program_error_atoms))
+        for grp in current_order:
+            if grp not in analyzed_groups and grp not in reverted_groups:
+                continue
+            shards = prior_group_rows[grp].shards
+            dependencies = frozenset(scan.reached[grp])
+            if grp in analyzed_groups:
+                interface = ProgramInterface.scoped_interface(
+                    dependencies,
+                    interfaces,
+                    prior_gen.native_digests,
+                    prior_gen.unowned_natives_digest,
+                    prior_gen.others_digest,
+                )
+                shard_digests[grp] = ModuleUnitCompiler.non_generic_shard_digest(
+                    grp, dependencies, prior_gen.shard_flags, prior_gen.reach_rows, cycles, prior_gen.native_rows
+                )
+                scope_ids[grp] = ModuleUnitCompiler.scoped_program_identity(interface, shard_digests[grp])
+            else:
+                scope_ids[grp] = unit_by_group[grp].scoped_program_identity
+                shard_digests[grp] = unit_by_group[grp].shard_program_digest
+
+            # Shard zero owns the header used by all its siblings. Only skip
+            # lowering once every shard and all its extra inputs have matched.
+            candidates: dict[str, ModuleUnitRecord] = {}
+            for shard in range(shards):
+                state = grp if shard == 0 else f"{grp}#shard:{shard}"
+                key_group = f"{grp}#shard:{shard}/{shards}" if shards > 1 else grp
+                unit_keys[state] = ModuleUnitCompiler._cache_key(
+                    unit_context, key_group, scan.source_digests[grp], scope_ids[grp]
+                )
+                if len(candidates) != shard:
+                    continue
+                old_row = unit_by_state[state]
+                payload = store.load_module_artifacts(unit_keys[state], input_path)
+                if payload is None:
+                    continue
+                candidate = ModuleUnitRecord.from_text(payload.record, payload.text, state)
+                if candidate is None or candidate.kept_instances:
+                    continue
+                if (
+                    (grp in analyzed_groups and payload.interface_header != analyzed_groups[grp].header)
+                    or payload.link_plan_fragment
+                    != NativeLinkPlan.module_fragment(old_row.unit_name, candidate.text, candidate.kept)
+                    or candidate.has_raise != old_row.has_raise
+                    or ModuleUnitCompiler.clauses_digest(candidate.effect_clauses) != old_row.clauses_digest
+                    or ModuleUnitCompiler.realtime_digest(candidate.realtime_roots, candidate.realtime_proofs)
+                    != old_row.realtime_digest
+                    or candidate.program_release != prior_gen.program_releases_cyclable
+                    or candidate.defines_entry != old_row.defines_entry
+                    or (
+                        prior_gen.program_declaration_table
+                        and candidate.declaration_table != prior_gen.program_declaration_table
+                    )
+                    or candidate.pkg_headers != old_row.pkg_headers
+                    or [(h[0], h[3]) for h in candidate.headers] != [(h[0], h[3]) for h in old_row.headers]
+                    or (candidate.uses_program_header and not prior_gen.program_header_key)
+                    or any(scan.source_digests.get(cg) != digest for cg, digest in candidate.consulted_sources.items())
+                    or any(prior_solution.holds(atom) != value for atom, value in candidate.effect_reads.items())
+                ):
+                    continue
+                candidates[state] = candidate
+            if len(candidates) != shards:
+                if grp in reverted_groups:
                     return None
-            if rev_rec.releases_cyclable != old_row.releases_cyclable:
-                releases_delta += 1 if rev_rec.releases_cyclable else -1
-            updated_unit_rows[grp] = ModularGenUnitRow(
-                state_name=grp,
-                base_group=grp,
-                unit_name=old_row.unit_name,
-                unit_key=rev_key,
-                text_digest=ModularTextWriter.sha256_text(rev_rec.text),
-                kept=rev_rec.kept,
-                scoped_program_identity=old_row.scoped_program_identity,
-                has_raise=rev_rec.has_raise,
-                clauses_digest=old_row.clauses_digest,
-                releases_cyclable=rev_rec.releases_cyclable,
-                defines_entry=rev_rec.defines_entry,
-                realtime_digest=old_row.realtime_digest,
-                instance_refs=tuple(rev_inst_refs),
-                helpers=tuple(rev_rec.helpers),
-                consulted_sources=tuple(sorted(rev_rec.consulted_sources)),
-                headers=rev_rec.headers,
-                pkg_headers=rev_rec.pkg_headers,
-                uses_program_header=rev_rec.uses_program_header,
-            )
-            updated_unit_texts[grp] = rev_rec.text
+                continue
+            cache_hits.add(grp)
+            for state, rev_rec in candidates.items():
+                old_row = unit_by_state[state]
+                cached_reads.update(rev_rec.effect_reads)
+                if not ModularHeaderIndex.load_cached_headers(rev_rec, store, input_path, updated_header_texts):
+                    return None
+                for h in rev_rec.helpers:
+                    helper_deltas[h] = helper_deltas.get(h, 0) + 1
+                for old_h in old_row.helpers:
+                    helper_deltas[old_h] = helper_deltas.get(old_h, 0) - 1
+                rev_inst_refs = ModuleUnitCompiler.external_instance_refs(rev_rec.graph, prior_kept_inst_set)
+                for iref in rev_inst_refs:
+                    instance_ref_deltas[iref] = instance_ref_deltas.get(iref, 0) + 1
+                for old_ref in old_row.instance_refs:
+                    instance_ref_deltas[old_ref] = instance_ref_deltas.get(old_ref, 0) - 1
+                if rev_rec.releases_cyclable != old_row.releases_cyclable:
+                    releases_delta += 1 if rev_rec.releases_cyclable else -1
+                updated_unit_rows[state] = ModularGenUnitRow(
+                    state_name=state,
+                    base_group=grp,
+                    unit_name=old_row.unit_name,
+                    unit_key=unit_keys[state],
+                    text_digest=ModularTextWriter.sha256_text(rev_rec.text),
+                    kept=rev_rec.kept,
+                    scoped_program_identity=scope_ids[grp],
+                    shard_program_digest=shard_digests[grp],
+                    has_raise=rev_rec.has_raise,
+                    clauses_digest=old_row.clauses_digest,
+                    releases_cyclable=rev_rec.releases_cyclable,
+                    defines_entry=rev_rec.defines_entry,
+                    realtime_digest=old_row.realtime_digest,
+                    instance_refs=tuple(rev_inst_refs),
+                    helpers=tuple(rev_rec.helpers),
+                    consulted_sources=tuple(sorted(rev_rec.consulted_sources)),
+                    headers=rev_rec.headers,
+                    pkg_headers=rev_rec.pkg_headers,
+                    uses_program_header=rev_rec.uses_program_header,
+                )
+                updated_unit_texts[state] = rev_rec.text
 
         # Phase 1: lower every shard of every analyzed group and extract group headers on shard 0.
         staged_units: list[_ModularStagedUnit] = []
@@ -2568,6 +2685,8 @@ class ModularCompiler:
         reached_frozen = {k: frozenset(v) for k, v in scan.reached.items()}
 
         for grp, ag in analyzed_groups.items():
+            if grp in cache_hits:
+                continue
             shards = prior_group_rows[grp].shards
             ag.analyzed.weak_target_bases = ag.analyzed.weak_target_bases | prior_weak_set
             ag.analyzed.external_lexical_type_names.update(next_lexical_set)
@@ -2706,6 +2825,8 @@ class ModularCompiler:
         if solved_effects is None:
             return None
         next_global_effects, next_program_error_atoms = solved_effects
+        if any(next_global_effects.holds(atom) != value for atom, value in cached_reads.items()):
+            return None
 
         # Phase 2: optimize, emit headers & C units, and persist records.
         for su in staged_units:
@@ -2803,23 +2924,7 @@ class ModularCompiler:
                 pkg_headers = ()
             text_digest = ModularTextWriter.sha256_text(text)
 
-            sig_deps = sorted(dep for dep in scan.reached[grp] if dep in sig_changed_groups)
-            if sig_deps:
-                scope_hash = hashlib.sha256(b"btrc-m4-sig-scope-v1\n")
-                ModuleUnitCompiler._append_key_field(scope_hash, old_row.scoped_program_identity)
-                for dep in sig_deps:
-                    drec = records[dep]
-                    ModuleUnitCompiler._append_key_field(scope_hash, dep)
-                    ModuleUnitCompiler._append_key_field(scope_hash, drec.interface_content_hash)
-                    ModuleUnitCompiler._append_key_field(scope_hash, drec.header_hash)
-                effective_scoped_id = scope_hash.hexdigest()
-            else:
-                effective_scoped_id = old_row.scoped_program_identity
-
-            key_group = f"{grp}#shard:{su.shard_index}/{su.shard_count}" if su.shard_count > 1 else grp
-            unit_key = ModuleUnitCompiler._cache_key(
-                unit_context, key_group, scan.source_digests[grp], effective_scoped_id
-            )
+            unit_key = unit_keys[su.state_name]
             link_fragment = NativeLinkPlan.module_fragment(su.error_group, text, kept)
             urec = ModuleUnitRecord(
                 group=su.state_name,
@@ -2855,7 +2960,8 @@ class ModularCompiler:
                 unit_key=unit_key if rec_text else "",
                 text_digest=text_digest,
                 kept=kept,
-                scoped_program_identity=effective_scoped_id,
+                scoped_program_identity=scope_ids[grp],
+                shard_program_digest=shard_digests[grp],
                 has_raise=su.has_raise,
                 clauses_digest=su.new_clauses_digest,
                 releases_cyclable=releases_cyclable,
@@ -2983,6 +3089,8 @@ class ModularCompiler:
                 store.store_module_unit(
                     unit_key, rec_text, text, input_path, interface_header=header, link_plan_fragment=link_fragment
                 )
+            prior_gen.interface_digests = interfaces
+            prior_gen.cycle_rows = cycles
             prior_gen.releases_cyclable_count = next_releases_count
             prior_gen.program_error_atoms = next_program_error_atoms
             prior_gen.program_lexical_type_names = sorted(next_lexical_set)
@@ -3089,8 +3197,9 @@ class ModularCompiler:
 
         sorted_header_names = tuple(sorted(out_header_texts))
         sorted_headers = tuple(out_header_texts[h] for h in sorted_header_names)
-        lowered_list = tuple(sorted(analyzed_groups))
-        reused_list = tuple(sorted(grp for grp in current_order if grp not in analyzed_groups))
+        lowered_groups = analyzed_groups.keys() - cache_hits
+        lowered_list = tuple(sorted(lowered_groups))
+        reused_list = tuple(sorted(grp for grp in current_order if grp not in lowered_groups))
         return CompilerResult(
             options=options,
             source_bundle=source,
