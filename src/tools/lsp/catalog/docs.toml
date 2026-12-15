@@ -23483,6 +23483,11 @@ doc = "Runtime-mutable layout and styling properties (pixel units for GPU render
 
 [[members]]
 type = "ImageGrid"
+name = "liftedItemIndex"
+doc = "Source item drawn above the grid, or -1. Its slot stays in layout and hit testing while the lifted image is away."
+
+[[members]]
+type = "ImageGrid"
 name = "maxScrollYFor"
 doc = "Computes the largest vertical offset for this data set and viewport."
 
