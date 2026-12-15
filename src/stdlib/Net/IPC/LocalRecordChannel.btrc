@@ -16,7 +16,7 @@ class LocalRecordChannel {
 	private LocalRecordProvider socket;
 	private bool listener;
 	private int maximum;
-	private Bytes prefix = Bytes();
+	private Bytes incoming = Bytes();
 	private Bytes body = Bytes();
 	private int received = 0;
 	private int expected = 0;
@@ -27,7 +27,7 @@ class LocalRecordChannel {
 		self.socket = socket;
 		self.listener = listener;
 		self.maximum = maximum;
-		if (!listener && socket.framed()) { self.prefix.resize(4); }
+		if (!listener) { self.incoming.resize(socket.framed() ? 4 : maximum); }
 	}
 
 	private class LocalRecordChannel? open(string path, int maximum, bool listener, bool lengthPrefixed) {
@@ -90,6 +90,22 @@ class LocalRecordChannel {
 		return true;
 	}
 
+	/// Drains a previously accepted record before close, with one deadline
+	/// for all remaining writes. Returns immediately if nothing is pending.
+	///
+	/// @returns false if disconnected or blocked at the deadline
+	public bool flushWithin(int milliseconds) {
+		if (self.flush()) { return true; }
+		if (!self.isOpen() || self.listener || milliseconds <= 0) { return false; }
+		long long deadline = MonotonicClock.deadlineAfter((long long)milliseconds);
+		while (self.isOpen()) {
+			long long left = MonotonicClock.remaining(deadline);
+			if (left <= 0LL || !self.socket.writable((int)left)) { return false; }
+			if (self.flush()) { return true; }
+		}
+		return false;
+	}
+
 	/// Offers one nonempty text record. False means this record was not
 	/// accepted. The caller can retry on backpressure while the peer is open.
 	/// A true result may leave a partial stream write for flush, wait or the
@@ -124,8 +140,8 @@ class LocalRecordChannel {
 		}
 		if (self.socket.framed()) {
 			if (self.expected == 0) {
-				if (self.readPart(self.prefix) == 0 || self.received < 4) { return ""; }
-				uint size = self.prefix.readU32BE(0);
+				if (self.readPart(self.incoming) == 0 || self.received < 4) { return ""; }
+				uint size = self.incoming.readU32BE(0);
 				if (size == 0U || size > (uint)self.maximum) {
 					self.close();
 					return "";
@@ -136,9 +152,9 @@ class LocalRecordChannel {
 			}
 			if (self.readPart(self.body) == 0 || self.received < self.expected) { return ""; }
 		} else {
-			self.body.resize(self.maximum);
-			if (self.readPart(self.body) == 0) { return ""; }
-			self.body.resize(self.received);
+			if (self.readPart(self.incoming) == 0) { return ""; }
+			self.body.clear();
+			self.body.appendSlice(self.incoming, 0, self.received);
 		}
 		self.received = 0;
 		self.expected = 0;

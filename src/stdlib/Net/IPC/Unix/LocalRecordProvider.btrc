@@ -129,6 +129,8 @@ class LocalRecordProvider {
 
 	public void appendText(Bytes data, string text) { data.appendRaw((char*)text, text.length); }
 
+	public bool writable(int milliseconds) { return btrcIpcPollOne(self.descriptor, 1, milliseconds, NULL) == 1; }
+
 	public int write(Bytes data, int offset) {
 		if (offset < 0 || offset >= data.length) { return -1; }
 		return btrcIpcSend(self.descriptor, (unsigned char*)data.rawPointer() + offset, data.length - offset, NULL);
@@ -145,14 +147,14 @@ class LocalRecordProvider {
 			endpoints[i].events = POLLIN;
 			endpoints[i].revents = 0;
 		}
-		if (writeFirst) { endpoints[0].events = POLLIN | POLLOUT; }
-		if (writeSecond) { endpoints[1].events = POLLIN | POLLOUT; }
+		if (writeFirst) { endpoints[0].events = (int)POLLIN | (int)POLLOUT; }
+		if (writeSecond) { endpoints[1].events = (int)POLLIN | (int)POLLOUT; }
 		if (__btrc_posix_poll(endpoints, (nfds_t)3, milliseconds) <= 0) { return 0; }
 		int mask = 0;
 		for (int i = 0; i < 3; i++) {
 			int events = endpoints[i].revents;
-			if ((events & POLLOUT) != 0) { mask |= 8 << i; }
-			if ((events & ~POLLOUT) != 0) { mask |= 1 << i; }
+			if ((events & (int)POLLOUT) != 0) { mask |= 8 << i; }
+			if ((events & ~(int)POLLOUT) != 0) { mask |= 1 << i; }
 		}
 		return mask;
 	}
