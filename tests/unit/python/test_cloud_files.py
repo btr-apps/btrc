@@ -44,9 +44,7 @@ def test_cloud_files_contract(immutable_btrcc, tmp_path):
     NativeBindingPackage.require_reader()
     label = "windows-x86_64"
     toolchain = windows_toolchain(label)
-    with TargetEnvironment(
-        TargetRows.row(label), toolchain, tmp_path / "target"
-    ).applied():
+    with TargetEnvironment(TargetRows.row(label), toolchain, tmp_path / "target").applied():
         outputs = []
         for frontend, command in (
             ("selfhost", [immutable_btrcc]),
@@ -73,6 +71,4 @@ def test_cloud_files_contract(immutable_btrcc, tmp_path):
             )
             outputs.append(generated.read_bytes())
         assert outputs[0] == outputs[1]
-        NativePlanBuilder().build(
-            plan_path=plan, generated_c=generated, output=tmp_path / "cloud.exe"
-        )
+        NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=tmp_path / "cloud.exe")
