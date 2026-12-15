@@ -75,6 +75,11 @@ extern "C" {
 /* Feature-detection macro for 32 binding slots, 1D/Cube/CubeArray/2DMS texture
  * dimensions, and depth/stencil aspect buffer-texture copies. */
 #define BTRC_GPU_TEXTURE_DIMENSIONS_API 1u
+/* Additive, independently sized render stages. The ABI 5 descriptor,
+ * argument pack and driver table retain their original layouts. */
+#define BTRC_GPU_RENDER_STAGES_API 1u
+/* The optional indirect callback extends the version 1 table by size. */
+#define BTRC_GPU_MESH_INDIRECT_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 32u
@@ -153,7 +158,10 @@ typedef enum BtrcGpuFeature {
     BTRC_GPU_FEATURE_UNIFIED_MEMORY = 1u << 8,    /* SHARED buffers are zero-copy */
     BTRC_GPU_FEATURE_BLAS = 1u << 9,              /* vendor GEMM is available */
     BTRC_GPU_FEATURE_INDIRECT = 1u << 10,         /* indirect draws and dispatches */
-    BTRC_GPU_FEATURE_SHARED_TEXTURE = 1u << 11    /* externally shareable textures (IOSurface / DMA-BUF) */
+    BTRC_GPU_FEATURE_SHARED_TEXTURE = 1u << 11,   /* externally shareable textures (IOSurface / DMA-BUF) */
+    BTRC_GPU_FEATURE_GEOMETRY = 1u << 12,        /* vertex -> geometry -> rasterization */
+    BTRC_GPU_FEATURE_MESH = 1u << 13,            /* optional object -> mesh -> rasterization */
+    BTRC_GPU_FEATURE_MESH_INDIRECT = 1u << 14    /* GPU-buffer grid dimensions for mesh draws */
 } BtrcGpuFeature;
 
 typedef enum BtrcGpuStage {
@@ -161,7 +169,10 @@ typedef enum BtrcGpuStage {
     BTRC_GPU_STAGE_VERTEX = 1u << 1,
     BTRC_GPU_STAGE_PIXEL = 1u << 2,
     BTRC_GPU_STAGE_POINTWISE = 1u << 3,
-    BTRC_GPU_STAGE_ELEMENT = 1u << 4
+    BTRC_GPU_STAGE_ELEMENT = 1u << 4,
+    BTRC_GPU_STAGE_GEOMETRY = 1u << 5,
+    BTRC_GPU_STAGE_MESH = 1u << 6,
+    BTRC_GPU_STAGE_OBJECT = 1u << 7
 } BtrcGpuStage;
 
 /* How the extents of a compute dispatch are spelled by the caller. */
@@ -576,7 +587,7 @@ typedef struct BtrcGpuShaderDescriptor {
     const BtrcGpuBindingDescriptor* bindings;
     uint32_t bindingCount;
     uint32_t uniformSize;      /* byte size of the uniform block; zero when none */
-    /* Compute. */
+    /* Compute. Mesh and object stages also specify their threadgroup size. */
     uint32_t dispatchShape;    /* BtrcGpuDispatchShape */
     uint32_t workgroupSize[3];
     /* Vertex. */
@@ -584,8 +595,8 @@ typedef struct BtrcGpuShaderDescriptor {
     uint32_t attributeCount;
     uint32_t vertexBufferCount;
     const BtrcGpuVertexBufferLayout* vertexBuffers;
-    /* Vertex and pixel: a hash of the interface struct's canonical layout.
-     * A pipeline's two stages must carry the same value. */
+    /* Vertex, geometry and mesh output, or pixel input. A hash of the
+     * interface struct's canonical layout, matched across adjacent stages. */
     uint64_t interfaceHash;
     /* Pixel. */
     uint32_t colorTargetCount;
@@ -637,10 +648,27 @@ typedef struct BtrcGpuArguments {
     void* uniforms[2];
     const BtrcGpuBoundResource* resources;
     uint32_t resourceCount;
-    uint32_t reserved; /* zero */
+    uint32_t reserved; /* zero except in btrc_gpu_render_stage_arguments */
     const uint64_t* specializationValues[2];
     uint32_t specializationCount[2];
 } BtrcGpuArguments;
+
+/* Vertex or mesh uses index 0, pixel uses 1. Geometry or object uses
+ * descriptor set 2 and its own uniforms and specialization tuple. All
+ * resources remain in base.resources, tagged with their actual stages.
+ * Draws without geometry or object continue to use BtrcGpuArguments. */
+typedef struct BtrcGpuRenderStageArguments {
+    BtrcGpuArguments base;
+    const BtrcGpuShaderDescriptor* extra;
+    void* uniforms;
+    const uint64_t* specializationValues;
+    uint32_t specializationCount;
+} BtrcGpuRenderStageArguments;
+
+static inline const BtrcGpuArguments* btrc_gpu_render_stage_arguments(BtrcGpuRenderStageArguments* arguments) {
+    arguments->base.reserved = (uint32_t)sizeof *arguments;
+    return &arguments->base;
+}
 
 /* ------------------------------------------------------------------ */
 /* Records Library.GPU fills                                           */
@@ -825,6 +853,19 @@ typedef struct BtrcGpuRenderPipelineDescriptor {
     uint32_t stencilBackReadMask;
     uint32_t stencilBackWriteMask;
 } BtrcGpuRenderPipelineDescriptor;
+
+/* Pass version = BTRC_GPU_RENDER_STAGES_API and size = sizeof this record.
+ * A geometry shader consumes vertex output (geometryInputHash) and emits
+ * its own interfaceHash. A mesh shader replaces vertex processing entirely,
+ * so the base descriptor's vertex must be NULL. Object requires mesh. */
+typedef struct BtrcGpuRenderStages {
+    uint32_t version;
+    uint32_t size;
+    const BtrcGpuShaderDescriptor* geometry;
+    const BtrcGpuShaderDescriptor* mesh;
+    const BtrcGpuShaderDescriptor* object;
+    uint64_t geometryInputHash;
+} BtrcGpuRenderStages;
 
 typedef struct BtrcGpuColorAttachment {
     BtrcGpuTexture* texture;
@@ -1139,6 +1180,19 @@ typedef struct BtrcGpuDriver {
     void (*batch_note_readback_range)(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
 } BtrcGpuDriver;
 
+/* Only devices offering GEOMETRY or MESH return this larger table's base.
+ * Check the device bit before reading version and size, then check both
+ * before calling any extension member. */
+typedef struct BtrcGpuRenderStageDriver {
+    BtrcGpuDriver base;
+    uint32_t version;
+    uint32_t size;
+    BtrcGpuPipeline* (*create)(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error);
+    bool (*draw_mesh)(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error);
+    /* Present when size covers this member and MESH_INDIRECT is advertised. */
+    bool (*draw_mesh_indirect)(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error);
+} BtrcGpuRenderStageDriver;
+
 /* Each backend's one exported symbol. A build links exactly the tables its
  * platform selects (docs/design/gpu-native.md, "Backend selection"); a
  * symbol the platform does not select is never referenced. */
@@ -1240,6 +1294,7 @@ uint32_t btrc_gpu_format_texel_size(uint32_t format);
 void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount);
 
 BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error);
+BtrcGpuPipeline* btrc_gpu_render_pipeline_create_stages(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error);
 void btrc_gpu_pipeline_destroy(BtrcGpuPipeline* pipeline);
 
 BtrcGpuBatch* btrc_gpu_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error);
@@ -1287,6 +1342,14 @@ void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* batch, float r, float g, f
 void btrc_gpu_batch_set_vertex_buffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset);
 void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint32_t format, uint64_t offset);
 bool btrc_gpu_batch_draw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance, BtrcGpuError* error);
+/* Grid dimensions count object threadgroups when present, else mesh threadgroups. */
+bool btrc_gpu_batch_draw_mesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error);
+/* Each record is three uint32_t grid dimensions x, y, z in the same units
+ * as draw_mesh. The GPU reads the records at execution time. The caller must
+ * produce dimensions within device limits. Use a BUFFER_INDIRECT buffer,
+ * a 4-byte aligned offset, positive drawCount and a multiple-of-4 stride
+ * of at least 12 bytes, including for a single record. */
+bool btrc_gpu_batch_draw_mesh_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error);
 bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, BtrcGpuError* error);
 bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error);
 bool btrc_gpu_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error);

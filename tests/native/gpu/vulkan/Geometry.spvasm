@@ -1,0 +1,88 @@
+; One point emitted by the vertex stage becomes a triangle covering the
+; target. The geometry stage supplies the fragment color from set 2.
+OpCapability Shader
+OpCapability Geometry
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %point "point" %point_out
+OpEntryPoint Geometry %produce "produce" %points %position %color
+OpEntryPoint Fragment %paint "paint" %varying %target
+OpExecutionMode %produce InputPoints
+OpExecutionMode %produce Invocations 1
+OpExecutionMode %produce OutputTriangleStrip
+OpExecutionMode %produce OutputVertices 3
+OpExecutionMode %paint OriginUpperLeft
+OpDecorate %Vertex Block
+OpMemberDecorate %Vertex 0 BuiltIn Position
+OpDecorate %color Location 0
+OpDecorate %varying Location 0
+OpDecorate %target Location 0
+OpDecorate %Tint Block
+OpMemberDecorate %Tint 0 Offset 0
+OpMemberDecorate %Tint 0 NonWritable
+OpDecorate %uniforms DescriptorSet 2
+OpDecorate %uniforms Binding 0
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%float = OpTypeFloat 32
+%vec4 = OpTypeVector %float 4
+%f0 = OpConstant %float 0
+%f1 = OpConstant %float 1
+%fm1 = OpConstant %float -1
+%f3 = OpConstant %float 3
+%origin = OpConstantComposite %vec4 %f0 %f0 %f0 %f1
+%v0 = OpConstantComposite %vec4 %fm1 %fm1 %f0 %f0
+%v1 = OpConstantComposite %vec4 %f3 %fm1 %f0 %f0
+%v2 = OpConstantComposite %vec4 %fm1 %f3 %f0 %f0
+%Vertex = OpTypeStruct %vec4
+%Points = OpTypeArray %Vertex %one
+%Tint = OpTypeStruct %vec4
+%out_vertex = OpTypePointer Output %Vertex
+%in_points = OpTypePointer Input %Points
+%input = OpTypePointer Input %vec4
+%output = OpTypePointer Output %vec4
+%storage = OpTypePointer StorageBuffer %Tint
+%tint_ptr = OpTypePointer StorageBuffer %vec4
+%point_out = OpVariable %out_vertex Output
+%points = OpVariable %in_points Input
+%position = OpVariable %out_vertex Output
+%color = OpVariable %output Output
+%uniforms = OpVariable %storage StorageBuffer
+%varying = OpVariable %input Input
+%target = OpVariable %output Output
+%point = OpFunction %void None %function
+%entry = OpLabel
+%point_position = OpAccessChain %output %point_out %zero
+OpStore %point_position %origin
+OpReturn
+OpFunctionEnd
+%produce = OpFunction %void None %function
+%emit = OpLabel
+%input_position = OpAccessChain %input %points %zero %zero
+%center = OpLoad %vec4 %input_position
+%output_position = OpAccessChain %output %position %zero
+%source = OpAccessChain %tint_ptr %uniforms %zero
+%tint = OpLoad %vec4 %source
+%p0 = OpFAdd %vec4 %center %v0
+OpStore %output_position %p0
+OpStore %color %tint
+OpEmitVertex
+%p1 = OpFAdd %vec4 %center %v1
+OpStore %output_position %p1
+OpStore %color %tint
+OpEmitVertex
+%p2 = OpFAdd %vec4 %center %v2
+OpStore %output_position %p2
+OpStore %color %tint
+OpEmitVertex
+OpEndPrimitive
+OpReturn
+OpFunctionEnd
+%paint = OpFunction %void None %function
+%fill = OpLabel
+%value = OpLoad %vec4 %varying
+OpStore %target %value
+OpReturn
+OpFunctionEnd

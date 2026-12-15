@@ -93,8 +93,8 @@
 /* Front objects                                                       */
 /* ------------------------------------------------------------------ */
 
-#define FRONT_MAX_RESOURCES (2u * BTRC_GPU_MAX_BINDING_SLOTS)
-#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_SHARED_TEXTURE << 1) - 1u))
+#define FRONT_MAX_RESOURCES (3u * BTRC_GPU_MAX_BINDING_SLOTS)
+#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_MESH_INDIRECT << 1) - 1u))
 #define FRONT_BUFFER_USAGE_MASK ((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))
 #define FRONT_TEXTURE_USAGE_MASK ((uint32_t)((BTRC_GPU_TEXTURE_COPY_DESTINATION << 1) - 1u))
 
@@ -263,13 +263,15 @@ typedef struct FrontOcclusionPool {
 } FrontOcclusionPool;
 
 typedef struct FrontRenderVariant {
-    FrontSpecializedShader* stages[2];
+    FrontSpecializedShader* stages[3];
     BtrcGpuPipeline* backend;
     struct FrontRenderVariant* next;
 } FrontRenderVariant;
 
 typedef struct FrontPipeline {
     BtrcGpuRenderPipelineDescriptor descriptor;
+    BtrcGpuRenderStages stages;
+    const BtrcGpuRenderStageDriver* stageDriver;
     BtrcGpuBlendState blendStates[BTRC_GPU_MAX_COLOR_TARGETS];
     bool hasBlendStates;
     FrontRenderVariant* variants;
@@ -519,6 +521,9 @@ static const char* front_stage_name(uint32_t stage) {
     case BTRC_GPU_STAGE_COMPUTE: return "compute";
     case BTRC_GPU_STAGE_VERTEX: return "vertex";
     case BTRC_GPU_STAGE_PIXEL: return "pixel";
+    case BTRC_GPU_STAGE_GEOMETRY: return "geometry";
+    case BTRC_GPU_STAGE_MESH: return "mesh";
+    case BTRC_GPU_STAGE_OBJECT: return "object";
     case BTRC_GPU_STAGE_POINTWISE: return "stage";
     case BTRC_GPU_STAGE_ELEMENT: return "stage";
     default: return "unknown";
@@ -573,6 +578,9 @@ static const char* front_feature_name(uint32_t feature) {
     case BTRC_GPU_FEATURE_BLAS: return "BLAS";
     case BTRC_GPU_FEATURE_INDIRECT: return "INDIRECT";
     case BTRC_GPU_FEATURE_SHARED_TEXTURE: return "SHARED_TEXTURE";
+    case BTRC_GPU_FEATURE_GEOMETRY: return "GEOMETRY";
+    case BTRC_GPU_FEATURE_MESH: return "MESH";
+    case BTRC_GPU_FEATURE_MESH_INDIRECT: return "MESH_INDIRECT";
     default: return "an unknown feature";
     }
 }
@@ -1270,6 +1278,20 @@ static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDes
         if (shader->uniformSize != 0u && shader->uniformSize < BTRC_GPU_DISPATCH_HEADER_SIZE) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has a uniform block smaller than the dispatch header", name);
         }
+    } else if (stage == BTRC_GPU_STAGE_MESH || stage == BTRC_GPU_STAGE_OBJECT || stage == BTRC_GPU_STAGE_GEOMETRY) {
+        if (shader->attributeCount != 0u || shader->vertexBufferCount != 0u || shader->colorTargetCount != 0u) {
+            return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': a %s stage cannot declare vertex inputs or pixel outputs", name, front_stage_name(stage));
+        }
+        if (stage != BTRC_GPU_STAGE_GEOMETRY) {
+            uint32_t limit = device->info.maxWorkgroupTotal == 0u ? UINT32_MAX : device->info.maxWorkgroupTotal;
+            for (uint32_t dim = 0; dim < 3u; dim++) {
+                uint32_t size = shader->workgroupSize[dim];
+                if (size == 0u || size > limit) {
+                    return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has an invalid %s threadgroup size", name, front_stage_name(stage));
+                }
+                limit /= size;
+            }
+        }
     } else if (stage == BTRC_GPU_STAGE_VERTEX) {
         if (shader->attributeCount > BTRC_GPU_MAX_VERTEX_ATTRIBUTES || shader->vertexBufferCount > BTRC_GPU_MAX_VERTEX_BUFFERS || (shader->attributeCount != 0u && shader->attributes == NULL) || (shader->vertexBufferCount != 0u && shader->vertexBuffers == NULL)) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' declares %u vertex attributes in %u buffers; at most %u and %u exist", name, (unsigned)shader->attributeCount, (unsigned)shader->vertexBufferCount, (unsigned)BTRC_GPU_MAX_VERTEX_ATTRIBUTES, (unsigned)BTRC_GPU_MAX_VERTEX_BUFFERS);
@@ -1317,10 +1339,8 @@ static bool front_same_specialization(const FrontSpecializedShader* copy, const 
     return true;
 }
 
-static bool front_check_specialization(const BtrcGpuArguments* arguments, uint32_t stage, BtrcGpuError* error) {
-    const BtrcGpuShaderDescriptor* shader = arguments->shaders[stage];
-    const uint64_t* values = arguments->specializationValues[stage];
-    if (arguments->specializationCount[stage] != shader->specializationCount || (shader->specializationCount != 0u && values == NULL)) {
+static bool front_check_values(const BtrcGpuShaderDescriptor* shader, const uint64_t* values, uint32_t count, BtrcGpuError* error) {
+    if (count != shader->specializationCount || (shader->specializationCount != 0u && values == NULL)) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' requires %u specialization values", front_shader_name(shader), (unsigned)shader->specializationCount);
     }
     for (uint32_t i = 0u; i < shader->specializationCount; i++) {
@@ -1335,6 +1355,10 @@ static bool front_check_specialization(const BtrcGpuArguments* arguments, uint32
         if (values[i] > limit) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has invalid specialization bits at index %u", front_shader_name(shader), (unsigned)i); }
     }
     return true;
+}
+
+static bool front_check_specialization(const BtrcGpuArguments* arguments, uint32_t stage, BtrcGpuError* error) {
+    return front_check_values(arguments->shaders[stage], arguments->specializationValues[stage], arguments->specializationCount[stage], error);
 }
 
 static FrontComputeEntry* front_compute_slot(FrontComputeEntry* entries, uint32_t capacity, const BtrcGpuShaderDescriptor* shader, const uint64_t* values) {
@@ -2420,31 +2444,53 @@ static bool front_check_blend_state(const BtrcGpuBlendState* state) {
         && front_in_range(state->alphaOp, BTRC_GPU_BLEND_OP_ADD, BTRC_GPU_BLEND_OP_MAX);
 }
 
-static BtrcGpuPipeline* front_render_variant(FrontPipeline* pipeline, const uint64_t* vertex, const uint64_t* pixel, BtrcGpuError* error) {
+static const BtrcGpuShaderDescriptor* front_extra_stage(const BtrcGpuRenderStages* stages) {
+    return stages->geometry != NULL ? stages->geometry : stages->object;
+}
+
+static void front_free_variant(FrontRenderVariant* variant) {
+    for (uint32_t stage = 0u; stage < 3u; stage++) { free(variant->stages[stage]); }
+    free(variant);
+}
+
+/* Each pipeline owns one immutable stage tuple. Cache variants by every
+ * stage's specialization values, including the geometry or object shader. */
+static BtrcGpuPipeline* front_render_variant(FrontPipeline* pipeline, const BtrcGpuRenderStageArguments* arguments, BtrcGpuError* error) {
     FrontRenderVariant* variant;
     BtrcGpuRenderPipelineDescriptor descriptor = pipeline->descriptor;
-    if (pipeline->hasBlendStates) { descriptor.blendStates = pipeline->blendStates; }
+    BtrcGpuRenderStages stages = pipeline->stages;
+    const BtrcGpuShaderDescriptor** shaders[] = {
+        stages.mesh != NULL ? &stages.mesh : &descriptor.vertex, &descriptor.pixel,
+        stages.geometry != NULL ? &stages.geometry : &stages.object
+    };
+    const uint64_t* values[] = {
+        arguments == NULL ? NULL : arguments->base.specializationValues[0],
+        arguments == NULL ? NULL : arguments->base.specializationValues[1],
+        arguments == NULL || *shaders[2] == NULL ? NULL : arguments->specializationValues
+    };
     for (variant = pipeline->variants; variant != NULL; variant = variant->next) {
-        if (front_same_specialization(variant->stages[0], vertex) && front_same_specialization(variant->stages[1], pixel)) { return variant->backend; }
+        if (front_same_specialization(variant->stages[0], values[0])
+            && front_same_specialization(variant->stages[1], values[1])
+            && front_same_specialization(variant->stages[2], values[2])) { return variant->backend; }
     }
     variant = calloc(1u, sizeof *variant);
     if (variant == NULL) { front_out_of_memory(error); return NULL; }
-    variant->stages[0] = front_specialize(descriptor.vertex, vertex, error);
-    if (descriptor.vertex->specializationCount != 0u && variant->stages[0] == NULL) { free(variant); return NULL; }
-    if (descriptor.pixel != NULL) {
-        variant->stages[1] = front_specialize(descriptor.pixel, pixel, error);
-        if (descriptor.pixel->specializationCount != 0u && variant->stages[1] == NULL) { free(variant->stages[0]); free(variant); return NULL; }
+    for (uint32_t i = 0u; i < 3u; i++) {
+        if (*shaders[i] == NULL || (*shaders[i])->specializationCount == 0u) { continue; }
+        variant->stages[i] = front_specialize(*shaders[i], values[i], error);
+        if (variant->stages[i] == NULL) { front_free_variant(variant); return NULL; }
+        *shaders[i] = &variant->stages[i]->descriptor;
     }
-    if (variant->stages[0] != NULL) { descriptor.vertex = &variant->stages[0]->descriptor; }
-    if (variant->stages[1] != NULL) { descriptor.pixel = &variant->stages[1]->descriptor; }
-    variant->backend = pipeline->device->driver->render_pipeline_create(pipeline->device->backend, &descriptor, error);
-    if (variant->backend == NULL) { free(variant->stages[0]); free(variant->stages[1]); free(variant); return NULL; }
+    variant->backend = pipeline->stageDriver != NULL
+        ? pipeline->stageDriver->create(pipeline->device->backend, &descriptor, &stages, error)
+        : pipeline->device->driver->render_pipeline_create(pipeline->device->backend, &descriptor, error);
+    if (variant->backend == NULL) { front_free_variant(variant); return NULL; }
     variant->next = pipeline->variants;
     pipeline->variants = variant;
     return variant->backend;
 }
 
-BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
+static BtrcGpuPipeline* front_create_render(BtrcGpuDevice* handle, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
     FrontDevice* device = front_device(handle);
     FrontPipeline* pipeline;
     size_t labelSize;
@@ -2458,22 +2504,52 @@ BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const Bt
         front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no vertex and pixel stages", front_backend_name(device->driver->backend), device->info.name);
         return NULL;
     }
-    if (!front_check_shader(device, descriptor->vertex, BTRC_GPU_STAGE_VERTEX, error)) { return NULL; }
+    const BtrcGpuRenderStageDriver* stageDriver = NULL;
+    const BtrcGpuShaderDescriptor* input = descriptor->vertex;
+    const BtrcGpuShaderDescriptor* extra = NULL;
+    bool mesh = stages != NULL && stages->mesh != NULL;
+    if (stages != NULL) {
+        if ((mesh && (input != NULL || stages->geometry != NULL || stages->geometryInputHash != 0u))
+            || (!mesh && (input == NULL || stages->geometry == NULL || stages->object != NULL))) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a staged pipeline requires vertex + geometry or mesh with an optional object stage");
+            return NULL;
+        }
+        uint32_t feature = mesh ? BTRC_GPU_FEATURE_MESH : BTRC_GPU_FEATURE_GEOMETRY;
+        if ((device->info.features & feature) == 0u) {
+            front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' does not offer %s shaders", front_backend_name(device->driver->backend), device->info.name, front_feature_name(feature));
+            return NULL;
+        }
+        stageDriver = (const BtrcGpuRenderStageDriver*)(const void*)device->driver;
+        if (stageDriver->version != BTRC_GPU_RENDER_STAGES_API || stageDriver->size < offsetof(BtrcGpuRenderStageDriver, draw_mesh_indirect)
+            || stageDriver->create == NULL || (mesh && stageDriver->draw_mesh == NULL)) {
+            front_fail(error, BTRC_GPU_UNSUPPORTED, "the GPU driver lacks a compatible render stages extension");
+            return NULL;
+        }
+        if (mesh) { input = stages->mesh; }
+        extra = front_extra_stage(stages);
+        if (extra != NULL && !front_check_shader(device, extra, mesh ? BTRC_GPU_STAGE_OBJECT : BTRC_GPU_STAGE_GEOMETRY, error)) { return NULL; }
+    }
+    if (!front_check_shader(device, input, mesh ? BTRC_GPU_STAGE_MESH : BTRC_GPU_STAGE_VERTEX, error)) { return NULL; }
+    if (!mesh && stages != NULL && input->interfaceHash != stages->geometryInputHash) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "geometry shader '%.80s' does not consume vertex shader '%.80s' output", front_shader_name(extra), front_shader_name(input));
+        return NULL;
+    }
+    const BtrcGpuShaderDescriptor* output = !mesh && extra != NULL ? extra : input;
     if (descriptor->pixel != NULL) {
         if (!front_check_shader(device, descriptor->pixel, BTRC_GPU_STAGE_PIXEL, error)) { return NULL; }
     } else if (descriptor->colorTargetCount != 0u || descriptor->depthStencilFormat == BTRC_GPU_FORMAT_UNDEFINED) {
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pipeline without a pixel shader must be depth-only (colorTargetCount == 0 and a depth format)");
         return NULL;
     }
-    vertexName = front_shader_name(descriptor->vertex);
+    vertexName = front_shader_name(input);
     pixelName = front_shader_name(descriptor->pixel);
     if (descriptor->colorTargetCount > BTRC_GPU_MAX_COLOR_TARGETS || (descriptor->colorTargetCount == 0u && descriptor->depthStencilFormat == BTRC_GPU_FORMAT_UNDEFINED)) {
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s' needs at least one color target or a depth attachment (at most %u color targets)", vertexName, pixelName, (unsigned)BTRC_GPU_MAX_COLOR_TARGETS);
         return NULL;
     }
     if (descriptor->pixel != NULL) {
-        if (descriptor->vertex->interfaceHash != descriptor->pixel->interfaceHash) {
-            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' does not take the interface struct vertex shader '%.80s' returns", pixelName, vertexName);
+        if (output->interfaceHash != descriptor->pixel->interfaceHash) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' does not take the interface struct %s shader '%.80s' returns", pixelName, front_stage_name(output->stage), front_shader_name(output));
             return NULL;
         }
         if (descriptor->colorTargetCount != descriptor->pixel->colorTargetCount) {
@@ -2518,6 +2594,8 @@ BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const Bt
     if (pipeline == NULL) { front_out_of_memory(error); return NULL; }
     pipeline->device = device;
     pipeline->descriptor = *descriptor;
+    if (stages != NULL) { pipeline->stages = *stages; }
+    pipeline->stageDriver = stageDriver;
     if (descriptor->blendStates != NULL && descriptor->colorTargetCount > 0u) {
         memcpy(pipeline->blendStates, descriptor->blendStates, descriptor->colorTargetCount * sizeof pipeline->blendStates[0]);
         pipeline->hasBlendStates = true;
@@ -2531,13 +2609,25 @@ BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const Bt
         pipeline->descriptor.label = pipeline->label;
     }
     /* The first draw supplies a specialized pipeline's actual constants. */
-    if (descriptor->vertex->specializationCount == 0u
+    if (input->specializationCount == 0u && (extra == NULL || extra->specializationCount == 0u)
         && (descriptor->pixel == NULL || descriptor->pixel->specializationCount == 0u)
-        && front_render_variant(pipeline, NULL, NULL, error) == NULL) {
+        && front_render_variant(pipeline, NULL, error) == NULL) {
         free(pipeline);
         return NULL;
     }
     return (BtrcGpuPipeline*)(void*)pipeline;
+}
+
+BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
+    return front_create_render(handle, descriptor, NULL, error);
+}
+
+BtrcGpuPipeline* btrc_gpu_render_pipeline_create_stages(BtrcGpuDevice* handle, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
+    if (stages == NULL || stages->version != BTRC_GPU_RENDER_STAGES_API || stages->size < sizeof *stages) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "missing or incompatible GPU render stages record");
+        return NULL;
+    }
+    return front_create_render(handle, descriptor, stages, error);
 }
 
 void btrc_gpu_pipeline_destroy(BtrcGpuPipeline* handle) {
@@ -2547,9 +2637,7 @@ void btrc_gpu_pipeline_destroy(BtrcGpuPipeline* handle) {
         FrontRenderVariant* variant = pipeline->variants;
         pipeline->variants = variant->next;
         pipeline->device->driver->pipeline_destroy(variant->backend);
-        free(variant->stages[0]);
-        free(variant->stages[1]);
-        free(variant);
+        front_free_variant(variant);
     }
     free(pipeline);
 }
@@ -2666,11 +2754,11 @@ static bool front_check_outside_pass(const FrontBatch* batch, const char* comman
 typedef struct FrontCall {
     FrontBatch* batch;
     const BtrcGpuArguments* arguments;
-    uint32_t stageCount; /* 1 for a dispatch, 2 for a draw */
-    uint32_t stages[2];  /* the BtrcGpuStage of each index */
+    uint32_t stageCount;
+    uint32_t stages[3]; /* compute or vertex/mesh, pixel, geometry/object */
     uint64_t elementCount; /* the count of an ElementIndex dispatch, else 0 */
     BtrcGpuBoundResource resources[FRONT_MAX_RESOURCES];
-    BtrcGpuArguments forwarded;
+    BtrcGpuRenderStageArguments forwarded;
     FrontBuffer* writtenBuffers[FRONT_MAX_RESOURCES];
     uint32_t writtenBufferCount;
 } FrontCall;
@@ -2718,7 +2806,7 @@ static bool front_bind_resource(FrontCall* call, const BtrcGpuShaderDescriptor* 
         }
         if (binding->lengthOffset != BTRC_GPU_NO_LENGTH) {
             if (elements > UINT32_MAX) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the buffer bound to '%.60s' holds %llu elements, more than a shader can count", name, parameter, (unsigned long long)elements); }
-            front_store_word(call->arguments->uniforms[stageIndex], binding->lengthOffset, (uint32_t)elements);
+            front_store_word(stageIndex == 2u ? call->forwarded.uniforms : call->arguments->uniforms[stageIndex], binding->lengthOffset, (uint32_t)elements);
         }
         forwarded->buffer = buffer->backend;
         forwarded->size = bound;
@@ -2780,14 +2868,16 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
     bool writes[FRONT_MAX_RESOURCES];
     uint32_t kinds[FRONT_MAX_RESOURCES];
     uint32_t boundStages[FRONT_MAX_RESOURCES];
-    uint64_t seen[2] = {0u, 0u};
+    uint64_t seen[3] = {0u};
     call->writtenBufferCount = 0u;
-    if (arguments->resourceCount > FRONT_MAX_RESOURCES || (arguments->resourceCount != 0u && arguments->resources == NULL)) {
-        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the call binds %u resources; at most %u exist", front_shader_name(arguments->shaders[0]), (unsigned)arguments->resourceCount, (unsigned)FRONT_MAX_RESOURCES);
+    uint32_t maxResources = call->stageCount * BTRC_GPU_MAX_BINDING_SLOTS;
+    if (arguments->resourceCount > maxResources || (arguments->resourceCount != 0u && arguments->resources == NULL)) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the call binds %u resources; at most %u exist", front_shader_name(arguments->shaders[0]), (unsigned)arguments->resourceCount, (unsigned)maxResources);
     }
     for (uint32_t stageIndex = 0u; stageIndex < call->stageCount; stageIndex++) {
-        const BtrcGpuShaderDescriptor* shader = arguments->shaders[stageIndex];
-        if (shader->uniformSize != 0u && arguments->uniforms[stageIndex] == NULL) {
+        const BtrcGpuShaderDescriptor* shader = stageIndex == 2u ? call->forwarded.extra : arguments->shaders[stageIndex];
+        if (shader == NULL) { continue; }
+        if (shader->uniformSize != 0u && (stageIndex == 2u ? call->forwarded.uniforms : arguments->uniforms[stageIndex]) == NULL) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has a uniform block, but the call carries none", front_shader_name(shader));
         }
     }
@@ -2801,7 +2891,8 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         if (stageIndex == call->stageCount) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': a resource is bound to stage %u, which this call does not run", front_shader_name(arguments->shaders[0]), (unsigned)resource->stage);
         }
-        shader = arguments->shaders[stageIndex];
+        shader = stageIndex == 2u ? call->forwarded.extra : arguments->shaders[stageIndex];
+        if (shader == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a resource targets an absent shader"); }
         binding = resource->slot < BTRC_GPU_MAX_BINDING_SLOTS ? front_find_binding_for_resource(shader, resource, &bindingIndex) : NULL;
         if (binding == NULL || binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': a resource is bound to slot %u, where the shader declares no resource parameter", front_shader_name(shader), (unsigned)resource->slot);
@@ -2838,7 +2929,8 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         }
     }
     for (uint32_t stageIndex = 0u; stageIndex < call->stageCount; stageIndex++) {
-        const BtrcGpuShaderDescriptor* shader = arguments->shaders[stageIndex];
+        const BtrcGpuShaderDescriptor* shader = stageIndex == 2u ? call->forwarded.extra : arguments->shaders[stageIndex];
+        if (shader == NULL) { continue; }
         for (uint32_t index = 0u; index < shader->bindingCount; index++) {
             const BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
             if (binding->kind != BTRC_GPU_BINDING_UNIFORM_BLOCK && (seen[stageIndex] & ((uint64_t)1u << index)) == 0u) {
@@ -2846,8 +2938,8 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
             }
         }
     }
-    call->forwarded = *arguments;
-    call->forwarded.resources = call->resources;
+    call->forwarded.base = *arguments;
+    call->forwarded.base.resources = call->resources;
     return true;
 }
 
@@ -2938,8 +3030,8 @@ static bool front_dispatch(BtrcGpuBatch* handle, const BtrcGpuArguments* argumen
         front_store_word(arguments->uniforms[0], 12u, 0u);
     }
     bool dispatched = indirect != NULL
-        ? batch->device->driver->batch_dispatch_indirect(batch->backend, pipeline, &call.forwarded, front_buffer(indirect)->backend, indirectOffset, error)
-        : batch->device->driver->batch_dispatch(batch->backend, pipeline, &call.forwarded, (uint32_t)groups[0], (uint32_t)groups[1], (uint32_t)groups[2], error);
+        ? batch->device->driver->batch_dispatch_indirect(batch->backend, pipeline, &call.forwarded.base, front_buffer(indirect)->backend, indirectOffset, error)
+        : batch->device->driver->batch_dispatch(batch->backend, pipeline, &call.forwarded.base, (uint32_t)groups[0], (uint32_t)groups[1], (uint32_t)groups[2], error);
     if (dispatched) { front_batch_note_call_writes(batch, &call); }
     return dispatched;
 }
@@ -3477,7 +3569,7 @@ void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* handle, BtrcGpuBuffer* buffer
 }
 
 /* The shared checks of every draw. On success `call->forwarded` is ready. */
-static bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline, const BtrcGpuArguments* arguments, bool indexed, FrontCall* call, BtrcGpuError* error) {
+static bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline, const BtrcGpuArguments* arguments, bool indexed, bool mesh, FrontCall* call, BtrcGpuError* error) {
     const char* vertexName;
     const char* pixelName;
     uint32_t needed;
@@ -3489,24 +3581,41 @@ static bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline, const
     if (!batch->inPass) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw was recorded outside a render pass"); }
     if (pipeline == NULL || arguments == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw needs a render pipeline and its arguments"); }
     if (pipeline->device != batch->device) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw names a render pipeline of another GPU device"); }
-    vertexName = front_shader_name(pipeline->descriptor.vertex);
+    if (mesh != (pipeline->stages.mesh != NULL)) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "mesh pipelines require mesh draws and vertex pipelines require vertex draws");
+    }
+    const BtrcGpuShaderDescriptor* input = mesh ? pipeline->stages.mesh : pipeline->descriptor.vertex;
+    const BtrcGpuShaderDescriptor* extra = front_extra_stage(&pipeline->stages);
+    vertexName = front_shader_name(input);
     pixelName = front_shader_name(pipeline->descriptor.pixel);
-    if (arguments->shaders[0] != pipeline->descriptor.vertex || arguments->shaders[1] != pipeline->descriptor.pixel) {
+    if (arguments->shaders[0] != input || arguments->shaders[1] != pipeline->descriptor.pixel) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw's arguments were packed for shaders '%.60s' and '%.60s'; its pipeline runs '%.60s' and '%.60s'", front_shader_name(arguments->shaders[0]), front_shader_name(arguments->shaders[1]), vertexName, pixelName);
     }
     if (pipeline->descriptor.colorTargetCount != batch->passColorCount || pipeline->descriptor.depthStencilFormat != batch->passDepthStencilFormat || pipeline->descriptor.sampleCount != batch->passSampleCount || (pipeline->descriptor.colorTargetCount > 0u && memcmp(pipeline->descriptor.colorFormats, batch->passColorFormats, pipeline->descriptor.colorTargetCount * sizeof pipeline->descriptor.colorFormats[0]) != 0)) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the pipeline of '%.60s' and '%.60s' was created for %u color targets, depth format %u and %u samples; the render pass has %u, %u and %u, or other color formats", vertexName, pixelName, (unsigned)pipeline->descriptor.colorTargetCount, (unsigned)pipeline->descriptor.depthStencilFormat, (unsigned)pipeline->descriptor.sampleCount, (unsigned)batch->passColorCount, (unsigned)batch->passDepthStencilFormat, (unsigned)batch->passSampleCount);
     }
-    needed = pipeline->descriptor.vertex->vertexBufferCount == 0u ? 0u : (1u << pipeline->descriptor.vertex->vertexBufferCount) - 1u;
-    if ((batch->vertexBufferMask & needed) != needed) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "vertex shader '%.80s' reads %u vertex buffers; not all of them are set", vertexName, (unsigned)pipeline->descriptor.vertex->vertexBufferCount); }
+    needed = input->vertexBufferCount == 0u ? 0u : (1u << input->vertexBufferCount) - 1u;
+    if ((batch->vertexBufferMask & needed) != needed) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "vertex shader '%.80s' reads %u vertex buffers; not all of them are set", vertexName, (unsigned)input->vertexBufferCount); }
     if (indexed && !batch->indexBufferSet) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indexed draw of '%.80s' was recorded without an index buffer", vertexName); }
     call->batch = batch;
     call->arguments = arguments;
     if (!front_check_specialization(arguments, 0u, error)) { return false; }
     if (pipeline->descriptor.pixel != NULL && !front_check_specialization(arguments, 1u, error)) { return false; }
     call->stageCount = pipeline->descriptor.pixel != NULL ? 2u : 1u;
-    call->stages[0] = BTRC_GPU_STAGE_VERTEX;
+    call->stages[0] = input->stage;
     call->stages[1] = BTRC_GPU_STAGE_PIXEL;
+    if (extra != NULL) {
+        if (arguments->reserved != sizeof(BtrcGpuRenderStageArguments)) {
+            return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s stage requires a sized render stage argument pack", front_stage_name(extra->stage));
+        }
+        call->forwarded = *(const BtrcGpuRenderStageArguments*)(const void*)arguments;
+        if (call->forwarded.extra != extra) {
+            return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw's extra stage differs from its pipeline");
+        }
+        if (!front_check_values(extra, call->forwarded.specializationValues, call->forwarded.specializationCount, error)) { return false; }
+        call->stageCount = 3u;
+        call->stages[2] = extra->stage;
+    }
     call->elementCount = 0u;
     return front_bind_arguments(call, error);
 }
@@ -3515,10 +3624,26 @@ bool btrc_gpu_batch_draw(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, 
     FrontBatch* batch = front_batch(handle);
     FrontPipeline* pipeline = front_pipeline(pipelineHandle);
     FrontCall call;
-    if (!front_prepare_draw(batch, pipeline, arguments, false, &call, error)) { return false; }
+    if (!front_prepare_draw(batch, pipeline, arguments, false, false, &call, error)) { return false; }
     if (vertexCount == 0u || instanceCount == 0u) { return true; }
-    BtrcGpuPipeline* variant = front_render_variant(pipeline, arguments->specializationValues[0], arguments->specializationValues[1], error);
-    bool drawn = variant != NULL && batch->device->driver->batch_draw(batch->backend, variant, &call.forwarded, vertexCount, instanceCount, firstVertex, firstInstance, error);
+    BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
+    bool drawn = variant != NULL && batch->device->driver->batch_draw(batch->backend, variant, &call.forwarded.base, vertexCount, instanceCount, firstVertex, firstInstance, error);
+    if (drawn) { front_batch_note_call_writes(batch, &call); }
+    return drawn;
+}
+
+bool btrc_gpu_batch_draw_mesh(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontPipeline* pipeline = front_pipeline(pipelineHandle);
+    FrontCall call;
+    if (!front_prepare_draw(batch, pipeline, arguments, false, true, &call, error)) { return false; }
+    if (x == 0u || y == 0u || z == 0u) { return true; }
+    uint32_t limit = batch->device->info.maxWorkgroupsPerDimension;
+    if (limit != 0u && (x > limit || y > limit || z > limit)) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a mesh grid exceeds the device limit of %u groups per dimension", (unsigned)limit);
+    }
+    BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
+    bool drawn = variant != NULL && pipeline->stageDriver->draw_mesh(batch->backend, variant, &call.forwarded.base, x, y, z, error);
     if (drawn) { front_batch_note_call_writes(batch, &call); }
     return drawn;
 }
@@ -3527,10 +3652,43 @@ bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* handle, BtrcGpuPipeline* pipeline
     FrontBatch* batch = front_batch(handle);
     FrontPipeline* pipeline = front_pipeline(pipelineHandle);
     FrontCall call;
-    if (!front_prepare_draw(batch, pipeline, arguments, true, &call, error)) { return false; }
+    if (!front_prepare_draw(batch, pipeline, arguments, true, false, &call, error)) { return false; }
     if (indexCount == 0u || instanceCount == 0u) { return true; }
-    BtrcGpuPipeline* variant = front_render_variant(pipeline, arguments->specializationValues[0], arguments->specializationValues[1], error);
-    bool drawn = variant != NULL && batch->device->driver->batch_draw_indexed(batch->backend, variant, &call.forwarded, indexCount, instanceCount, firstIndex, baseVertex, firstInstance, error);
+    BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
+    bool drawn = variant != NULL && batch->device->driver->batch_draw_indexed(batch->backend, variant, &call.forwarded.base, indexCount, instanceCount, firstIndex, baseVertex, firstInstance, error);
+    if (drawn) { front_batch_note_call_writes(batch, &call); }
+    return drawn;
+}
+
+static bool front_indirect_draw_records(FrontBatch* batch, FrontBuffer* indirect, uint64_t offset, uint32_t drawCount,
+    uint32_t stride, uint32_t record, BtrcGpuError* error) {
+    if ((batch->device->info.features & BTRC_GPU_FEATURE_INDIRECT) == 0u) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no indirect draws", front_backend_name(batch->device->driver->backend), batch->device->info.name);
+    }
+    if (indirect == NULL || indirect->device != batch->device || (indirect->usage & BTRC_GPU_BUFFER_INDIRECT) == 0u) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indirect draw needs a buffer of this GPU device with indirect usage");
+    }
+    if (drawCount == 0u || stride < record || (stride % 4u) != 0u || (offset % 4u) != 0u || !front_range_fits(offset, (uint64_t)(drawCount - 1u) * stride + record, indirect->size)) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%u indirect draws of %u bytes, %u apart, at byte %llu do not fit a buffer of %llu bytes", (unsigned)drawCount, (unsigned)record, (unsigned)stride, (unsigned long long)offset, (unsigned long long)indirect->size);
+    }
+    return true;
+}
+
+bool btrc_gpu_batch_draw_mesh_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirectHandle, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontPipeline* pipeline = front_pipeline(pipelineHandle);
+    FrontBuffer* indirect = front_buffer(indirectHandle);
+    FrontCall call;
+    if (!front_prepare_draw(batch, pipeline, arguments, false, true, &call, error)) { return false; }
+    const BtrcGpuRenderStageDriver* driver = pipeline->stageDriver;
+    if ((batch->device->info.features & BTRC_GPU_FEATURE_MESH_INDIRECT) == 0u
+        || driver->size < offsetof(BtrcGpuRenderStageDriver, draw_mesh_indirect) + sizeof driver->draw_mesh_indirect
+        || driver->draw_mesh_indirect == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no indirect mesh draws", front_backend_name(batch->device->driver->backend), batch->device->info.name);
+    }
+    if (!front_indirect_draw_records(batch, indirect, offset, drawCount, stride, 12u, error)) { return false; }
+    BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
+    bool drawn = variant != NULL && driver->draw_mesh_indirect(batch->backend, variant, &call.forwarded.base, indirect->backend, offset, drawCount, stride, error);
     if (drawn) { front_batch_note_call_writes(batch, &call); }
     return drawn;
 }
@@ -3541,18 +3699,10 @@ bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelin
     FrontBuffer* indirect = front_buffer(indirectHandle);
     uint32_t record = indexed ? 20u : 16u;
     FrontCall call;
-    if (!front_prepare_draw(batch, pipeline, arguments, indexed, &call, error)) { return false; }
-    if ((batch->device->info.features & BTRC_GPU_FEATURE_INDIRECT) == 0u) {
-        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no indirect draws", front_backend_name(batch->device->driver->backend), batch->device->info.name);
-    }
-    if (indirect == NULL || indirect->device != batch->device || (indirect->usage & BTRC_GPU_BUFFER_INDIRECT) == 0u) {
-        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indirect draw needs a buffer of this GPU device with indirect usage");
-    }
-    if (drawCount == 0u || stride < record || (stride % 4u) != 0u || (offset % 4u) != 0u || !front_range_fits(offset, (uint64_t)(drawCount - 1u) * stride + record, indirect->size)) {
-        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%u indirect draws of %u bytes, %u apart, at byte %llu do not fit a buffer of %llu bytes", (unsigned)drawCount, (unsigned)record, (unsigned)stride, (unsigned long long)offset, (unsigned long long)indirect->size);
-    }
-    BtrcGpuPipeline* variant = front_render_variant(pipeline, arguments->specializationValues[0], arguments->specializationValues[1], error);
-    bool drawn = variant != NULL && batch->device->driver->batch_draw_indirect(batch->backend, variant, &call.forwarded, indirect->backend, offset, drawCount, stride, indexed, error);
+    if (!front_prepare_draw(batch, pipeline, arguments, indexed, false, &call, error)) { return false; }
+    if (!front_indirect_draw_records(batch, indirect, offset, drawCount, stride, record, error)) { return false; }
+    BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
+    bool drawn = variant != NULL && batch->device->driver->batch_draw_indirect(batch->backend, variant, &call.forwarded.base, indirect->backend, offset, drawCount, stride, indexed, error);
     if (drawn) { front_batch_note_call_writes(batch, &call); }
     return drawn;
 }
