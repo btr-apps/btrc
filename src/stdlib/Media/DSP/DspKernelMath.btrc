@@ -123,6 +123,15 @@ float dspDcBlockerPole(int sampleRate) {
 	return clamp(r, 0.95f, 0.9999f);
 }
 
+/// Expands a prewarped TPT band and output mix into float32 filter coefficients.
+DspSvfCoeffs dspSvfFromMix(float g, float k, float m0, float m1, float m2) {
+	float a1 = 1.0f / (1.0f + g * (g + k));
+	float a2 = g * a1;
+	float a3 = g * a2;
+	DspSvfCoeffs c = {a1, a2, a3, m0, m1, m2};
+	return c;
+}
+
 /// Computes Cytomic TPT ZDF state-variable filter coefficients for mode index `0..7`.
 DspSvfCoeffs dspComputeSvfCoeffs(int mode, float cutoffHz, float q, float gainDb, int sampleRate) {
 	float sr = max((float)sampleRate, 8000.0f);
@@ -170,11 +179,7 @@ DspSvfCoeffs dspComputeSvfCoeffs(int mode, float cutoffHz, float q, float gainDb
 		m2 = 0.0f;
 	}
 
-	float a1 = 1.0f / (1.0f + g * (g + k));
-	float a2 = g * a1;
-	float a3 = g * a2;
-	DspSvfCoeffs c = {a1, a2, a3, m0, m1, m2};
-	return c;
+	return dspSvfFromMix(g, k, m0, m1, m2);
 }
 
 /// Hann window coefficient for sample `n` of a window of length `windowLength`.
