@@ -1,8 +1,62 @@
 /* Strings: built-in string methods + the Strings static helper surface. */
+import Library.Core.Memory.RuntimeCounters;
 import Library.Core.Text.Strings;
 import Library.Testing.Expect;
 
 #include <string.h>
+
+void invalidDecimal(string? text) {
+	var signedResult = Strings.parseInt64(text);
+	var unsignedResult = Strings.parseUInt64(text);
+	Expect.isTrue(!signedResult.ok && signedResult.value == 0LL);
+	Expect.isTrue(!unsignedResult.ok && unsignedResult.value == 0ULL);
+}
+
+void checkedDecimals() {
+	string padded = "0".repeat(80) + "4294967296";
+	unsigned long long before = RuntimeCounters.allocations();
+	Int64ParseResult offset = Strings.parseInt64("4294967296");
+	var wide = Strings.parseUInt64(padded);
+	var invalid = Strings.parseInt64("12ab");
+	Expect.isTrue(RuntimeCounters.allocations() == before);
+	Expect.isTrue(wide.ok && wide.value == 4294967296ULL);
+	Expect.isTrue(!invalid.ok && invalid.value == 0LL);
+	Expect.isTrue(offset.ok && offset.value == 4294967296LL);
+	var minimum = Strings.parseInt64("-0009223372036854775808");
+	var maximum = Strings.parseInt64("+9223372036854775807");
+	Expect.isTrue(minimum.ok && minimum.value == -9223372036854775807LL - 1LL);
+	Expect.isTrue(maximum.ok && maximum.value == 9223372036854775807LL);
+	var zero = Strings.parseInt64("-0");
+	Expect.isTrue(zero.ok && zero.value == 0LL);
+	Expect.isFalse(Strings.parseInt64("9223372036854775808").ok);
+	Expect.isFalse(Strings.parseInt64("-9223372036854775809").ok);
+	Expect.isFalse(Strings.parseInt64("+9223372036854775810").ok);
+
+	UInt64ParseResult limit = Strings.parseUInt64("00018446744073709551615");
+	Expect.isTrue(limit.ok && limit.value == 18446744073709551615ULL);
+	var unsignedZero = Strings.parseUInt64("000");
+	Expect.isTrue(unsignedZero.ok && unsignedZero.value == 0ULL);
+	Expect.isFalse(Strings.parseUInt64("+1").ok);
+	Expect.isFalse(Strings.parseUInt64("-0").ok);
+	invalidDecimal("18446744073709551616");
+	invalidDecimal("18446744073709551620");
+	invalidDecimal(null);
+	invalidDecimal("");
+	invalidDecimal("+");
+	invalidDecimal("-");
+	invalidDecimal("--1");
+	invalidDecimal(" 1");
+	invalidDecimal("1\t");
+	invalidDecimal("1\n");
+	invalidDecimal("1 2");
+	invalidDecimal("1_000");
+	invalidDecimal("12ab");
+	invalidDecimal("0x10");
+	invalidDecimal("1.0");
+	invalidDecimal("١");
+	invalidDecimal("１２");
+	Expect.isTrue("12ab".toLong() == 12L);
+}
 
 int main() {
 	/* built-in string methods */
@@ -44,6 +98,7 @@ int main() {
 	Expect.isTrue("   ".isBlank() && !" x ".isBlank());
 
 	/* numeric conversion */
+	checkedDecimals();
 	Expect.isTrue(Strings.toInt("  -42 ") == -42);
 	Expect.isTrue(Strings.toInt("999999999999999999") == 2147483647);
 	Expect.isTrue(Strings.toInt("-999999999999999999") == -2147483647 - 1);

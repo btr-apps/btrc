@@ -358,11 +358,87 @@
       "note": "The macOS and iOS rows compile with Xcode's clang and SDKs through xcrun, which only a Mac has."
     },
     {
+      "id": "darwin-audio-block-sanitizers",
+      "files": [
+        "tests/unit/python/test_audio_blocks.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_audio_blocks.py::test_capture_and_playback_blocks_sanitized_darwin"
+      ],
+      "reason": "^macOS ASan/UBSan uses Apple clang outside Nix wrappers$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The capture and playback sanitizer check invokes Apple clang on macOS."
+    },
+    {
+      "id": "darwin-stdlib-posix-guard",
+      "files": [
+        "tests/unit/python/test_background_jobs_drop_and_posix_spawn.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_background_jobs_drop_and_posix_spawn.py::test_apple_stdlib_c_units_compile_under_posix_c_source[[]*]"
+      ],
+      "reason": "^tests macOS _DARWIN_C_SOURCE guard under -D_POSIX_C_SOURCE$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "These provider checks need the Darwin SDK with POSIX feature macros enabled."
+    },
+    {
+      "id": "darwin-imageio-decode",
+      "files": [
+        "tests/unit/python/test_image_decode_c_abi.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_image_decode_c_abi.py::test_image_decode_c_abi_apple_imageio_fast_path"
+      ],
+      "reason": "^Apple ImageIO fast path runs on macOS$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The ImageIO provider uses Apple frameworks. The portable decode checks still run here."
+    },
+    {
+      "id": "darwin-modular-objc-bindings",
+      "files": [
+        "tests/unit/python/test_modular_headers.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_modular_headers.py::test_native_binding_consumers_share_adapters_and_forward_opaque_parameters[[]*]"
+      ],
+      "reason": "^requires the Objective-C Foundation SDK$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "Sibling Objective-C bindings need the Foundation SDK to compile and link."
+    },
+    {
+      "id": "darwin-forwarding-callbacks",
+      "files": [
+        "tests/unit/python/test_userspace_filesystem_runtime.py"
+      ],
+      "nodes": [
+        "*::test_native_provider_falls_back_to_file_callbacks[[]*]"
+      ],
+      "reason": "^requires the native provider and Darwin forwarding together$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The fallback fixture links the Darwin backing store to the native request queue without mounting a volume."
+    },
+    {
       "id": "gpu-metal-device",
       "files": [
         "tests/unit/python/test_gpu_metal_driver.py",
         "tests/unit/python/test_gpu_blas_metal.py",
         "tests/unit/python/test_gpu_metallib.py",
+        "tests/unit/python/test_metal_division_repro.py",
         "tests/unit/python/test_msl_emitter.py",
         "tests/unit/python/test_msl_struct_layout.py",
         "tests/unit/python/test_ml_numerical_parity.py",

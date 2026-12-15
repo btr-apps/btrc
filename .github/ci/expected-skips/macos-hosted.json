@@ -983,6 +983,7 @@
         "tests/unit/python/test_native_ui_theme_appearance_web.py",
         "tests/unit/python/test_ui_surface_web.py",
         "tests/unit/python/test_ui_web_accessibility.py",
+        "tests/unit/python/test_ui_web_composites.py",
         "tests/unit/python/test_ui_web_views.py"
       ],
       "nodes": [
@@ -993,6 +994,7 @@
         "tests/unit/python/test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[[]*]",
         "tests/unit/python/test_ui_surface_web.py::*",
         "tests/unit/python/test_ui_web_accessibility.py::*",
+        "tests/unit/python/test_ui_web_composites.py::test_web_composite_views_from_btrc_take_a_persons_input[[]*]",
         "tests/unit/python/test_ui_web_views.py::test_web_views_are_semantic_html_a_person_can_use"
       ],
       "reason": "^(?:a live Web run needs emcc with a built sysroot \\(EM_CACHE\\) and Chrome \\(BTRC_CHROME\\)|an Emscripten compile needs emcc with a built sysroot \\(EM_CACHE\\))$",

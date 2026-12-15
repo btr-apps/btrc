@@ -844,13 +844,14 @@ class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IW
 			if (item.isEmpty()) { continue; }
 			var parts = Strings.split(item, ",");
 			if (parts.length < 4) { continue; }
-			long long touchId = parts.get(0).toLong();
+			var touchId = Strings.parseInt64(parts.get(0));
+			if (!touchId.ok) { continue; }
 			var phase = self.decodeTouchPhase(parts.get(1).toInt());
 			double tx = parts.get(2).toDouble();
 			double ty = parts.get(3).toDouble();
 			double nx = Math.maxDouble(0.0, Math.minDouble(1.0, tx / safeW));
 			double ny = Math.maxDouble(0.0, Math.minDouble(1.0, ty / safeH));
-			touches.push(AppTouch(touchId, phase, nx, ny, tx, ty, APP_TOUCH_DIRECT));
+			touches.push(AppTouch(touchId.value, phase, nx, ny, tx, ty, APP_TOUCH_DIRECT));
 		}
 		return touches;
 	}

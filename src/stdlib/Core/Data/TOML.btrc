@@ -1869,7 +1869,9 @@ class TOMLParser {
 		bool isFloat = token.indexOf(".") >= 0 || token.indexOf("e") >= 0 || token.indexOf("E") >= 0;
 		string digits = self.decimalDigits(token, isFloat);
 		if (isFloat) { return TOMLValue.ofFloat(JSONNum.toDouble(digits), self._source, path, line); }
-		return TOMLValue.ofInteger(self.parseDecimalInteger(digits, token), self._source, path, line);
+		var integer = Strings.parseInt64(digits);
+		if (!integer.ok) { throw self.fail(f"{token} does not fit a 64-bit integer"); }
+		return TOMLValue.ofInteger(integer.value, self._source, path, line);
 	}
 
 	/* The token without its underscores, after checking TOML's decimal
@@ -1914,20 +1916,6 @@ class TOMLParser {
 		if (integerStart >= length || !self.isDigit(token[integerStart])) { throw self.fail(f"{token} is not a valid number"); }
 		if (token[integerStart] == '0' && integerStart + 1 < length && (self.isDigit(token[integerStart + 1]) || token[integerStart + 1] == '_')) { throw self.fail(f"{token}: a number cannot start with a leading zero"); }
 		return clean.toString();
-	}
-
-	private long long parseDecimalInteger(string digits, string token) {
-		bool negative = digits[0] == '-';
-		int index = digits[0] == '-' || digits[0] == '+' ? 1 : 0;
-		unsigned long long magnitude = 0ULL;
-		unsigned long long limit = negative ? 9223372036854775808ULL : 9223372036854775807ULL;
-		for (; index < digits.length; index++) {
-			unsigned long long digit = (unsigned long long)(digits[index] - '0');
-			if (magnitude > (limit - digit) / 10ULL) { throw self.fail(f"{token} does not fit a 64-bit integer"); }
-			magnitude = magnitude * 10ULL + digit;
-		}
-		if (negative) { return magnitude == 9223372036854775808ULL ? (-9223372036854775807LL - 1LL) : -(long long)magnitude; }
-		return (long long)magnitude;
 	}
 
 	private long long parseRadixInteger(string token, int radix) {

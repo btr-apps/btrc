@@ -177,7 +177,9 @@ class TouchRecording {
 			if (recording == null) { throw f"Touch recording line {number}: the surface comes first"; }
 			if (entry == "frame" && fields.length == 2) { recording.frame(fields.get(1).toDouble()); continue; }
 			if (entry == "touch" && fields.length == 5) {
-				recording.touch(fields.get(1).toLong(), TouchRecording.phaseNamed(fields.get(2), number), fields.get(3).toDouble(), fields.get(4).toDouble());
+				var id = Strings.parseInt64(fields.get(1));
+				if (!id.ok) { throw f"Touch recording line {number}: invalid touch ID"; }
+				recording.touch(id.value, TouchRecording.phaseNamed(fields.get(2), number), fields.get(3).toDouble(), fields.get(4).toDouble());
 				continue;
 			}
 			throw f"Touch recording line {number}: expected surface, frame or touch";
