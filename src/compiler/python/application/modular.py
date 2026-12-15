@@ -974,6 +974,14 @@ class ModularGroupScan:
             if grp not in color:
                 self._visit_topo(grp, color)
 
+    def invocation_owners(self, source: ResolvedSource) -> set[str]:
+        owners: set[str] = set()
+        for decl in source.native_declarations:
+            origin = getattr(decl, "source_file", None)
+            if isinstance(origin, NativeHeaderSource) and origin.invocation:
+                owners.add(self.groups.group_of(str(origin)))
+        return owners
+
     def _visit_topo(self, grp: str, color: dict[str, int]) -> None:
         color[grp] = 1
         for dep in sorted(self.outgoing[grp]):
@@ -992,6 +1000,7 @@ class PrebuiltStdlib:
     """
 
     KIND = "stdlib-prebuilt-v1"
+    INTERFACE_KIND = "stdlib-complete-interface-v1"
 
     def __init__(self, source: ResolvedSource, frontend: FrontendStage):
         self.scan = scan = ModularGroupScan(source)
@@ -1004,7 +1013,10 @@ class PrebuiltStdlib:
         }
         self.eligible: set[str] = set()
         self.records: dict[str, ModularGroupRecord] = {}
-        self.declarations: list[Any] = []
+        self.interfaces: dict[str, list[Any]] = {}
+        self.pending_interfaces: dict[str, bytes] = {}
+        self._context = ""
+        self._bodies: dict[str, tuple[list[Any], dict[int, str], Sequence[CallableSummary]]] = {}
         self.elided: dict[int, str] = {}
         self.blocking: dict[str, str] = {}
         self.realtime: dict[str, tuple[str, str, tuple[str, ...]]] = {}
@@ -1012,10 +1024,30 @@ class PrebuiltStdlib:
         self.borrow: dict[str, frozenset[int]] = {}
 
     @staticmethod
+    def _complete(decls: Sequence[Any]) -> bool:
+        """True when BTRI holds every node, including the bodies of templates."""
+        for decl in decls:
+            if isinstance(decl, (InterfaceDecl, EnumDecl, StructDecl, ast.VarDeclStmt)):
+                continue
+            if isinstance(decl, FunctionDecl):
+                if decl.gpu is None and not decl.dsp_mode:
+                    return False
+            elif isinstance(decl, ClassDecl):
+                if not (decl.generic_params or decl.generic_value_params) and any(
+                    not isinstance(member, ast.FieldDecl) for member in decl.members
+                ):
+                    return False
+            else:
+                return False
+        return bool(decls)
+
+    @staticmethod
     def _ordinary(decls: Sequence[Any]) -> bool:
         # No app-dependent dispatch, synthesized bodies, foreign body reads
         # or implicit generic demands may be hidden behind an elided body.
         pending = []
+        local_types = {decl.name for decl in decls if isinstance(decl, (ClassDecl, EnumDecl))}
+        has_body = False
         for decl in decls:
             if isinstance(decl, ast.ImportDecl):
                 continue
@@ -1028,22 +1060,41 @@ class PrebuiltStdlib:
                     or decl.is_aspect
                     or decl.decorators
                     or decl.is_ui
+                    or decl.dsp_mode
+                    or decl.must_close
+                    or decl.is_abstract
                 ):
                     return False
                 for member in decl.members:
+                    if isinstance(member, ast.FieldDecl):
+                        if (
+                            member.is_weak
+                            or member.is_state
+                            or member.is_private_static
+                            or member.access == "class"
+                            or member.decorators
+                        ):
+                            return False
+                        pending.append(member)
+                        continue
                     if (
                         not isinstance(member, MethodDecl)
-                        or member.access != "class"
                         or member.generic_params
                         or member.generic_value_params
+                        or member.is_abstract
+                        or member.is_override
                     ):
                         return False
                     pending.append(member)
+                    has_body = True
             elif isinstance(decl, FunctionDecl):
                 pending.append(decl)
+                has_body = True
+            elif isinstance(decl, EnumDecl) and not decl.decorators:
+                pending.extend(decl.values)
             else:
                 return False
-        if not pending or ModularCompiler.declarations_need_foreign_bodies(decls):
+        if not has_body or ModularCompiler.declarations_need_foreign_bodies(decls):
             return False
         while pending:
             node = pending.pop()
@@ -1068,22 +1119,26 @@ class PrebuiltStdlib:
                     node.pointer_depth
                     or node.is_array
                     or node.generic_args
-                    or node.base
-                    not in {
-                        "void",
-                        "bool",
-                        "char",
-                        "short",
-                        "int",
-                        "uint",
-                        "long",
-                        "long long",
-                        "unsigned int",
-                        "unsigned long",
-                        "unsigned long long",
-                        "float",
-                        "double",
-                    }
+                    or (
+                        node.base not in local_types
+                        and node.base
+                        not in {
+                            "void",
+                            "string",
+                            "bool",
+                            "char",
+                            "short",
+                            "int",
+                            "uint",
+                            "long",
+                            "long long",
+                            "unsigned int",
+                            "unsigned long",
+                            "unsigned long long",
+                            "float",
+                            "double",
+                        }
+                    )
                 ):
                     return False
             elif isinstance(node, ast.VarDeclStmt):
@@ -1093,6 +1148,12 @@ class PrebuiltStdlib:
                 node,
                 (
                     ast.Param,
+                    ast.FieldDecl,
+                    ast.EnumValue,
+                    ast.SelfExpr,
+                    ast.StringLiteral,
+                    ast.NullLiteral,
+                    ast.ThrowStmt,
                     ast.Block,
                     ast.ReturnStmt,
                     ast.IfStmt,
@@ -1131,7 +1192,7 @@ class PrebuiltStdlib:
                     pending.append(value)
         return True
 
-    def select(self, declarations: Sequence[Any]) -> None:
+    def select(self, declarations: Sequence[Any], prepared: Mapping[str, ModularPreparedInterface]) -> None:
         """Choose identical complete units with or without a writable cache."""
         by_group: dict[str, list[Any]] = {}
         for decl in declarations:
@@ -1139,20 +1200,54 @@ class PrebuiltStdlib:
             if isinstance(origin, CompilerStdlibSource):
                 by_group.setdefault(self.scan.groups.group_of(origin), []).append(decl)
         for group in self.scan.topo_order:
-            if group not in self.candidates or self.scan.reached[group] - {group} - self.eligible:
+            if group not in self.candidates:
                 continue
             own = by_group.get(group, ())
-            if not self._ordinary(own):
+            if group not in self.interfaces and group in prepared and self._complete(own):
+                self.pending_interfaces[group] = prepared[group].btri
+            if self.scan.reached[group] - {group} - self.eligible or not self._ordinary(own):
                 continue
             self.eligible.add(group)
             for decl in own:
                 decl.source_file = PrebuiltStdlibSource(decl.source_file)
                 CompilerStdlibSource.stamp_nested(decl)
 
+    def _interface_key(self, group: str) -> str:
+        # A complete, pre-analysis interface is syntax only. The importing
+        # program still runs visibility, specialization, analysis and lowering.
+        return ProgramInterface.cache_key(
+            self.INTERFACE_KIND + ":" + self._context, group, self.scan.source_digests[group]
+        )
+
+    def _load_interface(self, store: ModuleUnitStore, group: str, input_path: str | None) -> bool:
+        digest = ProgramInterface.cached_input(store, self._interface_key(group), self.INTERFACE_KIND, input_path)
+        if not digest:
+            return False
+        data = ProgramInterface.load_binary(
+            store,
+            ModularGroupRecord.BTRI_KIND,
+            "group:" + group,
+            digest,
+            ProgramInterface.MAX_SNAPSHOT_BYTES,
+            input_path,
+        )
+        markers: dict[int, str] = {}
+        decls = InterfaceIndex(data, line_map=self.scan.line_numbers.merged(group)).decode_all(markers)
+        if markers or not self._complete(decls):
+            return False
+        self.interfaces[group] = decls
+        return True
+
     def load(self, store: ModuleUnitStore, context: str, input_path: str | None) -> None:
+        self._context = context
         scan = self.scan
         for group in scan.topo_order:
             if group not in self.candidates:
+                continue
+            try:
+                if self._load_interface(store, group, input_path):
+                    continue
+            except ValueError, OSError, RecursionError, OverflowError:
                 continue
             key = ModularCompiler.group_analysis_key(context, group, scan, self.records, False, "")
             if not key:
@@ -1205,7 +1300,33 @@ class PrebuiltStdlib:
             except ValueError, OSError, RecursionError, OverflowError:
                 continue
             self.records[group] = record
-            self.declarations.extend(decls)
+            self._bodies[group] = (decls, markers, summaries)
+
+    def restore(self, program: Program, source: ResolvedSource, filename: str) -> None:
+        """Give effect checks real bodies only in the groups they can inspect."""
+        for decls in self.interfaces.values():
+            program.declarations.extend(decls)
+        required: set[str] = set()
+        if self.records:
+            invocations = self.scan.invocation_owners(source)
+            for decl in program.declarations:
+                direct = ModularCompiler.declarations_need_foreign_bodies((decl,))
+                if not direct and not (invocations and ModularCompiler.declarations_need_foreign_bodies((decl,), True)):
+                    continue
+                pos = source.map_line(decl.line, "combined")
+                owner = self.scan.group_of_file.get(pos[0]) if pos else None
+                if not owner or isinstance(decl, AnnotationDecl):
+                    required.update(self.records)
+                    break
+                if direct or "" in invocations or not invocations.isdisjoint(self.scan.reached[owner]):
+                    required.update(self.scan.reached[owner])
+        for group, (decls, markers, summaries) in self._bodies.items():
+            if group in required:
+                parsed = ModularCompiler._parse_single_group(group, source, self.scan, filename)
+                program.declarations.extend(parsed.declarations)
+                del self.records[group]
+                continue
+            program.declarations.extend(decls)
             self.elided.update(markers)
             for row in summaries:
                 if row.blocking:
@@ -1216,17 +1337,31 @@ class PrebuiltStdlib:
                     self.diverges.add(row.label)
                 if row.borrow_only:
                     self.borrow[row.label] = frozenset(row.borrow_only)
+        program.declarations.sort(key=lambda declaration: declaration.line)
 
     def remaining_source(self) -> str | None:
-        if not self.records:
+        if not self.records and not self.interfaces:
             return None
         lines = self.scan.user_lines.copy()
-        for group in self.records:
+        for group in self.records.keys() | self.interfaces.keys():
             for start, end in self.scan.line_spans_by_group[group]:
                 lines[start:end] = [""] * (end - start)
         return "\n".join(lines)
 
     def publish(self, store: ModuleUnitStore, record: ModularGroupRecord, key: str, input_path: str | None) -> None:
+        if self._context and record.group in self.pending_interfaces:
+            receipt = self._interface_key(record.group)
+            digest = ProgramInterface.store_binary(
+                store,
+                ModularGroupRecord.BTRI_KIND,
+                "group:" + record.group,
+                self.pending_interfaces[record.group],
+                input_path,
+            )
+            store.store_module_unit(
+                receipt, self.INTERFACE_KIND, ProgramInterface.input_receipt(receipt, digest), input_path
+            )
+            return
         if record.group not in self.eligible or record.group in self.records:
             return
         if record.has_pruned_bodies or record.needs_foreign_bodies or record.warnings or record.weak_targets:
@@ -1350,14 +1485,24 @@ class ModularCompiler:
         return loaded[1]
 
     @staticmethod
-    def declarations_need_foreign_bodies(declarations: Sequence[Any]) -> bool:
+    def declarations_need_foreign_bodies(declarations: Sequence[Any], include_realtime: bool = False) -> bool:
         for decl in declarations:
             if isinstance(decl, FunctionDecl):
-                if decl.is_nothrow or decl.is_noalloc or decl.is_alloc_arena:
+                if (
+                    decl.is_nothrow
+                    or decl.is_noalloc
+                    or decl.is_alloc_arena
+                    or (include_realtime and (decl.is_realtime or decl.dsp_mode == "elementwise"))
+                ):
                     return True
             elif isinstance(decl, ClassDecl):
                 for m in decl.members:
-                    if isinstance(m, MethodDecl) and (m.is_nothrow or m.is_noalloc or m.is_alloc_arena):
+                    if isinstance(m, MethodDecl) and (
+                        m.is_nothrow
+                        or m.is_noalloc
+                        or m.is_alloc_arena
+                        or (include_realtime and (m.is_realtime or m.dsp_mode == "elementwise"))
+                    ):
                         return True
             elif isinstance(decl, AnnotationDecl):
                 for tag in decl.forbids:
@@ -1820,12 +1965,7 @@ class ModularCompiler:
             if grp in decls_by_group:
                 decls_by_group[grp].append(decl)
 
-        groups_with_native_invoc: set[str] = set()
-        for decl in source.native_declarations:
-            origin = getattr(decl, "source_file", None)
-            if isinstance(origin, NativeHeaderSource) and getattr(origin, "invocation", ""):
-                owner = scan.groups.group_of(SourceDependencyGraph.canonical_file(str(origin))) if str(origin) else ""
-                groups_with_native_invoc.add(owner)
+        groups_with_native_invoc = scan.invocation_owners(source)
 
         prev_gen = self._load_latest_generation(store, context, source.root_source_path, input_path)
         prior_rows = {row.group: row for row in prev_gen.group_rows} if prev_gen is not None else {}
@@ -1873,7 +2013,7 @@ class ModularCompiler:
                 if prow is None or prow.analysis_key != akey:
                     store.store_module_unit(akey, ModularGroupRecord.RECORD_KIND, rec.to_text(), input_path)
                 analysis_keys[grp] = akey
-                if prebuilt is not None:
+                if prebuilt is not None and not source.qualified_names:
                     prebuilt.publish(store, rec, akey, input_path)
 
         gen = ModularGenerationRecord()
@@ -1982,7 +2122,8 @@ class ModularCompiler:
             input_path,
         )
 
-    def _parse_single_group(self, group: str, source: ResolvedSource, scan: ModularGroupScan, filename: str) -> Program:
+    @staticmethod
+    def _parse_single_group(group: str, source: ResolvedSource, scan: ModularGroupScan, filename: str) -> Program:
         spans = scan.line_spans_by_group.get(group)
         if not spans:
             return Program(declarations=[])
