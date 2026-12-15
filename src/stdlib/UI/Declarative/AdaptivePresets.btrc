@@ -269,19 +269,21 @@ class UIFlowOverflow implements IButtonAction, IMenuHandler, IUIDisposable {
 	private IButton _anchor;
 	private Vector<UIFlowCommand?> _commands;
 	private CallbackScope? _menuScope;
+	private bool _commandsChanged = false;
+	private bool _visible = false;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private double _offsetX = 0.0;
+	private double _offsetY = 0.0;
+	private double _width = 0.0;
 	private double _height = 0.0;
 	private bool _disposed = false;
 
-	/// Installs one keyboard-accessible native button for the bar.
-	public UIFlowOverflow(IContainer host, UIMountContext context, Vector<UIFlowCommand?> commands) {
+	/// Presents the commands displaced from the bar at this native button.
+	public UIFlowOverflow(IButton anchor, Vector<UIFlowCommand?> commands) {
 		self._commands = commands;
-		self._anchor = GUI.createButton("…");
-		context.stats().recordNativeControl();
+		self._anchor = anchor;
 		self._anchor.setVisible(false);
-		self._anchor.setToolTip("More actions");
-		ToolbarGroup.add(host, self._anchor, "More actions");
-		self._anchor.onAction(self, context.scope());
-		context.track(self);
 	}
 
 	private void dismiss() {
@@ -296,18 +298,37 @@ class UIFlowOverflow implements IButtonAction, IMenuHandler, IUIDisposable {
 		if (self._disposed) { return false; }
 		var command = self._commands.get(index);
 		if (command == null) { return false; }
-		command.displaced = item != null && !item.visible && item.presentationMode == ADAPTIVE_PRESENTATION_OVERFLOW_MENU;
-		return command.displaced;
+		bool displaced = item != null && !item.visible && item.presentationMode == ADAPTIVE_PRESENTATION_OVERFLOW_MENU;
+		if (command.displaced != displaced) {
+			command.displaced = displaced;
+			self._commandsChanged = true;
+		}
+		return displaced;
 	}
 
-	/// Retire the previous presentation whenever the bar is rearranged.
+	/// An unchanged layout must preserve a queued press and an open menu.
+	/// A different placement or set of commands invalidates both.
 	public void arrange(AdaptiveRect? rect, bool hasAction, double offsetX, double offsetY) {
 		if (self._disposed || !self._anchor.isOpen()) { return; }
-		self.dismiss();
-		self._anchor.cancelPendingActions();
 		bool visible = rect != null && rect.visible && hasAction;
+		bool changed = self._commandsChanged;
+		self._commandsChanged = false;
+		if (self._visible == visible && !changed) {
+			if (!visible) { return; }
+			if (rect != null && self._x == rect.x && self._y == rect.y && self._width == rect.width && self._height == rect.height && self._offsetX == offsetX && self._offsetY == offsetY) { return; }
+		}
+		if (self._visible) {
+			self.dismiss();
+			self._anchor.cancelPendingActions();
+		}
+		self._visible = visible;
 		self._anchor.setVisible(visible);
 		if (rect != null && visible) {
+			self._x = rect.x;
+			self._y = rect.y;
+			self._offsetX = offsetX;
+			self._offsetY = offsetY;
+			self._width = rect.width;
 			self._height = rect.height;
 			self._anchor.arrange(rect.x - offsetX, rect.y - offsetY, rect.width, rect.height);
 		}
@@ -533,7 +554,14 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			box.attach(childView);
 			self._mountedItemViews.push(childView);
 		}
-		self._overflow = UIFlowOverflow(box, context, commands);
+		var anchor = GUI.createButton("…");
+		context.stats().recordNativeControl();
+		anchor.setToolTip("More actions");
+		ToolbarGroup.add(box, anchor, "More actions");
+		var overflow = UIFlowOverflow(anchor, commands);
+		anchor.onAction(overflow, context.scope());
+		context.track(overflow);
+		self._overflow = overflow;
 		context.registerAdaptiveTarget(self);
 		return self._style.apply(box, context);
 	}

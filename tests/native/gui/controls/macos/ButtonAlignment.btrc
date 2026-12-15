@@ -1,4 +1,8 @@
+import Library.Core.Collections.Vector;
 import Library.Testing.Expect;
+import Library.UI.Declarative.AdaptiveLayout;
+import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Native.ViewportMetrics;
 import Library.UI.Native;
 import Library.UI.Native.ToolbarGroup;
 import Library.UI.Native.MacOS.MacOSActionQueue;
@@ -58,6 +62,40 @@ void verifyDefaultAlignment() {
 	verifySymbol(button, false, true);
 	button.close();
 	Expect.isTrue(!button.isOpen());
+}
+
+void layoutOverflow(UIFlowOverflow overflow, UIFlowBar bar, double width) {
+	var snap = bar.solve(ViewportMetrics(width, 120.0, 2.0, INPUT_MODALITY_POINTER));
+	bool fast = overflow.displace(0, snap.findRect("fast"));
+	bool settings = overflow.displace(1, snap.findRect("settings"));
+	overflow.arrange(snap.findRect("flow_bar_overflow"), fast || settings, 0.0, 0.0);
+}
+
+void verifyOverflowReflow() {
+	var actions = MacOSActionQueue();
+	var host = ToolbarGroup.create();
+	var more = MacOSButton("…", actions);
+	ToolbarGroup.add(host, more, "More actions");
+	var bar = UIFlowBar().item(UIFlowBarItem("fast", "toggle", "Fast", 2, 100.0)).item(UIFlowBarItem("settings", "button", "Settings", 3, 100.0));
+	Vector<UIFlowCommand?> commands = [UIFlowCommand(0, "Fast"), UIFlowCommand(1, "Settings")];
+	var overflow = UIFlowOverflow(more, commands);
+	layoutOverflow(overflow, bar, 180.0);
+	Expect.isTrue(more.isVisible() && more.activate() && actions.pendingCount() == 1, "queued before identical layout");
+	layoutOverflow(overflow, bar, 180.0);
+	Expect.isTrue(more.matches(actions.take()) && actions.take() == null, "identical layout preserves one press");
+	Expect.isTrue(more.activate() && actions.pendingCount() == 1, "queued before width change");
+	layoutOverflow(overflow, bar, 190.0);
+	Expect.isTrue(more.isVisible() && actions.take() == null, "a moved anchor retires the press");
+	Expect.isTrue(more.activate() && actions.pendingCount() == 1, "queued before command change");
+	bar.items().get(0).minWidth = 146.0;
+	layoutOverflow(overflow, bar, 190.0);
+	Expect.isTrue(more.isVisible() && actions.take() == null, "a different command set retires the press");
+	Expect.isTrue(more.activate() && actions.pendingCount() == 1, "queued before full width");
+	layoutOverflow(overflow, bar, 420.0);
+	Expect.isTrue(!more.isVisible() && actions.take() == null, "a hidden anchor retires the press");
+	overflow.dispose();
+	host.close();
+	actions.close();
 }
 
 void verifyToolbarActions() {
@@ -162,6 +200,7 @@ void verifyToolbarActions() {
 int main() {
 	GUI.initialize();
 	verifyToolbarActions();
+	verifyOverflowReflow();
 	verifyDefaultAlignment();
 	verifyExplicitAlignment(true, false);
 	verifyExplicitAlignment(false, false);
