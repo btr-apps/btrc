@@ -61,7 +61,9 @@ struct PollContext {
 @realtime uint pollInto(struct PollContext* context) {
 	uint room = 96u - context->count;
 	for (uint index = 0u; index < room; index++) {
-		if (!Midi.tryReceive(context->queue, &context->taken[context->count])) { break; }
+		struct MidiMessage message = Midi.receive(context->queue);
+		if (MidiMessages.kind(message) == MIDI_MESSAGE_NONE) { break; }
+		context->taken[context->count] = message;
 		context->count++;
 	}
 	return context->count;
@@ -326,6 +328,8 @@ int main(int argc, char** argv) {
 	if ((kept.flags & (uint)MIDI_MESSAGE_FLAG_AFTER_OVERFLOW) == 0u || MidiMessages.note(kept) != 1) { return fail("the first message after an overflow is not marked"); }
 	if (small.close() != MIDI_OK || small.isOpen() || small.tryReceive(&kept) || small.close() != MIDI_OK) { return fail("closing an input"); }
 	if (small.realtimeQueue().storage != null) { return fail("a closed input still lends its queue"); }
+	struct MidiMessage closed = Midi.receive(small.realtimeQueue());
+	if (MidiMessages.kind(closed) != MIDI_MESSAGE_NONE || closed.length != 0u || closed.flags != 0u || closed.timestampNanoseconds != 0ULL) { return fail("closed queue returned a message"); }
 	/* Drain the note the overflow case sent to the first input. */
 	var spare = Recorder();
 	if (!awaitMessages(input, spare, 1)) { return fail("the second input's close disturbed the first"); }
@@ -351,6 +355,15 @@ int main(int argc, char** argv) {
 	context.queue = virtualInput.realtimeQueue();
 	context.count = 0u;
 	if (context.queue.storage == null || pollInto(&context) != 0u || Midi.pendingMessages(context.queue) != 0u) { return fail("an idle queue is not empty"); }
+	struct MidiMessage empty = Midi.receive(context.queue);
+	if (MidiMessages.kind(empty) != MIDI_MESSAGE_NONE || empty.timestampNanoseconds != 0ULL || empty.length != 0u || empty.flags != 0u) { return fail("idle queue returned a message"); }
+	/* A status byte interrupting SysEx exactly at a chunk boundary
+	 * terminates the message with a zero-byte, flagged record. */
+	struct MidiMessage aborted = MidiMessages.make(0, 0, 0, 0);
+	aborted.flags = (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE | (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_END | (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_ABORTED;
+	if (MidiMessages.kind(aborted) != MIDI_MESSAGE_SYSTEM_EXCLUSIVE) { return fail("an aborted empty SysEx chunk looks like an idle queue"); }
+	struct MidiMessage idle = MidiMessages.clock();
+	if (Midi.tryReceive(context.queue, &idle) || MidiMessages.kind(idle) != MIDI_MESSAGE_CLOCK) { return fail("empty poll changed the output"); }
 	unsigned long long beforeRealtime = Midi.hostNanoseconds();
 	for (int note = 0; note < 40; note++) {
 		if (output.send(MidiMessages.noteOn(note % 16, note, 127 - note)) != MIDI_OK) { return fail("output send"); }

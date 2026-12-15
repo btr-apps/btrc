@@ -92,8 +92,10 @@ import Library.Media.MIDI.MidiMessage;
 ///
 /// @realtime
 /// void render(struct SynthContext* context, struct AudioBlockView block, Span<float> output) {
-/// 	struct MidiMessage message;
-/// 	while (Midi.tryReceive(context->midi, &message)) {
+/// 	uint count = Midi.pendingMessages(context->midi);
+/// 	for (uint i = 0u; i < count; i++) {
+/// 		struct MidiMessage message = Midi.receive(context->midi);
+/// 		if (MidiMessages.kind(message) == MIDI_MESSAGE_NONE) { break; }
 /// 		// block.hostNanoseconds and message.timestampNanoseconds share a clock.
 /// 	}
 /// }
@@ -177,6 +179,12 @@ class Midi {
 	/// The name of the platform's MIDI service: "CoreMIDI", "ALSA sequencer",
 	/// "WinMM", "AMidi" or "Web MIDI".
 	class string backendName() { return MidiProvider.backendName(); }
+
+	/// Takes the oldest message by value without waiting. An empty or null
+	/// queue returns a zeroed message of kind MIDI_MESSAGE_NONE. Check the
+	/// kind, since an aborted System Exclusive chunk can have length zero.
+	@realtime
+	class struct MidiMessage receive(struct MidiRealtimeQueue queue) { return MidiProvider.receive(queue); }
 
 	/// Takes the oldest message from an input's queue, in a realtime callback.
 	/// It does not lock, allocate or block.

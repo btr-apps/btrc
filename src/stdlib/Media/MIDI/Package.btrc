@@ -9,6 +9,6 @@
 //! depends on the platform.
 //!
 //! An input fills a lock-free queue from the platform's MIDI thread. A
-//! realtime audio callback polls it with `Midi.tryReceive`; ordinary code
+//! realtime audio callback polls it with `Midi.receive`; ordinary code
 //! calls `IMidiInput.dispatch` from its own loop. Messages carry timestamps
 //! on the host clock the audio providers use, so the two can be lined up.
