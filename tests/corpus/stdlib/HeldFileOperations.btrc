@@ -1,0 +1,136 @@
+/* Held-file operations must follow the opened inode across name replacement. */
+import Library.Core.Bytes;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+import Library.Testing.Expect;
+
+#include <fcntl.h>
+#include <unistd.h>
+
+void checkAttributes(FileHandle file, FileHandle replacement, string name) {
+	Bytes value = Bytes.fromString("a");
+	value.append(0);
+	value.append(255);
+	FileSystemError? failure = file.setAttribute(name, value);
+	if (failure != null) {
+		Expect.isTrue(failure.kind() == FS_UNSUPPORTED);
+		return;
+	}
+	Expect.isTrue(file.attribute(name).bytes() == value);
+	Expect.isTrue(file.attribute(name, value.length - 1).error().kind() == FS_RESOURCE_EXHAUSTED);
+	Expect.isTrue(replacement.attribute(name).error().kind() == FS_NOT_FOUND);
+	Expect.isTrue(file.setAttribute(name, Bytes()) == null);
+	Expect.intEq(file.attribute(name, 0).bytes().length, 0);
+	Bytes large = Bytes.fromString("metadata".repeat(256));
+	Expect.isTrue(file.setAttribute(name, large) == null);
+	Expect.isTrue(file.attribute(name, large.length).bytes() == large);
+	Expect.isTrue(file.attribute(name, large.length - 1).error().kind() == FS_RESOURCE_EXHAUSTED);
+	Expect.isTrue(file.removeAttribute(name) == null);
+	Expect.isTrue(file.attribute(name).error().kind() == FS_NOT_FOUND);
+	Expect.isTrue(file.attribute("").error().kind() == FS_INVALID_ARGUMENT);
+}
+
+void checkLease(FileHandle file, FileHandle competitor) {
+	FileSystemError? failure = file.tryExclusiveLease();
+	if (failure != null) {
+		Expect.isTrue(failure.kind() == FS_UNSUPPORTED);
+		return;
+	}
+	FileSystemError? busy = competitor.tryExclusiveLease();
+	Expect.isTrue(busy != null && busy.kind() == FS_RESOURCE_EXHAUSTED);
+	Expect.isTrue(file.releaseExclusiveLease() == null);
+	Expect.isTrue(competitor.tryExclusiveLease() == null);
+	Expect.isTrue(competitor.close().kind() == FS_CLOSED_NOW);
+	Expect.isTrue(file.tryExclusiveLease() == null);
+	Expect.isTrue(file.releaseExclusiveLease() == null);
+}
+
+#if !defined(_WIN32) && !defined(BTRC_PLATFORM_WEB)
+void checkBorrowed(string directory, string path, string name) {
+	int parent = open(directory, O_RDONLY);
+	Expect.isTrue(parent >= 0);
+	FileSystemError? failure = UnixFileDescriptors.setAttribute(parent, name, Bytes.fromString("held"));
+	if (failure == null) {
+		Expect.strEq(UnixFileDescriptors.attribute(parent, name).bytes().toString(), "held");
+		Expect.isTrue(UnixFileDescriptors.removeAttribute(parent, name) == null);
+	} else {
+		Expect.isTrue(failure.kind() == FS_UNSUPPORTED);
+	}
+	Expect.intEq(close(parent), 0);
+
+	int fd = open(path, O_RDONLY);
+	Expect.isTrue(fd >= 0);
+	Expect.intEq((long long)lseek(fd, (off_t)2, SEEK_SET), 2LL);
+	FileExtentResult data = UnixFileDescriptors.seekData(fd, 0LL);
+	if (data.ok()) { Expect.intEq(data.offset(), 0LL); }
+	else { Expect.isTrue(data.error().kind() == FS_UNSUPPORTED); }
+	Expect.intEq((long long)lseek(fd, (off_t)0, SEEK_CUR), 2LL);
+	Expect.intEq(close(fd), 0);
+}
+#endif
+
+int main() {
+	int before = FileSystem.ownedHandleInventory().openCount();
+	string root = FileSystem.tempDir("held-");
+	Expect.isFalse(root.isEmpty());
+	string path = PathTools.join(root, "target");
+	string source = PathTools.join(root, "source");
+	string payload = "s".repeat(65536);
+	Expect.isTrue(FileSystem.writeText(path, "x".repeat(payload.length)));
+	Expect.isTrue(FileSystem.writeText(source, payload));
+	FileHandle input = FileHandle.openExact(source).value();
+	FileHandleOpen opened = FileHandle.openExact(path, true);
+	string name = "user.btrc.test";
+#if defined(_WIN32) || defined(BTRC_PLATFORM_WEB)
+	Expect.isTrue(input.attribute(name).error().kind() == FS_UNSUPPORTED);
+	Expect.isTrue(input.seekHole(0LL).error().kind() == FS_UNSUPPORTED);
+	if (opened.ok()) { opened.value().close(); }
+	else { Expect.isTrue(opened.error().kind() == FS_UNSUPPORTED); }
+#else
+	FileHandle file = opened.value();
+	string original = PathTools.join(root, "original");
+	Expect.intEq(FileSystem.rename(path, original), 0);
+	Expect.isTrue(FileSystem.writeText(path, "replacement"));
+	FileHandle replacement = FileHandle.openExact(path).value();
+	FileHandle second = FileHandle.openExact(original).value();
+	checkAttributes(file, replacement, name);
+	checkBorrowed(root, source, name);
+	checkLease(file, second);
+	second.close();
+	Expect.isTrue(file.seekHole(-1LL).error().kind() == FS_INVALID_ARGUMENT);
+	FileExtentResult data = file.seekData(0LL);
+	if (data.ok()) {
+		Expect.intEq(data.offset(), 0LL);
+		Expect.intEq(file.seekHole(0LL).offset(), (long long)payload.length);
+		Expect.isTrue(file.seekData((long long)payload.length).error().kind() == FS_NOT_FOUND);
+	} else { Expect.isTrue(data.error().kind() == FS_UNSUPPORTED); }
+	FileSystemError? same = file.cloneFrom(file);
+	Expect.isTrue(same != null && same.kind() == FS_INVALID_ARGUMENT);
+	FileSystemError? cloned = file.cloneFrom(input);
+	if (cloned == null) { Expect.strEq(FileSystem.readText(original), payload); }
+	else {
+		Expect.isTrue(cloned.kind() == FS_UNSUPPORTED);
+		Expect.strEq(FileSystem.readText(original), "x".repeat(payload.length));
+	}
+	FileSystemError? invalid = file.punchHole(9223372036854775807LL, 1LL);
+	Expect.isTrue(invalid != null && invalid.kind() == FS_INVALID_ARGUMENT);
+	FileSystemError? punched = file.punchHole(0LL, (long long)payload.length);
+	if (punched == null) {
+		Expect.isTrue(FileSystem.readBytes(original) == Bytes.zeros(payload.length));
+		Expect.intEq(file.snapshot().value().size(), (long long)payload.length);
+	} else { Expect.isTrue(punched.kind() == FS_UNSUPPORTED); }
+	Expect.strEq(FileSystem.readText(path), "replacement");
+	Expect.strEq(FileSystem.readText(source), payload);
+	Expect.isTrue(file.close().kind() == FS_CLOSED_NOW);
+	Expect.isTrue(file.attribute(name).error().kind() == FS_CLOSED);
+	Expect.isTrue(file.seekData(0LL).error().kind() == FS_CLOSED);
+	replacement.close();
+#endif
+	input.close();
+	Expect.intEq(FileSystem.ownedHandleInventory().openCount(), before);
+	Expect.intEq(FileSystem.removeRecursive(root), 0);
+	print("PASS: held file attributes, sparse extents and leases");
+	return 0;
+}
