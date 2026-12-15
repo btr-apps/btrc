@@ -13,6 +13,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager, suppress
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1024,8 +1025,9 @@ class ModuleUnitStore:
                 if not os.path.samestat(self._private(path), expected):
                     raise ValueError("module cache directory changed during access")
 
-    def _read(self, path: Path, limit: int) -> bytes:
-        self._regular(path)
+    def _read_bytes(self, path: Path, limit: int) -> bytes:
+        if limit < 0:
+            raise ValueError("module cache payload exceeds its byte limit")
         with os.fdopen(self._storage.open_regular(path), "rb") as stream:
             if os.fstat(stream.fileno()).st_size > limit:
                 raise ValueError("module cache payload exceeds its byte limit")
@@ -1034,37 +1036,90 @@ class ModuleUnitStore:
             raise ValueError("invalid module cache payload")
         return result
 
-    def load_artifacts(self, directory: Path, key: str) -> ModuleUnitArtifacts | None:
+    def _read(self, path: Path, limit: int) -> bytes:
+        self._regular(path)
+        return self._read_bytes(path, limit)
+
+    def _decode(self, entry: Path, key: str, read: Callable[[Path, int], bytes]) -> ModuleUnitArtifacts | None:
+        prefix = (self.BUNDLE_HEADER + key + "\n").encode()
+        framed = read(entry / "record.txt", self._maximum_bytes + len(prefix) + 260)
+        bundle = framed.startswith(prefix)
+        if not bundle:
+            prefix = (self.HEADER + key + "\n").encode()
+        if not framed.startswith(prefix):
+            return None
+        framed = framed[len(prefix) :]
+        hashes, separator, record = framed.partition(b"\n")
+        digests = hashes.split(b" ")
+        if not separator or not record or len(digests) != (4 if bundle else 2):
+            return None
+        if any(re.fullmatch(rb"[0-9a-f]{64}", digest) is None for digest in digests):
+            return None
+        if hashlib.sha256(record).hexdigest().encode() != digests[0]:
+            return None
+        remaining = self._maximum_bytes - len(record)
+        values = [record.decode("utf-8")]
+        names = ("unit.c", "interface.header", "link-plan.json") if bundle else ("unit.c",)
+        for name, digest in zip(names, digests[1:], strict=True):
+            content = read(entry / name, remaining)
+            remaining -= len(content)
+            if hashlib.sha256(content).hexdigest().encode() != digest:
+                return None
+            values.append(content.decode("utf-8"))
+        if bundle and (not values[2] or not values[3]):
+            return None
+        return ModuleUnitArtifacts(*values)
+
+    @staticmethod
+    def _seed_record(record: str, stdlib: Path) -> bool:
+        # Only stdlib receipts, their content-addressed blobs and stdlib-owned
+        # translation units travel between projects. Never import an app generation.
+        if record in {
+            "stdlib-prebuilt-v3",
+            "stdlib-complete-interface-v1",
+            "group-interface-v2",
+            "group-summary-v2",
+            "unit-header-v1",
+        }:
+            return True
+        kind, _, rest = record.partition("\n")
+        owner = rest.partition("\n")[0]
+        return kind == "btrc-module-unit-record\t8" and owner.startswith(f"group\t{stdlib}/") and "/../" not in owner
+
+    def _seed(self, home: Path, key: str) -> ModuleUnitArtifacts | None:
+        # A seed belongs to the installed SDK. Never open it with the
+        # writable store's lease, permissions or recovery protocol.
+        owner = self._storage.require_real_directory(home, "compiler data root")
+        if owner.st_mode & 0o022:
+            return None
+        root = home / "prebuilt" / "modules-v1"
+        entry = root / key
+        for directory in (root.parent, root, entry):
+            info = self._storage.require_real_directory(directory, "module seed")
+            if info.st_uid != owner.st_uid or info.st_mode & 0o022:
+                return None
+
+        def read(path: Path, limit: int) -> bytes:
+            info = self._storage.require_real_regular(path, "module seed file")
+            if info.st_uid != owner.st_uid or info.st_mode & 0o022:
+                raise ValueError("insecure module seed file")
+            return self._read_bytes(path, limit)
+
+        payload = self._decode(entry, key, read)
+        if payload is None or not self._seed_record(payload.record, (home / "stdlib").resolve()):
+            return None
+        return payload
+
+    def load_artifacts(self, directory: Path, key: str, *, seed_home: Path | None = None) -> ModuleUnitArtifacts | None:
         with self._entry(directory, key) as entry:
-            prefix = (self.BUNDLE_HEADER + key + "\n").encode()
-            framed = self._read(entry / "record.txt", self._maximum_bytes + len(prefix) + 260)
-            bundle = framed.startswith(prefix)
-            if not bundle:
-                prefix = (self.HEADER + key + "\n").encode()
-            if not framed.startswith(prefix):
-                return None
-            framed = framed[len(prefix) :]
-            hashes, separator, record = framed.partition(b"\n")
-            digests = hashes.split(b" ")
-            if not separator or not record or len(digests) != (4 if bundle else 2):
-                return None
-            if any(re.fullmatch(rb"[0-9a-f]{64}", digest) is None for digest in digests):
-                return None
-            if hashlib.sha256(record).hexdigest().encode() != digests[0]:
-                return None
-            remaining = self._maximum_bytes - len(record)
-            values = [record.decode("utf-8")]
-            names = ("unit.c", "interface.header", "link-plan.json") if bundle else ("unit.c",)
-            for name, digest in zip(names, digests[1:], strict=True):
-                content = self._read(entry / name, remaining)
-                remaining -= len(content)
-                if hashlib.sha256(content).hexdigest().encode() != digest:
+            if seed_home is not None and self._storage.lstat_or_none(entry / "record.txt") is None:
+                payload = self._seed(seed_home, key)
+                if payload is None:
                     return None
-                values.append(content.decode("utf-8"))
-            if bundle and (not values[2] or not values[3]):
-                return None
-            result = ModuleUnitArtifacts(*values)
-        return result
+                self._write_entry(
+                    entry, key, payload.record, payload.text, payload.interface_header, payload.link_plan_fragment
+                )
+            return self._decode(entry, key, self._read)
 
     def store(
         self,
@@ -1075,6 +1130,12 @@ class ModuleUnitStore:
         *,
         interface_header: str = "",
         link_plan_fragment: str = "",
+    ) -> None:
+        with self._entry(directory, key) as entry:
+            self._write_entry(entry, key, record, text, interface_header, link_plan_fragment)
+
+    def _write_entry(
+        self, entry: Path, key: str, record: str, text: str, interface_header: str, link_plan_fragment: str
     ) -> None:
         bundle = bool(interface_header or link_plan_fragment)
         if bundle and not (interface_header and link_plan_fragment):
@@ -1093,14 +1154,13 @@ class ModuleUnitStore:
             + "\n"
             + record
         )
-        with self._entry(directory, key) as entry:
-            names = ("unit.c", "interface.header", "link-plan.json") if bundle else ("unit.c",)
-            for name in (*names, "record.txt"):
-                if (entry / name).exists() or (entry / name).is_symlink():
-                    self._regular(entry / name)
-            for name, value in zip(names, values[1:], strict=True):
-                self._files.write_text(str(entry / name), value, file_mode=0o600)
-            self._files.write_text(str(entry / "record.txt"), framed, file_mode=0o600)
+        names = ("unit.c", "interface.header", "link-plan.json") if bundle else ("unit.c",)
+        for name in (*names, "record.txt"):
+            if (entry / name).exists() or (entry / name).is_symlink():
+                self._regular(entry / name)
+        for name, value in zip(names, values[1:], strict=True):
+            self._files.write_text(str(entry / name), value, file_mode=0o600)
+        self._files.write_text(str(entry / "record.txt"), framed, file_mode=0o600)
 
 
 class CompilerCache:
@@ -1135,6 +1195,18 @@ class CompilerCache:
         self._files = file_store or AtomicFileStore()
         self._storage = ArtifactStorage()
         self._publisher = ArtifactPublisher(self._storage)
+        self._seed_home: Path | None = None
+
+    def with_module_seed(self, stdlib: str) -> CompilerCache:
+        """Bind a read-only seed to just this modular build and its actual stdlib."""
+        if os.name == "posix":
+            with suppress(OSError, RuntimeError, ValueError):
+                home = Path(os.environ.get("BTRC_HOME") or Path(stdlib).parent).resolve()
+                if (home / "prebuilt" / "modules-v1").is_dir() and (home / "stdlib").samefile(stdlib):
+                    selected = copy(self)
+                    selected._seed_home = home
+                    return selected
+        return self
 
     def _module_directory(self, input_path: str | None) -> Path:
         resolve = getattr(self._directory, "resolve_modules", self._directory.resolve)
@@ -1428,7 +1500,7 @@ class CompilerCache:
         """Read and verify every artifact bound by one module receipt."""
         try:
             return ModuleUnitStore(self._files, self._max_entry_bytes).load_artifacts(
-                self._module_directory(input_path), self.module_key_for(identity)
+                self._module_directory(input_path), self.module_key_for(identity), seed_home=self._seed_home
             )
         except OSError, UnicodeError, ValueError, RecursionError:
             return None

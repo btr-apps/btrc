@@ -1342,6 +1342,9 @@ class CompilationPipeline:
             prebuilt = PrebuiltStdlib(source, self.frontend, require_reachability=require_reachability)
             if modular is not None and module_store is not None:
                 started = time.perf_counter()
+                select_seed = getattr(module_store, "with_module_seed", None)
+                if select_seed is not None:
+                    module_store = select_seed(self.frontend.stdlib.directory())
                 prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt, retry_groups)
                 prebuilt_time = time.perf_counter() - started
 

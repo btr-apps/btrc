@@ -2260,6 +2260,8 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	private string directory;
 	private string moduleDirectory;
 	private string fallbackModuleDirectory = "";
+	private string seedStdlib = "";
+	private int seedOwner = -1;
 	private Map<string, string> heldUnits = {};
 	private Map<string, string> heldHeaders = {};
 	private Map<string, string> writtenRevisions = {};
@@ -2319,6 +2321,33 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (cacheRoot.isEmpty()) { return; }
 		string dir = PathTools.join(PathTools.absolute(cacheRoot), "modules-v1");
 		if (FileSystem.isDir(dir)) { self.fallbackModuleDirectory = dir; }
+	}
+
+	/* SDK files are trusted like the selected compiler data, never like
+	 * writable cache entries. Only the private destination gets a lease. */
+	private bool seedPath(string path, bool directory) {
+		var status = FileStatus(path);
+		return status.linkFound && !status.isSymlink() && status.uid == self.seedOwner && (status.permissions() & 0o022) == 0 && (directory ? status.isDir() : status.isFile());
+	}
+
+	/// Uses the installed modular stdlib as a read-only source for private misses.
+	public void setModuleSeed(string home) {
+		string root = PathTools.join(home, "prebuilt");
+		string modules = PathTools.join(root, "modules-v1");
+		if (self.moduleIdentity.isEmpty() || !FileSystem.isDir(modules)) { return; }
+		self.seedOwner = FileStatus(home).uid;
+		if (!self.seedPath(home, true) || !self.seedPath(root, true) || !self.seedPath(modules, true)) { return; }
+		self.seedStdlib = FeSourcePathPolicy().identity(PathTools.join(home, "stdlib")) + "/";
+		self.fallbackModuleDirectory = modules;
+	}
+
+	private bool seedRecord(string record) {
+		if (record == "stdlib-prebuilt-v3" || record == "stdlib-complete-interface-v1" || record == "group-interface-v2" || record == "group-summary-v2" || record == "unit-header-v1") { return true; }
+		string prefix = "btrc-module-unit-record\t8\ngroup\t" + self.seedStdlib;
+		if (!record.startsWith(prefix)) { return false; }
+		string tail = record.substring(prefix.length, record.length - prefix.length);
+		int newline = tail.indexOf("\n");
+		return newline > 0 && !("/" + tail.substring(0, newline)).contains("/../");
 	}
 
 	/* The root stays open between entries: every module unit and validation
@@ -2767,7 +2796,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	}
 
 	private string? readFallbackFile(string path, int maxBytes) {
-		if (!FileSystem.isFile(path)) { return null; }
+		if (maxBytes < 0 || (self.seedStdlib.isEmpty() ? !FileSystem.isFile(path) : !self.seedPath(path, false))) { return null; }
 		var opened = RegularFileSnapshot.open(path, (long long)maxBytes);
 		if (!opened.ok()) { return null; }
 		var file = opened.value();
@@ -2781,6 +2810,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (self.fallbackModuleDirectory.isEmpty() || self.moduleIdentity.isEmpty()) { return null; }
 		string key = self.key(identity, true);
 		string entryDir = PathTools.join(self.fallbackModuleDirectory, key);
+		if (!self.seedStdlib.isEmpty() && !self.seedPath(entryDir, true)) { return null; }
 		string prefix = "btrc-module-cache-entry-v2\n" + key + "\n";
 		string? raw = self.readFallbackFile(PathTools.join(entryDir, "record.txt"), 536870912 + prefix.length + 260);
 		if (raw == null) { return null; }
@@ -2795,6 +2825,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (hashes.length != (bundle ? 4 : 2)) { return null; }
 		string record = framed.substring(newline + 1, framed.length - newline - 1);
 		if (self.payloadDigest(-1, record) != hashes.get(0)) { return null; }
+		if (!self.seedStdlib.isEmpty() && !self.seedRecord(record)) { return null; }
 		int remaining = 536870912 - record.length;
 		Vector<string> names = bundle ? ["unit.c", "interface.header", "link-plan.json"] : ["unit.c"];
 		Vector<string> contents = [record];
@@ -2805,6 +2836,27 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			contents.push(content);
 		}
 		return BtrccArtifactCache.verifiedPayload(bundle, contents, hashes.get(1));
+	}
+
+	/* Install the full verified bundle before advertising a key that a
+	 * later generation or deferred output will reopen in the private cache.
+	 * Check again under its lease in case another build filled this slot. */
+	private BtrccModuleUnitPayload? loadFallback(string identity, string digest = "") {
+		var seed = self.readFallbackModuleUnit(identity);
+		if (seed == null || (!digest.isEmpty() && seed.textDigest != digest)) { return null; }
+		if (self.seedStdlib.isEmpty()) { return seed; }
+		BtrccModuleUnitPayload? result = null;
+		try {
+			if (self.open(identity, false, true)) {
+				var lease = self.lease;
+				if (lease != null) {
+					if (lease.readRegularChild("record.txt", 0).isMissing()) { self.writeModuleUnit(identity, seed, lease); }
+					result = self.readModuleUnit(identity, lease);
+				}
+			}
+		} catch (string ignored) { result = null; }
+		if (!self.close()) { return null; }
+		return result;
 	}
 
 	/// Loads a verified module-unit payload for `identity`, or returns null on miss.
@@ -2829,7 +2881,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			text = null;
 		}
 		if (text == null) {
-			BtrccModuleUnitPayload? fallback = self.readFallbackModuleUnit(identity);
+			BtrccModuleUnitPayload? fallback = self.loadFallback(identity, digest);
 			if (fallback != null && fallback.textDigest == digest) { text = fallback.text; }
 		}
 		return text;
@@ -2847,7 +2899,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 				if (!self.close()) { payload = null; }
 			}
 			if (payload == null && !self.fallbackModuleDirectory.isEmpty()) {
-				payload = self.readFallbackModuleUnit(identity);
+				payload = self.loadFallback(identity);
 			}
 		}
 		catch (string error) {
@@ -3066,6 +3118,8 @@ class BtrccDriver {
 					artifacts.setFallbackCacheDirectory(fallbackCache);
 					directives.setFallbackDirectory(fallbackCache);
 				}
+			} else if (options.moduleUnits && options.strictImports && !options.debug && options.summariesDir.isEmpty() && options.packageArchives.length == 0) {
+				artifacts.setModuleSeed(dataPaths.root);
 			}
 			cache = artifacts;
 			storedUnits = artifacts;
