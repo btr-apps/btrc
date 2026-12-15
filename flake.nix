@@ -549,6 +549,12 @@
               ) (nativeHeaderEnvironment pkgs))}
             runHook postInstall
           '';
+          # Module keys include the installed compiler's bytes and the absolute
+          # path of each source. Generate them only after binary fixups.
+          postFixup = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+            PYTHONPATH=${compilerSource} ${pkgs.python314}/bin/python3 -BP \
+              -m src.compiler.python.stdlib_seed "$out"
+          '';
         };
         gpuLinkFlags = if isDarwin
           then " -framework Metal -framework MetalPerformanceShaders -framework QuartzCore -framework CoreGraphics -framework Foundation"
@@ -1031,6 +1037,31 @@
           ./smoke
           mkdir -p "$out"
           cp smoke "$out/"
+        '';
+        prebuilt-stdlib = pkgs.runCommand "btrc-prebuilt-stdlib-check" {
+          nativeBuildInputs = [ self.packages.${system}.btrcc ];
+        } ''
+          export BTRC_STATE_DIR="$TMPDIR/btrc-state"
+          printf '%s\n' 'import Library.Core.Math.Float;' \
+            'int main() { return (int)Float.fromHalf(15360) - 1; }' > Consumer.btrc
+          for runtime in threaded batch; do
+            flags=()
+            if [[ "$runtime" == batch ]]; then flags+=(--batch-runtime); fi
+            export BTRC_CACHE_DIR="$TMPDIR/cache-$runtime"
+            for mode in seeded source; do
+              dir="$runtime-$mode"
+              mkdir "$dir"
+              if [[ "$mode" == source ]]; then flags+=(--no-cache); fi
+              BTRC_TIMING=1 btrcc --strict-imports "''${flags[@]}" --module-units --jobs 1 \
+                --emit-units "$dir/program" Consumer.btrc -o "$dir/program.c" 2>"$dir.log" \
+                || { cat "$dir.log" >&2; exit 1; }
+              (cd "$dir" && sha256sum *.c *.h) > "$dir.digest"
+            done
+            grep -Eq 'prebuilt-stdlib=[1-9]' "$runtime-seeded.log"
+            grep -Eq 'prebuilt-stdlib-interfaces=[1-9]' "$runtime-seeded.log"
+            cmp "$runtime-seeded.digest" "$runtime-source.digest"
+          done
+          touch "$out"
         '';
         native-package-plan = pkgs.runCommand "btrc-native-package-plan-check" {
           nativeBuildInputs = [
