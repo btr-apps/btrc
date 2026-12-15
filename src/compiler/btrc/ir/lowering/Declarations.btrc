@@ -705,6 +705,7 @@ class DeclarationLowerer {
 		}
 		m.enumDefs.push(tagDefinition);
 		IRTaggedUnionDef tagged = IRTaggedUnionDef(name, name + "_Tag");
+		bool hasPayload = false;
 		int v2 = 0;
 		while (v2 < d.variants().length) {
 			Node v = d.variants().get(v2);
@@ -718,6 +719,7 @@ class DeclarationLowerer {
 				variant.fields.push(variantField);
 				p = p + 1;
 			}
+			if (variant.fields.length > 0) { hasPayload = true; }
 			tagged.variants.push(variant);
 			v2 = v2 + 1;
 		}
@@ -732,7 +734,10 @@ class DeclarationLowerer {
 			constructor.returnType = name;
 			constructor.isStatic = true;
 			Vector<IRNode> constructorBody = [];
-			constructorBody.push(IRNode.variableDeclaration(name, "__result", null));
+			/* An empty variant still returns the payload union by value. */
+			IRNode? initial = null;
+			if (hasPayload && v.params().length == 0) { initial = IRNode.initializerList([IRNode.literal("0")]); }
+			constructorBody.push(IRNode.variableDeclaration(name, "__result", initial));
 			constructorBody.push(IRNode.assignment(IRNode.fieldAccess(IRNode.variable("__result"), "tag", false), IRNode.variable(name + "_" + v.name + "_TAG")));
 			int p2 = 0;
 			while (p2 < v.params().length) {

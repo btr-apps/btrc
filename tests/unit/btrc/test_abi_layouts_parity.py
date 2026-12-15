@@ -18,6 +18,7 @@ from tests.unit.btrc.selfhost_snippet_harness import (
     CC,
     compile_reference_source,
     compile_source,
+    strict_build_and_run,
 )
 from tests.unit.btrc.test_native_packages import (
     REPO,
@@ -103,6 +104,43 @@ def test_layout_decorator_refusals_match_in_both_compilers(
     assert selfhost.returncode != 0 and reference.returncode != 0
     assert diagnostic_identity(selfhost.stderr) == expected
     assert diagnostic_identity(reference.stderr) == expected
+
+
+def test_empty_rich_enum_variants_initialize_the_union(semantic_btrcc: Path, tmp_path: Path) -> None:
+    """Copying a conditional result must not read an uninitialized payload (#268)."""
+    source = """\
+enum class Turn {
+    Unchanged,
+    Changed(int index),
+    Range(int first, int last),
+    Dismissed
+}
+
+Turn tick(int index) {
+    if (index < 0) { return Turn.Dismissed(); }
+    if (index > 1) { return Turn.Range(1, index); }
+    return index > 0 ? Turn.Changed(index) : Turn.Unchanged();
+}
+
+int main() {
+    Turn unchanged = tick(0);
+    Turn changed = tick(1);
+    Turn span = tick(2);
+    Turn dismissed = tick(-1);
+    if (unchanged.tag != Turn.Unchanged || dismissed.tag != Turn.Dismissed) { return 1; }
+    if (changed.tag != Turn.Changed || changed.data.Changed.index != 1) { return 2; }
+    if (span.tag != Turn.Range || span.data.Range.first != 1 || span.data.Range.last != 2) { return 3; }
+    return 0;
+}
+"""
+    selfhost, selfhost_c = compile_source(semantic_btrcc, tmp_path, source)
+    reference, reference_c = compile_reference_source(tmp_path, source)
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost_c.read_bytes() == reference_c.read_bytes()
+    # Keep the check effective on compilers that miss the GCC 16 warning.
+    assert selfhost_c.read_text().count("Turn __result = {0};") == 2
+    strict_build_and_run(selfhost_c, tmp_path / "turn", optimization="-O2")
 
 
 def test_packed_aligned_union_volatile_bitfields_strict_c11_parity(semantic_btrcc: Path, tmp_path: Path) -> None:

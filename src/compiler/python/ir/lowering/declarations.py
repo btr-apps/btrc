@@ -15,6 +15,7 @@ from src.compiler.python.ir.nodes import (
     IRFieldAccess,
     IRFunctionDef,
     IRIf,
+    IRInitializerList,
     IRLiteral,
     IRParam,
     IRReturn,
@@ -144,6 +145,7 @@ class DeclarationLowerer:
         self._session.module.tagged_union_defs.append(
             IRTaggedUnionDef(name=name, tag_type=CType(text=f"{name}_Tag"), variants=variants)
         )
+        has_payload = any(variant.fields for variant in variants)
         for v in decl.variants:
             provenance = CallableProvenance(
                 self._analyzed, self._session, self._types, self._signatures, self._expressions
@@ -175,8 +177,10 @@ class DeclarationLowerer:
                 body_stmts.append(IRReturn(value=IRVar(name="__result")))
             else:
                 params = []
+                # An empty variant still returns the payload union by value.
+                initial = IRInitializerList(elements=[IRLiteral(text="0")]) if has_payload else None
                 body_stmts = [
-                    IRVarDecl(c_type=CType(text=name), name="__result", init=None),
+                    IRVarDecl(c_type=CType(text=name), name="__result", init=initial),
                     IRAssign(
                         target=IRFieldAccess(obj=IRVar(name="__result"), field="tag", arrow=False),
                         value=IRVar(name=f"{name}_{v.name}_TAG"),
