@@ -1609,6 +1609,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("LocalPeerCredentials", (
         BuiltinMemberSpec("namedPipeClientSid", "string", "method", (("unsigned long long", "pipe"),), "Returns the full account SID from the last message read on a Windows named pipe."),
+        BuiltinMemberSpec("peerUid", "long", "method", (("int", "descriptor"),), "Returns the peer's effective user ID, or -1 when the kernel cannot verify it."),
         BuiltinMemberSpec("peerUser", "int", "method", (("int", "descriptor"), ("unsigned long long*", "user"),), "Reads the user id of a connected Unix-domain socket's peer."),
     )),
     ("DNSResolver", (
@@ -1797,6 +1798,15 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("cloneFile", "FileCloneMethod", "method", (("string", "source"), ("string", "destination"), ("int", "mode"),), "Makes `destination` a copy of the regular file `source`, links followed, sharing the source's blocks where the file system can."),
         BuiltinMemberSpec("renameNoReplace", "RenameNoReplaceResult", "method", (("string", "source"), ("string", "destination"),), "Renames or moves an entry only when nothing is at `destination`."),
         BuiltinMemberSpec("revealInFileManager", "bool", "method", (("string", "path"),), "Shows a file or directory selected in the desktop's file manager: Finder on macOS, File Explorer on Windows, and on Linux the file manager that answers `org.freedesktop.FileManager1` on the session bus."),
+    )),
+    ("UnixFileDescriptors", (
+        BuiltinMemberSpec("attribute", "FileReadResult", "method", (("int", "descriptor"), ("string", "name"), ("int", "maximumBytes"),), "Reads a binary attribute from a held file or directory."),
+        BuiltinMemberSpec("setAttribute", "FileSystemError?", "method", (("int", "descriptor"), ("string", "name"), ("Bytes", "value"),), "Creates or replaces a binary attribute on a held file or directory."),
+        BuiltinMemberSpec("removeAttribute", "FileSystemError?", "method", (("int", "descriptor"), ("string", "name"),), "Removes a binary attribute from a held file or directory."),
+        BuiltinMemberSpec("seekHole", "FileExtentResult", "method", (("int", "descriptor"), ("long long", "offset"),), "Finds a hole without consuming the caller's file position."),
+        BuiltinMemberSpec("seekData", "FileExtentResult", "method", (("int", "descriptor"), ("long long", "offset"),), "Finds data without consuming the caller's file position."),
+        BuiltinMemberSpec("punchHole", "FileSystemError?", "method", (("int", "descriptor"), ("long long", "offset"), ("long long", "length"),), "Releases storage without changing file length."),
+        BuiltinMemberSpec("clone", "FileSystemError?", "method", (("int", "destination"), ("int", "source"),), "Clones the source into a writable destination without resolving either name."),
     )),
     ("ExactFileSnapshot", (
         BuiltinMemberSpec("validate", "FileSystemError?", "method", (("FileSnapshot", "expected"), ("FileSnapshotResult", "held"), ("string", "path"), ("string", "operation"),), "Compares a fresh snapshot with the expected one."),

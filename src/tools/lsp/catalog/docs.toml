@@ -12917,9 +12917,44 @@ name = "writeLine"
 doc = "Writes text and then \"\\n\"."
 
 [[members]]
+type = "FileExtentResult"
+name = "Err"
+doc = "Wraps a failed search."
+
+[[members]]
+type = "FileExtentResult"
+name = "Ok"
+doc = "Wraps the offset reported by the file system."
+
+[[members]]
+type = "FileExtentResult"
+name = "error"
+doc = "Why the search failed, including `FS_NOT_FOUND` when no such extent remains."
+
+[[members]]
+type = "FileExtentResult"
+name = "offset"
+doc = "The byte offset of the extent."
+
+[[members]]
+type = "FileExtentResult"
+name = "ok"
+doc = "Whether the file system found the requested extent."
+
+[[members]]
 type = "FileHandle"
 name = "adoptNativeState"
 doc = "Wraps a file a provider opened, and counts it as open."
+
+[[members]]
+type = "FileHandle"
+name = "attribute"
+doc = "Reads an extended attribute from the held object, including a zero-length value."
+
+[[members]]
+type = "FileHandle"
+name = "cloneFrom"
+doc = "Replaces this writable file's contents with a copy-on-write clone of the held source. Neither name is looked up. There is no fallback to copying bytes."
 
 [[members]]
 type = "FileHandle"
@@ -12939,7 +12974,7 @@ doc = "Whether the handle is open."
 [[members]]
 type = "FileHandle"
 name = "openExact"
-doc = "Opens a regular file for reading."
+doc = "Opens an existing regular file for reading and optionally writing."
 
 [[members]]
 type = "FileHandle"
@@ -12953,13 +12988,48 @@ doc = "The path the handle was opened with."
 
 [[members]]
 type = "FileHandle"
+name = "punchHole"
+doc = "Releases storage for a range of a writable file, preserving its length. File systems can require alignment or zero the partial blocks at either end."
+
+[[members]]
+type = "FileHandle"
 name = "readAt"
 doc = "Reads up to `maximumBytes` bytes at `offset`."
 
 [[members]]
 type = "FileHandle"
+name = "releaseExclusiveLease"
+doc = "Releases the advisory lock acquired through this handle. Closing also releases it."
+
+[[members]]
+type = "FileHandle"
+name = "removeAttribute"
+doc = "Removes an extended attribute from the held object."
+
+[[members]]
+type = "FileHandle"
+name = "seekData"
+doc = "Finds the first data at or after a byte offset."
+
+[[members]]
+type = "FileHandle"
+name = "seekHole"
+doc = "Finds the first hole at or after a byte offset, including the implicit hole at EOF."
+
+[[members]]
+type = "FileHandle"
+name = "setAttribute"
+doc = "Creates or replaces a binary extended attribute on the held object."
+
+[[members]]
+type = "FileHandle"
 name = "snapshot"
 doc = "The file as it is now, read through the handle."
+
+[[members]]
+type = "FileHandle"
+name = "tryExclusiveLease"
+doc = "Tries once to acquire an exclusive advisory lock on the held file. Other users must take the same lock. This does not prevent an ordinary open."
 
 [[members]]
 type = "FileHandleOpen"
@@ -26378,8 +26448,78 @@ doc = "Returns the full account SID from the last message read on a Windows name
 
 [[members]]
 type = "LocalPeerCredentials"
+name = "peerUid"
+doc = "Returns the peer's effective user ID, or -1 when the kernel cannot verify it."
+
+[[members]]
+type = "LocalPeerCredentials"
 name = "peerUser"
 doc = "Reads the user id of a connected Unix-domain socket's peer."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "accept"
+doc = "Accepts a waiting connection of the same user, or returns null."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "close"
+doc = "Closes once and discards pending data. A listener removes only the socket file it created."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "connect"
+doc = "Tries to connect once without waiting. Both the socket and its parent must be private to the effective user."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "flush"
+doc = "Tries to complete a partial stream write without waiting."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "flushWithin"
+doc = "Drains a previously accepted record before close, with one deadline for all remaining writes. Returns immediately if nothing is pending."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "isOpen"
+doc = "Whether the endpoint still owns its socket."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "listen"
+doc = "Listens at an absolute socket path with mode 0600. The final parent directory must belong to the caller. It is created or tightened to mode 0700. Use a dedicated directory."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "peerUid"
+doc = "Returns the effective UID of a verified peer, or -1 for a listener or closed endpoint."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "prepareDirectory"
+doc = "Prepares a dedicated private directory before its first endpoint opens. Creates the final directory if missing, or sets its mode to 0700 after verifying ownership on the opened directory."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "receive"
+doc = "Takes one complete record. An empty result means no complete record is waiting. Check isOpen to distinguish that from EOF or invalid input."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "receiveWithin"
+doc = "Waits up to the given number of milliseconds for a complete record. A timeout preserves any partial record for the next call."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "send"
+doc = "Offers one nonempty text record. False means this record was not accepted. The caller can retry on backpressure while the peer is open. A true result may leave a partial stream write for flush, wait or the next call to send or receive."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "wait"
+doc = "Waits for readable data, a waiting connection or a disconnected peer. A partial frame also counts as readable. Pending writes make progress during the wait."
 
 [[members]]
 type = "LocalSession"
@@ -29983,6 +30123,11 @@ doc = "Reads the requested pair into stereo spans with a positioned file read."
 
 [[members]]
 type = "PcmFileRegion"
+name = "decodeInto"
+doc = "Decodes a waveform block without registering a playback source."
+
+[[members]]
+type = "PcmFileRegion"
 name = "decodeRaw"
 doc = "Reads the requested pair directly into caller pointers with a positioned file read."
 
@@ -29995,6 +30140,16 @@ doc = "The file's original format."
 type = "PcmFileRegion"
 name = "frameCount"
 doc = "Frames available from the first sample of the region."
+
+[[members]]
+type = "PcmFileRegion"
+name = "frames"
+doc = "Source length for an offline waveform build."
+
+[[members]]
+type = "PcmFileRegion"
+name = "isCurrent"
+doc = "Checks for a replacement, edit or removal since the region was opened."
 
 [[members]]
 type = "PcmFileRegion"
@@ -42878,6 +43033,11 @@ doc = "Lets the next registration reuse this slot after the last job."
 
 [[members]]
 type = "StreamingDecoderSlot"
+name = "isCurrent"
+doc = "Inspect the file outside the decoder lock. Custom decoders use the registration key to identify the current revision."
+
+[[members]]
+type = "StreamingDecoderSlot"
 name = "references"
 doc = "Live registrations plus queued or running jobs."
 
@@ -43060,6 +43220,11 @@ doc = "Length in source frames."
 type = "StreamingSource"
 name = "invalidate"
 doc = "Releases all blocks and rejects old decodes still in flight."
+
+[[members]]
+type = "StreamingSource"
+name = "isCurrent"
+doc = "Checks the registration and, for PCM, the underlying file revision."
 
 [[members]]
 type = "StreamingSource"
@@ -59865,6 +60030,41 @@ doc = "Returns the canonically composed spelling of the input (NFC)."
 type = "Unicode"
 name = "nfd"
 doc = "Returns the canonically decomposed spelling of the input (NFD)."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "attribute"
+doc = "Reads a binary attribute from a held file or directory."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "clone"
+doc = "Clones the source into a writable destination without resolving either name."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "punchHole"
+doc = "Releases storage without changing file length."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "removeAttribute"
+doc = "Removes a binary attribute from a held file or directory."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "seekData"
+doc = "Finds data without consuming the caller's file position."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "seekHole"
+doc = "Finds a hole without consuming the caller's file position."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "setAttribute"
+doc = "Creates or replaces a binary attribute on a held file or directory."
 
 [[members]]
 type = "UnixShell"

@@ -1,4 +1,4 @@
-btrc-symbols 1 f23b5bc2-8582275-528
+btrc-symbols 1 694a52a9-8601595-529
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -992,6 +992,7 @@ FS_UNSUPPORTED	System/FileSystem/FileSystemTypes.btrc
 FS_WRONG_TYPE	System/FileSystem/FileSystemTypes.btrc
 File	System/FileSystem/IO.btrc
 FileCloneMethod	System/FileSystem/FileSystem.btrc
+FileExtentResult	System/FileSystem/FileSystemTypes.btrc
 FileHandle	System/FileSystem/FileSystemHandles.btrc
 FileHandleOpen	System/FileSystem/FileSystemHandles.btrc
 FileKind	System/FileSystem/IO.btrc
@@ -1821,6 +1822,7 @@ IVirtualTableSource	UI/Scroll/VirtualTable.btrc
 IVirtualTimelineRuler	UI/Scroll/VirtualTimeline.btrc
 IVirtualTimelineSource	UI/Scroll/VirtualTimeline.btrc
 IVirtualTreeSource	UI/Scroll/VirtualTree.btrc
+IWaveformSource	Media/Transport/StreamingCache.btrc
 IWebMessageHandler	UI/Native/IWebView.btrc
 IWebNavigationHandler	UI/Native/IWebView.btrc
 IWebView	UI/Native/IWebView.btrc
@@ -2046,6 +2048,7 @@ LocalChannelReadKind	Net/IPC/LocalApplicationChannel.btrc
 LocalChannelReadResult	Net/IPC/LocalApplicationChannel.btrc
 LocalChannelSocket	Net/IPC/LocalApplicationChannel.btrc
 LocalPeerCredentials	Net/IPC/LocalPeerCredentials.btrc
+LocalRecordChannel	Net/IPC/LocalRecordChannel.btrc
 LocalSession	Net/IPC/LocalSession.btrc
 LocalSessionEvent	Net/IPC/LocalSession.btrc
 LocalSessionEventKind	Net/IPC/LocalSession.btrc
@@ -4009,6 +4012,7 @@ UnavailableView	UI/Native/Unavailable/Views.btrc
 UnavailableViews	UI/Native/Unavailable/Views.btrc
 UndoHistory	Core/Commands/UndoHistory.btrc
 Unicode	Core/Text/Unicode.btrc
+UnixFileDescriptors	System/FileSystem/FileSystemHandles.btrc
 UnixShell	System/Process/ChildProcess.btrc
 UnreportedAudioDeviceChanges	Media/Audio/AudioDevice.btrc
 Updated	UI/Native/ZoomGridInteraction.btrc
