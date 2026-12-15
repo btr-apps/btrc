@@ -112,8 +112,9 @@ int btrcStreamSetBudget(BtrcStreamCacheRef cache, long long bytes) {
         if (samples > SIZE_MAX / sizeof(float)) { return 0; }
         float *chunk = malloc(samples * sizeof(float));
         if (!chunk) { return 0; }
-        /* Commit pages on the control thread, including after a live grow. */
-        for (size_t i = 0; i < samples; i += 1024) { ((volatile float *)chunk)[i] = 0.0f; }
+        /* Reserve stable addresses here. The I/O worker first touches the
+         * samples when decoding. Complete publishes only full decodes, and
+         * readers never copy beyond the source extent. */
         for (int i = 0; i < n; i++) {
             StreamBlock *block = &cache->slots[cache->allocated];
             atomic_init(&block->identity, 0);

@@ -69,7 +69,9 @@ long long btrcStreamMetric(BtrcStreamGroupRef group, int metric);
 /* One pass acquires up to 'limit' new block leases. For each returned slot
  * submit a TASK_IO job, then call Complete once on poll, including cancelled
  * jobs. Rescore pending jobs on every pass. A negative deadline means drop.
- * Job views are stable until Complete. Only the assigned worker writes them. */
+ * Job views are stable until Complete. The assigned worker must fill both
+ * channels for JobFrames frames before reporting success. Unwritten samples
+ * may be uncommitted or contain a previous block. */
 int btrcStreamPlan(BtrcStreamCacheRef cache, int limit);
 int btrcStreamSlot(BtrcStreamCacheRef cache, int index);
 long long btrcStreamDeadline(BtrcStreamCacheRef cache, int slot);

@@ -67,6 +67,35 @@ static void pcm(void) {
     CHECK(!remove(path));
 }
 
+static void firstDecode(void) {
+    BtrcStreamCacheRef cache = btrcStreamOpen(BYTES, 2 * BYTES, FRAMES, 0);
+    BtrcStreamGroupRef group = btrcStreamGroupOpen(cache, FRAMES);
+    BtrcStreamSourceRef source = btrcStreamSourceOpen(cache, "partial", FRAMES + 1, 1);
+    BtrcStreamReaderRef reader = btrcStreamReaderOpen(group, source);
+    CHECK(reader && btrcStreamWindow(group, 0, 0));
+    spans(group, source, 0, FRAMES + 1);
+    CHECK(btrcStreamPlan(cache, 1) == 1);
+    int slot = btrcStreamSlot(cache, 0);
+    float left[2] = {1, 1}, right[2] = {1, 1};
+    /* An indexed but untouched slot must not expose either plane. */
+    CHECK(!btrcStreamRead(reader, 0, left, right, 2));
+    CHECK(left[0] == 0 && right[1] == 0);
+    btrcStreamJobChannel(cache, slot, 0)[0] = 42;
+    btrcStreamJobChannel(cache, slot, 1)[0] = -42;
+    btrcStreamComplete(cache, slot, 1);
+    CHECK(btrcStreamReadRange(reader, 0, left, right, 2) == 2 && left[0] == 0 && right[0] == 0);
+    CHECK(fill(cache) == 1);
+    /* Reuse a full slot for a one-frame tail. Its old suffix stays hidden. */
+    btrcStreamSetPlayhead(group, FRAMES, 1.0);
+    CHECK(btrcStreamPlan(cache, 1) == 1 && btrcStreamSlot(cache, 0) == slot);
+    CHECK(btrcStreamJobFrames(cache, slot) == 1);
+    CHECK(!btrcStreamRead(reader, FRAMES, left, right, 2) && left[0] == 0 && right[0] == 0);
+    complete(cache, slot);
+    CHECK(btrcStreamRead(reader, FRAMES, left, right, 2) == 1);
+    CHECK(left[0] == 100 + FRAMES && right[0] == -left[0] && left[1] == 0 && right[1] == 0);
+    btrcStreamClose(cache);
+}
+
 static void seekRequests(void) {
     BtrcStreamCacheRef cache = btrcStreamOpen(5 * BYTES, 5 * BYTES, FRAMES, 0);
     BtrcStreamGroupRef group = btrcStreamGroupOpen(cache, FRAMES);
@@ -405,6 +434,7 @@ static void reuse(void) {
 
 int main(void) {
     pcm();
+    firstDecode();
     sharing();
     seekRequests();
     publication();
