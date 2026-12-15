@@ -721,10 +721,10 @@ EM_JS(void, btrcJsInstallStyles, (void), {
 		"@media (prefers-color-scheme:dark){[data-btrc-theme=\"system\"]{--btrc-bg:#1c1c1e;--btrc-fg:#f5f5f7;--btrc-surface:#2c2c2e;--btrc-border:#48484a;}}" +
 		".btrc-menubar{position:fixed;top:0;left:0;right:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--btrc-surface,#f0f0f2);color:var(--btrc-fg,#1d1d1f);border-bottom:1px solid var(--btrc-border,#d2d2d7);font:13px system-ui,-apple-system,sans-serif;z-index:9000;user-select:none;}" +
 		".btrc-menubar-btn{position:relative;padding:3px 10px;border-radius:4px;cursor:default;}" +
-		".btrc-menubar-btn:hover,.btrc-menubar-btn[aria-expanded=\"true\"]{background:var(--btrc-accent,#0a84ff);color:#fff;}" +
+		".btrc-menubar-btn:hover,.btrc-menubar-btn:focus-visible,.btrc-menubar-btn[aria-expanded=\"true\"]{background:var(--btrc-accent,#0a84ff);color:#fff;}" +
 		".btrc-menu-popup,.btrc-context-menu{position:fixed;min-width:180px;padding:4px 0;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);border:1px solid var(--btrc-border,#c8c8cc);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,0.22);font:13px system-ui,-apple-system,sans-serif;z-index:10000;user-select:none;}" +
 		".btrc-menu-item{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:5px 12px;cursor:default;position:relative;white-space:nowrap;}" +
-		".btrc-menu-item:hover:not([aria-disabled=\"true\"]){background:var(--btrc-accent,#0a84ff);color:#fff;}" +
+		".btrc-menu-item:focus,.btrc-menu-item:hover:not([aria-disabled=\"true\"]){background:var(--btrc-accent,#0a84ff);color:#fff;}" +
 		".btrc-menu-item[aria-disabled=\"true\"]{opacity:0.42;pointer-events:none;}" +
 		".btrc-menu-check{display:inline-block;width:14px;text-align:center;}" +
 		".btrc-menu-shortcut{margin-left:auto;opacity:0.72;font-size:12px;}" +
@@ -1116,10 +1116,10 @@ EM_JS(void, btrcJsInstallPickerDownloadHelper, (void), {
 	}
 });
 
-EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
+EM_JS(void, btrcJsInstallMenuNavigation, (void), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
 	var w = window.__btrcWebDom;
-	if (w.buildMenuPopup) return;
+	if (w.bindMenuKeys) return;
 	w.clampPopup = function(el, x, y) {
 		el.style.left = Math.max(0, x) + "px";
 		el.style.top = Math.max(0, y) + "px";
@@ -1138,25 +1138,66 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 			w.openTopMenu.setAttribute("aria-expanded", "false");
 			w.openTopMenu = null;
 		}
-		if (w.contextMenuEl) {
-			if (w.contextMenuEl.parentNode) w.contextMenuEl.parentNode.removeChild(w.contextMenuEl);
-			w.contextMenuEl = null;
-			var cid = w.contextMenuId;
-			w.contextMenuId = 0;
-			if (notifyContext && cid > 0 && typeof Module !== "undefined" && Module._btrcWebDomMenuDismissedFromJs) {
-				Module._btrcWebDomMenuDismissedFromJs(cid);
-			}
+		var cid = w.contextMenuId, back = w.menuReturnFocus;
+		if (w.contextMenuEl && w.contextMenuEl.parentNode) w.contextMenuEl.parentNode.removeChild(w.contextMenuEl);
+		w.contextMenuEl = null;
+		w.contextMenuId = 0;
+		w.menuReturnFocus = null;
+		if (back && back.isConnected && document.activeElement === document.body) back.focus({preventScroll:true});
+		if (notifyContext && cid > 0 && typeof Module !== "undefined" && Module._btrcWebDomMenuDismissedFromJs) {
+			Module._btrcWebDomMenuDismissedFromJs(cid);
 		}
 	};
-	w.buildMenuPopup = function(menuId, items, parentRow, isContext) {
+	w.bindMenuKeys = function(box, rows, opener) {
+		box.tabIndex = -1;
+		box.focusItem = function(last) {
+			(rows[last ? rows.length - 1 : 0] || box).focus();
+		};
+		box.addEventListener("keydown", function(ev) {
+			if (!box.isConnected) return;
+			var key = ev.key, row = document.activeElement, index = row.menuIndex;
+			if (key === "Tab") {
+				ev.stopPropagation();
+				w.closeAllPopups(true);
+				return;
+			}
+			if (key === "Escape" || (key === "ArrowLeft" && opener)) {
+				if (opener) {
+					opener.parentNode.closeChild();
+					opener.focus();
+				} else w.closeAllPopups(true);
+			} else if (key === "ArrowUp" || key === "ArrowDown") {
+				if (index === undefined) box.focusItem(key === "ArrowUp");
+				else rows[(index + (key === "ArrowUp" ? -1 : 1) + rows.length) % rows.length].focus();
+			} else if (key === "Home" || key === "End") {
+				box.focusItem(key === "End");
+			} else if (key === "Enter" || key === " " || key === "ArrowRight") {
+				if (index >= 0 && (key !== "ArrowRight" || row.getAttribute("aria-haspopup"))) row.click();
+			} else return;
+			ev.preventDefault();
+			ev.stopPropagation();
+		});
+	};
+});
+
+EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) return;
+	var w = window.__btrcWebDom;
+	if (w.buildMenuPopup) return;
+	w.buildMenuPopup = function(menuId, items, parentRow, isContext, opener) {
 		var box = document.createElement("div");
 		box.setAttribute("role", "menu");
 		box.className = isContext ? "btrc-context-menu" : "btrc-menu-popup";
-		var childPopup = null;
-		function closeChild() {
-			if (childPopup && childPopup.parentNode) childPopup.parentNode.removeChild(childPopup);
+		var rows = [], childPopup = null;
+		box.opener = opener;
+		w.bindMenuKeys(box, rows, opener);
+		box.closeChild = function() {
+			if (!childPopup) return;
+			childPopup.closeChild();
+			childPopup.opener.setAttribute("aria-expanded", "false");
+			if (childPopup.parentNode) childPopup.parentNode.removeChild(childPopup);
 			childPopup = null;
-		}
+		};
 		for (var i = 0; i < items.length; i++) {
 			var it = items[i];
 			if (it.parentRow !== parentRow) continue;
@@ -1171,7 +1212,19 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 				var row = document.createElement("div");
 				row.setAttribute("role", item.checked ? "menuitemcheckbox" : "menuitem");
 				row.className = "btrc-menu-item";
+				row.setAttribute("aria-label", item.title);
 				if (!item.enabled) row.setAttribute("aria-disabled", "true");
+				else {
+					row.tabIndex = -1;
+					row.menuIndex = rows.length;
+					rows.push(row);
+					row.addEventListener("focus", function() {
+						if (childPopup && childPopup.opener !== row) box.closeChild();
+					});
+					row.addEventListener("mousemove", function() {
+						if (document.activeElement !== row) row.focus();
+					});
+				}
 				if (item.checked) row.setAttribute("aria-checked", "true");
 				var chk = document.createElement("span");
 				chk.className = "btrc-menu-check";
@@ -1185,14 +1238,22 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 					arr.className = "btrc-menu-shortcut";
 					arr.textContent = String.fromCharCode(0x25B8);
 					row.appendChild(arr);
-					row.addEventListener("mouseenter", function() {
-						closeChild();
-						if (!item.enabled) return;
-						childPopup = w.buildMenuPopup(menuId, items, rowIndex + 1, false);
-						document.body.appendChild(childPopup);
-						var r = row.getBoundingClientRect();
-						w.clampPopup(childPopup, r.right - 2, r.top);
-					});
+					row.setAttribute("aria-haspopup", "menu");
+					row.setAttribute("aria-expanded", "false");
+					function openChild(ev) {
+						if (!item.enabled || !box.isConnected) return;
+						if (!childPopup || childPopup.opener !== row) {
+							box.closeChild();
+							childPopup = w.buildMenuPopup(menuId, items, rowIndex + 1, false, row);
+							row.setAttribute("aria-expanded", "true");
+							document.body.appendChild(childPopup);
+							var r = row.getBoundingClientRect();
+							w.clampPopup(childPopup, r.right - 2, r.top);
+						}
+						if (ev.type === "click") childPopup.focusItem();
+					}
+					row.addEventListener("mouseenter", openChild);
+					row.addEventListener("click", openChild);
 				} else {
 					if (item.shortcut) {
 						var sc = document.createElement("span");
@@ -1200,10 +1261,10 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 						sc.textContent = item.shortcut;
 						row.appendChild(sc);
 					}
-					row.addEventListener("mouseenter", closeChild);
+					row.addEventListener("mouseenter", box.closeChild);
 					row.addEventListener("click", function(ev) {
 						ev.stopPropagation();
-						if (!item.enabled) return;
+						if (!item.enabled || !box.isConnected) return;
 						w.closeAllPopups(false);
 						if (typeof Module !== "undefined" && Module._btrcWebDomMenuActivatedFromJs) {
 							Module._btrcWebDomMenuActivatedFromJs(menuId, rowIndex);
@@ -1239,15 +1300,28 @@ EM_JS(void, btrcJsInstallMenuPresenters, (void), {
 				btn.setAttribute("aria-expanded", "false");
 				btn.className = "btrc-menubar-btn";
 				btn.textContent = item.title;
-				function openDrop() {
-					w.closeAllPopups(false);
+				if (!item.enabled) btn.setAttribute("aria-disabled", "true");
+				else btn.tabIndex = 0;
+				function openDrop(last) {
+					if (!item.enabled) return;
+					w.closeAllPopups(true);
+					w.menuReturnFocus = document.activeElement === document.body ? btn : document.activeElement;
 					w.openTopMenu = btn;
 					btn.setAttribute("aria-expanded", "true");
 					var popup = w.buildMenuPopup(menuId, model.items, rowIndex + 1, false);
 					document.body.appendChild(popup);
 					var r = btn.getBoundingClientRect();
 					w.clampPopup(popup, r.left, r.bottom + 1);
+					popup.focusItem(last);
 				}
+				/* Mouse-opened Edit commands must return to the active editor. */
+				btn.addEventListener("mousedown", function(ev) { ev.preventDefault(); });
+				btn.addEventListener("keydown", function(ev) {
+					if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+					ev.preventDefault();
+					ev.stopPropagation();
+					openDrop(ev.key === "ArrowUp");
+				});
 				btn.addEventListener("click", function(ev) {
 					ev.stopPropagation();
 					if (w.openTopMenu === btn) w.closeAllPopups(false);
@@ -1279,6 +1353,8 @@ EM_JS(void, btrcJsInstallMenuPresenters, (void), {
 		w.clampPopup(box, ox + x, oy + y);
 		w.contextMenuEl = box;
 		w.contextMenuId = menuId;
+		w.menuReturnFocus = document.activeElement === document.body ? anchor : document.activeElement;
+		box.focusItem();
 	};
 });
 
@@ -1686,6 +1762,7 @@ static void btrcJsDomInit(void) {
 	btrcJsInstallPickerFsHelpers();
 	btrcJsInstallPickerFileApis();
 	btrcJsInstallPickerDownloadHelper();
+	btrcJsInstallMenuNavigation();
 	btrcJsInstallMenuPopupBuilder();
 	btrcJsInstallMenuPresenters();
 	btrcJsInstallGestureBindings();

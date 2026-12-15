@@ -19,6 +19,7 @@ from src.compiler.python.frontend import sources as frontend_sources
 from src.runtime.link_plan.native_plan import NativePlanBuilder, TargetToolchain
 from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT
+from tests.harness.webgpu_browser import WebToolchain, run_script
 
 REPO = Path(__file__).resolve().parents[3]
 WEB_DIR = REPO / "src/stdlib/UI/Native/Web"
@@ -261,6 +262,7 @@ class FakeElement {{
     for (const fn of (this.listeners.get(ev) || [])) fn({{ stopPropagation() {{}}, preventDefault() {{}}, ...payload }});
   }}
   getBoundingClientRect() {{ return {{ left: 20, top: 30, right: 200, bottom: 58, width: 180, height: 28 }}; }}
+  focus() {{ document.activeElement = this; }}
   showModal() {{ this.open = true; }}
   close() {{ this.open = false; }}
   click() {{ this._clicked = true; }}
@@ -350,6 +352,7 @@ btrcJsDomInitListeners();
 btrcJsInstallPickerFsHelpers();
 btrcJsInstallPickerFileApis();
 btrcJsInstallPickerDownloadHelper();
+btrcJsInstallMenuNavigation();
 btrcJsInstallMenuPopupBuilder();
 btrcJsInstallMenuPresenters();
 btrcJsInstallElementBindings();
@@ -436,6 +439,130 @@ console.log("NODE_JS_HARNESS_PASS");
     executed = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert executed.returncode == 0, executed.stdout + executed.stderr
     assert "NODE_JS_HARNESS_PASS" in executed.stdout
+
+
+def test_web_dom_menu_keyboard(tmp_path: Path) -> None:
+    """Drive the provider's button and menus with Chrome keys, then read its native event queue."""
+    toolchain = WebToolchain.require()
+    probe = tmp_path / "menu.c"
+    probe.write_text(
+        r"""
+#include "WebDom.h"
+#include <emscripten.h>
+#include <stdio.h>
+
+static int button, menu;
+EMSCRIPTEN_KEEPALIVE void dispatch(void) {
+    for (int kind; (kind = btrcWebDomPollEvent()) != BTRC_WEB_DOM_EVENT_NONE;) {
+        if (kind == BTRC_WEB_DOM_EVENT_CLICK && btrcWebDomEventTarget() == button) {
+            btrcWebDomMenuShowContext(menu, button, 0, 30);
+        } else if (kind == BTRC_WEB_DOM_EVENT_MENU_CHOSEN) {
+            printf("chosen %d %d\n", btrcWebDomEventTarget(), btrcWebDomEventIntData());
+        } else if (kind == BTRC_WEB_DOM_EVENT_MENU_DISMISSED) {
+            printf("dismissed %d\n", btrcWebDomEventTarget());
+        }
+    }
+}
+EMSCRIPTEN_KEEPALIVE void cancel(void) { btrcWebDomMenuDestroy(menu); }
+
+int main(void) {
+    btrcWebDomInit();
+    int bar = btrcWebDomMenuCreate(71, true);
+    int file = btrcWebDomMenuAddItem(bar, 0, BTRC_WEB_DOM_MENU_ITEM_SUBMENU, 0, "File", true, false, "", 0, "", 0);
+    btrcWebDomMenuAddItem(bar, file, BTRC_WEB_DOM_MENU_ITEM_ACTION, 4, "Save", true, false, "", 0, "", 0);
+    btrcWebDomMenuInstallBar(bar);
+    button = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_BUTTON, "More actions");
+    btrcWebDomElementMountRoot(button, true);
+    menu = btrcWebDomMenuCreate(72, false);
+    btrcWebDomMenuAddItem(menu, 0, BTRC_WEB_DOM_MENU_ITEM_ACTION, 1, "Disabled", false, false, "", 0, "", 0);
+    btrcWebDomMenuAddItem(menu, 0, BTRC_WEB_DOM_MENU_ITEM_ACTION, 2, "Loop", true, true, "", 0, "", 0);
+    btrcWebDomMenuAddItem(menu, 0, BTRC_WEB_DOM_MENU_ITEM_SEPARATOR, 0, "", false, false, "", 0, "", 0);
+    int sub = btrcWebDomMenuAddItem(menu, 0, BTRC_WEB_DOM_MENU_ITEM_SUBMENU, 0, "Speed", true, false, "", 0, "", 0);
+    btrcWebDomMenuAddItem(menu, sub, BTRC_WEB_DOM_MENU_ITEM_ACTION, 3, "Normal", true, false, "", 0, "", 0);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    built = subprocess.run(
+        [
+            toolchain.emcc,
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{WEB_DIR}",
+            f"-I{WEB_DIR.parent}",
+            str(probe),
+            *ProviderSources.of("web-wasm32", WEB_APPLICATION).sources,
+            "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8",
+            "-o",
+            str(tmp_path / "menu.js"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=TOOL_TIMEOUT,
+    )
+    assert built.returncode == 0, built.stderr
+
+    def drive(devtools, url):
+        devtools.open(url)
+        devtools.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        devtools.wait_for("!!document.querySelector('button')")
+
+        def press(key, code, expected):
+            for kind in ("keyDown", "keyUp"):
+                event = {
+                    "type": kind,
+                    "key": key,
+                    "code": "Space" if key == " " else key,
+                    "windowsVirtualKeyCode": code,
+                }
+                if kind == "keyDown" and key in ("Enter", " "):
+                    event["text"] = "\r" if key == "Enter" else " "
+                devtools.send("Input.dispatchKeyEvent", event)
+            devtools.evaluate("Module._dispatch()")
+            assert devtools.evaluate("document.activeElement.matches(" + json.dumps(expected) + ")"), (
+                key,
+                devtools.evaluate("document.activeElement.outerHTML"),
+            )
+
+        loop = '[role=menuitemcheckbox][aria-checked=true][aria-label="Loop"]'
+        speed = '[role=menuitem][aria-haspopup=menu][aria-label="Speed"]'
+        normal = '[role=menuitem][aria-label="Normal"]'
+        press("Tab", 9, "[role=menubar] [role=menuitem]")
+        press("ArrowDown", 40, '[role=menuitem][aria-label="Save"]')
+        press("Escape", 27, "[role=menubar] [role=menuitem][aria-expanded=false]")
+        press("Tab", 9, "button")
+        press("Enter", 13, loop)
+        # A click in the popup padding focuses the menu itself.
+        devtools.evaluate("document.activeElement.parentElement.focus()")
+        press("ArrowUp", 38, speed)
+        press("ArrowDown", 40, loop)
+        press("End", 35, speed)
+        press("Home", 36, loop)
+        press("ArrowDown", 40, speed)
+        press("ArrowRight", 39, normal)
+        press("ArrowLeft", 37, speed)
+        press("Enter", 13, normal)
+        press("Escape", 27, speed)
+        press("Escape", 27, "button")
+        press(" ", 32, loop)
+        press("ArrowDown", 40, speed)
+        press("ArrowRight", 39, normal)
+        press("Enter", 13, "button")
+        press("Enter", 13, loop)
+        press(" ", 32, "button")
+        press("Enter", 13, loop)
+        devtools.evaluate(
+            "window.stale = document.activeElement; Module._cancel(); window.stale.click(); Module._dispatch()"
+        )
+        assert devtools.evaluate("document.activeElement.matches('button') && !document.querySelector('[role=menu]')")
+        devtools.evaluate("btrcReport(0, null)")
+
+    report = run_script(toolchain, tmp_path, "menu.js", timeout=30, devtools=drive)
+    assert report.status == 0, report
+    assert report.output == ("dismissed 72", "chosen 72 3", "chosen 72 2")
 
 
 def test_web_dom_c11_runtime_pickers_menus_raster_capture_and_styling(tmp_path: Path) -> None:
