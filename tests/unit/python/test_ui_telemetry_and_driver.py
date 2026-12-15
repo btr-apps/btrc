@@ -409,8 +409,7 @@ int inspectSnapshots() {
 	group.setVisible(true);
 	print(UIAppDriver.executeJsonCommand(inspect));
 
-	/* A child beyond the provider's recursion limit invalidates the
-	 * whole snapshot, including siblings already serialized. */
+	// Exceeding the depth limit must also discard siblings already serialized.
 	IContainer branch = root;
 	for (int level = 0; level <= 32; level++) {
 		var next = GUI.createContainer();
