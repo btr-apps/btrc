@@ -80,6 +80,7 @@ extern "C" {
 #define BTRC_GPU_RENDER_STAGES_API 1u
 /* The optional indirect callback extends the version 1 table by size. */
 #define BTRC_GPU_MESH_INDIRECT_API 1u
+#define BTRC_GPU_TEXTURE_ATOMIC_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 32u
@@ -161,7 +162,8 @@ typedef enum BtrcGpuFeature {
     BTRC_GPU_FEATURE_SHARED_TEXTURE = 1u << 11,   /* externally shareable textures (IOSurface / DMA-BUF) */
     BTRC_GPU_FEATURE_GEOMETRY = 1u << 12,        /* vertex -> geometry -> rasterization */
     BTRC_GPU_FEATURE_MESH = 1u << 13,            /* optional object -> mesh -> rasterization */
-    BTRC_GPU_FEATURE_MESH_INDIRECT = 1u << 14    /* GPU-buffer grid dimensions for mesh draws */
+    BTRC_GPU_FEATURE_MESH_INDIRECT = 1u << 14,   /* GPU-buffer grid dimensions for mesh draws */
+    BTRC_GPU_FEATURE_TEXTURE_ATOMIC = 1u << 15   /* atomic operations on 2D R32_UINT/SINT storage textures */
 } BtrcGpuFeature;
 
 typedef enum BtrcGpuStage {
@@ -208,7 +210,7 @@ typedef enum BtrcGpuAccess {
 
 typedef enum BtrcGpuBindingFlag {
     BTRC_GPU_BINDING_ELEMENT_INDEXED = 1u << 0, /* indexed by ElementIndex.index unguarded */
-    BTRC_GPU_BINDING_ATOMIC = 1u << 1           /* elements are Atomic<T> */
+    BTRC_GPU_BINDING_ATOMIC = 1u << 1           /* Atomic<T> buffer or read/write TEXTURE_ATOMIC binding */
 } BtrcGpuBindingFlag;
 
 typedef enum BtrcGpuTextureDimension {
@@ -298,7 +300,11 @@ typedef enum BtrcGpuTextureUsage {
     BTRC_GPU_TEXTURE_STORAGE = 1u << 1,
     BTRC_GPU_TEXTURE_RENDER_TARGET = 1u << 2,
     BTRC_GPU_TEXTURE_COPY_SOURCE = 1u << 3,
-    BTRC_GPU_TEXTURE_COPY_DESTINATION = 1u << 4
+    BTRC_GPU_TEXTURE_COPY_DESTINATION = 1u << 4,
+    /* Combine with STORAGE on a private, single-sample 2D R32_UINT/SINT
+     * texture. The shader requires FEATURE_TEXTURE_ATOMIC and marks each
+     * such storage binding BINDING_ATOMIC with its exact texel format. */
+    BTRC_GPU_TEXTURE_ATOMIC = 1u << 5
 } BtrcGpuTextureUsage;
 
 typedef enum BtrcGpuFilter {

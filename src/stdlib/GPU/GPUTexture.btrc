@@ -38,6 +38,8 @@ const int GPU_TEXTURE_USE_STORAGE = 2;
 const int GPU_TEXTURE_USE_RENDER_TARGET = 4;
 /// Allows a command batch to copy texels from this texture.
 const int GPU_TEXTURE_USE_COPY_SOURCE = 8;
+/// Enables atomic access when combined with STORAGE on a 2D R32_UINT or R32_SINT texture.
+const int GPU_TEXTURE_USE_ATOMIC = 32;
 
 /// Converts between public and native texel formats and handles byte and floating-point encodings.
 ///
@@ -192,7 +194,7 @@ class GPUTextureStorage {
 	/// Allocates native texture storage using the given extents, format, mip levels, sample count and usage.
 	class GPUTextureStorage create(GPUDevice device, uint32_t dimension, int width, int height, int depthOrLayers, GPUTextureFormat format, int usage, bool linearFilter, int mipLevels, int sampleCount) {
 		if (width <= 0 || height <= 0 || depthOrLayers <= 0) { throw f"GPU texture of {width} x {height} x {depthOrLayers} texels has an empty edge"; }
-		if (usage <= 0 || usage > 15) { throw "GPU texture usage must combine the GPU_TEXTURE_USE constants"; }
+		if (usage <= 0 || (usage & ~(15 | GPU_TEXTURE_USE_ATOMIC)) != 0) { throw "GPU texture usage must combine the GPU_TEXTURE_USE constants"; }
 		if (mipLevels <= 0) { throw "GPU texture needs at least one mip level"; }
 		BtrcGpuTextureDescriptor descriptor;
 		memset(&descriptor, 0, sizeof(BtrcGpuTextureDescriptor));

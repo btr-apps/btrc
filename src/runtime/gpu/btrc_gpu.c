@@ -94,9 +94,9 @@
 /* ------------------------------------------------------------------ */
 
 #define FRONT_MAX_RESOURCES (3u * BTRC_GPU_MAX_BINDING_SLOTS)
-#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_MESH_INDIRECT << 1) - 1u))
+#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_TEXTURE_ATOMIC << 1) - 1u))
 #define FRONT_BUFFER_USAGE_MASK ((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))
-#define FRONT_TEXTURE_USAGE_MASK ((uint32_t)((BTRC_GPU_TEXTURE_COPY_DESTINATION << 1) - 1u))
+#define FRONT_TEXTURE_USAGE_MASK ((uint32_t)((BTRC_GPU_TEXTURE_ATOMIC << 1) - 1u))
 
 typedef struct FrontSpecializedShader {
     BtrcGpuShaderDescriptor descriptor;
@@ -581,6 +581,7 @@ static const char* front_feature_name(uint32_t feature) {
     case BTRC_GPU_FEATURE_GEOMETRY: return "GEOMETRY";
     case BTRC_GPU_FEATURE_MESH: return "MESH";
     case BTRC_GPU_FEATURE_MESH_INDIRECT: return "MESH_INDIRECT";
+    case BTRC_GPU_FEATURE_TEXTURE_ATOMIC: return "TEXTURE_ATOMIC";
     default: return "an unknown feature";
     }
 }
@@ -1163,6 +1164,10 @@ static const BtrcGpuBindingDescriptor* front_find_binding_for_resource(const Btr
     return fallback;
 }
 
+static bool front_texture_atomic_format(uint32_t format) {
+    return format == BTRC_GPU_FORMAT_R32_UINT || format == BTRC_GPU_FORMAT_R32_SINT;
+}
+
 /* Everything about a descriptor that does not depend on a call. Run once per
  * pipeline, so a dispatch through a cached pipeline pays for none of it. */
 static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDescriptor* shader, uint32_t stage, BtrcGpuError* error) {
@@ -1259,6 +1264,13 @@ static bool front_check_shader(const FrontDevice* device, const BtrcGpuShaderDes
         case BTRC_GPU_BINDING_SAMPLED_TEXTURE:
             if (!front_in_range(binding->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS) || !front_in_range(binding->sampleType, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_SAMPLE_DEPTH)) {
                 return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture parameter '%.60s' has dimension %u and sample type %u, which do not exist", name, parameter, (unsigned)binding->dimension, (unsigned)binding->sampleType);
+            }
+            if ((binding->flags & BTRC_GPU_BINDING_ATOMIC) != 0u &&
+                (binding->kind != BTRC_GPU_BINDING_STORAGE_TEXTURE || binding->access != BTRC_GPU_ACCESS_READ_WRITE ||
+                 (shader->requiredFeatures & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u ||
+                 binding->dimension != BTRC_GPU_TEXTURE_2D || !front_texture_atomic_format(binding->format) ||
+                 binding->sampleType != front_format_sample_type(binding->format))) {
+                return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': atomic texture '%.60s' needs TEXTURE_ATOMIC and a read/write 2D R32_UINT or R32_SINT storage binding", name, parameter);
             }
             if (binding->format != BTRC_GPU_FORMAT_UNDEFINED && !front_format_valid(binding->format)) {
                 return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture parameter '%.60s' names format %u, which does not exist", name, parameter, (unsigned)binding->format);
@@ -2116,6 +2128,16 @@ BtrcGpuTexture* btrc_gpu_texture_create(BtrcGpuDevice* handle, const BtrcGpuText
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "depth GPU texture '%.60s' cannot be a storage texture or a 3D texture", label);
         return NULL;
     }
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
+        if ((descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) == 0u || descriptor->dimension != BTRC_GPU_TEXTURE_2D || !front_texture_atomic_format(descriptor->format)) {
+            front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "atomic GPU texture '%.60s' needs 2D R32_UINT or R32_SINT storage", label);
+            return NULL;
+        }
+        if ((device->info.features & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u) {
+            front_fail(error, BTRC_GPU_UNSUPPORTED, "GPU texture '%.60s' requires TEXTURE_ATOMIC", label);
+            return NULL;
+        }
+    }
     backend = device->driver->texture_create(device->backend, descriptor, error);
     if (backend == NULL) { return NULL; }
     texture = (FrontTexture*)calloc(1u, sizeof *texture);
@@ -2266,6 +2288,10 @@ BtrcGpuTexture* btrc_gpu_texture_create_shared(BtrcGpuDevice* handle, const Btrc
     }
     if (descriptor->usage == 0u || (descriptor->usage & ~FRONT_TEXTURE_USAGE_MASK) != 0u) {
         front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' has usage 0x%x; at least one existing usage is required", label, (unsigned)descriptor->usage);
+        return NULL;
+    }
+    if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
+        front_fail(error, BTRC_GPU_UNSUPPORTED, "shared GPU texture '%.60s' cannot be used for atomic operations", label);
         return NULL;
     }
     backend = device->driver->texture_create_shared(device->backend, descriptor, shared, error);
@@ -2829,6 +2855,9 @@ static bool front_bind_resource(FrontCall* call, const BtrcGpuShaderDescriptor* 
         if (texture->retired) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the surface frame bound to '%.60s' was already presented or discarded", name, parameter); }
         if ((texture->descriptor.usage & usage) == 0u) {
             return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the texture bound to '%.60s' was not created with %s usage", name, parameter, usage == BTRC_GPU_TEXTURE_STORAGE ? "storage" : "sampled");
+        }
+        if ((binding->flags & BTRC_GPU_BINDING_ATOMIC) != 0u && (texture->descriptor.usage & BTRC_GPU_TEXTURE_ATOMIC) == 0u) {
+            return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture '%.60s' needs atomic usage", name, parameter);
         }
         if (binding->dimension == BTRC_GPU_TEXTURE_2D_MS) {
             bool validMs = texture->descriptor.sampleCount > 1u

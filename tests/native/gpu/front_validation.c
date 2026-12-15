@@ -90,6 +90,46 @@ static void test_shader_descriptors(Fixture* fixture) {
     printf("PASS shader descriptors\n");
 }
 
+static void test_atomic_textures(BtrcGpuDevice* ordinary) {
+    BtrcGpuBindingDescriptor binding = {
+        .name = "counter", .kind = BTRC_GPU_BINDING_STORAGE_TEXTURE, .access = BTRC_GPU_ACCESS_READ_WRITE,
+        .flags = BTRC_GPU_BINDING_ATOMIC, .dimension = BTRC_GPU_TEXTURE_2D,
+        .sampleType = BTRC_GPU_SAMPLE_INT, .format = BTRC_GPU_FORMAT_R32_SINT,
+    };
+    BtrcGpuShaderDescriptor shader = front_shader(BTRC_GPU_STAGE_COMPUTE, "increment", &binding, 1u, 0u);
+    BtrcGpuTextureDescriptor desc = front_texture_descriptor(BTRC_GPU_TEXTURE_2D, binding.format,
+        1u, 1u, 1u, BTRC_GPU_TEXTURE_STORAGE | BTRC_GPU_TEXTURE_ATOMIC);
+    REJECTED(btrc_gpu_device_prepare(ordinary, &shader, &error_), "TEXTURE_ATOMIC");
+    shader.requiredFeatures = BTRC_GPU_FEATURE_TEXTURE_ATOMIC;
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_device_prepare(ordinary, &shader, &error_), "TEXTURE_ATOMIC");
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_texture_create(ordinary, &desc, &error_), "TEXTURE_ATOMIC");
+    btrc_gpu_fake_set_features(BTRC_GPU_FEATURE_TEXTURE_ATOMIC);
+    BtrcGpuDevice* device = front_open_device();
+    desc.format = BTRC_GPU_FORMAT_R32_FLOAT;
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_), "R32_UINT");
+    desc.format = binding.format;
+    desc.usage = BTRC_GPU_TEXTURE_ATOMIC;
+    REJECTED(btrc_gpu_texture_create(device, &desc, &error_), "storage");
+    binding.sampleType = BTRC_GPU_SAMPLE_UINT;
+    REJECTED(btrc_gpu_device_prepare(device, &shader, &error_), "counter");
+    binding.sampleType = BTRC_GPU_SAMPLE_INT;
+    binding.access = BTRC_GPU_ACCESS_WRITE;
+    REJECTED(btrc_gpu_device_prepare(device, &shader, &error_), "counter");
+    binding.access = BTRC_GPU_ACCESS_READ_WRITE;
+    BtrcGpuTexture* regular = front_new_texture(device, desc.dimension, desc.format, 1u, 1u, 1u, BTRC_GPU_TEXTURE_STORAGE);
+    BtrcGpuBoundResource resource = front_bound_texture(0u, shader.stage, regular);
+    BtrcGpuArguments args = front_arguments(&shader, NULL, NULL, NULL, &resource, 1u);
+    BtrcGpuBatch* batch = front_new_batch(device);
+    REJECTED(btrc_gpu_batch_dispatch_elements(batch, &args, 1u, &error_), "atomic usage");
+    resource.texture = front_new_texture(device, desc.dimension, desc.format, 1u, 1u, 1u, BTRC_GPU_TEXTURE_ATOMIC | BTRC_GPU_TEXTURE_STORAGE);
+    ACCEPTED(btrc_gpu_batch_dispatch_elements(batch, &args, 1u, &error_));
+    btrc_gpu_batch_discard(batch);
+    btrc_gpu_texture_destroy(resource.texture);
+    btrc_gpu_texture_destroy(regular);
+    btrc_gpu_device_close(device);
+    printf("PASS atomic textures\n");
+}
+
 static void test_dispatch_forms(Fixture* fixture) {
     reset(fixture);
     REJECTED(btrc_gpu_batch_dispatch_pixels(fixture->batch, &fixture->arguments, 8u, 8u, &error_), "blend");
@@ -363,6 +403,7 @@ int main(void) {
     test_bindings(&fixture);
     test_binding_size_limit(&fixture);
     test_passes_and_pipelines(&fixture);
+    test_atomic_textures(fixture.device);
 
     btrc_gpu_batch_discard(fixture.batch);
     btrc_gpu_sampler_destroy(fixture.filter);

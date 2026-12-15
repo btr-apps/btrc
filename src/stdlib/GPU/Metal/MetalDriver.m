@@ -719,7 +719,10 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 	uint32_t features = BTRC_GPU_FEATURE_FLOAT16 | BTRC_GPU_FEATURE_INT64 | BTRC_GPU_FEATURE_STORAGE_8BIT |
 		BTRC_GPU_FEATURE_STORAGE_16BIT | BTRC_GPU_FEATURE_FORMATLESS_STORAGE | BTRC_GPU_FEATURE_RENDER |
 		BTRC_GPU_FEATURE_HOST_NO_COPY | BTRC_GPU_FEATURE_INDIRECT;
-	if (@available(macOS 14.0, iOS 17.0, *)) { features |= BTRC_GPU_FEATURE_BFLOAT16; }
+	if (@available(macOS 14.0, iOS 17.0, *)) {
+		features |= BTRC_GPU_FEATURE_BFLOAT16;
+		if ([device supportsFamily:MTLGPUFamilyApple6]) { features |= BTRC_GPU_FEATURE_TEXTURE_ATOMIC; }
+	}
 	if (@available(macOS 13.0, iOS 16.0, *)) {
 		if ([device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7]) {
 			features |= BTRC_GPU_FEATURE_MESH | BTRC_GPU_FEATURE_MESH_INDIRECT;
@@ -984,6 +987,14 @@ static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcG
 		MTLTextureUsage usage = MTLTextureUsageShaderRead;
 		if ((descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u) { usage |= MTLTextureUsageShaderWrite; }
 		if ((descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0u) { usage |= MTLTextureUsageRenderTarget; }
+		if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
+			if ((device->info.features & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u) {
+				BTRC_METAL_DROP(texture);
+				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: texture atomics require Apple6 and Metal 3.1");
+				return NULL;
+			}
+			if (@available(macOS 14.0, iOS 17.0, *)) { usage |= MTLTextureUsageShaderAtomic; }
+		}
 		texture.usage = usage;
 		/* Texels reach the host through copies to and from buffers. */
 		texture.storageMode = MTLStorageModePrivate;
@@ -1012,6 +1023,10 @@ static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcG
 static BtrcGpuTexture* btrcMetalTextureCreateShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor,
 	BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
 	@autoreleasepool {
+		if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
+			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurface textures cannot be used for atomic operations");
+			return NULL;
+		}
 		if (!btrcMetalHasIOSurface()) {
 			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurfaceCreate is unavailable in this process");
 			return NULL;
@@ -1197,6 +1212,11 @@ static MTLDataType btrcMetalSpecializationType(uint32_t type) {
 /* The shader's Metal function, +1, from its metallib payload when it has
  * one and from its MSL source otherwise. */
 NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
+	if ((shader->requiredFeatures & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) != 0u &&
+		(device->info.features & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u) {
+		btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: shader '%s' needs texture atomics", shader->name);
+		return nil;
+	}
 	const BtrcGpuShaderPayload* source = NULL;
 	const BtrcGpuShaderPayload* compiled = NULL;
 	for (uint32_t index = 0; index < shader->payloadCount; index++) {
@@ -1219,9 +1239,9 @@ NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* devi
 	} else {
 		NSString* text = [NSString stringWithUTF8String:(const char*)source->data];
 		MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
-		/* MSL 3.0, and 3.1 for the one feature that needs it (`bfloat`). */
+		/* Only shaders using bfloat or texture atomics need MSL 3.1. */
 		options.languageVersion = MTLLanguageVersion3_0;
-		if ((shader->requiredFeatures & BTRC_GPU_FEATURE_BFLOAT16) != 0u) {
+		if ((shader->requiredFeatures & (BTRC_GPU_FEATURE_BFLOAT16 | BTRC_GPU_FEATURE_TEXTURE_ATOMIC)) != 0u) {
 			if (@available(macOS 14.0, iOS 17.0, *)) { options.languageVersion = MTLLanguageVersion3_1; }
 		}
 		/* No contraction and no fast math: `a * b + c` is two rounded
