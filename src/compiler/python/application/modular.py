@@ -19,7 +19,7 @@ from ..analyzer.exports import ExportAnalyzer
 from ..analyzer.ownership import OwnershipAnalyzer
 from ..analyzer.program import STRING_CONSTANT_NODES, AnalyzedProgram
 from ..analyzer.reachability import PrebuiltStdlibSource, StdlibReachability
-from ..analyzer.types import TypeIdentity
+from ..analyzer.types import TypeIdentity, TypeSystem
 from ..backend.c_emitter import CEmitter
 from ..frontend.imports import (
     FrontendVisibilityError,
@@ -1925,6 +1925,25 @@ class ModularCompiler:
         return {grp: cls.prepare_group_interface(decls_by_group[grp], scan.line_numbers) for grp in scan.topo_order}
 
     @staticmethod
+    def _scalar_record(decl: StructDecl) -> bool:
+        """A record without implicit calls, foreign type dependencies or GPU attributes."""
+        if decl.is_forward or decl.is_union or decl.decorators or not decl.fields:
+            return False
+        for member in decl.fields:
+            if not isinstance(member, ast.FieldDef) or member.value is not None or member.is_position or member.is_flat:
+                return False
+            field_type = member.type
+            if (
+                not TypeSystem.is_numeric_type(field_type)
+                or TypeSystem.is_known_integer_typedef_name(field_type.base)
+                or field_type.base.startswith("enum ")
+                or field_type.is_nullable
+                or field_type.generic_value is not None
+            ):
+                return False
+        return True
+
+    @staticmethod
     def _index_entries(
         rec: ModularGroupRecord,
         declarations: Sequence[Any],
@@ -1932,18 +1951,31 @@ class ModularCompiler:
         summary: ModularPreparedSummary,
     ) -> None:
         """Split only explicitly named callables. The ordered inventory guards unsuccessful lookups."""
-        if not declarations or len(declarations) != len(rec.symbol_names) or rec.has_pruned_bodies:
+        if (
+            not declarations
+            or len(declarations) != len(rec.symbol_names)
+            or len(declarations) != len(prepared.declaration_hashes)
+            or rec.has_pruned_bodies
+        ):
             return
         shape = ModularTextWriter()
         owners: dict[str, int] = {}
         labels: dict[str, int] = {}
         for index, decl in enumerate(declarations):
-            if not isinstance(decl, (FunctionDecl, ClassDecl)) or not decl.name or decl.name in owners:
+            if not isinstance(decl, (FunctionDecl, ClassDecl, StructDecl)) or not decl.name or decl.name in owners:
                 return
             if decl.name != rec.symbol_names[index] or decl.name.startswith("__") or decl.name in ("main", "btrc_main"):
                 return
             owners[decl.name] = index
             shape.write_str(decl.name)
+            if isinstance(decl, StructDecl):
+                if not ModularCompiler._scalar_record(decl):
+                    return
+                # Bind the complete ordered layout for every importer, including
+                # callers that use the type only through another declaration.
+                shape.write_str("struct")
+                shape.write_str(prepared.declaration_hashes[index])
+                continue
             if isinstance(decl, ClassDecl):
                 if (
                     decl.parent
@@ -1981,7 +2013,7 @@ class ModularCompiler:
                 labels[label] = index
                 shape.write_str(label)
         # Attach all effects and ownership facts to the same declaration as its signature.
-        if len(labels) != len(summary.rows) or len(declarations) != len(prepared.declaration_hashes):
+        if not labels or len(labels) != len(summary.rows):
             return
         rows: list[list[CallableSummary]] = [[] for _ in declarations]
         for row in summary.rows:

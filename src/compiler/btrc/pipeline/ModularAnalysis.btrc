@@ -14,6 +14,7 @@ import ../analyzer/Analyzer.btrc;
 import ../analyzer/Declarations.btrc;
 import ../analyzer/Exports.btrc;
 import ../analyzer/Models.btrc;
+import ../analyzer/Operators.btrc;
 import ../analyzer/Reachability.btrc;
 import ../analyzer/ownership/Cycles.btrc;
 import ../frontend/Models.btrc;
@@ -1805,18 +1806,37 @@ class ModularCompiler {
 		return entries;
 	}
 
+	/* A record without implicit calls, foreign type dependencies or GPU attributes. */
+	private class bool scalarRecord(Node decl) {
+		if (decl.isForward || decl.isUnion || decl.decorators().length > 0 || decl.fields().length == 0) { return false; }
+		for member in decl.fields() {
+			if (member.kind != NK_FIELD_DEF || member.valueNode != null || member.isPosition || member.isFlat) { return false; }
+			Node fieldType = member.type;
+			if (!NumericSemantics.isScalar(fieldType) || fieldType.isNullable || fieldType.genericValue != null) { return false; }
+			if (!NumericSemantics.isIntegralBase(fieldType.base) && !NumericSemantics.isFloating(fieldType)) { return false; }
+		}
+		return true;
+	}
+
 	/// Only explicit, uniquely named callables can be projected. The ordered inventory guards unsuccessful lookups.
 	private void indexEntries(ModularGroupRecord rec, Vector<Node> declarations, ModularPreparedSummary summary) {
-		if (declarations.length == 0 || declarations.length != rec.symbolNames.length || rec.hasPrunedBodies) { return; }
+		if (declarations.length == 0 || declarations.length != rec.symbolNames.length || declarations.length != summary.iface.declarationHashes.length || rec.hasPrunedBodies) { return; }
 		ModularTextWriter shape = ModularTextWriter();
 		Map<string, int> owners = {};
 		Map<string, int> labels = {};
 		for (int i = 0; i < declarations.length; i++) {
 			Node decl = declarations.get(i);
-			if (self.hostedAbi.compilerStdlibNode(decl) || (decl.kind != NK_FUNCTION_DECL && decl.kind != NK_CLASS_DECL) || decl.name.isEmpty() || owners.has(decl.name)) { return; }
+			if (self.hostedAbi.compilerStdlibNode(decl) || (decl.kind != NK_FUNCTION_DECL && decl.kind != NK_CLASS_DECL && decl.kind != NK_STRUCT_DECL) || decl.name.isEmpty() || owners.has(decl.name)) { return; }
 			if (decl.name != rec.symbolNames.get(i) || decl.name.startsWith("__") || decl.name == "main" || decl.name == "btrc_main") { return; }
 			owners.put(decl.name, i);
 			shape.writeStr(decl.name);
+			if (decl.kind == NK_STRUCT_DECL) {
+				if (!ModularCompiler.scalarRecord(decl)) { return; }
+				/* Bind the complete ordered layout even for indirect users. */
+				shape.writeStr("struct");
+				shape.writeStr(summary.iface.declarationHashes.get(i));
+				continue;
+			}
 			Vector<Node> members = [];
 			if (decl.kind == NK_CLASS_DECL) {
 				if (decl.parent != null || decl.interfaces().length > 0 || decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.isAspect || decl.isAbstract || decl.isUi || decl.decorators().length > 0 || decl.members().length == 0) { return; }
@@ -1837,7 +1857,7 @@ class ModularCompiler {
 			}
 		}
 		/* Attach all effects and ownership facts to the same declaration as its signature. */
-		if (labels.length != summary.rows.length || declarations.length != summary.iface.declarationHashes.length) { return; }
+		if (labels.length == 0 || labels.length != summary.rows.length) { return; }
 		Vector<Vector<CallableSummary>> rows = [];
 		for (int i = 0; i < declarations.length; i++) { Vector<CallableSummary> own = []; rows.push(own); }
 		for row in summary.rows {

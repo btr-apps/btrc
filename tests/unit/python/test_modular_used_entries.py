@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from src.compiler.python.application.modular import ModularGenerationRecord, ModularGroupRecord
-from tests.unit.python.test_modular_headers import UNITS_RE, _parse_modular, _run_compile
+from dataclasses import replace
+
+from src.compiler.python.application.modular import ModularCompiler, ModularGenerationRecord, ModularGroupRecord
+from src.compiler.python.syntax.ast import generated as ast
+from tests.unit.python.test_modular_headers import UNITS_RE, _compile_and_run, _parse_modular, _run_compile
 
 
 def test_prior_or_incomplete_entry_indexes_miss():
@@ -97,6 +100,83 @@ def test_inventory_change_invalidates_negative_lookups(compiler, tmp_path, reque
     fresh, *without_default_clean = _build(compiler, request, tmp_path, "removed-clean", "removed-fresh")
     assert fresh.returncode == 0 and without_default == without_default_clean, fresh.stderr
     assert any("chosenValue()" in text for name, text in without_default[0].items() if "Caller" in name)
+
+
+def test_scalar_record_keeps_function_reads_precise_and_layout_changes_broad(compiler, tmp_path, request):
+    src = _source(tmp_path, "chosenValue()")
+    provider = src / "Provider.btrc"
+    old = (
+        "struct Pair { int left; int right; };\n"
+        "int chosenValue(int level = 2) { return level; }\n"
+        "int stableValue() { return 3; }\n"
+    )
+    peer = src / "Peer.btrc"
+    peer.write_text(
+        'import "./Provider.btrc";\nint peer() { Pair point = {3, 7}; return stableValue() + point.left; }\n'
+    )
+    provider.write_text(old)
+    cold, *_ = _build(compiler, request, tmp_path, "cold")
+    assert cold.returncode == 0, cold.stderr
+    new = old.replace("level = 2", "level = 5")
+    reordered = new.replace("int left; int right;", "int right; int left;")
+    for edit, text, counts, result in (("default", new, (2, 2, 2), 11), ("layout", reordered, (4, 0, 0), 15)):
+        provider.write_text(text)
+        edited, *actual = _build(compiler, request, tmp_path, edit)
+        assert edited.returncode == 0 and _parse_modular(edited.stderr) == counts, edited.stderr
+        if compiler == "btrc":
+            assert tuple(map(int, UNITS_RE.search(edited.stderr).groups())) == counts[:2], edited.stderr
+        clean, *expected = _build("python", request, tmp_path, edit + "-clean", edit + "-fresh")
+        assert clean.returncode == 0 and actual == expected, clean.stderr
+        assert _compile_and_run(tmp_path / edit) == result
+    provider.write_text(reordered.replace("int left;", "int other;"))
+    invalid, *_ = _build(compiler, request, tmp_path, "missing-field")
+    assert invalid.returncode != 0 and "left" in invalid.stderr, invalid.stderr
+    provider.write_text(reordered)
+    peer.write_text("int peer() { Pair point = {3, 7}; return point.left; }\n")
+    hidden, *_ = _build(compiler, request, tmp_path, "missing-import")
+    assert hidden.returncode != 0 and "Pair" in hidden.stderr, hidden.stderr
+
+
+def test_scalar_record_does_not_spread_a_body_effect_to_unrelated_callers(compiler, tmp_path, request):
+    src = _source(tmp_path, "chosenValue()")
+    (src / "Effects.btrc").write_text("@blocking(io) int inputValue() { return 9; }\n")
+    provider = src / "Provider.btrc"
+    old = (
+        'import "./Effects.btrc";\nstruct Pair { int left; int right; };\n'
+        "int chosenValue() { return 2; }\nint stableValue() { return 3; }\n"
+    )
+    provider.write_text(old)
+    cold, *original = _build(compiler, request, tmp_path, "cold")
+    assert cold.returncode == 0, cold.stderr
+    provider.write_text(old.replace("return 2;", "return inputValue();"))
+    edited, *actual = _build(compiler, request, tmp_path, "effect")
+    assert edited.returncode == 0 and _parse_modular(edited.stderr) == (3, 2, 1), edited.stderr
+    if compiler == "btrc":
+        assert UNITS_RE.search(edited.stderr).groups() == ("1", "4"), edited.stderr
+    clean, *expected = _build("python", request, tmp_path, "clean", "fresh")
+    assert clean.returncode == 0 and actual == expected, clean.stderr
+    provider.write_text(old)
+    reverted, *restored = _build(compiler, request, tmp_path, "revert")
+    assert reverted.returncode == 0 and restored == original, reverted.stderr
+
+
+def test_record_projection_excludes_non_scalar_fields_and_attributes():
+    scalar = ast.FieldDef(name="sample", type=ast.TypeExpr(base="double"))
+    record = ast.StructDecl(name="Pair", fields=[scalar])
+    assert ModularCompiler._scalar_record(record)
+    assert not ModularCompiler._scalar_record(replace(record, is_union=True))
+    assert not ModularCompiler._scalar_record(replace(record, is_forward=True))
+    assert not ModularCompiler._scalar_record(replace(record, decorators=[ast.Decorator(name="layout")]))
+    for field in (
+        ast.AnonymousMember(fields=[scalar]),
+        replace(scalar, value=ast.IntLiteral(value=1)),
+        replace(scalar, is_position=True),
+        replace(scalar, is_flat=True),
+        replace(scalar, type=ast.TypeExpr(base="Inner")),
+        replace(scalar, type=ast.TypeExpr(base="int", is_array=True)),
+        replace(scalar, type=ast.TypeExpr(base="int", pointer_depth=1)),
+    ):
+        assert not ModularCompiler._scalar_record(replace(record, fields=[field]))
 
 
 def test_contract_references_are_exposed_to_importers(compiler, tmp_path, request):
