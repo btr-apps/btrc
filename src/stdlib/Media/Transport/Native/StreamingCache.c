@@ -60,11 +60,18 @@ static void unmap(BtrcStreamCacheRef cache, int slot) {
     _Atomic int *link = &cache->heads[bucket(cache, block->identity, block->index)];
     while (*link != slot) { link = &cache->slots[*link].next; }
     atomic_store_explicit(link, block->next, memory_order_release);
-    atomic_store_explicit(&block->identity, 0, memory_order_release);
+    uint64_t identity = atomic_exchange_explicit(&block->identity, 0, memory_order_release);
     if (block->loading) {
         block->loading = 0;
         atomic_fetch_and_explicit(&block->claims, ~STREAM_WRITER, memory_order_release);
     } else {
+        if (block->source->identity == identity) {
+            block->source->resident--;
+            atomic_fetch_sub_explicit(&cache->current, 1, memory_order_relaxed);
+        } else {
+            block->source->stale--;
+            cache->stale--;
+        }
         removeFromLru(cache, block);
         atomic_fetch_sub_explicit(&cache->resident, 1, memory_order_relaxed);
     }
@@ -141,6 +148,7 @@ BtrcStreamCacheRef btrcStreamOpen(long long bytes, long long maximumBytes, int b
     while (cache->buckets < 2 * cache->maximum) { cache->buckets *= 2; }
     atomic_init(&cache->budget, 0);
     atomic_init(&cache->resident, 0);
+    atomic_init(&cache->current, 0);
     cache->heads = malloc((size_t)cache->buckets * sizeof *cache->heads);
     cache->slots = calloc((size_t)cache->maximum, sizeof *cache->slots);
     cache->jobs = malloc(STREAM_MAX_TASKS * sizeof *cache->jobs);
@@ -180,7 +188,7 @@ int btrcStreamReserve(BtrcStreamGroupRef group, BtrcStreamSourceRef source, long
         long long remaining = source->frames - block->start;
         block->frames = remaining < cache->frames ? (int)remaining : cache->frames;
         block->loading = 1;
-        block->window = block->wanted = block->pinned = block->counted = 0;
+        block->window = block->wanted = block->pinned = block->counted = block->seek = 0;
         block->index = index;
         block->identity = source->identity;
         block->next = cache->heads[bucketIndex];
@@ -209,6 +217,9 @@ void btrcStreamComplete(BtrcStreamCacheRef cache, int slot, int written) {
     }
     block->loading = 0;
     appendToLru(cache, slot);
+    block->source->resident++;
+    atomic_fetch_add_explicit(&block->owner->metrics[BTRC_STREAM_DECODED], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&cache->current, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&cache->resident, 1, memory_order_relaxed);
     atomic_fetch_and_explicit(&block->claims, ~STREAM_WRITER, memory_order_release);
 }
@@ -304,11 +315,62 @@ int btrcStreamRead(BtrcStreamReader *reader, long long frame, float *dstL, float
     return copied;
 }
 
+unsigned long long btrcStreamReaderVersion(BtrcStreamReaderRef reader) {
+    if (!reader || atomic_load_explicit(&reader->closed, memory_order_acquire)) { return 0; }
+    return atomic_load_explicit(&reader->source->identity, memory_order_acquire);
+}
+
+int btrcStreamReadRange(BtrcStreamReaderRef reader, long long frame, float *left, float *right, int frames) {
+    if (!left || !right || frames < 0 || (size_t)frames > SIZE_MAX / sizeof(float)) { return -1; }
+    if (!frames) { return 0; }
+    if (!reader) {
+        memset(left, 0, (size_t)frames * sizeof(float));
+        memset(right, 0, (size_t)frames * sizeof(float));
+        return -1;
+    }
+    BtrcStreamSourceRef source = reader->source;
+    uint64_t identity = btrcStreamReaderVersion(reader);
+    int start = frame >= 0 ? 0 : (frame <= -(long long)frames ? frames : (int)-frame);
+    frame += start;
+    int valid = frames - start;
+    if (frame >= source->frames) { valid = 0; }
+    else if (valid && source->frames - frame < valid) { valid = (int)(source->frames - frame); }
+    int copied = 0;
+    for (int at = 0; identity && at < valid;) {
+        int run = source->cache->frames - (int)((frame + at) % source->cache->frames);
+        if (run > valid - at) { run = valid - at; }
+        if (copyRun(source, identity, frame + at, left + start + at, right + start + at, run)) {
+            copied += run;
+        } else {
+            memset(left + start + at, 0, (size_t)run * sizeof(float));
+            memset(right + start + at, 0, (size_t)run * sizeof(float));
+        }
+        at += run;
+    }
+    if (!identity || identity != btrcStreamReaderVersion(reader)) {
+        memset(left, 0, (size_t)frames * sizeof(float));
+        memset(right, 0, (size_t)frames * sizeof(float));
+        copied = 0;
+    } else {
+        memset(left, 0, (size_t)start * sizeof(float));
+        memset(right, 0, (size_t)start * sizeof(float));
+        size_t tail = (size_t)(frames - start - valid) * sizeof(float);
+        memset(left + start + valid, 0, tail);
+        memset(right + start + valid, 0, tail);
+    }
+    atomic_fetch_add_explicit(&reader->group->metrics[BTRC_STREAM_READS], valid, memory_order_relaxed);
+    atomic_fetch_add_explicit(&reader->group->metrics[BTRC_STREAM_MISSES], valid - copied, memory_order_relaxed);
+    return valid - copied;
+}
+
 long long btrcStreamMetric(BtrcStreamGroupRef group, int metric) {
     if (!group) { return 0; }
     if (metric == BTRC_STREAM_BUDGET) { return atomic_load_explicit(&group->cache->budget, memory_order_relaxed); }
-    if (metric == BTRC_STREAM_TOTAL) { return atomic_load_explicit(&group->cache->resident, memory_order_relaxed); }
-    return metric >= 0 && metric < BTRC_STREAM_BUDGET ? atomic_load_explicit(&group->metrics[metric], memory_order_relaxed) : 0;
+    if (metric == BTRC_STREAM_TOTAL) { return atomic_load_explicit(&group->cache->current, memory_order_relaxed); }
+    if (metric == BTRC_STREAM_CAN_EDIT) {
+        return group->prepared && !group->closed && atomic_load_explicit(&group->edit, memory_order_acquire) == SPANS_IDLE;
+    }
+    return metric >= 0 && metric < BTRC_STREAM_METRICS ? atomic_load_explicit(&group->metrics[metric], memory_order_relaxed) : 0;
 }
 
 BtrcStreamSourceRef btrcStreamSourceOpen(BtrcStreamCacheRef cache, const char *key, long long frames, int decoder) {
@@ -329,6 +391,7 @@ BtrcStreamSourceRef btrcStreamSourceOpen(BtrcStreamCacheRef cache, const char *k
     source->frames = frames;
     source->decoder = decoder;
     source->references = 1;
+    atomic_init(&source->staged, 0);
     atomic_init(&source->identity, ++cache->serial);
     cache->sources = source;
     return source;
@@ -340,12 +403,11 @@ long long btrcStreamFrames(BtrcStreamSourceRef source) { return source ? source-
 void btrcStreamInvalidate(BtrcStreamSourceRef source) {
     if (!source || !source->references) { return; }
     BtrcStreamCacheRef cache = source->cache;
-    uint64_t old = atomic_exchange_explicit(&source->identity, ++cache->serial, memory_order_acq_rel);
-    for (int slot = cache->oldest; slot >= 0;) {
-        int next = cache->slots[slot].newer;
-        if (cache->slots[slot].identity == old) { unmap(cache, slot); }
-        slot = next;
-    }
+    atomic_store_explicit(&source->identity, ++cache->serial, memory_order_release);
+    source->stale += source->resident;
+    cache->stale += source->resident;
+    atomic_fetch_sub_explicit(&cache->current, source->resident, memory_order_relaxed);
+    source->resident = 0;
     /* In-flight slots retain the old identity. Complete discards them. */
 }
 
@@ -358,6 +420,7 @@ BtrcStreamGroupRef btrcStreamGroupOpen(BtrcStreamCacheRef cache, int rate) {
     group->ahead = 4.0;
     group->behind = 1.0;
     atomic_init(&group->closed, 0);
+    atomic_init(&group->edit, 0);
     atomic_init(&group->loopPublication, 0);
     atomic_init(&group->loopStart, 0);
     atomic_init(&group->loopEnd, 0);
@@ -365,7 +428,7 @@ BtrcStreamGroupRef btrcStreamGroupOpen(BtrcStreamCacheRef cache, int rate) {
     atomic_init(&group->publication, 0);
     atomic_init(&group->playhead, 0);
     atomic_init(&group->velocity, 1.0);
-    for (int i = 0; i < BTRC_STREAM_BUDGET; i++) { atomic_init(&group->metrics[i], 0); }
+    for (int i = 0; i < BTRC_STREAM_METRICS; i++) { atomic_init(&group->metrics[i], 0); }
     group->next = cache->groups;
     cache->groups = group;
     return group;
@@ -394,6 +457,8 @@ void btrcStreamReaderClose(BtrcStreamReaderRef reader) {
 void btrcStreamGroupClose(BtrcStreamGroupRef group) {
     if (!group || group->closed) { return; }
     group->closed = 1;
+    /* The editor owns its pending bank through its final release store.
+     * Closing a group cannot cancel an edit on the editor's behalf. */
     for (BtrcStreamReaderRef r = group->readers; r; r = r->next) { btrcStreamReaderClose(r); }
     group->retired = atomic_load_explicit(&group->epoch, memory_order_acquire);
     group->cache->retiring = 1;
@@ -420,7 +485,7 @@ void btrcStreamSourceClose(BtrcStreamSourceRef source) {
     atomic_store_explicit(&source->identity, 0, memory_order_release);
     for (BtrcStreamGroupRef g = source->cache->groups; g; g = g->next) {
         g->count = forgetSource(g->spans, g->count, source);
-        g->pendingCount = forgetSource(g->pending, g->pendingCount, source);
+        if (!g->prepared) { g->pendingCount = forgetSource(g->pending, g->pendingCount, source); }
         for (BtrcStreamReaderRef r = g->readers; r; r = r->next) {
             if (r->source == source) { btrcStreamReaderClose(r); }
         }
@@ -440,6 +505,16 @@ static void freeGroup(BtrcStreamGroupRef group) {
 }
 
 void btrcStreamCollect(BtrcStreamCacheRef cache) {
+    /* Invalidation detaches an entire revision in constant time. Reclaim
+     * at most one chunk per turn. Normal eviction can also reuse stale slots. */
+    for (int i = 0; cache->stale && i < STREAM_CHUNK; i++) {
+        int slot = cache->sweep;
+        if (++cache->sweep == cache->allocated) { cache->sweep = 0; }
+        StreamBlock *block = &cache->slots[slot];
+        if (!block->loading && block->identity && block->identity != block->source->identity) {
+            unmap(cache, slot);
+        }
+    }
     if (!cache->retiring) { return; }
     cache->retiring = 0;
     BtrcStreamGroupRef *groups = &cache->groups;
@@ -458,7 +533,7 @@ void btrcStreamCollect(BtrcStreamCacheRef cache) {
                 readers = &reader->next;
             }
         }
-        if (group->closed && !group->loading && !group->readers && epoch - group->retired >= 2) {
+        if (group->closed && btrcStreamAdoptSpans(group) && !group->loading && !group->readers && epoch - group->retired >= 2) {
             *groups = group->next;
             freeGroup(group);
         } else {
@@ -469,7 +544,8 @@ void btrcStreamCollect(BtrcStreamCacheRef cache) {
     BtrcStreamSourceRef *sources = &cache->sources;
     while (*sources) {
         BtrcStreamSourceRef source = *sources;
-        if (!source->references && !source->readers && !source->loading) {
+        if (!source->references && !source->readers && !source->loading && !source->stale &&
+            !atomic_load_explicit(&source->staged, memory_order_relaxed)) {
             *sources = source->next;
             free(source->key);
             free(source);

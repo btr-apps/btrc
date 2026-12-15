@@ -95,6 +95,10 @@ static void sharing(void) {
     btrcStreamSetPlayhead(h, 32, 1.0);
     CHECK(fill(cache) == 1);
     CHECK(btrcStreamRead(r, 0, left, right, 48) == 16 && left[36] == 0);
+    CHECK(btrcStreamReadRange(r, -1, left, right, 49) == 16);
+    CHECK(left[0] == 0 && left[1] == 100 && right[17] == 0 && left[33] == 132);
+    CHECK(btrcStreamReadRange(r, LLONG_MIN, left, right, 64) == 0 && left[33] == 0);
+    CHECK(btrcStreamReadRange(r, LLONG_MAX, left, right, 64) == 0 && right[17] == 0);
     CHECK(!btrcStreamSetBudget(cache, 6 * BYTES));
     CHECK(btrcStreamSetBudget(cache, 5 * BYTES));
     CHECK(btrcStreamWindow(g, 4, 0) && fill(cache) == 2);
@@ -104,7 +108,9 @@ static void sharing(void) {
     CHECK(btrcStreamSetBudget(cache, BYTES));
     CHECK(btrcStreamMetric(g, BTRC_STREAM_TOTAL) == 1);
     btrcStreamSourceClose(b);
+    unsigned long long generation = btrcStreamReaderVersion(r);
     btrcStreamInvalidate(a);
+    CHECK(btrcStreamReaderVersion(r) != generation && btrcStreamReadRange(r, 0, left, right, 64) == 53);
     CHECK(btrcStreamMetric(g, BTRC_STREAM_TOTAL) == 0);
     CHECK(btrcStreamPlan(cache, 1) == 1);
     int slot = btrcStreamSlot(cache, 0);
@@ -127,6 +133,79 @@ static void sharing(void) {
         btrcStreamSetPlayhead(h, i, 0);
         CHECK(fill(cache) == 0);
     }
+    btrcStreamClose(cache);
+}
+
+static void publication(void) {
+    BtrcStreamCacheRef cache = btrcStreamOpen(BYTES, BYTES, FRAMES, 0);
+    BtrcStreamSourceRef a = btrcStreamSourceOpen(cache, "old", 32, 1);
+    BtrcStreamSourceRef b = btrcStreamSourceOpen(cache, "replacement", 32, 2);
+    BtrcStreamGroupRef group = btrcStreamGroupOpen(cache, FRAMES);
+    CHECK(btrcStreamPrepareSpans(group, 1) && btrcStreamPrepareSpans(group, 1));
+    CHECK(btrcStreamBeginSpans(group) && !btrcStreamBeginSpans(group));
+    CHECK(!btrcStreamPrepareSpans(group, 2));
+    CHECK(btrcStreamAddSpan(group, a, 0, 0, FRAMES, 1) && fill(cache) == 0);
+    CHECK(btrcStreamCommitSpans(group) && !btrcStreamBeginSpans(group));
+    CHECK(fill(cache) == 1 && btrcStreamMetric(group, BTRC_STREAM_DECODED) == 1);
+    CHECK(btrcStreamBeginSpans(group) && btrcStreamAddSpan(group, b, 0, 0, FRAMES, 1));
+    CHECK(!btrcStreamAddSpan(group, b, FRAMES, FRAMES, FRAMES, 1));
+    CHECK(!btrcStreamCommitSpans(group) && fill(cache) == 0);
+    /* The staged source can retire while the editor owns the pending bank. */
+    CHECK(btrcStreamBeginSpans(group) && btrcStreamAddSpan(group, b, 0, 0, FRAMES, 1));
+    btrcStreamSourceClose(b);
+    CHECK(fill(cache) == 0 && btrcStreamCommitSpans(group));
+    btrcStreamInvalidate(a);
+    CHECK(fill(cache) == 1 && btrcStreamJobDecoder(cache, btrcStreamSlot(cache, 0)) == 1);
+    CHECK(btrcStreamBeginSpans(group) && btrcStreamAddSpan(group, a, 0, FRAMES, FRAMES, 1));
+    btrcStreamGroupClose(group);
+    btrcStreamSourceClose(a);
+    btrcStreamSetPlayhead(group, 0, 0);
+    btrcStreamSetPlayhead(group, 0, 0);
+    CHECK(fill(cache) == 0);
+    btrcStreamCancelSpans(group);
+    CHECK(fill(cache) == 0);
+    btrcStreamClose(cache);
+}
+
+typedef struct EditLoop {
+    BtrcStreamGroupRef group;
+    BtrcStreamSourceRef source;
+    _Atomic int done;
+} EditLoop;
+
+static void *editLoop(void *opaque) {
+    EditLoop *edit = opaque;
+    for (int i = 0; i < 1000; i++) {
+        while (!btrcStreamBeginSpans(edit->group)) {}
+        int offset = i % 2 ? 0 : 2 * FRAMES;
+        CHECK(btrcStreamAddSpan(edit->group, edit->source, 0, offset, FRAMES, 1));
+        if (i % 3 == 0) {
+            btrcStreamCancelSpans(edit->group);
+            continue;
+        }
+        CHECK(btrcStreamAddSpan(edit->group, edit->source, FRAMES, offset + FRAMES, FRAMES, 1));
+        CHECK(btrcStreamCommitSpans(edit->group));
+    }
+    atomic_store(&edit->done, 1);
+    return NULL;
+}
+
+static void publishWhilePlanning(void) {
+    BtrcStreamCacheRef cache = btrcStreamOpen(2 * BYTES, 2 * BYTES, FRAMES, 0);
+    EditLoop edit = {btrcStreamGroupOpen(cache, FRAMES), btrcStreamSourceOpen(cache, "edit", 4 * FRAMES, 1), 0};
+    CHECK(btrcStreamPrepareSpans(edit.group, 2));
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, editLoop, &edit));
+    do {
+        btrcStreamInvalidate(edit.source);
+        int count = fill(cache);
+        if (!count) { continue; }
+        CHECK(count == 2);
+        long long first = btrcStreamJobStart(cache, btrcStreamSlot(cache, 0));
+        CHECK(first == 0 || first == 2 * FRAMES);
+        CHECK(btrcStreamJobStart(cache, btrcStreamSlot(cache, 1)) == first + FRAMES);
+    } while (!atomic_load(&edit.done));
+    CHECK(!pthread_join(thread, NULL));
     btrcStreamClose(cache);
 }
 
@@ -177,6 +256,7 @@ static void seeking(void) {
     complete(cache, btrcStreamSlot(cache, 1));
     CHECK(fill(cache) == 1);
     float left[48], right[48];
+    CHECK(btrcStreamMetric(group, BTRC_STREAM_SEEK_STARTS) == 1);
     CHECK(btrcStreamRead(reader, 0, left, right, 48) == 48);
     CHECK(btrcStreamPin(group, 64, 80));
     CHECK(fill(cache) == 1);
@@ -240,6 +320,8 @@ static void reuse(void) {
 int main(void) {
     pcm();
     sharing();
+    publication();
+    publishWhilePlanning();
     longTimeline();
     seeking();
     reuse();

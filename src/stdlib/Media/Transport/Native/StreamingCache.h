@@ -29,7 +29,14 @@ int btrcStreamReadPcm(const char *path, long long offset, int format, int channe
 BtrcStreamGroupRef btrcStreamGroupOpen(BtrcStreamCacheRef cache, int rate);
 void btrcStreamGroupClose(BtrcStreamGroupRef group);
 int btrcStreamWindow(BtrcStreamGroupRef group, double ahead, double behind);
-void btrcStreamBeginSpans(BtrcStreamGroupRef group);
+/* Prepare before editing. Grow under the planner gate between edits.
+ * A single producer owns the pending bank from a successful Begin through
+ * Commit or Cancel. Keep the group live through Begin and each source live
+ * through Add. A successful Begin must always have a matching Commit or
+ * Cancel before cache teardown, even if the group closed after Begin. */
+int btrcStreamPrepareSpans(BtrcStreamGroupRef group, int capacity);
+int btrcStreamBeginSpans(BtrcStreamGroupRef group);
+void btrcStreamCancelSpans(BtrcStreamGroupRef group);
 int btrcStreamAddSpan(BtrcStreamGroupRef group, BtrcStreamSourceRef source, long long songStart,
                       long long offset, long long frames, double ratio);
 int btrcStreamCommitSpans(BtrcStreamGroupRef group);
@@ -46,9 +53,13 @@ void btrcStreamReaderClose(BtrcStreamReaderRef reader);
 long long btrcStreamScale(long long frame, int fromRate, int toRate, int roundUp, float *fraction);
 void btrcStreamSetPlayhead(BtrcStreamGroupRef group, long long songFrame, double velocity);
 int btrcStreamRead(BtrcStreamReaderRef reader, long long frame, float *dstL, float *dstR, int frames);
+/* Sparse reads skip gaps and count only missing in-source frames. */
+int btrcStreamReadRange(BtrcStreamReaderRef reader, long long frame, float *dstL, float *dstR, int frames);
+unsigned long long btrcStreamReaderVersion(BtrcStreamReaderRef reader);
 enum {
     BTRC_STREAM_READS, BTRC_STREAM_MISSES, BTRC_STREAM_RESIDENT, BTRC_STREAM_PINNED,
-    BTRC_STREAM_LEAD, BTRC_STREAM_ERRORS, BTRC_STREAM_BUDGET, BTRC_STREAM_TOTAL
+    BTRC_STREAM_LEAD, BTRC_STREAM_ERRORS, BTRC_STREAM_BUDGET, BTRC_STREAM_TOTAL,
+    BTRC_STREAM_DECODED, BTRC_STREAM_SEEK_STARTS, BTRC_STREAM_CAN_EDIT, BTRC_STREAM_METRICS
 };
 long long btrcStreamMetric(BtrcStreamGroupRef group, int metric);
 

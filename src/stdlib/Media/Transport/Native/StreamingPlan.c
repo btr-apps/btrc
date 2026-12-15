@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int grow(void **items, int *capacity, int count, size_t size) {
     if (count < *capacity) { return 1; }
@@ -25,22 +26,80 @@ int btrcStreamWindow(BtrcStreamGroupRef group, double ahead, double behind) {
     return 1;
 }
 
-void btrcStreamBeginSpans(BtrcStreamGroupRef group) {
-    if (!group) { return; }
+static StreamSpan *allocateBank(int capacity) {
+    size_t bytes = (size_t)capacity * sizeof(StreamSpan);
+    StreamSpan *bank = malloc(bytes);
+    if (bank) {
+        /* Fault in both banks on the control thread, before the first edit. */
+        for (size_t i = 0; i <= (bytes - 1) / 4096; i++) { ((volatile unsigned char *)bank)[i * 4096] = 0; }
+    }
+    return bank;
+}
+
+int btrcStreamPrepareSpans(BtrcStreamGroupRef group, int capacity) {
+    if (!group || group->closed || capacity <= 0 || (size_t)capacity > SIZE_MAX / sizeof(StreamSpan)) { return 0; }
+    if (!group->prepared && (group->spans || group->pending)) { return 0; }
+    if (!btrcStreamAdoptSpans(group)) { return 0; }
+    int idle = SPANS_IDLE;
+    if (!atomic_compare_exchange_strong_explicit(&group->edit, &idle, SPANS_RESIZING,
+            memory_order_acquire, memory_order_relaxed)) { return 0; }
+    if (capacity <= group->capacity) {
+        atomic_store_explicit(&group->edit, SPANS_IDLE, memory_order_release);
+        return 1;
+    }
+    StreamSpan *active = allocateBank(capacity);
+    StreamSpan *pending = allocateBank(capacity);
+    if (!active || !pending) {
+        free(active);
+        free(pending);
+        atomic_store_explicit(&group->edit, SPANS_IDLE, memory_order_release);
+        return 0;
+    }
+    if (group->count) { memcpy(active, group->spans, (size_t)group->count * sizeof *active); }
+    free(group->spans);
+    free(group->pending);
+    group->spans = active;
+    group->pending = pending;
+    group->pendingCapacity = group->capacity = capacity;
+    if (!group->prepared) { group->prepared = 1; }
+    atomic_store_explicit(&group->edit, SPANS_IDLE, memory_order_release);
+    return 1;
+}
+
+int btrcStreamBeginSpans(BtrcStreamGroupRef group) {
+    if (!group || group->closed) { return 0; }
+    int idle = SPANS_IDLE;
+    if (group->prepared && !atomic_compare_exchange_strong_explicit(&group->edit, &idle, SPANS_WRITING,
+            memory_order_acquire, memory_order_relaxed)) { return 0; }
     group->pendingCount = 0;
     group->failed = 0;
+    return 1;
+}
+
+void btrcStreamCancelSpans(BtrcStreamGroupRef group) {
+    if (!group) { return; }
+    if (!group->prepared) { group->failed = 1; return; }
+    if (atomic_load_explicit(&group->edit, memory_order_relaxed) == SPANS_WRITING) {
+        atomic_store_explicit(&group->edit, SPANS_CANCELLED, memory_order_release);
+    }
 }
 
 int btrcStreamAddSpan(BtrcStreamGroupRef group, BtrcStreamSourceRef source, long long songStart,
                       long long offset, long long frames, double ratio) {
-    if (!group || group->closed || group->failed) { return 0; }
+    if (!group || group->closed ||
+        (group->prepared && atomic_load_explicit(&group->edit, memory_order_relaxed) != SPANS_WRITING) ||
+        group->failed) { return 0; }
     void *pending = group->pending;
-    if (!source || source->cache != group->cache || !source->references || songStart < 0 || frames <= 0 ||
+    if (!source || source->cache != group->cache || !source->identity || songStart < 0 || frames <= 0 ||
         frames > LLONG_MAX - songStart || offset < 0 || offset >= source->frames || !isfinite(ratio) || ratio <= 0 ||
-        !grow(&pending, &group->pendingCapacity, group->pendingCount, sizeof(StreamSpan))) {
+        (group->prepared ? group->pendingCount == group->pendingCapacity :
+         !grow(&pending, &group->pendingCapacity, group->pendingCount, sizeof(StreamSpan)))) {
         group->failed = 1;
         return 0;
     }
+    /* The registration stays alive through Add. From here on, even closing
+     * the last registration cannot reclaim a source in the pending bank. */
+    if (group->prepared) { atomic_fetch_add_explicit(&source->staged, 1, memory_order_relaxed); }
     group->pending = pending;
     group->pending[group->pendingCount++] = (StreamSpan){source, songStart, songStart + frames, 0, offset, ratio};
     return 1;
@@ -53,8 +112,7 @@ static int byStart(const void *left, const void *right) {
     return (a->end > b->end) - (a->end < b->end);
 }
 
-int btrcStreamCommitSpans(BtrcStreamGroupRef group) {
-    if (!group || group->closed || group->failed) { return 0; }
+static void installSpans(BtrcStreamGroupRef group) {
     if (group->pendingCount > 1) { qsort(group->pending, (size_t)group->pendingCount, sizeof(StreamSpan), byStart); }
     long long furthest = 0;
     for (int i = 0; i < group->pendingCount; i++) {
@@ -70,6 +128,37 @@ int btrcStreamCommitSpans(BtrcStreamGroupRef group) {
     group->pending = old;
     group->pendingCapacity = capacity;
     group->pendingCount = 0;
+}
+
+int btrcStreamCommitSpans(BtrcStreamGroupRef group) {
+    if (!group) { return 0; }
+    if (group->prepared) {
+        if (atomic_load_explicit(&group->edit, memory_order_relaxed) != SPANS_WRITING) { return 0; }
+        int valid = !group->failed && !group->closed;
+        atomic_store_explicit(&group->edit, valid ? SPANS_READY : SPANS_CANCELLED, memory_order_release);
+        return valid;
+    }
+    if (group->closed || group->failed) { return 0; }
+    installSpans(group);
+    return 1;
+}
+
+/* Only the coordinator sorts, indexes and releases staged leases. A stale
+ * source rejects the entire edit, including any otherwise valid spans. */
+int btrcStreamAdoptSpans(BtrcStreamGroupRef group) {
+    if (!group->prepared) { return 1; }
+    int state = atomic_load_explicit(&group->edit, memory_order_acquire);
+    if (state == SPANS_WRITING || state == SPANS_RESIZING) { return 0; }
+    if (state == SPANS_IDLE) { return 1; }
+    int valid = state == SPANS_READY && !group->closed;
+    for (int i = 0; i < group->pendingCount; i++) {
+        BtrcStreamSourceRef source = group->pending[i].source;
+        if (!source->references) { valid = 0; }
+        atomic_fetch_sub_explicit(&source->staged, 1, memory_order_relaxed);
+    }
+    if (valid) { installSpans(group); }
+    group->pendingCount = 0;
+    atomic_store_explicit(&group->edit, SPANS_IDLE, memory_order_release);
     return 1;
 }
 
@@ -116,6 +205,7 @@ static long long frameAt(const StreamSpan *span, long long frame) {
 
 int btrcStreamPrefetch(BtrcStreamGroupRef group, long long from, long long to) {
     if (!group || group->closed || from < 0 || to < from) { return -1; }
+    btrcStreamAdoptSpans(group);
     group->prefetchStart = from;
     group->prefetchEnd = to;
     if (to == from) { return 1; }
@@ -182,6 +272,10 @@ static int want(StreamPass *pass, BtrcStreamGroupRef group, BtrcStreamSourceRef 
     if (pin && block->pinned != cache->pass) {
         block->pinned = cache->pass;
         if (pin == 1) { pass->pins--; }
+    }
+    if (pin == 1 && block->seek != cache->counted) {
+        block->seek = cache->counted;
+        if (!block->loading) { group->seekCount++; }
     }
     return 1;
 }
@@ -321,6 +415,7 @@ int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
      * block, and so on through the entire ring. */
     for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
         if (g->closed) { continue; }
+        btrcStreamAdoptSpans(g);
         snapshot(g);
         visit(&mark, g, g->start, g->end, 0);
         visit(&mark, g, g->prefetchStart, g->prefetchEnd, 2);
@@ -337,7 +432,10 @@ int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
         visit(&pass, g, g->prefetchStart, g->prefetchEnd, 2);
         visit(&pass, g, g->pinnedStart, g->pinnedEnd, 2);
         for (int i = 0; i < g->cueCount; i++) { visit(&pass, g, g->cues[i], g->cues[i] + 1, 2); }
+        cache->counted++;
+        g->seekCount = 0;
         seekStarts(&pass, g);
+        atomic_store_explicit(&g->metrics[BTRC_STREAM_SEEK_STARTS], g->seekCount, memory_order_relaxed);
     }
     for (int scale = 4; scale >= 1; scale /= 4) {
         for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
