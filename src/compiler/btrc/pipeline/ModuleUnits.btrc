@@ -1353,6 +1353,10 @@ class ModularHeaderIndex {
 			}
 			if (owner.isEmpty() || !self.groupSymbols.has(owner)) { continue; }
 			if (hostedAbi.compilerStdlibNode(decl)) { self.stdlibGroups.put(owner, true); }
+			/* A C header owns its raw declarations. The binding module only
+			 * emits adapters, already indexed by indexNativeBindings. A transitive
+			 * typedef can occur in code outside that module's scope. */
+			if (nativeImp != null && nativeImp.language == "c" && (decl.kind == NK_TYPEDEF_DECL || decl.kind == NK_STRUCT_DECL || decl.kind == NK_FUNCTION_DECL || decl.kind == NK_VAR_DECL_STMT)) { continue; }
 			if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
 				string name = decl.name;
 				if (!typeOwner.has(name)) { typeOwner.put(name, owner); }
@@ -3086,7 +3090,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
-		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v6");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v7");
 		ModuleUnitCompiler.appendKeyField(digest, "m4-runtime-visitors-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-stdlib-groups-v4");

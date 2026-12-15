@@ -2273,6 +2273,15 @@ class ModularHeaderIndex:
                 continue
             if isinstance(src, CompilerStdlibSource):
                 self.stdlib_groups.add(owner)
+            # A C header owns its raw declarations. The binding module only
+            # emits adapters, already indexed by _index_native_bindings. A
+            # transitive typedef can occur in code outside that module's scope.
+            if (
+                isinstance(src, NativeHeaderSource)
+                and src.language == "c"
+                and isinstance(decl, (TypedefDecl, StructDecl, FunctionDecl, VarDeclStmt))
+            ):
+                continue
             if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect:
                 name = decl.name
                 type_owner.setdefault(name, owner)
@@ -3244,7 +3253,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v6")
+        cls._append_key_field(digest, "m4-headers-v7")
         cls._append_key_field(digest, "m4-runtime-visitors-v1")
         cls._append_key_field(digest, "m5-module-roots-v1")
         cls._append_key_field(digest, "m5-stdlib-groups-v4")
