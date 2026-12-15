@@ -29,6 +29,26 @@ PROGRAM = """
     }
 }
 
+@realtime bool literalQuotients() {
+    float nan = 0.0f / 0.0f;
+    float up = 1.0f / 0.0f;
+    double down = -1.0 / 0.0;
+    double signedZero = 1 / -0.0;
+    double mixed = 1 / 0.0;
+    double integerZero = -1.0 / 0;
+    float suffixed = 1.0f / 0x0U;
+    double negatedInteger = 1.0 / -0;
+    float negatedFloat = 1.0f / -0.0f;
+    float positive = 1.0f;
+    double negative = -1.0;
+    positive /= 0.0f;
+    negative /= 0;
+    if (!(integerZero < -1.0e300 && suffixed > 3.0e38f)) { return false; }
+    if (!(negatedInteger > 1.0e300 && negatedFloat < -3.0e38f)) { return false; }
+    return nan != nan && up > 3.0e38f && down < -1.0e300 && signedZero < -1.0e300
+        && mixed > 1.0e300 && positive > 3.0e38f && negative < -1.0e300;
+}
+
 double mean(double total, int count) { return total / count; }
 
 int main() {
@@ -39,6 +59,7 @@ int main() {
     float undefined = ratio(zero, zero);
     if (!(up > 3.0e38f) || undefined == undefined || !(block[1] < -3.0e38f)) { return 1; }
     if (!(halve(1.0, 0) > 1.0e300)) { return 2; }
+    if (!literalQuotients()) { return 4; }
     double none = mean(0.0, 0);
     return none == none ? 3 : 0;
 }
@@ -65,6 +86,11 @@ REFUSED = {
         "int main() { return wrap(5, 4) == 1 ? 0 : 1; }\n",
         "checked '%' operator",
     ),
+    "float-modulo-assign": (
+        "@realtime float wrap(float phase, int size) { phase %= size; return phase; }\n"
+        "int main() { return wrap(1.5f, 1) > 0.0f ? 0 : 1; }\n",
+        "checked '%' operator",
+    ),
     "float-modulo": (
         "@realtime float wrap(float phase, float size) { return phase % size; }\n"
         "int main() { return wrap(1.5f, 1.0f) > 0.0f ? 0 : 1; }\n",
@@ -78,6 +104,8 @@ def _compile_pair(
 ) -> tuple[subprocess.CompletedProcess[str], Path, subprocess.CompletedProcess[str]]:
     program = tmp_path / "program.btrc"
     reference_c = tmp_path / "reference.c"
+    reference_plan = tmp_path / "reference.json"
+    selfhost_plan = tmp_path / "selfhost.json"
     program.write_text(source)
     environment = {**os.environ, "BTRC_CACHE_DIR": str(tmp_path / "cache")}
     reference = subprocess.run(
@@ -87,6 +115,8 @@ def _compile_pair(
             "src.compiler.python.main",
             "--no-stdlib",
             "--no-cache",
+            "--emit-link-plan",
+            str(reference_plan),
             str(program),
             "-o",
             str(reference_c),
@@ -99,7 +129,7 @@ def _compile_pair(
         timeout=120,
     )
     selfhost = subprocess.run(
-        [str(semantic_btrcc), "--no-stdlib", str(program)],
+        [str(semantic_btrcc), "--no-stdlib", "--emit-link-plan", str(selfhost_plan), str(program)],
         cwd=REPO,
         env=environment,
         check=False,
@@ -107,6 +137,8 @@ def _compile_pair(
         text=True,
         timeout=60,
     )
+    if reference.returncode == selfhost.returncode == 0:
+        assert reference_plan.read_bytes() == selfhost_plan.read_bytes()
     return reference, reference_c, selfhost
 
 
@@ -118,6 +150,7 @@ def test_float_division_is_plain_c_and_divides_by_zero_to_inf(semantic_btrcc: Pa
     assert selfhost.stdout == text
     assert "__btrc_div" not in text
     assert "return (a / b);" in text
+    assert "return (total / count);" in text
     if not HOST_C_COMPILERS:
         pytest.skip("needs a C compiler")
     for compiler in HOST_C_COMPILERS:

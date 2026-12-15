@@ -1842,6 +1842,16 @@ class ExpressionLowerer {
 		return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
 	}
 
+	private bool integerZeroLiteral(IRNode value) {
+		IRNode literal = value;
+		while (literal.kind == IRK_UNARYOP && (literal.op == "+" || literal.op == "-")) {
+			literal = ((IRUnaryPayload)literal.payload).operand;
+		}
+		if (literal.kind != IRK_LITERAL || !literal.text.startsWith("0")) { return false; }
+		IntegerLiteralInfo info = IntegerLiteral(literal.text).details();
+		return info.valid && info.magnitude == 0ULL;
+	}
+
 	public IRNode lowerNumericValues(string op, IRNode left, IRNode right, Node leftType, Node rightType) {
 		IRNode loweredLeft = left;
 		IRNode loweredRight = right;
@@ -1867,6 +1877,10 @@ class ExpressionLowerer {
 		if (NumericSemantics.operandsNeedCast(leftType, rightType, self.analyzed)) {
 			loweredLeft = IRNode.cast(resultC, loweredLeft);
 			loweredRight = IRNode.cast(resultC, loweredRight);
+		} else if (op == "/" && NumericSemantics.isFloating(leftType) && !NumericSemantics.isFloating(rightType) && self.integerZeroLiteral(right)) {
+			// GCC warns about integer literal zero before promoting the divisor.
+			// Cast the whole operand so integer -0 stays positive after conversion.
+			loweredRight = IRNode.cast(resultC, right);
 		}
 		return IRNode.binary(loweredLeft, op, loweredRight);
 	}
@@ -4310,6 +4324,9 @@ class ExpressionLowerer {
 		IRNode right = self.lowerStaticInitializer(node.right, null, varTypes, callableFlow);
 		Node? leftType = self.resolvedExpressionType(node.left, varTypes);
 		Node? rightType = self.resolvedExpressionType(node.right, varTypes);
+		if (node.op == "/" && leftType != null && rightType != null && NumericSemantics.isFloating(leftType) && NumericSemantics.isType(rightType, self.analyzed)) {
+			return self.lowerNumericValues(node.op, left, right, leftType, rightType);
+		}
 		if (leftType != null && rightType != null && NumericSemantics.isType(leftType, self.analyzed) && NumericSemantics.isType(rightType, self.analyzed) && NumericSemantics.operandsNeedCast(leftType, rightType, self.analyzed)) {
 			Node? resultType = NumericSemantics.resultType(leftType, rightType, self.analyzed);
 			if (resultType != null) {
