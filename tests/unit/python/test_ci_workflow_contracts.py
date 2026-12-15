@@ -1439,6 +1439,9 @@ def test_linux_test_shards_partition_the_suite_across_parallel_jobs() -> None:
     for _, target in shards:
         assert target in tasks, target
     # One row per C compiler: its -O0 and -O2 cells run in sequence and share their generated C.
+    assert _parsed("ci.yml")["jobs"]["tests"]["timeout-minutes"] == (
+        "${{ matrix.target == 'test-c11-compiler' && 240 || 180 }}"
+    )
     assert [(row["target"], row.get("c11_cc")) for row in main_rows if row["shard"].startswith("c11-")] == [
         ("test-c11-compiler", cc) for cc in ("gcc", "clang", "gcc-16")
     ]

@@ -358,7 +358,9 @@ jobs:
     needs: [scope, prepare]
     if: contains(fromJSON(needs.scope.outputs.plan).jobs, 'tests')
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Strict C11 runs two optimization levels in sequence on the same runner.
+    # A full -O0 pass alone took 93 minutes on hosted GCC.
+    timeout-minutes: ${{ matrix.target == 'test-c11-compiler' && 240 || 180 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.plan).matrix.tests }}
