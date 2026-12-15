@@ -1927,7 +1927,8 @@ class ModularHeaderIndex {
 	}
 
 	public ModularUnitEmission emitModularUnit(IRModule unit, string group, string ownHeader, Vector<string> depHeaders, Vector<string> pkgHeaders, Map<string, bool> emptyGroups, Vector<Map<string, bool>>? headerProvided, bool isProgramUnit, Vector<string> ownedInstHeaders, Map<string, bool>? extraExported, string bodyText, CEmitter emitter) {
-		if (headerProvided == null && unit.externalGpuEntries.length > 0) { headerProvided = ModularHeaderIndex.importedDeclarations(unit); }
+		Vector<Map<string, bool>>? provided = headerProvided;
+		if (provided == null && unit.externalGpuEntries.length > 0) { provided = ModularHeaderIndex.importedDeclarations(unit); }
 		Vector<IRPreprocessorDecl> rawPreproc = [];
 		for d in unit.preprocessorDecls { rawPreproc.push(d); }
 		Vector<IRPreprocessorDecl> unitUserDirectives = [];
@@ -1964,7 +1965,7 @@ class ModularHeaderIndex {
 		for hdr in sortedExtraSysNames { self.appendUniqueInclude(basePreproc, IRPreprocessorDecl.include(hdr, true)); }
 
 		unit.preprocessorDecls = basePreproc;
-		string draftText = emitter.emitModuleUnit(unit, extraExported, headerProvided, true, true);
+		string draftText = emitter.emitModuleUnit(unit, extraExported, provided, true, true);
 		Map<string, bool> used = {};
 		RuntimeReferenceCollector.collectIdentifiers(draftText, used);
 		if (!bodyText.isEmpty()) { RuntimeReferenceCollector.collectIdentifiers(bodyText, used); }
@@ -2062,7 +2063,7 @@ class ModularHeaderIndex {
 			return ModularUnitEmission(draftText, usesProgramHeader);
 		}
 		unit.preprocessorDecls = finalPreproc;
-		string finalText = emitter.emitModuleUnit(unit, extraExported, headerProvided, true, true);
+		string finalText = emitter.emitModuleUnit(unit, extraExported, provided, true, true);
 		return ModularUnitEmission(finalText, usesProgramHeader);
 	}
 
