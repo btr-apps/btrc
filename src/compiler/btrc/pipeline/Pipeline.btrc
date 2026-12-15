@@ -1281,13 +1281,7 @@ class CompilerPipeline {
 				unitProgram.gpuMetallib = options.gpuMetallib;
 				unitProgram.gpuMetallibCompiler = self.gpuMetallibCompiler;
 				unitProgram.stdlibArchive = stdlibPartition;
-				if (interfaces != null) {
-					unitProgram.interfaceDigest = interfaces.digest;
-					unitProgram.scopedInterfaces = interfaces.scopedDigests;
-					unitProgram.interfaceHeaders = interfaces.groupHeaders;
-					unitProgram.reachedGroups = interfaces.reachedGroups;
-					unitProgram.knownSourceDigests = interfaces.groupSourceDigests;
-				}
+				if (interfaces != null) { interfaces.configureInput(unitProgram); }
 				ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
 				if (!build.failure.isEmpty()) {
 					keep program;
