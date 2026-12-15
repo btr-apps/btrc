@@ -26,6 +26,15 @@ import Library.System.FUSE.UserspaceRequest;
 import Library.Core.Collections.Map;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
+
+/// The outcome of applying an ordered set of changes to a backing file.
+class UserspaceChangeResult {
+	/// True once the requested size was set, even if a later timestamp change failed.
+	public bool resized = false;
+	/// The first failure, or null if all requested changes succeeded.
+	public UserspaceError? error = null;
+}
+
 /// One node of a `UserspaceForwarding`: the descriptor that names its file,
 /// and how many lookups of it the kernel holds.
 ///
@@ -580,38 +589,80 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		else { reply.written(length); }
 	}
 
-	/// Changes the real file's permissions, owner, size and times as `changes`
-	/// says, then answers with its new attributes.
+	/// Applies permissions, ownership, size and times in order, stopping at the first failure.
 	///
-	/// The changes are made in that order and stop at the first that fails, whose
-	/// errno is the answer; those made before it stay made. A size change without
-	/// an open file opens the file for writing to truncate it.
-	public void change(UserspaceAttributesReply reply, long node, long handle, UserspaceChanges changes) {
+	/// A size change checks the supplied descriptor against the held node before
+	/// any mutation. With no descriptor, the file is reopened at the resize step.
+	/// Explicit timestamp fractions must be in the range 0 through 999999999.
+	///
+	/// @param node the held file to change
+	/// @param handle the open file descriptor for a size change, or zero
+	/// @param changes the requested attributes
+	/// @returns whether the requested size took effect and the first error, if any
+	public UserspaceChangeResult applyChanges(long node, long handle, UserspaceChanges changes) {
+		var result = UserspaceChangeResult();
 		if (!self.nodes.has(node)) {
-			reply.fail(UserspaceError.stale());
-			return;
+			result.error = UserspaceError.stale();
+			return result;
 		}
-		int descriptor = self.nodes.get(node).descriptor;
-		bool failed = false;
-		if (changes.hasPermissions && btrcBackingPermit(descriptor, changes.permissions) != 0) { failed = true; }
-		if (!failed && changes.hasOwner && btrcBackingOwn(descriptor, changes.user, changes.group) != 0) { failed = true; }
-		if (!failed && changes.hasSize) {
+		var held = self.nodes.get(node);
+		int descriptor = held.descriptor;
+		if (changes.hasSize && handle != 0L) {
+			if (handle < 0L || handle > 2147483647L) {
+				result.error = UserspaceError.invalid();
+				return result;
+			}
+			struct BtrcBackingStatus status;
+			if (btrcBackingInspect((int)handle, &status) != 0) {
+				result.error = UserspaceError.fromNative(errno);
+				return result;
+			}
+			if (status.device != held.device || status.number != (unsigned long)held.key) {
+				result.error = UserspaceError.stale();
+				return result;
+			}
+		}
+		if (changes.hasPermissions && btrcBackingPermit(descriptor, changes.permissions) != 0) {
+			result.error = UserspaceError.fromNative(errno);
+			return result;
+		}
+		if (changes.hasOwner && btrcBackingOwn(descriptor, changes.user, changes.group) != 0) {
+			result.error = UserspaceError.fromNative(errno);
+			return result;
+		}
+		if (changes.hasSize) {
 			int writable = handle != 0L ? (int)handle : btrcBackingOpen(descriptor, (int)O_WRONLY);
-			if (writable < 0 || btrcBackingResize(writable, changes.size) != 0) { failed = true; }
+			result.resized = writable >= 0 && btrcBackingResize(writable, changes.size) == 0;
 			int kept = errno;
 			if (handle == 0L && writable >= 0) { close(writable); }
-			errno = kept;
+			if (!result.resized) {
+				result.error = UserspaceError.fromNative(kept);
+				return result;
+			}
 		}
-		if (!failed && (changes.hasAccessed || changes.hasModified)) {
+		if (changes.hasAccessed || changes.hasModified) {
+			// Keep explicit fractions separate from the backing provider's omit and now sentinels.
+			if ((changes.hasAccessed && !changes.accessedNow && (changes.accessedNanoseconds < 0L || changes.accessedNanoseconds >= 1000000000L))
+				|| (changes.hasModified && !changes.modifiedNow && (changes.modifiedNanoseconds < 0L || changes.modifiedNanoseconds >= 1000000000L))) {
+				result.error = UserspaceError.invalid();
+				return result;
+			}
 			long accessedNanoseconds = !changes.hasAccessed ? -1L : changes.accessedNow ? -2L : changes.accessedNanoseconds;
 			long modifiedNanoseconds = !changes.hasModified ? -1L : changes.modifiedNow ? -2L : changes.modifiedNanoseconds;
-			if (btrcBackingTimes(descriptor, changes.accessed, accessedNanoseconds, changes.modified, modifiedNanoseconds) != 0) { failed = true; }
+			if (btrcBackingTimes(descriptor, changes.accessed, accessedNanoseconds, changes.modified, modifiedNanoseconds) != 0) {
+				result.error = UserspaceError.fromNative(errno);
+			}
 		}
-		if (failed) {
-			reply.fail(UserspaceError.fromNative(errno));
-			return;
-		}
-		self.attributes(reply, node, handle);
+		return result;
+	}
+
+	/// Applies the requested changes and replies with the file's new attributes
+	/// or the first failure. Changes made before a failure stay in effect.
+	public void change(UserspaceAttributesReply reply, long node, long handle, UserspaceChanges changes) {
+		var result = self.applyChanges(node, handle, changes);
+		var error = result.error;
+		if (error != null) { reply.fail(error); }
+		else { self.attributes(reply, node, handle); }
 	}
 
 	/// Makes the real directory.
