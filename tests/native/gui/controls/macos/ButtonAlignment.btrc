@@ -42,6 +42,9 @@ void verifyExplicitAlignment(bool centered, bool symbolFirst) {
 
 void verifyDefaultAlignment() {
 	var button = MacOSButton("Library");
+	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(button.nativeView(), false));
+	button.setTitle("Open\nLibrary");
+	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(button.nativeView(), false));
 	var nativeDefault = ButtonAlignmentProbe.alignment(button.nativeView());
 	button.setTitle("Library renamed");
 	Expect.isTrue(ButtonAlignmentProbe.alignment(button.nativeView()) == nativeDefault);
@@ -69,6 +72,7 @@ void verifyToolbarActions() {
 	play.setBordered(false);
 	play.setSelected(true);
 	play.setSystemSymbol("play.fill");
+	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(play.nativeView(), true));
 	play.setToolTip("Play (Space)");
 	ToolbarGroup.add(group, play, "Play");
 	ToolbarGroup.arrange(group, 10.0, 8.0, ToolbarGroup.width(72.0, 2), 32.0);

@@ -327,6 +327,7 @@ def test_macos_panel_and_progress_controls(
             "#import <AppKit/AppKit.h>\n@interface ButtonAlignmentProbe : NSObject\n"
             "+ (NSInteger)alignment:(NSView*)view;\n"
             "+ (BOOL)symbolMatches:(NSView*)view hasTitle:(BOOL)titled;\n"
+            "+ (BOOL)usesDefaultBezel:(NSView*)view transparent:(BOOL)transparent;\n"
             "+ (BOOL)usesToolbarStyle:(NSView*)view;\n"
             "+ (BOOL)recordMatches:(NSView*)view selected:(BOOL)selected;\n"
             "+ (BOOL)toolbarMatches:(NSView*)view;\n@end\n"
@@ -337,6 +338,12 @@ def test_macos_panel_and_progress_controls(
             "+ (BOOL)symbolMatches:(NSView*)view hasTitle:(BOOL)titled { NSButton *button = (NSButton*)view; "
             "return button.image != nil && button.imagePosition == (titled ? NSImageLeading : NSImageOnly) "
             "&& button.imageHugsTitle == titled; }\n"
+            "+ (BOOL)usesDefaultBezel:(NSView*)view transparent:(BOOL)transparent {\n"
+            "    NSButton *button = (NSButton*)view;\n"
+            "    NSButton *standard = [NSButton buttonWithTitle:button.title target:nil action:nil];\n"
+            "    return button.bezelStyle == standard.bezelStyle && button.isTransparent == transparent\n"
+            "        && button.isBordered == !transparent;\n"
+            "}\n"
             "+ (BOOL)usesToolbarStyle:(NSView*)view {\n"
             "    return [view isKindOfClass:NSButton.class] && ((NSButton*)view).bezelStyle == NSBezelStyleToolbar;\n"
             "}\n"
@@ -367,6 +374,7 @@ def test_macos_panel_and_progress_controls(
             manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "ButtonAlignmentProbe.h"\n'
             'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
             'symbols = ["+[ButtonAlignmentProbe alignment:]", "+[ButtonAlignmentProbe symbolMatches:hasTitle:]", '
+            '"+[ButtonAlignmentProbe usesDefaultBezel:transparent:]", '
             '"+[ButtonAlignmentProbe usesToolbarStyle:]", "+[ButtonAlignmentProbe recordMatches:selected:]", '
             '"+[ButtonAlignmentProbe toolbarMatches:]"]\n'
             '[[native.sources]]\npath = "ButtonAlignmentProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
