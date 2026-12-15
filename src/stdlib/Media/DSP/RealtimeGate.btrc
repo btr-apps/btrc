@@ -5,6 +5,7 @@
 import Library.Core.Math;
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
 
 /// Detector thresholds and envelope are in the selected units.
 enum GateLevelScale {
@@ -110,19 +111,9 @@ class RealtimeGate {
 		return (p.scale == GATE_DB || p.scale == GATE_FAST_DB) && p.closeThreshold >= -98.0f && p.openThreshold <= 0.0f;
 	}
 
-	/// Convert a peak to decibels with the studio silence floor. In live
-	/// mode, split a positive normal float into its unbiased exponent and
-	/// fractional significand for the base-two logarithm polynomial.
+	/// Convert an amplitude to decibels with the studio silence floor.
 	@realtime
-	class float levelDb(float peak, bool fast = false) {
-		if (!(peak > 1.0e-6f)) { return -120.0f; }
-		if (!fast) { return 20.0f * log10f(peak); }
-		uint bits = floatBitsToUint(peak);
-		float exponent = (float)((int)(bits >> 23) - 127);
-		float t = (float)(bits & 8388607u) * 1.1920928955078125e-7f;
-		float poly = t * (1.442695f + t * (-0.721347f + t * (0.480898f + t * (-0.3150f + t * 0.11275f))));
-		return DSP_LOG2_TO_DB * (exponent + poly);
-	}
+	class float levelDb(float peak, bool fast = false) { return RealtimeEffectMath.levelDb(peak, fast); }
 
 	/// Clear a compact channel. A zero-initialized follower starts ready for
 	/// a linear gate. Pass its plan when resetting a decibel detector.
