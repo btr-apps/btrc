@@ -298,6 +298,8 @@ class NativeBuildPlan:
     # Package-scoped `(package, name, value)` view of `defines` so native C/C++/ObjC
     # sources and toolkits only receive their own package's `[[native.defines]]`.
     package_defines: tuple[tuple[str, str, str], ...] = ()
+    # An absent list preserves the link policy of older and packed programs.
+    module_roots: tuple[str, ...] | None = None
 
     @property
     def operating_system(self) -> str:
@@ -412,6 +414,7 @@ class NativePlanReader:
                         "generated-units",
                         "emitted-units",
                         "emitted-unit-digests",
+                        "module-roots",
                         "libraries",
                         "auxiliary-executables",
                         "stdlib-archive",
@@ -512,6 +515,18 @@ class NativePlanReader:
             if len(set(identities)) != len(identities):
                 raise NativePlanError("native link plan emitted-units must name distinct files")
             emitted_units = len(emitted_paths)
+        module_roots = None
+        if "module-roots" in root:
+            if not emitted_units or "emitted-unit-digests" not in root:
+                raise NativePlanError("native link plan module-roots requires emitted-units and their digests")
+            module_roots = tuple(
+                PlanJson.text(symbol, "native link plan module root")
+                for symbol in PlanJson.array(root["module-roots"], "native link plan module-roots")
+            )
+            if list(module_roots) != sorted(set(module_roots)) or not all(
+                C_IDENTIFIER.fullmatch(symbol) for symbol in module_roots
+            ):
+                raise NativePlanError("native link plan module-roots must be sorted, distinct C identifiers")
         linker_language = PlanJson.text(root["linker-language"], "native link plan linker-language")
         expected_linker = (
             "c++" if any(unit.language in {"c++", "objective-c++"} for unit in (*units, *generated_units)) else "c"
@@ -545,6 +560,7 @@ class NativePlanReader:
             self._exports(root["exports"]) if "exports" in root else (),
             self._toolkits(root["toolkits"], package_roots, row) if "toolkits" in root else (),
             package_defines,
+            module_roots,
         )
 
     def _toolkits(
