@@ -212,11 +212,13 @@ class ExtensionBundler:
         target.write_text(
             """{
   description = "Bundled btrc language server";
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
-  outputs = { nixpkgs, ... }:
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
+  outputs = { nixpkgs, nixpkgs-darwin, ... }:
     let
       systems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
-      eachSystem = fn: nixpkgs.lib.genAttrs systems (system: fn (import nixpkgs { inherit system; }));
+      nixpkgsFor = system: if nixpkgs.lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs;
+      eachSystem = fn: nixpkgs.lib.genAttrs systems (system: fn (import (nixpkgsFor system) { inherit system; }));
     in {
       devShells = eachSystem (pkgs: {
         default = pkgs.mkShell {

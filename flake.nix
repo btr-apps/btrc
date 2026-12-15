@@ -1,9 +1,13 @@
 {
   description = "btrc — a modern take on C";
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
-  outputs = { self, nixpkgs }:
+  # Linux consumers follow nixpkgs and load Mesa from the NixOS host's
+  # /run/opengl-driver. Darwin 26.05 still supports Intel Macs.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
+  outputs = { self, nixpkgs, nixpkgs-darwin }:
     let
       lib = nixpkgs.lib;
+      nixpkgsFor = system: if lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs;
       # On Darwin, expose only the named gcc/g++/gcov tools so gcc-wrapper's
       # setup-hook and generic cc/c++ symlinks do not override stdenv's clang.
       darwinGcc = pkgs: pkgs.runCommand "gcc-named-${pkgs.gcc.version}" { } ''
@@ -14,7 +18,7 @@
           ln -s "${pkgs.gcc.cc}/bin/gcov" "$out/bin/gcov"
         fi
       '';
-      # GCC 16 by its versioned name beside the default gcc, for the strict
+      # GCC 16 by its versioned name beside GCC 15, for the strict
       # C11 corpus row `env C11_CC=gcc-16 btrc-build task test-c11-compiler`.
       namedGcc16 = pkgs: pkgs.runCommand "gcc-16-named-${pkgs.gcc16.version}" { } ''
         mkdir -p "$out/bin"
@@ -53,7 +57,8 @@
             # AT-SPI tree dumps of a headless GUI session (.github/ci/headless-session.sh).
             ps.pyatspi ps.pygobject3
           ]))
-            ruff zig gnumake git jq gh nodejs_22 nixd
+            # The hosted ABI tables and Windows cross-builds use Zig 0.16.
+            ruff zig_0_16 gnumake git jq gh nodejs_22 nixd
             # naga validates generated WGSL in the GPU tests. wgpu-utils builds
             # the whole wgpu workspace; expose only its naga CLI, so its example
             # and xtask binaries stay off PATH and out of the container's bin.
@@ -76,7 +81,7 @@
             # proof (sqlite3). Both suites skip off macOS before probing them.
             pugixml sqlite.dev
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            gcc clang (namedGcc16 pkgs)
+            gcc15 clang (namedGcc16 pkgs)
             bubblewrap
             wayland.dev pkg-config            # Wayland test probes (WaylandInput.c etc.) and GPUConnection.c runtime dlopen
             openssh   # ssh-keygen: writes the key files the Library.Crypto driver reads back
@@ -110,7 +115,7 @@
         };
       };
       systems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
-      eachSystem = fn: nixpkgs.lib.genAttrs systems (system: fn (import nixpkgs {
+      eachSystem = fn: lib.genAttrs systems (system: fn (import (nixpkgsFor system) {
         inherit system;
         overlays = [ (final: prev: lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
           # Apple's libffi-40 aborts while allocating trampolines on macOS 27.
@@ -274,7 +279,7 @@
             (lib.getLib (atSpiCore pkgs)) (lib.getLib pkgs.glib) (lib.getLib pkgs.gobject-introspection)
           ];
         } // nativeEnvironment;
-        platforms = import ./nix/platforms.nix { inherit nixpkgs system lib; };
+        platforms = import ./nix/platforms.nix { inherit system lib; nixpkgs = nixpkgsFor system; };
       in {
         default = pkgs.mkShell defaultShell;
         # Desktop programs hosting HotSpot and the checked-JNI test suite.
@@ -307,7 +312,7 @@
         # without realizing pytest, LSP, GPU or editor development packages.
         macos-release = pkgs.mkShell ({
           inherit (defaultShell) hardeningDisable;
-          packages = (with pkgs; [ python314 clang zig gnumake git sqlite ]) ++ [
+          packages = (with pkgs; [ python314 clang zig_0_16 gnumake git sqlite ]) ++ [
             (darwinGcc pkgs)
             self.packages.${system}.btrc-build-shell
           ];

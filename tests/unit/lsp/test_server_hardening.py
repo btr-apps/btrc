@@ -430,10 +430,8 @@ def test_bundle_flake_python_matches_repo_lsp_python():
 
 
 def test_bundle_flake_nixpkgs_matches_repo_flake():
-    script = _PREPARE.read_text()
-    bundle_input = re.search(r'inputs\.nixpkgs\.url = "([^"]+)"', script)
-    assert bundle_input, "bundle flake no longer declares its nixpkgs input"
-    repo_flake = (REPO_ROOT / "flake.nix").read_text()
-    repo_input = re.search(r'inputs\.nixpkgs\.url = "([^"]+)"', repo_flake)
-    assert repo_input, "repo flake no longer declares its nixpkgs input"
-    assert bundle_input.group(1) == repo_input.group(1)
+    # The bundle reuses the repository lock, including the Intel Mac input.
+    inputs = re.compile(r'inputs\.(nixpkgs(?:-darwin)?)\.url = "([^"]+)"')
+    repo_inputs = dict(inputs.findall((REPO_ROOT / "flake.nix").read_text()))
+    assert set(repo_inputs) == {"nixpkgs", "nixpkgs-darwin"}
+    assert dict(inputs.findall(_PREPARE.read_text())) == repo_inputs
