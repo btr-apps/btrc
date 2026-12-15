@@ -22,8 +22,8 @@
 /* ModalProbe selects a dialog on a helper thread. It must never change
  * which window the main thread addresses. */
 static _Thread_local HWND selected;
-/* Last control focused or clicked in this thread's selected window, used when
- * the process is not active and GetGUIThreadInfo leaves hwndFocus NULL. */
+/* Last control clicked in this thread's selected window. A covered window
+ * can retain focus on the frame even after UI Automation accepts a click. */
 static _Thread_local HWND focusFallback;
 
 static DWORD processOf(HWND window) {
@@ -397,6 +397,13 @@ static bool win32MoveInWindow(double x, double y) {
     return scale > 0.0 && win32Move(origin.x + x * scale, origin.y + y * scale);
 }
 
+/* An Edit or ComboBox receives its own keys. UI Automation can identify
+ * the enclosing window instead, or expand a list without setting focus. */
+static HWND clickedControl(HWND hit, HWND focused) {
+    if (hasClass(hit, L"Edit") || hasClass(hit, L"ComboBox")) { return hit; }
+    return focused;
+}
+
 static bool win32Button(bool down) {
     if (down) {
         HWND target = targetAt(pointer.at);
@@ -420,7 +427,7 @@ static bool win32Button(bool down) {
         HWND focused = NULL;
         HRESULT result = automate(target, pointer.press, &focused);
         if (result != S_FALSE) {
-            if (SUCCEEDED(result) && focused != NULL) { focusFallback = focused; }
+            if (SUCCEEDED(result)) { focusFallback = clickedControl(target, focused); }
             return SUCCEEDED(result);
         }
         /* A noninteractive XAML panel leaves pointer events to its host. */
@@ -472,15 +479,11 @@ static BOOL CALLBACK ownedFrameCallback(HWND window, LPARAM data) {
     return TRUE;
 }
 
-static HWND keyboardTarget(void) {
-    if (!belongs(selected, selected) || !IsWindowVisible(selected)) { return NULL; }
-    DWORD thread = GetWindowThreadProcessId(selected, NULL);
-    GUITHREADINFO info = {.cbSize = sizeof info};
-    if (!thread || !GetGUIThreadInfo(thread, &info)) { return NULL; }
-    if (info.hwndFocus) {
-        if (!localFocus(info.hwndFocus)) { return NULL; }
-        HWND root = GetAncestor(info.hwndFocus, GA_ROOT);
-        return root && IsWindowEnabled(root) && IsWindowVisible(root) ? info.hwndFocus : NULL;
+static HWND keyboardRecipient(DWORD thread, HWND focus) {
+    if (focus && !localFocus(focus)) { return NULL; }
+    if (focus && focus != selected && !hasClass(focus, L"BtrcShimContent")) {
+        HWND root = GetAncestor(focus, GA_ROOT);
+        return root && IsWindowEnabled(root) && IsWindowVisible(root) ? focus : NULL;
     }
     OwnedSearch popup = {selected, NULL};
     EnumThreadWindows(thread, ownedFrameCallback, (LPARAM)&popup);
@@ -491,6 +494,22 @@ static HWND keyboardTarget(void) {
         if (root && IsWindowEnabled(root) && IsWindowVisible(root)) { return focusFallback; }
     }
     return IsWindowEnabled(selected) ? selected : NULL;
+}
+
+static HWND keyboardTarget(void) {
+    if (!belongs(selected, selected) || !IsWindowVisible(selected)) { return NULL; }
+    DWORD thread = GetWindowThreadProcessId(selected, NULL);
+    GUITHREADINFO info = {.cbSize = sizeof info};
+    if (!thread || !GetGUIThreadInfo(thread, &info)) { return NULL; }
+    HWND target = keyboardRecipient(thread, info.hwndFocus);
+    if (traced()) {
+        wchar_t focused[96] = L"-", clicked[96] = L"-", recipient[96] = L"-";
+        if (info.hwndFocus) { GetClassNameW(info.hwndFocus, focused, 96); }
+        if (focusFallback) { GetClassNameW(focusFallback, clicked, 96); }
+        if (target) { GetClassNameW(target, recipient, 96); }
+        fprintf(stderr, "probe: keyboard focus=%ls clicked=%ls target=%ls\n", focused, clicked, recipient);
+    }
+    return target;
 }
 
 static bool tap(WORD key) {
