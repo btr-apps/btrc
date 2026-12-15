@@ -211,6 +211,67 @@ def _write_heavy_multishard_file(path: Path, import_line: str, call_expr: str, b
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_nested_receiver_layout_in_scoped_unit_and_cached_fragment(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """An indirect field access requires the concrete layout even if its C type never appears."""
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+    (src / "Box.btrc").write_text("class Box<T> { public T item; public Box(T v) { self.item = v; } }\n")
+    (src / "Holder.btrc").write_text(
+        'import "./Box.btrc";\n'
+        "class Holder {\n"
+        "    public Box<int> first;\n"
+        "    public Box<long> second;\n"
+        "    public Holder() { self.first = Box(3); self.second = Box(5L); }\n"
+        "}\n"
+    )
+    (src / "Reader.btrc").write_text(
+        'import "./Holder.btrc";\n'
+        "class Reader<T> {\n"
+        "    public T marker;\n"
+        "    public Reader(T marker) { self.marker = marker; }\n"
+        "    public int peek(Holder h) { return h.first.item; }\n"
+        "}\n"
+    )
+    use = src / "Use.btrc"
+    original = 'import "./Holder.btrc";\nint peek(Holder h) { return h.first.item; }\n'
+    use.write_text(original)
+    (src / "Main.btrc").write_text(
+        'import "./Holder.btrc";\nimport "./Reader.btrc";\nimport "./Use.btrc";\n'
+        "int main() { Holder h = Holder(); Reader<int> r = Reader(1); return peek(h) + r.peek(h); }\n"
+    )
+
+    def emit(label: str, store: Path):
+        proc, units, headers, primary = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"]
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, units, headers, primary
+
+    _, units, headers, _ = emit("cold", cache)
+    first = next(name for name in headers if name.startswith("inst-btrc-Box-int-"))
+    second = next(name for name in headers if name.startswith("inst-btrc-Box-long-"))
+    for group in ("Use", "Reader"):
+        text = next(c for name, c in units.items() if f".unit-{group}-" in name and "->first->item" in c)
+        assert text.count(f'#include "{first}"') == 1
+        assert second not in text
+    assert _compile_and_run(tmp_path / "cold", "-pedantic-errors") == 6
+
+    use.write_text(original.replace("h.first.item", "(int)h.second.item"))
+    log, changed, updated_headers, primary = emit("edited", cache)
+    modular = _parse_modular(log)
+    assert modular is not None and modular[0] == 1, log
+    text = next(c for name, c in changed.items() if ".unit-Use-" in name)
+    assert text.count(f'#include "{second}"') == 1
+    assert first not in text
+    assert updated_headers == headers
+    assert _compile_and_run(tmp_path / "edited", "-pedantic-errors") == 8
+    assert (changed, updated_headers, primary) == emit("clean", tmp_path / "clean-cache")[1:]
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_signature_edits_and_revert_stay_modular_and_match_clean(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
 ) -> None:
