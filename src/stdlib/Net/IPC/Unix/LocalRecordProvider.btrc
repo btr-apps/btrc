@@ -1,0 +1,159 @@
+/* Nonblocking Unix sockets and poll for LocalRecordChannel. Only this
+ * provider borrows pointers into the caller's bounded frame buffers. */
+import Library.Core.Bytes;
+import Library.Net.IPC.LocalPeerCredentials;
+import Library.System.FileSystem.IO;
+
+#include <poll.h>
+
+class LocalRecordProvider {
+	private int descriptor = -1;
+	private string bound = "";
+	private unsigned long long device = 0ULL;
+	private unsigned long long inode = 0ULL;
+	private unsigned long long user = 0ULL;
+	private long peer = -1L;
+	private bool stream;
+
+	private LocalRecordProvider(int descriptor, bool stream) {
+		self.descriptor = descriptor;
+		self.stream = stream;
+		self.user = btrcIpcCurrentUser();
+	}
+
+	private class LocalRecordProvider? openSocket(bool stream) {
+		int descriptor = btrcIpcRecordSocket(stream ? 1 : 0);
+		if (descriptor < 0) { return null; }
+		if (!DescriptorFlags.configure(descriptor, true)) {
+			btrcIpcClose(descriptor);
+			return null;
+		}
+		return LocalRecordProvider(descriptor, stream);
+	}
+
+	private bool verify() {
+		self.peer = LocalPeerCredentials.peerUid(self.descriptor);
+		if (self.peer >= 0L && (unsigned long long)self.peer == self.user) { return true; }
+		self.close();
+		return false;
+	}
+
+	private bool clearStale(string path) {
+		unsigned long long dev = 0ULL;
+		unsigned long long ino = 0ULL;
+		int status = btrcIpcCheckPrivateSockIgnoreMode(path, self.user, &dev, &ino, NULL);
+		if (status != 1) { return status == 0; }
+		LocalRecordProvider? probe = LocalRecordProvider.openSocket(self.stream);
+		if (probe == null) { return false; }
+		int active = btrcIpcProbe(probe.descriptor, path, NULL);
+		probe.close();
+		return active == 0 && btrcIpcUnlinkEndpoint(path, self.user, dev, ino, NULL) == 0;
+	}
+
+	private bool bindSocket(string path) {
+		if (!self.clearStale(path)) { return false; }
+		unsigned long long dev = 0ULL;
+		unsigned long long ino = 0ULL;
+		if (btrcIpcBindAndSecure(self.descriptor, path, 16, self.user, &dev, &ino, NULL) != 0) {
+			if (ino != 0ULL) { btrcIpcUnlinkEndpoint(path, self.user, dev, ino, NULL); }
+			return false;
+		}
+		self.bound = path;
+		self.device = dev;
+		self.inode = ino;
+		return true;
+	}
+
+	private bool connectSocket(string path) {
+		int status = btrcIpcConnectStart(self.descriptor, path, NULL);
+		if (status < 0) { return false; }
+		if (status == 0 && (btrcIpcPollOne(self.descriptor, 1, 0, NULL) != 1 || btrcIpcFinishConnect(self.descriptor, NULL) != 0)) { return false; }
+		return self.verify();
+	}
+
+	class LocalRecordProvider? open(string path, bool listener, bool lengthPrefixed) {
+		if (btrcIpcPathFits(path) == 0 || path.indexOf("//") >= 0 || path.indexOf("/../") >= 0 || path.indexOf("/./") >= 0 || path.endsWith("/.") || path.endsWith("/..")) { return null; }
+		int slash = path.lastIndexOf("/");
+		if (slash <= 0) { return null; }
+		string parent = path.substring(0, slash);
+		if (listener && btrcIpcPrivateDirectory(parent) == 0) { return null; }
+		unsigned long long user = btrcIpcCurrentUser();
+		if (btrcIpcInspectPath(parent, 1, user, NULL, NULL, NULL) != 1) { return null; }
+		if (!listener && btrcIpcInspectPath(path, 0, user, NULL, NULL, NULL) != 1) { return null; }
+#if defined(__linux__)
+		bool stream = lengthPrefixed;
+#else
+		bool stream = true;
+#endif
+		LocalRecordProvider? socket = LocalRecordProvider.openSocket(stream);
+		if (socket == null) { return null; }
+		bool ok = listener ? socket.bindSocket(path) : socket.connectSocket(path);
+		if (ok) { return socket; }
+		socket.close();
+		return null;
+	}
+
+	public LocalRecordProvider? accept() {
+		int descriptor = btrcIpcRecordAccept(self.descriptor);
+		if (descriptor < 0) { return null; }
+		var accepted = LocalRecordProvider(descriptor, self.stream);
+		if (!DescriptorFlags.configure(descriptor, true) || !accepted.verify()) {
+			accepted.close();
+			return null;
+		}
+		return accepted;
+	}
+
+	public bool isOpen() { return self.descriptor >= 0; }
+
+	public bool framed() { return self.stream; }
+
+	public long peerUid() { return self.peer; }
+
+	public void close() {
+		if (self.descriptor < 0) { return; }
+		if (!self.bound.isEmpty()) { btrcIpcUnlinkEndpoint(self.bound, self.user, self.device, self.inode, NULL); }
+		btrcIpcClose(self.descriptor);
+		self.descriptor = -1;
+		self.peer = -1L;
+	}
+
+	public void __del__() { self.close(); }
+
+	public int read(Bytes data, int offset) {
+		if (offset < 0 || offset >= data.length) { return -1; }
+		int room = data.length - offset;
+		if (self.stream) { return btrcIpcRecv(self.descriptor, (unsigned char*)data.rawPointer() + offset, room, NULL); }
+		return btrcIpcRecvPacket(self.descriptor, (unsigned char*)data.rawPointer(), room);
+	}
+
+	public void appendText(Bytes data, string text) { data.appendRaw((char*)text, text.length); }
+
+	public int write(Bytes data, int offset) {
+		if (offset < 0 || offset >= data.length) { return -1; }
+		return btrcIpcSend(self.descriptor, (unsigned char*)data.rawPointer() + offset, data.length - offset, NULL);
+	}
+
+	/* Bits 0..2 identify readable or closed endpoints. Bits 3 and 4
+	 * tell the record layer which pending writes can make progress. */
+	class int wait(LocalRecordProvider? first, LocalRecordProvider? second, int external, bool writeFirst, bool writeSecond, int milliseconds) {
+		struct pollfd endpoints[3];
+		endpoints[0].fd = first == null ? -1 : first.descriptor;
+		endpoints[1].fd = second == null ? -1 : second.descriptor;
+		endpoints[2].fd = external;
+		for (int i = 0; i < 3; i++) {
+			endpoints[i].events = POLLIN;
+			endpoints[i].revents = 0;
+		}
+		if (writeFirst) { endpoints[0].events = POLLIN | POLLOUT; }
+		if (writeSecond) { endpoints[1].events = POLLIN | POLLOUT; }
+		if (__btrc_posix_poll(endpoints, (nfds_t)3, milliseconds) <= 0) { return 0; }
+		int mask = 0;
+		for (int i = 0; i < 3; i++) {
+			int events = endpoints[i].revents;
+			if ((events & POLLOUT) != 0) { mask |= 8 << i; }
+			if ((events & ~POLLOUT) != 0) { mask |= 1 << i; }
+		}
+		return mask;
+	}
+}

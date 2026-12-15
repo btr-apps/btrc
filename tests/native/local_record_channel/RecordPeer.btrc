@@ -1,0 +1,72 @@
+import Library.Core.Text.Strings;
+import Library.Net.IPC.LocalPeerCredentials;
+import Library.Net.IPC.LocalRecordChannel;
+import Library.System.Platform;
+
+int exercise(string path, bool framed) {
+	LocalRecordChannel? listener = LocalRecordChannel.listen(path, 65536, framed);
+	if (listener == null || listener.accept() != null || listener.peerUid() != -1L) { return 10; }
+	if (LocalPeerCredentials.peerUid(-1) != -1L) { return 11; }
+	for (int i = 0; i < 2; i++) {
+		LocalRecordChannel? client = LocalRecordChannel.connect(path, 65536, framed);
+		if (client == null || LocalRecordChannel.wait(null, listener, -1, 1000) != 2) { return 12; }
+		LocalRecordChannel? peer = listener.accept();
+		if (peer == null || peer.peerUid() != (long)Platform.euid() || client.peerUid() != peer.peerUid()) { return 13; }
+		if (peer.receiveWithin(1) != "" || !peer.isOpen() || peer.send("") || peer.send(Strings.repeat("x", 65537))) { return 14; }
+		if (!client.send("héllo") || LocalRecordChannel.wait(peer, listener, 0, 1000) != 5) { return 15; }
+		if (peer.receiveWithin(1000) != "héllo") { return 16; }
+		if (!peer.send("ready") || client.receiveWithin(1000) != "ready") { return 17; }
+		client.close();
+		if (peer.receiveWithin(1000) != "" || peer.isOpen() || peer.peerUid() != -1L) { return 18; }
+	}
+	LocalRecordChannel? writer = LocalRecordChannel.connect(path, 65536, framed);
+	LocalRecordChannel? idle = listener.accept();
+	if (writer == null || idle == null) { return 19; }
+	string packet = Strings.repeat("a", 16384);
+	int writes = 0;
+	while (writes < 1024 && writer.send(packet)) { writes++; }
+	if (writes == 0 || writes == 1024 || !writer.isOpen()) { return 20; }
+	while (writes > 0) {
+		writer.flush();
+		string message = idle.receive();
+		if (!message.isEmpty()) {
+			if (message != packet) { return 21; }
+			writes--;
+		}
+		if (!idle.isOpen() || !writer.isOpen()) { return 22; }
+	}
+	if (!writer.send("after") || idle.receiveWithin(1000) != "after") { return 23; }
+	listener.close();
+	listener.close();
+	return 0;
+}
+
+int main(int argc, char** argv) {
+	if (argc != 4) { return 1; }
+	string mode = Strings.copy(argv[1]);
+	string path = Strings.copy(argv[2]);
+	bool framed = Strings.copy(argv[3]) == "stream";
+	if (mode == "exercise") { return exercise(path, framed); }
+	if (mode == "reject") { return LocalRecordChannel.listen(path) == null ? 0 : 2; }
+	if (mode == "refuse") { return LocalRecordChannel.connect(path) == null ? 0 : 3; }
+	if (mode == "listen") {
+		LocalRecordChannel? listener = LocalRecordChannel.listen(path, 65536, framed);
+		if (listener == null || LocalRecordChannel.wait(listener, null, -1, 5000) != 1) { return 4; }
+		LocalRecordChannel? peer = listener.accept();
+		if (peer == null || peer.receiveWithin(2000) != "old client") { return 5; }
+		return peer.send("new service") ? 0 : 6;
+	}
+	LocalRecordChannel? client = LocalRecordChannel.connect(path, 65536, framed);
+	if (client == null || !client.send("hello 1")) { return 7; }
+	if (mode == "malformed") { return client.receiveWithin(2000) == "" && !client.isOpen() ? 0 : 8; }
+	if (mode == "split") {
+		if (LocalRecordChannel.wait(client, null, -1, 2000) != 1 || client.receiveWithin(10) != "" || !client.isOpen()) { return 24; }
+		if (!client.send("prefix")) { return 25; }
+		if (LocalRecordChannel.wait(client, null, -1, 2000) != 1 || client.receiveWithin(10) != "" || !client.isOpen()) { return 26; }
+		if (!client.send("body")) { return 27; }
+	}
+	string record = client.receiveWithin(3000);
+	if (record != Strings.repeat("é", 32768) || !client.send(record)) { return 28; }
+	if (client.receiveWithin(3000) != "next") { return 29; }
+	return client.flush() ? 0 : 30;
+}
