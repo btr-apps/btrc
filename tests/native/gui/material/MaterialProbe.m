@@ -4,11 +4,14 @@
 #include <stdio.h>
 #import "MaterialProbe.h"
 
+static NSVisualEffectView *reference;
+
 static BOOL probeIsMaterial(NSView *view) {
 	return [view isKindOfClass:[NSVisualEffectView class]] || [NSStringFromClass([view class]) isEqualToString:@"NSGlassEffectView"];
 }
 
 static void probeCollect(NSView *view, NSMutableArray *materials, NSMutableArray *metal) {
+	if (view == reference) { return; }
 	if (probeIsMaterial(view)) { [materials addObject:view]; }
 	if ([view.layer isKindOfClass:[CAMetalLayer class]]) { [metal addObject:view]; }
 	for (NSView *child in view.subviews) { probeCollect(child, materials, metal); }
@@ -21,7 +24,7 @@ static void probeViews(NSMutableArray *materials, NSMutableArray *metal) {
 }
 
 static BOOL probeHasBackdrop(CALayer *layer) {
-	if ([NSStringFromClass([layer class]) isEqualToString:@"CABackdropLayer"]) { return YES; }
+	if ([layer isKindOfClass:NSClassFromString(@"CABackdropLayer")]) { return YES; }
 	for (CALayer *child in layer.sublayers) {
 		if (probeHasBackdrop(child)) { return YES; }
 	}
@@ -36,6 +39,32 @@ static NSView *probeChildOf(NSView *view, NSView *container) {
 }
 
 @implementation MaterialProbe
++ (void)installReference {
+	NSMutableArray *metal = [NSMutableArray array];
+	probeViews([NSMutableArray array], metal);
+	if (metal.count != 1 || reference != nil) { return; }
+	NSView *surface = metal.firstObject;
+	reference = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(156, 16, 80, 44)];
+	reference.wantsLayer = YES;
+	reference.material = NSVisualEffectMaterialTitlebar;
+	reference.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+	reference.state = NSVisualEffectStateActive;
+	[surface.window.contentView addSubview:reference];
+}
+
++ (int)referenceBackdrop {
+	if (reference.window == nil || reference.isHiddenOrHasHiddenAncestor || NSIsEmptyRect(reference.visibleRect) || reference.layer == nil) { return -1; }
+	return probeHasBackdrop(reference.layer) ? 1 : 0;
+}
+
++ (void)removeReference {
+	[reference removeFromSuperview];
+#if !__has_feature(objc_arc)
+	[reference release];
+#endif
+	reference = nil;
+}
+
 + (int)materialViews {
 	NSMutableArray *materials = [NSMutableArray array];
 	probeViews(materials, [NSMutableArray array]);
@@ -57,7 +86,8 @@ static NSView *probeChildOf(NSView *view, NSView *container) {
 	probeViews(materials, [NSMutableArray array]);
 	int count = 0;
 	for (NSView *view in materials) {
-		if (view.layer != nil && probeHasBackdrop(view.layer)) { count++; }
+		if (view.layer == nil || view.window == nil || NSIsEmptyRect(view.visibleRect)) { return -1; }
+		if (probeHasBackdrop(view.layer)) { count++; }
 	}
 	return count;
 }
@@ -122,6 +152,7 @@ static NSView *probeChildOf(NSView *view, NSView *container) {
 }
 
 + (void)describe {
+	printf("AppKit reference backdrop: %d, reduced transparency: %d\n", [self referenceBackdrop], [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceTransparency ? 1 : 0);
 	NSMutableArray *materials = [NSMutableArray array];
 	probeViews(materials, [NSMutableArray array]);
 	for (NSView *view in materials) {

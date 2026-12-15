@@ -1,8 +1,8 @@
 /* MaterialSurface in a real window: one system material of every kind
  * beneath the GPU view, at the elements' solved boxes, and one frosted
  * fill the engine draws. The GPU readback shows the engine leaving the
- * materials' pixels transparent or tinted; the probe shows AppKit gave each
- * material the backdrop layer that blurs, below a transparent Metal layer.
+ * materials' pixels transparent or tinted. Each material below the Metal
+ * layer must blur when a standalone AppKit effect in the same window does.
  * Reduced transparency then hides them behind opaque fills. The screen
  * may be locked, so frames are driven by the journey itself. Run with
  * BTRC_GUI_BACKGROUND=1. */
@@ -86,6 +86,7 @@ class Journey implements IApplicationWork {
 	private GPUReadback? _readback = null;
 	private Image? _pixels = null;
 	private Timer _deadline = Timer();
+	private Timer _referenceAge = Timer();
 
 	public Journey(UISurface surface, Scene scene, IGPUView view) {
 		self.surface = surface; self.scene = scene; self.view = view;
@@ -131,6 +132,7 @@ class Journey implements IApplicationWork {
 	/* Materials and the icon atlas let go of the renderer before the
 	 * surface closes it. */
 	private void finish() {
+		MaterialProbe.removeReference();
 		for material in [self.scene.sidebar, self.scene.bar, self.scene.popover, self.scene.sheet, self.scene.window, self.scene.frosted] { material.close(); }
 		self.scene.atlas.clear();
 		self.surface.close();
@@ -155,17 +157,23 @@ class Journey implements IApplicationWork {
 			if (self.step == 3 || self.step == 4) { MaterialProbe.describe(); }
 			throw f"timeout at step {self.step}";
 		}
-		/* AppKit installs backdrop layers asynchronously, both when the views
-		 * appear and when inactive views become active. Yield the main loop
-		 * until this phase's layers are present, within the journey deadline. */
+		/* AppKit can suppress blur for the whole session. Give the active
+		 * control time to install its asynchronous backdrop. Only accept zero
+		 * when that visible control also lacks a backdrop, in both phases. */
 		if (self.step == 3 || self.step == 4) {
-			int expected = self.step == 3 ? 5 - MaterialProbe.inactiveFollowers() : 5;
-			if (MaterialProbe.backdropMaterials() != expected) { GUI.postAfter(0.016, self); return; }
+			int reference = MaterialProbe.referenceBackdrop();
+			int active = self.step == 3 ? 5 - MaterialProbe.inactiveFollowers() : 5;
+			if (reference < 0 || (reference == 0 && self._referenceAge.elapsed() < 2.0f) || MaterialProbe.backdropMaterials() != active * reference) {
+				GUI.postAfter(0.016, self);
+				return;
+			}
 		}
 		if (self.step == 1) {
 			/* The first frame creates the renderer. The second uses it for
 			 * the icon and the grain. */
 			if (self.pixels() == null) { GUI.postAfter(0.005, self); return; }
+			MaterialProbe.installReference();
+			self._referenceAge.start();
 			self.surface.invalidate();
 			self.step = 2;
 		} else if (self.step == 2) {
@@ -176,8 +184,7 @@ class Journey implements IApplicationWork {
 			self.step = 3;
 		} else if (self.step == 3) {
 			MaterialProbe.describe();
-			int followers = MaterialProbe.inactiveFollowers();
-			self.check(MaterialProbe.backdropMaterials() == 5 - followers, f"every active material has a backdrop layer, found {MaterialProbe.backdropMaterials()} with {followers} inactive");
+			self.check(MaterialProbe.inactiveFollowers() == 0 || MaterialProbe.inactiveFollowers() == 2, "only the sidebar and window follow activation");
 			MaterialProbe.activateFollowers();
 			self.step = 4;
 		} else if (self.step == 4) {
@@ -185,12 +192,14 @@ class Journey implements IApplicationWork {
 			int glass = (self.scene.bar.isGlass() ? 1 : 0) + (self.scene.popover.isGlass() ? 1 : 0) + (self.scene.sheet.isGlass() ? 1 : 0);
 			self.check(MaterialProbe.materialViews() == 5, f"five system materials, found {MaterialProbe.materialViews()}");
 			self.check(MaterialProbe.glassViews() == glass, "glass where the system has it");
-			self.check(MaterialProbe.backdropMaterials() == 5, f"every material has a backdrop layer once active, found {MaterialProbe.backdropMaterials()}");
+			self.check(MaterialProbe.inactiveFollowers() == 0, "all materials are active");
+			int backdrops = MaterialProbe.backdropMaterials();
+			MaterialProbe.removeReference();
 			self.check(MaterialProbe.materialsBelowMetal() == 5, "every material is beneath the GPU view");
 			self.check(MaterialProbe.transparentMetalLayers() == 1, "the GPU view's layer composites with transparency");
 			self.check(MaterialProbe.hiddenMaterials() == 0, "no material is hidden");
 			self.check(self.scene.frosted.rendering() == MATERIAL_RENDERING_FROSTED && self.scene.sidebar.rendering() == MATERIAL_RENDERING_NATIVE, "renderings");
-			print(f"PASS: five system materials ({glass} Liquid Glass) beneath a transparent GPU view, each with its backdrop layer");
+			print(f"PASS: five system materials ({glass} Liquid Glass) beneath a transparent GPU view, {backdrops} backdrop layers matching AppKit");
 			int glassAlpha = (int)(self.scene.theme.current().color("surface.glass").alpha * 255.0 + 0.5);
 			int sidebar = self.alphaAt(pixels, "sidebar", 70.0f, 150.0f);
 			self.check(sidebar > glassAlpha - 3 && sidebar < glassAlpha + 3, f"the sidebar shows the tint over its material: alpha {sidebar}, tint {glassAlpha}");
