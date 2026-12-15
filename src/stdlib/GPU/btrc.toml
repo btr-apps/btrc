@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_gpu"
-exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUOcclusionPool", "GPUPresentation", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
+exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUFrameReader", "GPUOcclusionPool", "GPUPresentation", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "GPUWorkerContext", "Web.WebCanvasSurface"]
 
 [dependencies]
 core = { path = "../Core" }
@@ -10,6 +10,40 @@ media_image = { path = "../Media/Image" }
 media_realtime = { path = "../Media/Realtime" }
 system_concurrency = { path = "../System/Concurrency" }
 interop_callback = { path = "../Interop/Callback" }
+
+# Desktop GL interop shares the caller's current context and driver.
+[[native.sources]]
+path = "Worker/SharedGL.c"
+language = "c"
+standard = "c11"
+modules = ["Worker.SharedGL"]
+os = ["macos", "linux"]
+
+[[native.libraries]]
+name = "dl"
+modules = ["Worker.SharedGL"]
+os = ["linux"]
+
+[[native.bindings]]
+module = "Worker.SharedGL"
+header = "Worker/SharedGL.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "BtrcSharedGLHandle", "btrcSharedGLCreate", "btrcSharedGLDestroy", "btrcSharedGLCurrent",
+    "btrcSharedGLBind", "btrcSharedGLPublish", "btrcSharedGLPoll", "btrcSharedGLRead", "btrcSharedGLCopy",
+]
+owned-results = ["btrcSharedGLCreate"]
+borrowed-parameters = [
+    "btrcSharedGLCurrent.owner", "btrcSharedGLBind.owner", "btrcSharedGLPublish.owner",
+    "btrcSharedGLPoll.owner", "btrcSharedGLRead.owner", "btrcSharedGLCopy.owner",
+]
+spans = ["btrcSharedGLCopy.bytes:length"]
+os = ["macos", "linux"]
+
+[native.bindings.resources.BtrcSharedGLHandle]
+ownership = "unique"
+release = "btrcSharedGLDestroy"
 
 # The driver front (src/runtime/gpu/btrc_gpu.c), for every OS. It selects among
 # the backends that src/runtime/gpu/btrc_gpu_backends.h switches on, so each
