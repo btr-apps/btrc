@@ -340,7 +340,7 @@ static void test_blas(BtrcGpuDevice* plain) {
 
 static void test_swizzle_rb_u8(void) {
     static const size_t counts[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 15u, 16u, 17u, 19u, 31u, 32u, 33u, 63u, 64u, 65u, 127u};
-    unsigned char srcBuf[130u * 4u + 16u];
+    unsigned char srcBuf[130u * 4u + 16u] = {0};
     unsigned char dstBuf[130u * 4u + 16u];
     unsigned char inPlaceBuf[130u * 4u + 16u];
 

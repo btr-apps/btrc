@@ -4,6 +4,7 @@ import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
+import Library.System.Platform;
 import Library.Testing.Expect;
 
 #include <fcntl.h>
@@ -204,14 +205,31 @@ void checkPathOperations(string root) {
 	string file = PathTools.join(directory, "file");
 	Expect.intEq(FileSystem.freeBytes(""), -1LL);
 	Expect.intEq(FileSystem.freeBytes(directory), -1LL);
-	Expect.intEq(FileSystem.mkdir(directory, 0o700), 0);
+	Expect.intEq(FileSystem.mkdir(directory, 0o700), 0, "create directory");
 	Expect.isTrue(FileSystem.freeBytes(directory) >= 0LL);
 	Expect.isTrue(FileSystem.writeText(file, "one"));
 	Expect.isTrue(FileSystem.freeBytes(file) >= 0LL);
-	Expect.intEq(FileSystem.hardLink(file, linkPath), 0);
+	var invalid = FileSystem.hardLinkExact("", linkPath);
+	Expect.isTrue(invalid != null && invalid.kind() == FS_INVALID_ARGUMENT);
+	var missing = FileSystem.hardLinkExact(linkPath, file + ".missing");
+	Expect.isTrue(missing != null && missing.kind() == FS_NOT_FOUND);
+	var failure = FileSystem.hardLinkExact(file, linkPath);
 	var held = FileHandle.openExact(file).value();
-	Expect.isTrue(held.openedSnapshot().sameObject(FileSystem.inspectExact(linkPath).value()));
-	Expect.intEq(held.storage().value().linkCount(), 2LL);
+	if (failure == null) {
+		Expect.isTrue(held.openedSnapshot().sameObject(FileSystem.inspectExact(linkPath).value()));
+		Expect.intEq(held.storage().value().linkCount(), 2LL);
+		Expect.intEq(FileSystem.removeFile(linkPath), 0, "remove exact hard link");
+		Expect.intEq(FileSystem.hardLink(file, linkPath), 0, "create hard link");
+		Expect.intEq(held.storage().value().linkCount(), 2LL);
+	} else {
+		/* Android's shell can create files in its scratch directory but may
+		 * lack permission to add a second name to an inode. */
+		Expect.isTrue(Platform.isAndroid() && failure.kind() == FS_ACCESS_DENIED, "hard link failed");
+		Expect.intEq(FileSystem.hardLink(file, linkPath), -1);
+		Expect.isTrue(FileSystem.inspectExact(linkPath).error().kind() == FS_NOT_FOUND);
+		Expect.intEq(held.storage().value().linkCount(), 1LL);
+		Expect.isTrue(FileSystem.writeText(linkPath, "one"));
+	}
 	string other = PathTools.join(root, "other");
 	Expect.isTrue(FileSystem.writeText(other, "two"));
 	Expect.intEq(FileSystem.hardLink(other, linkPath), -1);
@@ -220,23 +238,23 @@ void checkPathOperations(string root) {
 	Expect.intEq(FileSystem.removeDirectory(file), -1);
 	Expect.intEq(FileSystem.removeDirectory(directory), -1);
 	Expect.strEq(FileSystem.readText(file), "one");
-	Expect.intEq(FileSystem.removeFile(linkPath), 0);
+	Expect.intEq(FileSystem.removeFile(linkPath), 0, "remove alias");
 	Expect.intEq(held.storage().value().linkCount(), 1LL);
 	held.close();
-	Expect.intEq(FileSystem.removeFile(file), 0);
+	Expect.intEq(FileSystem.removeFile(file), 0, "remove original file");
 	int linked = FileSystem.symlink(directory, linkPath);
 #if !defined(_WIN32)
-	Expect.intEq(linked, 0);
+	Expect.intEq(linked, 0, "create directory symlink");
 #endif
 	if (linked == 0) {
 		Expect.intEq(FileSystem.removeDirectory(linkPath), -1);
 		Expect.intEq(FileSystem.removeDirectory(linkPath + "/"), -1);
 		Expect.isTrue(FileSystem.isSymlink(linkPath));
 		Expect.isTrue(FileSystem.isDir(directory));
-		Expect.intEq(FileSystem.removeFile(linkPath), 0);
+		Expect.intEq(FileSystem.removeFile(linkPath), 0, "remove directory symlink");
 	}
 	Expect.intEq(FileSystem.removeDirectory(directory + "/."), -1);
-	Expect.intEq(FileSystem.removeDirectory(directory + "/"), 0);
+	Expect.intEq(FileSystem.removeDirectory(directory + "/"), 0, "remove empty directory");
 	Expect.intEq(FileSystem.removeDirectory(directory), -1);
 }
 
@@ -259,6 +277,8 @@ int main() {
 #if defined(BTRC_PLATFORM_WEB)
 	Expect.intEq(FileSystem.freeBytes(root), -1LL);
 	Expect.intEq(FileSystem.hardLink(source, path), -1);
+	var unsupported = FileSystem.hardLinkExact(source, path);
+	Expect.isTrue(unsupported != null && unsupported.kind() == FS_UNSUPPORTED);
 	Expect.isTrue(input.attribute(name).error().kind() == FS_UNSUPPORTED);
 	Expect.isTrue(input.seekHole(0LL).error().kind() == FS_UNSUPPORTED);
 	if (opened.ok()) { opened.value().close(); }
@@ -316,7 +336,7 @@ int main() {
 #endif
 	input.close();
 	Expect.intEq(FileSystem.ownedHandleInventory().openCount(), before);
-	Expect.intEq(FileSystem.removeRecursive(root), 0);
+	Expect.intEq(FileSystem.removeRecursive(root), 0, "remove file fixture");
 	print("PASS: held file attributes, sparse extents and leases");
 	return 0;
 }

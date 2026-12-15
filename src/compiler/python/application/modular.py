@@ -2797,7 +2797,8 @@ class ModularCompiler:
 
             if needs_foreign and len(batch) > 1:
                 return miss
-            if unreached_stdlib_set and not force_always:
+            # Forcing group analysis cannot make a previously elided body valid.
+            if unreached_stdlib_set:
                 mentioned: set[str] = set()
                 for d in own_decls:
                     StdlibReachability.mentioned_names(d, mentioned)
@@ -2972,6 +2973,10 @@ class ModularCompiler:
                 )
 
             if analyzed.errors or any(diag.severity == "error" for diag in analyzed.diags):
+                # A complete stdlib group can include dormant bodies. Let the
+                # application validate the subset that it actually calls.
+                if own_is_stdlib and options.dce and not options.stdlib_strict:
+                    return miss
                 diagnostics = tuple(
                     CompilerDiagnostic(d.message, d.line, d.col, d.severity, d.file) for d in analyzed.diags
                 )

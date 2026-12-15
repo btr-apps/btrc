@@ -6,12 +6,15 @@
 
 static inline int btrcWinHardLink(const char *existing, const char *created) {
     wchar_t *source = NULL, *destination = NULL;
-    if (btrcWinLongPath(existing, &source) != 0) { return -1; }
-    int linked = btrcWinLongPath(created, &destination) == 0 &&
-                 CreateHardLinkW(destination, source, NULL);
+    int status = btrcWinLongPath(existing, &source);
+    if (status != 0) { return status; }
+    status = btrcWinLongPath(created, &destination);
+    if (status == 0 && !CreateHardLinkW(destination, source, NULL)) {
+        status = (int)GetLastError();
+    }
     free(destination);
     free(source);
-    return linked ? 0 : -1;
+    return status;
 }
 
 static inline long long btrcWinFreeBytes(const char *path) {

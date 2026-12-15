@@ -7,7 +7,5 @@ import Library.System.FileSystem;
 /// File output for explicit in-process captures. Socket requests use the driver's worker.
 class DriverScreenshotFile {
 	@ui(allowBlocking)
-	class bool writePng(string path, Image pixels) {
-		return FileSystem.writeBytes(path, PNG.encode(pixels));
-	}
+	class bool writePng(string path, Image pixels) { return FileSystem.writeBytes(path, PNG.encode(pixels)); }
 }

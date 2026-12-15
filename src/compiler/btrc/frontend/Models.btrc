@@ -1283,11 +1283,11 @@ class FeDiagnosticSources {
 
 	class bool throwOnFail = false;
 
-	/* Report one error at a combined position and stop: validation reports
-	 * the first error only. Inside a parallel worker, throw the rendered text
-	 * so the owner reports the earliest error in source order. */
-	class void fail(string message, int line, int col) {
-		string rendered = FeDiagnosticSources.render(message, line, col);
+	class void fail(string message, int line, int col) { FeDiagnosticSources.failRendered(FeDiagnosticSources.render(message, line, col)); }
+
+	/* Both a worker and a speculative analysis defer reporting to their
+	 * caller. A worker's reply already contains the original source span. */
+	class void failRendered(string rendered) {
 		if (FeDiagnosticSources.throwOnFail) { throw rendered; }
 		fprintf(stderr, "%s\n", rendered);
 		exit(1);

@@ -819,6 +819,7 @@ def test_the_linux_manifest_names_coverage_for_every_tool_the_mac_alone_has():
     uncovered = {rule_id for rule_id, rule in rules.items() if not rule.covered_by}
     assert uncovered == {
         "alsa-sequencer-device",
+        "digest-reader-windows-x64",
         "drawn-ui-cross-toolchains",
         "android-device-bound",
         "gpu-cuda-nvidia",

@@ -151,6 +151,7 @@ class TranslationUnitLowerer:
         self._slot_adapters = slot_adapters
         self._preprocessor_prefix_end = 0
         self._span_types: dict[str, TypeExpr] = {}
+        self._cached_gpu_types: frozenset[str] | None = None
 
     def prepare_program_facts(self) -> ProgramLoweringFacts:
         """Populate ProgramLoweringFacts (views, stdlib reachability, error definitions) without lowering declarations."""
@@ -191,8 +192,8 @@ class TranslationUnitLowerer:
             if isinstance(getattr(decl, "source_file", None), NativeHeaderSource):
                 continue
             if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect:
-                if self._classes._cycles.type_needs_visitor(TypeExpr(base=decl.name), set()):
-                    visitors.add(f"__btrc_arc_visit_{decl.name}")
+                if symbol := self._classes.visitor_for_class(decl.name):
+                    visitors.add(symbol)
         return visitors
 
     def lower_native_sidecars(self) -> tuple[dict[str, IRModule], dict[str, IRFunctionDef]]:
@@ -329,11 +330,7 @@ class TranslationUnitLowerer:
             if class_info is None:
                 continue
             with self._session.specialization(view):
-                selected = view.selected_callables
-                if reachability is not None:
-                    selected = reachability.selected_callables(
-                        view.declaration, selected, self._classes._inherited_methods(class_info)
-                    )
+                selected = self._classes.selected_callables(view.declaration, class_info, view.selected_callables)
                 specialized = replace(view.declaration, name=view.symbol, generic_params=[])
                 _add_class(specialized, class_info, selected)
 
@@ -581,7 +578,7 @@ class TranslationUnitLowerer:
         return False
 
     def _gpu_referenced_type_names(self) -> frozenset[str]:
-        cached = getattr(self, "_cached_gpu_types", None)
+        cached = self._cached_gpu_types
         if cached is not None:
             return cached
         names: set[str] = set()

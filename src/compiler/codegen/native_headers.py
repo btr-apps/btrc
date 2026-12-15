@@ -37,7 +37,7 @@ from ..python.frontend.packages import IncludeResolutionError
 
 # Targets whose sysroots come from the pinned dev shell on the Linux hosts
 # that run lint, so a reader there regenerates them exactly.
-PINNED = ("linux-x86_64", "windows-aarch64", "windows-x86_64")
+PINNED = ("linux-aarch64", "linux-x86_64", "windows-aarch64", "windows-x86_64")
 
 # Programs whose reads get entries, each with the targets it is built for
 # (None: every target).

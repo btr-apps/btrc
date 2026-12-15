@@ -981,10 +981,21 @@ class FileSystem {
 	/// @returns 0 on success or -1 on failure, including when `created` already exists
 	/// @platform web unsupported Returns -1.
 	@blocking(io)
-	class int hardLink(string existing, string created) {
-		BlockingGuard.check("FileSystem.hardLink");
-		if (existing == null || existing.isEmpty() || created == null || created.isEmpty()) { return -1; }
-		return FileSystemHostProvider.hardLinkPath(existing, created);
+	class int hardLink(string existing, string created) { return FileSystem.hardLinkExact(existing, created) == null ? 0 : -1; }
+
+	/// Gives a file a second name without replacing an existing entry.
+	///
+	/// @returns null on success or the system error for the attempted link
+	/// @platform web unsupported Returns FS_UNSUPPORTED.
+	@blocking(io)
+	class FileSystemError? hardLinkExact(string existing, string created) {
+		BlockingGuard.check("FileSystem.hardLinkExact");
+		if (existing == null || existing.isEmpty()) { return FileSystemError.invalid("link", existing); }
+		if (created == null || created.isEmpty()) { return FileSystemError.invalid("link", created); }
+		if (Platform.isWeb()) { return FileSystemError.unsupported("link", created); }
+		int status = FileSystemHostProvider.hardLinkPath(existing, created);
+		if (status == 0) { return null; }
+		return FileSystem.nativeError("link", created, status);
 	}
 
 	/// Space the caller can use on the volume containing a file or directory.

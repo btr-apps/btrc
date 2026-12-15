@@ -642,8 +642,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		}
 		if (changes.hasAccessed || changes.hasModified) {
 			// Keep explicit fractions separate from the backing provider's omit and now sentinels.
-			if ((changes.hasAccessed && !changes.accessedNow && (changes.accessedNanoseconds < 0L || changes.accessedNanoseconds >= 1000000000L))
-				|| (changes.hasModified && !changes.modifiedNow && (changes.modifiedNanoseconds < 0L || changes.modifiedNanoseconds >= 1000000000L))) {
+			if ((changes.hasAccessed && !changes.accessedNow && (changes.accessedNanoseconds < 0L || changes.accessedNanoseconds >= 1000000000L)) || (changes.hasModified && !changes.modifiedNow && (changes.modifiedNanoseconds < 0L || changes.modifiedNanoseconds >= 1000000000L))) {
 				result.error = UserspaceError.invalid();
 				return result;
 			}

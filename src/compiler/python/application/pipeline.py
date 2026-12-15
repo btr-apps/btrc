@@ -13,6 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
 
+from src.compiler.python.analyzer.reachability import PrebuiltStdlibSource
 from src.compiler.python.analyzer.types import NumericLiteralSemantics, TypeIdentity
 from src.compiler.python.backend.gpu_shaders import GpuShaderEmitters, GpuTargetError
 from src.compiler.python.backend.runtime_state import RuntimeUnitState
@@ -1252,6 +1253,7 @@ class CompilationPipeline:
         summary_identity: str = "",
         allow_prebuilt: bool = True,
         retry_groups: frozenset[str] = frozenset(),
+        source_reachability: bool = False,
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
@@ -1276,7 +1278,7 @@ class CompilationPipeline:
         # Auxiliary executables are selected from retained runtime helpers
         # before the linker drops unused functions. Keep the source closure
         # for those targets, while still accepting complete syntax records.
-        require_reachability = (
+        require_reachability = source_reachability or (
             module_units_active
             and options.dce
             and not options.stdlib_strict
@@ -1361,7 +1363,9 @@ class CompilationPipeline:
 
         original_source = source
 
-        def retry_from_source(verified: frozenset[str] = frozenset()) -> CompilerResult:
+        def retry_from_source(
+            verified: frozenset[str] = frozenset(), *, reachable_only: bool = False
+        ) -> CompilerResult:
             return self.compile_resolved(
                 original_source,
                 filename,
@@ -1373,6 +1377,7 @@ class CompilationPipeline:
                 allow_prebuilt=False,
                 # At most one selective retry. Any further miss starts clean.
                 retry_groups=verified if allow_prebuilt else frozenset(),
+                source_reachability=reachable_only,
             )
 
         parsed_imports = None
@@ -1502,6 +1507,17 @@ class CompilationPipeline:
         for line in analyzed.summary_check:
             sys.stderr.write(f"summary-check: {line}\n")
         if analyzed.errors or any(diagnostic.severity == "error" for diagnostic in analyzed.diags):
+            # Building a complete stdlib unit can expose an error in a body
+            # the application never calls. Retry under the source-closure
+            # cache key so only diagnostics from the requested build escape.
+            if (
+                prebuilt
+                and options.dce
+                and not options.stdlib_strict
+                and not require_reachability
+                and any(isinstance(getattr(d, "source_file", None), PrebuiltStdlibSource) for d in source_declarations)
+            ):
+                return retry_from_source(reachable_only=True)
             if prebuilt and prebuilt.records:
                 return retry_from_source()
             return self._result(source, options, profile, **common)

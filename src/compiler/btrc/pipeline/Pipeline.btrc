@@ -1104,14 +1104,14 @@ class CompilerPipeline {
 		return BtrccResolvedCompilation(resolved, packages, sourcePath, self.sourceFiles.contentIdentity(), nativeImporter.cacheIdentity(), inputs);
 	}
 
-	private BtrccCompilationResult retryStdlib(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, Vector<FeNativeImportedDeclaration> originalNatives, Vector<Node> nativeNodes, Map<string, bool>? verified = null) {
+	private BtrccCompilationResult retryStdlib(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, Vector<FeNativeImportedDeclaration> originalNatives, Vector<Node> nativeNodes, Map<string, bool>? verified = null, bool reachableOnly = false) {
 		for (int i = 0; i < originalNatives.length; i++) { originalNatives.get(i).declaration = nativeNodes.get(i); }
 		input.source.nativeDeclarations = originalNatives;
-		return self.compileResolved(input, options, summaryIdentity, false, verified);
+		return self.compileResolved(input, options, summaryIdentity, false, verified, reachableOnly);
 	}
 
 	/// Runs parsing, analysis, lowering, optimization, and emission on a resolved compilation.
-	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true, Map<string, bool>? retryGroups = null) {
+	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true, Map<string, bool>? retryGroups = null, bool sourceReachability = false) {
 		var resolved = input.source;
 		FeNativeDeclarationImporter? natives = self.pendingNatives;
 		self.pendingNatives = null;
@@ -1149,7 +1149,7 @@ class CompilerPipeline {
 		string modularContext = "";
 		/* Auxiliary selection sees retained runtime helpers before the linker
 		 * drops unused functions. Keep source reachability on those targets. */
-		bool requireReachability = false;
+		bool requireReachability = sourceReachability;
 		if (moduleUnitsActive && options.runDce && !options.stdlibStrict) {
 			for item in packages.linkPlan.declarations {
 				if (item.auxiliary != null && item.selectedFor(packages.linkPlan.target)) { requireReachability = true; break; }
@@ -1277,10 +1277,11 @@ class CompilerPipeline {
 				}
 				independent = prebuilt.independent;
 			}
+			bool canRetryBodies = options.runDce && !options.stdlibStrict && !requireReachability && independent != null && independent.length > 0;
 			/* Analysis can rewrite native AST nodes. Preserve every import,
-			 * including generated inputs, for a late unit miss. */
+			 * including generated inputs, for a source retry or a late unit miss. */
 			Vector<Node> nativeNodes = [];
-			if (reusedStdlib) {
+			if (reusedStdlib || canRetryBodies) {
 				for imported in originalNatives { nativeNodes.push(AspectWeaver.cloneNode(imported.declaration)); }
 			}
 			GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
@@ -1323,12 +1324,23 @@ class CompilerPipeline {
 			analyzer.configureWarnNullable(options.warnNullable);
 			if (prebuilt != null && reusedStdlib) { prebuilt.configure(analyzer); }
 			Analyzed analyzed;
+			/* A speculative pass must hand failures back to the pipeline
+			 * before the diagnostic renderer prints them and exits. */
+			bool previousThrow = FeDiagnosticSources.throwOnFail;
+			if (canRetryBodies || reusedStdlib) { FeDiagnosticSources.throwOnFail = true; }
 			try {
 				analyzed = analyzer.analyze(program, self.hostedAbi);
 			} catch (string error) {
+				FeDiagnosticSources.throwOnFail = previousThrow;
+				/* Complete stdlib units can expose dormant bodies. Recheck the
+				 * application under the source-closure key before diagnosing it. */
+				if (canRetryBodies) {
+					return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, null, true);
+				}
 				if (reusedStdlib) { return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes); }
 				throw error;
 			}
+			FeDiagnosticSources.throwOnFail = previousThrow;
 			BtrccPhaseTimer.mark("analyze");
 			if (prebuilt != null && reusedStdlib && !prebuilt.verify(analyzed)) {
 				BtrccPhaseTimer.note("prebuilt-stdlib-miss=dependency");

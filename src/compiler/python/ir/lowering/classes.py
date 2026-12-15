@@ -161,17 +161,11 @@ class ClassLowerer:
         """Declare every callable for one concrete class before any body lowers."""
         declaration = replace(view.declaration, name=view.symbol, generic_params=[])
         class_info = self._analyzed.class_table.get(view.base_name)
-        selected_callables = view.selected_callables
-        reachability = self._session.stdlib_reachability
-        if reachability is not None:
-            selected_callables = reachability.selected_callables(
-                view.declaration, selected_callables, self._inherited_methods(class_info)
-            )
         if class_info is not None:
             self.emit_class_callable_declarations(
                 declaration,
                 class_info,
-                selected_callables,
+                self.selected_callables(view.declaration, class_info, view.selected_callables),
             )
 
     def configure_pack_alignments(self, alignments: dict[int, int]) -> None:
@@ -735,6 +729,24 @@ class ClassLowerer:
         for function in functions:
             self._session.declare_function_once(function)
 
+    def selected_callables(
+        self,
+        declaration: ClassDecl,
+        class_info: ClassInfo,
+        requested: frozenset[tuple[str, str]] | None = None,
+    ) -> frozenset[tuple[str, str]] | None:
+        """Use the same inherited methods for declarations, definitions and error-frame pairing."""
+        reachability = self._session.stdlib_reachability
+        if reachability is None:
+            return requested
+        return reachability.selected_callables(declaration, requested, self._inherited_methods(class_info))
+
+    def visitor_for_class(self, name: str) -> str | None:
+        """Return the visitor symbol for a concrete class with managed children."""
+        if self._cycles.type_needs_visitor(TypeExpr(base=name)):
+            return self._cycles.visitor_symbol(name)
+        return None
+
     def class_callable_declarations(
         self,
         declaration: ClassDecl,
@@ -742,10 +754,8 @@ class ClassLowerer:
         selected_callables: frozenset[tuple[str, str]] | None = None,
     ) -> list[IRFunctionDecl]:
         """Describe every callable prototype exposed by one concrete class."""
-        if selected_callables is None and self._session.stdlib_reachability is not None:
-            selected_callables = self._session.stdlib_reachability.selected_callables(
-                declaration, None, self._inherited_methods(class_info)
-            )
+        if selected_callables is None:
+            selected_callables = self.selected_callables(declaration, class_info)
         name = declaration.name
         constructor_params = self._parameters(
             class_info.constructor.params if class_info.constructor else [],
@@ -1812,12 +1822,9 @@ class ClassLowerer:
         if not cls_info:
             return
         specialization = self._session.active_specialization
-        selected_callables = specialization.selected_callables if specialization is not None else None
-        reachability = self._session.stdlib_reachability
-        if reachability is not None:
-            selected_callables = reachability.selected_callables(
-                source_declaration, selected_callables, self._inherited_methods(cls_info)
-            )
+        selected_callables = self.selected_callables(
+            source_declaration, cls_info, specialization.selected_callables if specialization is not None else None
+        )
         if specialization is not None and specialization.declaration is decl:
             decl = replace(decl, name=specialization.symbol, generic_params=[])
         self._session.current_class = cls_info

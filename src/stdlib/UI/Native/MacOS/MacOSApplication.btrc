@@ -486,9 +486,7 @@ class MacOSDriverHost implements IUIAppDriverHost, IUIAppDriverScreenshotWriter 
 		return decoded.image();
 	}
 
-	public bool writeScreenshotPng(string path, Image pixels) {
-		return DriverScreenshotFile.writePng(path, pixels);
-	}
+	public bool writeScreenshotPng(string path, Image pixels) { return DriverScreenshotFile.writePng(path, pixels); }
 }
 
 /* One application owner on the main thread. Desktop run() configures AppKit;

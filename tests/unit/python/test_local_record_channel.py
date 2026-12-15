@@ -142,6 +142,9 @@ def _foreign_peer(generated: Path, directory: Path) -> None:
 #include "Apple/PeerCredentials.h"
 #else
 #include "LinuxKernel/PeerCredentials.h"
+/* This forced header comes before the generated feature prelude. glibc
+ * has already selected its features and defined _DEFAULT_SOURCE as 1. */
+#undef _DEFAULT_SOURCE
 #endif
 static inline int foreignPeer(int fd, unsigned long long *user) {
     int result = btrcIpcPeerUser(fd, user);

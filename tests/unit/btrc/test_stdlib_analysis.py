@@ -136,8 +136,11 @@ def test_inferred_collection_reaches_its_constructor(stdlib_project, request, fr
     assert "missing" in diagnostics
 
 
-def test_reference_cache_preserves_strict_and_changed_body_requirements(stdlib_project, monkeypatch):
+@pytest.mark.parametrize("force_modular", [False, True], ids=["normal", "verify"])
+def test_reference_cache_preserves_strict_and_changed_body_requirements(stdlib_project, monkeypatch, force_modular):
     monkeypatch.setenv("BTRC_CACHE_DIR", str(stdlib_project.parent / "cache"))
+    if force_modular:
+        monkeypatch.setenv("BTRC_MODULAR_ANALYSIS_ALWAYS", "1")
     library = stdlib_project / "stdlib/Probe.btrc"
     library.write_text(
         "class Probe { public int answer() { return 42; } public int dormant() { return missingValue; } }"
@@ -152,7 +155,10 @@ def test_reference_cache_preserves_strict_and_changed_body_requirements(stdlib_p
     options = CompilerOptions(module_units=True, units_prefix=str(stdlib_project.parent / "program"))
     first = compiler.compile(source, str(program), options)
     assert first.successful, (first.failure, first.diagnostics)
-    assert compiler.compile(source, str(program), options).cache_hit
+    repeated = compiler.compile(source, str(program), options)
+    assert repeated.successful
+    # Forced verification deliberately bypasses the final artifact cache.
+    assert repeated.cache_hit == (not force_modular)
     strict = compiler.compile(source, str(program), replace(options, stdlib_strict=True))
     assert not strict.successful and not strict.cache_hit
     changed = source.replace("p.answer()", "p.dormant()")
@@ -162,7 +168,8 @@ def test_reference_cache_preserves_strict_and_changed_body_requirements(stdlib_p
     assert any("missing" in diagnostic.message for diagnostic in result.diagnostics)
 
 
-def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, semantic_btrcc):
+@pytest.mark.parametrize("jobs", [1, 2], ids=["serial", "parallel"])
+def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, semantic_btrcc, jobs):
     """Changing only a caller's body must widen its cached library coverage."""
     library = stdlib_project / "stdlib/Probe.btrc"
     library.write_text(
@@ -186,6 +193,8 @@ def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, sem
                 "--emit-units",
                 str(output / "program"),
                 "--module-units",
+                "--jobs",
+                str(jobs),
                 *(["--stdlib-strict"] if strict else []),
             ],
             cwd=REPO,
@@ -203,6 +212,7 @@ def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, sem
 
     first = build("first", source)
     assert first.returncode == 0, first.stderr
+    assert "missingValue" not in first.stderr
     assert "m2-publish=" in first.stderr
     alternate = source.replace("p.answer()", "p.alternate()")
     expanded = build("expanded", alternate)
@@ -213,8 +223,10 @@ def test_selfhost_records_preserve_changed_body_requirements(stdlib_project, sem
     assert restored.returncode == 0, restored.stderr
     strict = build("strict", source, strict=True)
     assert strict.returncode != 0 and "missingValue" in strict.stderr
-    bad = build("bad", source.replace("p.answer()", "p.dormant()"))
-    assert bad.returncode != 0 and "missingValue" in bad.stderr
+    for verify in (False, True):
+        bad = build("bad_verify" if verify else "bad", source.replace("p.answer()", "p.dormant()"), verify=verify)
+        assert bad.returncode != 0 and "missingValue" in bad.stderr
+        assert bad.stderr.count("error:") == 1
 
 
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])

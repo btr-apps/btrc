@@ -189,8 +189,7 @@ class ConstantValidator {
 			}
 			if (self.state.analyzed.globalVarTypes.has(expression.name)) {
 				Node? target = self.types.resolveAliases(self.state.analyzed.globalVarTypes.get(expression.name));
-				if (target == null || !target.isConst || target.isVolatile || !self.types.integralType(target, self.state.analyzed) ||
-						!self.state.analyzed.globalInitializers.has(expression.name) || self.evaluatingGlobals.has(expression.name)) {
+				if (target == null || !target.isConst || target.isVolatile || !self.types.integralType(target, self.state.analyzed) || !self.state.analyzed.globalInitializers.has(expression.name) || self.evaluatingGlobals.has(expression.name)) {
 					return self.invalidConstant();
 				}
 				self.evaluatingGlobals.put(expression.name, true);

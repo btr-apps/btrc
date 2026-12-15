@@ -420,7 +420,6 @@ class ModularGenerationRecord {
 	public Map<string, string> nativeDigests = {};
 	public string unownedNativesDigest = "";
 	public string othersDigest = "";
-
 	private ModularGenerationRows? previous = null;
 
 	public ModularGenerationRecord() {}
@@ -437,9 +436,7 @@ class ModularGenerationRecord {
 	/* Scoped lowering leaves the prior rows untouched and replaces every
 	 * edited row, including reversions. Only the very same objects at the
 	 * same ordinal may reuse their bytes. */
-	public string nextText(Vector<ModularGenGroupRow> groups, Vector<ModularGroupRecord> records, Vector<ModularGenUnitRow> units) {
-		return self.encode(groups, records, units, self.previous);
-	}
+	public string nextText(Vector<ModularGenGroupRow> groups, Vector<ModularGroupRecord> records, Vector<ModularGenUnitRow> units) { return self.encode(groups, records, units, self.previous); }
 
 	private string encode(Vector<ModularGenGroupRow> groups, Vector<ModularGroupRecord> records, Vector<ModularGenUnitRow> units, ModularGenerationRows? previous) {
 		ModularTextWriter w = ModularTextWriter();
@@ -1258,9 +1255,7 @@ class PrebuiltStdlib {
 		return decls.length > 0;
 	}
 
-	private class bool plainClass(Node decl) {
-		return !(decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.isAbstract);
-	}
+	private class bool plainClass(Node decl) { return !(decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.isAbstract); }
 
 	/* Resolve foreign types only after all live and restored declarations are present. */
 	private bool directClasses(string group, Map<string, bool> required) {
@@ -2540,7 +2535,7 @@ class ModularCompiler {
 			if (needsForeign && batch.length > 1) { return miss; }
 
 			/* If an edited group mentions a previously-pruned stdlib symbol, fall back cleanly so stdlib reachability recomputes. */
-			if (unreachedStdlibSet.length > 0 && !forceAlways) {
+			if (unreachedStdlibSet.length > 0) {
 				Map<Node, Vector<string>> mentions = {};
 				for d in ownDecls {
 					Vector<string> found = StdlibReachability.mentionedNameList(d, mentions);
@@ -2726,7 +2721,20 @@ class ModularCompiler {
 			analyzer.configureSummaries(true);
 			analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 			analyzer.configureWarnNullable(options.warnNullable);
-			Analyzed analyzed = analyzer.analyze(subProgram, self.hostedAbi);
+			/* A group built on its own checks more bodies than an application
+			 * may need. Let the application validate its actual call graph. */
+			bool speculative = ownIsStdlib && options.runDce && !options.stdlibStrict;
+			bool previousThrow = FeDiagnosticSources.throwOnFail;
+			if (speculative) { FeDiagnosticSources.throwOnFail = true; }
+			Analyzed analyzed;
+			try {
+				analyzed = analyzer.analyze(subProgram, self.hostedAbi);
+			} catch (string error) {
+				FeDiagnosticSources.throwOnFail = previousThrow;
+				if (speculative) { return miss; }
+				throw error;
+			}
+			FeDiagnosticSources.throwOnFail = previousThrow;
 
 			if (priorGen != null && !forceAlways) {
 				for demand in ModularCompiler.canonicalGenericDemands(analyzed) {

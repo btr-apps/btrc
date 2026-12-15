@@ -351,9 +351,7 @@ class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost, IUIApp
 		return window != null && window.isOpen() && window.focusView(viewId);
 	}
 
-	public bool writeScreenshotPng(string path, Image pixels) {
-		return DriverScreenshotFile.writePng(path, pixels);
-	}
+	public bool writeScreenshotPng(string path, Image pixels) { return DriverScreenshotFile.writePng(path, pixels); }
 }
 
 class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetirer, IShimMenuSource, IShimWindowFinder {

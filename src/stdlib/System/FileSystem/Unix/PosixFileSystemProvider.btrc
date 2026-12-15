@@ -557,7 +557,8 @@ class FileSystemHostProvider {
 
 	class FileSystemError? writeFileAt(NativeFileState state, string path, long long offset, Bytes data) {
 		long long end = offset + (long long)data.length;
-		if ((long long)(off_t)end != end) { return FileSystemError.invalid("write file", path); }
+		off_t nativeEnd = (off_t)end;
+		if ((long long)nativeEnd != end) { return FileSystemError.invalid("write file", path); }
 		int done = 0;
 		while (done < data.length) {
 			ssize_t count = pwrite(state.descriptor, data.rawPointer() + done, (size_t)(data.length - done), (off_t)(offset + (long long)done));
@@ -581,9 +582,10 @@ class FileSystemHostProvider {
 	}
 
 	class FileSystemError? resizeFile(NativeFileState state, string path, long long size) {
-		if ((long long)(off_t)size != size) { return FileSystemError.invalid("resize file", path); }
+		off_t nativeSize = (off_t)size;
+		if ((long long)nativeSize != size) { return FileSystemError.invalid("resize file", path); }
 		int result = -1;
-		do { result = ftruncate(state.descriptor, (off_t)size); } while (result != 0 && errno == EINTR);
+		do { result = ftruncate(state.descriptor, nativeSize); } while (result != 0 && errno == EINTR);
 		if (result != 0) { return FileSystemHostProvider.errorFromNative("resize file", path, errno); }
 		return null;
 	}
@@ -687,7 +689,8 @@ class FileSystemHostProvider {
 
 	class FileExtentResult seekExtent(int descriptor, string path, long long offset, bool hole) {
 		if (descriptor < 0 || offset < 0LL) { return FileExtentResult.Err(FileSystemError.invalid("seek extent", path)); }
-		if ((long long)(off_t)offset != offset) { return FileExtentResult.Err(FileSystemError.invalid("seek extent", path)); }
+		off_t nativeOffset = (off_t)offset;
+		if ((long long)nativeOffset != offset) { return FileExtentResult.Err(FileSystemError.invalid("seek extent", path)); }
 		/* A borrowed descriptor has a caller-owned file position. */
 		off_t saved = lseek(descriptor, (off_t)0, SEEK_CUR);
 		if (saved < (off_t)0) {
@@ -710,7 +713,9 @@ class FileSystemHostProvider {
 
 	class FileSystemError? punchHole(int descriptor, string path, long long offset, long long length) {
 		if (descriptor < 0 || offset < 0LL || length <= 0LL || offset > 9223372036854775807LL - length) { return FileSystemError.invalid("punch hole", path); }
-		if ((long long)(off_t)(offset + length) != offset + length) { return FileSystemError.invalid("punch hole", path); }
+		long long end = offset + length;
+		off_t nativeEnd = (off_t)end;
+		if ((long long)nativeEnd != end) { return FileSystemError.invalid("punch hole", path); }
 		int code = btrcHeldPunch(descriptor, offset, length);
 		if (code == 0) { return null; }
 		return FileSystemHostProvider.errorFromNative("punch hole", path, code);

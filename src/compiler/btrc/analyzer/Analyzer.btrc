@@ -195,7 +195,8 @@ class SemanticAnalyzer {
 		return self.analysis;
 	}
 
-	@TimedPhase("a-register") private void registerAndWeave(Node program) {
+	@TimedPhase("a-register")
+	private void registerAndWeave(Node program) {
 		self.declarations.registerProgram(program);
 		AspectWeaver(self.analysis).weaveProgram(program);
 		StateAndLambdaLowerer(self.analysis, self.declarations).lowerProgram(program);

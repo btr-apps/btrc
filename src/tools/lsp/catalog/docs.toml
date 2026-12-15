@@ -13898,6 +13898,11 @@ doc = "Gives a file a second name on the same file system."
 
 [[members]]
 type = "FileSystem"
+name = "hardLinkExact"
+doc = "Gives a file a second name without replacing an existing entry."
+
+[[members]]
+type = "FileSystem"
 name = "inspect"
 doc = "What is at `path` now: kind, size, device, inode, mode and times."
 
@@ -16537,6 +16542,36 @@ name = "wait"
 doc = "Blocks for at most the limit while the copy is MAPPING, on the fence that signals its end (for a frame: the present fence), then returns poll(). MAPPING means the time ran out; the copy keeps running and can be waited on again. Any other state returns at once."
 
 [[members]]
+type = "GPURenderCompiler"
+name = "cancel"
+doc = "Cancels queued work or retires its result if compilation has already started."
+
+[[members]]
+type = "GPURenderCompiler"
+name = "isClosed"
+doc = "Whether this compiler's scheduler has closed."
+
+[[members]]
+type = "GPURenderCompiler"
+name = "pump"
+doc = "Dispatches pending tasks and drains completion notices for this compiler."
+
+[[members]]
+type = "GPURenderCompiler"
+name = "runTask"
+doc = "Compiles the request if the slot still belongs to the submitted generation."
+
+[[members]]
+type = "GPURenderCompiler"
+name = "shared"
+doc = "Returns the compiler for the current scheduler, or null if registration must be retried."
+
+[[members]]
+type = "GPURenderCompiler"
+name = "submit"
+doc = "Enqueues a request at the given priority. A false result means the caller can retry on a later frame."
+
+[[members]]
 type = "GPURenderPass"
 name = "beginOcclusionQuery"
 doc = "Begins a hardware occlusion query on `slot` of `pool` (which must be attached to this pass's targets)."
@@ -16670,6 +16705,56 @@ doc = "Never waits. Resubmits a dropped request after scheduler shutdown, retrie
 type = "GPURenderPipeline"
 name = "prepareAsync"
 doc = "Schedules a render pipeline on a device with supportsRenderPreparation(). Poll isPrepared on the owner thread before drawing. Closing abandons this request without waiting. Specialization still occurs at draw time."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "cancel"
+doc = "Retires the request and destroys any pipeline the caller has not taken."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "compile"
+doc = "Compiles on the worker, discards a cancelled result and releases the device."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "generation"
+doc = "Identifies this use of the slot so a late worker cannot claim its successor."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "ready"
+doc = "Whether the worker has published a pipeline or a driver error."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "releaseDriver"
+doc = "Releases the device reference acquired for the worker."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "replacement"
+doc = "Creates a fresh request for the same device and descriptor."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "retainDriver"
+doc = "Keeps the native device alive while the request is queued or compiling."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "slot"
+doc = "Compiler slot assigned on submission, or -1 before submission."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "take"
+doc = "Transfers the compiled pipeline to its owner. Throws if the request is still pending or the driver failed to compile it."
+
+[[members]]
+type = "GPURenderPreparation"
+name = "task"
+doc = "Scheduler task identifier, or -1 until the scheduler accepts the job."
 
 [[members]]
 type = "GPURenderState"
@@ -36838,6 +36923,16 @@ doc = "Borrow two disjoint planes of equal length. They must remain live until p
 
 [[members]]
 type = "RealtimeModulation"
+name = "pedalChorus"
+doc = "Opposing linear taps sweep up to 8 ms either side of 12 ms. Round the durations separately before applying the stored depth."
+
+[[members]]
+type = "RealtimeModulation"
+name = "pedalChorusControl"
+doc = "Pedal chorus controls in the integer units stored by pedal presets."
+
+[[members]]
+type = "RealtimeModulation"
 name = "pedalFlanger"
 doc = "Prepare an opposing sweep with a rounded 1 ms base plus one frame and up to 4 ms of travel. Feedback reaches 0.9 at 1000 per mille."
 
@@ -36859,7 +36954,7 @@ doc = "Minimum capacity of each plane. Studio reserves the whole sweep for autom
 [[members]]
 type = "RealtimeModulation"
 name = "reset"
-doc = "Invalidate the tail in constant time and restart the oscillator at zero."
+doc = "Invalidate the tail in constant time. The pedal chorus starts with its shortest tap on the left and its longest tap on the right."
 
 [[members]]
 type = "RealtimeModulation"
@@ -36869,7 +36964,7 @@ doc = "Fade to dry or back into the effect. Full bypass discards hidden audio."
 [[members]]
 type = "RealtimeModulation"
 name = "setParams"
-doc = "Studio modes share phase and control history. Phaser freezes the ring, and delay modes freeze the all-pass histories. Rebind to switch between pedal and studio or to supply a larger storage allocation."
+doc = "Studio modes share phase and control history. Phaser freezes the ring, and delay modes freeze the all-pass histories. Rebind to change pedal models, chorus sample rate or storage capacity. Pedal chorus preserves the triangle position and smooths depth and mix over 12 ms."
 
 [[members]]
 type = "RealtimeModulation"
@@ -52385,6 +52480,16 @@ doc = "A displayed label or a button without a handler is not a command."
 type = "UIFlowCommand"
 name = "choose"
 doc = "Recheck the model at delivery. Activating the hidden control itself would be rejected by the native provider's eligibility check."
+
+[[members]]
+type = "UIFlowCommand"
+name = "displaced"
+doc = "True when the current layout moves this command from the bar into its overflow menu."
+
+[[members]]
+type = "UIFlowCommand"
+name = "index"
+doc = "Zero-based position in the declared flow bar. The menu uses `index + 1` as the command id."
 
 [[members]]
 type = "UIFlowOverflow"

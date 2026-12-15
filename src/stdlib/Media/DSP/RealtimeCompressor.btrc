@@ -87,6 +87,8 @@ struct RealtimeCompressorState {
 	float peakInputDb;
 };
 
+/// Compresses a linked studio bus or independent pedal channels. Prepare
+/// the coefficients off the audio thread and keep the state between blocks.
 class RealtimeCompressor {
 	/// Studio preset and automation order. The live model steps ratio and knee
 	/// at the edit frame. Both models smooth the makeup in linear gain.

@@ -17,7 +17,11 @@
 
 static inline int btrcHeldStorage(int fd, long long *fields) {
     struct stat info;
-    if (fstat(fd, &info)) { return errno; }
+    if (fstat(fd, &info)) {
+        /* Zero promises the caller that all four fields have been written. */
+        int code = errno;
+        return code ? code : EIO;
+    }
 #if defined(__APPLE__)
     struct timespec modified = info.st_mtimespec;
     struct timespec accessed = info.st_atimespec;

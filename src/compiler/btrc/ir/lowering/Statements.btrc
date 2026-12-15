@@ -614,8 +614,7 @@ class StatementLowerer implements ITryBodyLowering {
 			 * local and the temporaries of its initializer number as in btrcpy. */
 			bool externalDeclaration = node.type != null && node.type.isExtern && node.initializer == null;
 			/* A block extern redeclares the file-scope object. */
-			string declarationCName = externalDeclaration && self.analyzed.globalVarTypes.has(node.name)
-				? node.name : self.context.reserveSourceCName(self.lexicalBindingCName(node.name));
+			string declarationCName = externalDeclaration && self.analyzed.globalVarTypes.has(node.name) ? node.name : self.context.reserveSourceCName(self.lexicalBindingCName(node.name));
 			/* C array local: `int arr[] = {5,3,1}` / `int buf[N]`. The element
              * type is the base (NOT a pointer), the name carries the `[size]`/`[]`
              * suffix, and a list literal becomes a structured IR initializer

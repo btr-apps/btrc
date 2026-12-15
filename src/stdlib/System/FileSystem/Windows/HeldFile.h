@@ -24,19 +24,24 @@ static inline int btrcHeldWinResize(void *handle, long long size) {
     return SetFileInformationByHandle(handle, FileEndOfFileInfo, &eof, sizeof eof) ? 0 : (int)GetLastError();
 }
 
+static inline int btrcHeldWinStorageError(void) {
+    DWORD code = GetLastError();
+    return (int)(code ? code : ERROR_GEN_FAILURE);
+}
+
 static inline int btrcHeldWinStorage(void *handle, long long *fields) {
     FILE_BASIC_INFO basic;
     FILE_STANDARD_INFO standard;
     if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic) ||
         !GetFileInformationByHandleEx(handle, FileStandardInfo, &standard, sizeof standard)) {
-        return (int)GetLastError();
+        return btrcHeldWinStorageError();
     }
     long long seconds, nanos;
     fields[0] = standard.AllocationSize.QuadPart;
     if (!standard.Directory && (basic.FileAttributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED))) {
         FILE_COMPRESSION_INFO physical;
         if (!GetFileInformationByHandleEx(handle, FileCompressionInfo, &physical, sizeof physical)) {
-            return (int)GetLastError();
+            return btrcHeldWinStorageError();
         }
         fields[0] = physical.CompressedFileSize.QuadPart;
     }

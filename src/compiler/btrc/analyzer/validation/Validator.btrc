@@ -298,8 +298,7 @@ class SemanticValidator implements IParallelBodyTask {
 		for (int offset = 0; offset < count; offset++) {
 			ParallelBodyOutcome outcome = outcomes.get(startTask + offset);
 			if (outcome.status == 2) {
-				fprintf(stderr, "%s\n", outcome.error);
-				exit(1);
+				FeDiagnosticSources.failRendered(outcome.error);
 			}
 			if (outcome.status != 0) {
 				fallback = true;

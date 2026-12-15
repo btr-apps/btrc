@@ -92,10 +92,7 @@ class DspLowerer {
 		self.declarations = declarations;
 	}
 
-	private void fail(string message, Node site) {
-		fprintf(stderr, "error: %s at %d:%d\n", message, site.line, site.col);
-		exit(1);
-	}
+	private void fail(string message, Node site) { FeDiagnosticSources.failRendered(f"error: {message} at {site.line}:{site.col}"); }
 
 	private bool isPortableValueType(Node? typeExpr) {
 		if (typeExpr == null) { return false; }
@@ -580,10 +577,7 @@ class DspAnalyzer {
 		self.userLines = userLines;
 	}
 
-	private void fail(string message, Node site) {
-		fprintf(stderr, "error: %s at %d:%d\n", message, site.line, site.col);
-		exit(1);
-	}
+	private void fail(string message, Node site) { FeDiagnosticSources.failRendered(f"error: {message} at {site.line}:{site.col}"); }
 
 	private string sourceFileOf(Node decl) {
 		if (decl.line > self.stdlibLineCount) {

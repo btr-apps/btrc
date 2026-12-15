@@ -92,19 +92,22 @@ class GPURenderState {
 	}
 }
 
-/* A worker sees a snapshot of the descriptor and a retained native device,
- * never the UI-owned GPUDevice or its dependent count. Only the winner of
- * the publication/cancellation race owns the result. */
+/// One render pipeline request. A worker uses a copy of the descriptor and
+/// retains the native device so the UI can retire its request at any time.
 class GPURenderPreparation {
 	private BtrcGpuDevice* _driver;
 	private BtrcGpuRenderPipelineDescriptor _descriptor;
 	private BtrcGpuPipeline* _result = null;
 	private BtrcGpuError _error;
 	private Atomic<int> _state;
+	/// Compiler slot assigned on submission, or -1 before submission.
 	public int slot = -1;
+	/// Scheduler task identifier, or -1 until the scheduler accepts the job.
 	public int task = -1;
+	/// Identifies this use of the slot so a late worker cannot claim its successor.
 	public long long generation = 0LL;
 
+	/// Copies the descriptor for a pending request on the given driver.
 	public GPURenderPreparation(BtrcGpuDevice* driver, BtrcGpuRenderPipelineDescriptor descriptor) {
 		self._driver = driver;
 		self._descriptor = descriptor;
@@ -112,12 +115,16 @@ class GPURenderPreparation {
 		self._state.init(0);
 	}
 
+	/// Creates a fresh request for the same device and descriptor.
 	public GPURenderPreparation replacement() { return GPURenderPreparation(self._driver, self._descriptor); }
 
+	/// Keeps the native device alive while the request is queued or compiling.
 	public void retainDriver() { btrc_gpu_device_retain(self._driver); }
 
+	/// Releases the device reference acquired for the worker.
 	public void releaseDriver() { btrc_gpu_device_close(self._driver); }
 
+	/// Compiles on the worker, discards a cancelled result and releases the device.
 	public void compile() {
 		if (self._state.load(MemoryOrder.ACQUIRE) == 0) {
 			BtrcGpuRenderPipelineDescriptor descriptor = self._descriptor;
@@ -132,12 +139,16 @@ class GPURenderPreparation {
 		self.releaseDriver();
 	}
 
+	/// Retires the request and destroys any pipeline the caller has not taken.
 	public void cancel() {
 		if (self._state.exchange(2, MemoryOrder.ACQ_REL) == 1 && self._result != null) { btrc_gpu_pipeline_destroy(self._result); }
 	}
 
+	/// Whether the worker has published a pipeline or a driver error.
 	public bool ready() { return self._state.load(MemoryOrder.ACQUIRE) == 1; }
 
+	/// Transfers the compiled pipeline to its owner. Throws if the request
+	/// is still pending or the driver failed to compile it.
 	public BtrcGpuPipeline* take() {
 		if (!self.ready()) { throw "GPU render pipeline is still preparing"; }
 		if (self._result == null) { throw GPUDriver.describe(self._error); }
@@ -150,8 +161,10 @@ class GPURenderPreparation {
 /* A contended registration or full scheduler is retried on the next
  * display tick. Slot handoff uses a separate guard, never held during
  * client registration, dispatch, compilation or a driver call. */
+/// Guards registration of the render compiler with the shared scheduler.
 static Atomic<bool> btrcRenderRegistration;
 
+/// Schedules render pipeline compilation in reusable slots on the shared task scheduler.
 class GPURenderCompiler implements ITaskHandler {
 	private class GPURenderCompiler? _shared = null;
 	private TaskScheduler _scheduler;
@@ -174,6 +187,7 @@ class GPURenderCompiler implements ITaskHandler {
 
 	private void leave() { self._guard.store(0, MemoryOrder.RELEASE); }
 
+	/// Returns the compiler for the current scheduler, or null if registration must be retried.
 	class GPURenderCompiler? shared() {
 		if (btrcRenderRegistration.exchange(true, MemoryOrder.ACQUIRE)) { return null; }
 		try {
@@ -197,13 +211,17 @@ class GPURenderCompiler implements ITaskHandler {
 		}
 	}
 
+	/// Whether this compiler's scheduler has closed.
 	public bool isClosed() { return self._scheduler.isClosed; }
 
+	/// Dispatches pending tasks and drains completion notices for this compiler.
 	public void pump() {
 		self._scheduler.pump();
 		while (self._scheduler.poll(self._client).task >= 0) {}
 	}
 
+	/// Enqueues a request at the given priority. A false result means the
+	/// caller can retry on a later frame.
 	public bool submit(GPURenderPreparation job, TaskPriority priority) {
 		self.pump();
 		if (!self.tryEnter()) { return false; }
@@ -247,12 +265,14 @@ class GPURenderCompiler implements ITaskHandler {
 		}
 	}
 
+	/// Cancels queued work or retires its result if compilation has already started.
 	public void cancel(GPURenderPreparation job) {
 		job.cancel();
 		if (job.slot >= 0 && self.claim(job.generation, job.slot, true) != null) { job.releaseDriver(); }
 		self.pump();
 	}
 
+	/// Compiles the request if the slot still belongs to the submitted generation.
 	public int runTask(long long subject, int argument, int worker) {
 		var job = self.claim(subject, argument, false);
 		if (job != null) { job.compile(); }

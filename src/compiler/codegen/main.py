@@ -212,7 +212,7 @@ class CompilerCodegenCommand:
         for problem in problems:
             sys.stderr.write(f"compiler-codegen: {problem}\n")
         if problems:
-            sys.stderr.write("compiler-codegen: run `make native-headers` with a header reader\n")
+            sys.stderr.write("compiler-codegen: run `btrc-build task native-headers` with a header reader\n")
         return 1 if problems else 0
 
     def _fold_platform(

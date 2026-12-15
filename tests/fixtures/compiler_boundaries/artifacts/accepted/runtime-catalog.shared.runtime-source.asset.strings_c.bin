@@ -220,13 +220,17 @@ static inline size_t __btrc_string_shard_index(const char* value) {
     return (size_t)((bits >> 6) & (__BTRC_STRING_SHARD_COUNT - 1));
 }
 
-static inline __btrc_string_entry** __btrc_string_slot(const char* value) {
+static inline __btrc_string_entry** __btrc_string_bucket(const char* value) {
     size_t shard_index = __btrc_string_shard_index(value);
     __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
     size_t bucket_count = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;
     __btrc_string_entry** buckets = shard->buckets ? shard->buckets : shard->inline_buckets;
     size_t index = __btrc_string_hash(value, bucket_count);
-    __btrc_string_entry** slot = &buckets[index];
+    return &buckets[index];
+}
+
+static inline __btrc_string_entry** __btrc_string_slot(const char* value) {
+    __btrc_string_entry** slot = __btrc_string_bucket(value);
     while (*slot && __BTRC_STRING_DATA(*slot) != value) slot = &(*slot)->next;
     return slot;
 }
@@ -407,8 +411,9 @@ static inline char* __btrc_register_string(char* value, size_t storage) {
     size_t shard_index = __btrc_string_shard_index(value);
     __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
     __btrc_string_shard_acquire(shard_index);
-    __btrc_string_entry** slot = __btrc_string_slot(value);
-    if (!storage && *slot) {
+    /* A fresh allocation cannot alias a live string. Only external buffers
+     * can already be registered, and only those need a chain walk. */
+    if (!storage && *__btrc_string_slot(value)) {
         __btrc_string_shard_release(shard_index);
         free(candidate);
         return value;
@@ -423,8 +428,8 @@ static inline char* __btrc_register_string(char* value, size_t storage) {
             exit(1);
         }
         __btrc_string_shard_resize(shard_index, bucket_count * 2);
-        slot = __btrc_string_slot(value);
     }
+    __btrc_string_entry** slot = __btrc_string_bucket(value);
     candidate->next = *slot;
     *slot = candidate;
     uintptr_t addr = (uintptr_t)(const void*)value;
@@ -588,7 +593,7 @@ static inline void __btrc_string_release(const char* value) {
         if (removed->value) free(removed->value);
         free(removed);
     }
-    free(retired_buckets);
+    if (retired_buckets) free(retired_buckets);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_release */
@@ -679,6 +684,7 @@ static inline int __btrc_string_length(const char* s) {
 /* btrc-runtime-helper:end __btrc_string_length */
 /* btrc-runtime-helper:begin __btrc_string_alloc */
 static inline char* __btrc_string_alloc(int length) {
+    (void)__btrc_string_adopt;
     if (length < 0) {
         fprintf(stderr, "btrc: negative string allocation\n"); exit(1);
     }
@@ -691,7 +697,6 @@ static inline char* __btrc_string_alloc(int length) {
     /* A single block holds both the registry entry and the bytes. Keep
      * the volatile handoff so GCC 16 cannot misdiagnose indexing a
      * variable-length result as indexing an empty string. */
-    (void)__btrc_string_adopt;
     char* volatile unsized = __btrc_register_string(NULL, (size_t)length + 1);
     return unsized;
 #endif

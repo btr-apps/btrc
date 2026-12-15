@@ -18,10 +18,9 @@ def test_standard_descriptor_remap_is_shared_by_the_stdlib_and_runtime_spec() ->
     assert name in PROCESS
     assert name in source
     assert name in PROCESS[name].c_source
-    remap = source.split("class int moveOutsideStandardStreams", 1)[1]
-    remap = remap.split("class int childSourceOutsideStandardStreams", 1)[0]
-    assert "int* descriptor" in remap
-    assert "close(descriptor)" not in remap
+    # Restrict the assertion to this wrapper, regardless of which method follows it.
+    remap = source.split("class int moveOutsideStandardStreams", 1)[1].split("}", 1)[0]
+    assert " ".join(remap.split()) == f"(int* descriptor) {{ return {name}(descriptor);"
     assert "&readDescriptor" in source
     assert "&writeDescriptor" in source
     assert "&nullDescriptor" in source

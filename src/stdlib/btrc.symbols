@@ -1,4 +1,4 @@
-btrc-symbols 1 7e89f22d-8871084-541
+btrc-symbols 1 0723e9aa-8878061-541
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -289,7 +289,6 @@ AssetState	GPU/GPUAssetPool.btrc
 AtomicBuffer	Media/Realtime/OwnedBuffer.btrc
 AttentionSettings	ML/Kernels.btrc
 Audio	Media/Audio/Audio.btrc
-AudioBlock	Media/Realtime/AudioBlockPool.btrc
 AudioBlockFlags	Media/Audio/RealtimeAudio.btrc
 AudioBlockPool	Media/Realtime/AudioBlockPool.btrc
 AudioBlockPoolOpenKind	Media/Realtime/AudioBlockPool.btrc
@@ -2554,6 +2553,7 @@ PolyphonicRenderPlan	Media/DSP/PolyphonicResynthesizer.btrc
 PolyphonicResynthesizer	Media/DSP/PolyphonicResynthesizer.btrc
 PolyphonicVoiceFrame	Media/DSP/PartialAssigner.btrc
 PoolablePool	Core/Memory/SlabPool.btrc
+PooledAudioBlock	Media/Realtime/AudioBlockPool.btrc
 Popover	UI/Native/Popover.btrc
 PopoverAttachmentAdapter	UI/Native/Popover.btrc
 PopoverEdge	UI/Native/Popover.btrc

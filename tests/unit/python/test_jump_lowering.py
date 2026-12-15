@@ -301,7 +301,9 @@ def test_jump_names_do_not_retain_same_named_functions_or_globals():
     optimized = CompilationPipeline().optimize(module, CompilerOptions())
     assert [function.name for function in optimized.function_defs] == ["main"]
     assert not optimized.global_decls
-    assert {node.name for node in optimized.function_defs[0].walk() if isinstance(node, IRLabel)} == {
-        "unusedFunction",
-        "unusedGlobal",
-    }
+    # A label shadowing a global gets the same collision-free name at both ends of the jump.
+    for kind in (IRLabel, IRGoto):
+        assert {node.name for node in optimized.function_defs[0].walk() if isinstance(node, kind)} == {
+            "unusedFunction",
+            "__btrc_source_unusedGlobal",
+        }

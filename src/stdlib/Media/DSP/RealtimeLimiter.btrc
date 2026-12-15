@@ -70,6 +70,8 @@ struct RealtimeLimiterState {
 	float minimumGain;
 };
 
+/// Limits a linked studio bus with true-peak detection and lookahead,
+/// or individual pedal channels with no added delay.
 class RealtimeLimiter {
 	/// Studio parameters in preset and automation order.
 	class EffectControl studioControl(int index) {

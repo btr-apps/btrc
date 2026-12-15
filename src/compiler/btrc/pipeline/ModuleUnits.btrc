@@ -7250,8 +7250,7 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		for (int i = 0; i < count; i++) {
 			string raw = replies.get(i);
 			if (raw.startsWith("E")) {
-				fprintf(stderr, "%s\n", raw.substring(1, raw.length - 1));
-				exit(1);
+				FeDiagnosticSources.failRendered(raw.substring(1, raw.length - 1));
 			}
 			if (raw != "O") { return false; }
 		}

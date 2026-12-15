@@ -790,6 +790,7 @@ OWNER_RULES: tuple[tuple[str, str, re.Pattern[str] | None], ...] = (
     ("emitter", "backend/", None),
     ("artifacts", "artifacts/", None),
     ("module-units", "application/modules.py", None),
+    ("module-units", "stdlib_seed.py", None),
     ("driver", "application/", None),
     ("driver", "cli/", None),
     ("driver", "main.py", None),
