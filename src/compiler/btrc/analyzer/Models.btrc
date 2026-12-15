@@ -141,6 +141,18 @@ class SemanticWarning {
 	}
 }
 
+/* The combined source line belongs to the weak declaration, which can
+ * live in a different module from the class whose destructor detaches it. */
+class WeakTargetSite {
+	public int line;
+	public string base;
+
+	public WeakTargetSite(int line, string base) {
+		self.line = line;
+		self.base = base;
+	}
+}
+
 /* The facts one declaration's live validation produced, in the order they
  * were written: replaying them in order reproduces the side tables, including
  * which generic constructor type was written last. */
@@ -552,6 +564,7 @@ class Analyzed {
 	public Map<string, bool> weakGlobals;
 	/* Base class/interface names targeted by any `weak` field or variable. */
 	public Map<string, bool> weakTargetBases;
+	public Vector<WeakTargetSite> weakTargetSites;
 	/* user typedef alias -> original TypeExpr; inference canonicalizes through
      * this table while IR declarations preserve source alias spelling. */
 	public Map<string, Node> typedefTable;
@@ -655,6 +668,7 @@ class Analyzed {
 		self.globalHasDefinition = {};
 		self.weakGlobals = {};
 		self.weakTargetBases = {};
+		self.weakTargetSites = [];
 		self.typedefTable = {};
 		self.structTable = {};
 		self.memberIndexReady = false;
@@ -762,6 +776,7 @@ class Analyzed {
 	 * weak references when it is destroyed. `site` is the weak declaration. */
 	public void recordWeakTarget(string base, Node site) {
 		self.weakTargetBases.put(base, true);
+		self.weakTargetSites.push(WeakTargetSite(site.line, base));
 		ValidationFact? fact = self.journalFact(VALIDATION_WEAK_TARGET, site, null);
 		if (fact != null) { fact.name = base; }
 	}

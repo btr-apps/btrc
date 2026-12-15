@@ -292,7 +292,8 @@ class SemanticAnalyzer:
                 for name, declaration in self.index.global_declarations.items()
                 if getattr(declaration, "is_weak", False)
             ),
-            weak_target_bases=frozenset(state.weak_target_bases),
+            weak_target_bases=frozenset(base for _, base in state.weak_target_sites),
+            weak_target_sites=tuple(state.weak_target_sites),
             native_type_spellings={
                 declaration.alias: declaration.source_file.type_spelling
                 for declaration in program.declarations

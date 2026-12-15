@@ -2686,6 +2686,7 @@ class ShardFactTable {
 	public Map<string, string> classFactBySymbol = {};
 	public Map<string, string> methodFactBySymbol = {};
 	public Map<string, bool> weakDetachByBase = {};
+	public Map<string, Vector<string>> weakDetachByGroup = {};
 	public Map<string, Vector<string>> classTypeArgRows = {};
 	public Map<string, Vector<string>> methodTypeArgRows = {};
 	public Map<string, string> shardProgramDigests = {};
@@ -3104,8 +3105,7 @@ class ModuleUnitCompiler {
 		return (!file.isEmpty() && self.groupOfFile.has(file)) ? self.groupOfFile.get(file) : "";
 	}
 
-	private bool classNeedsWeakDetach(string className) {
-		Analyzed analyzed = self.input.analyzed;
+	private class bool classNeedsWeakDetach(Analyzed analyzed, string className) {
 		if (analyzed.weakTargetBases.length == 0) { return false; }
 		Map<string, bool> seen = {};
 		Vector<string> pending = [className];
@@ -3125,6 +3125,22 @@ class ModuleUnitCompiler {
 			}
 		}
 		return false;
+	}
+
+	private class string weakDetachRow(Analyzed analyzed, string name) {
+		return name + (ModuleUnitCompiler.classNeedsWeakDetach(analyzed, name) ? ":1" : ":0");
+	}
+
+	/// Keys each concrete destructor by the weak references it must detach.
+	class Vector<string> weakDetachRows(Analyzed analyzed, Vector<Node> declarations) {
+		Vector<string> rows = [];
+		for decl in declarations {
+			if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
+				rows.push(ModuleUnitCompiler.weakDetachRow(analyzed, decl.name));
+			}
+		}
+		rows.sort();
+		return rows;
 	}
 
 	private void addGroupDeps(string owner, Map<string, bool> out) {
@@ -3269,13 +3285,13 @@ class ModuleUnitCompiler {
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
-	class string baseCacheKey(string context, string ownerGroup, int shardIndex, int shardCount, string ownerSource, string scopedInterface, string realtimeFlag, string stdlibFlag, string archiveDigest, Vector<string> reachRows, Vector<string> cycleRows, Vector<string> nativeRows) {
+	class string baseCacheKey(string context, string ownerGroup, int shardIndex, int shardCount, string ownerSource, string scopedInterface, string realtimeFlag, string stdlibFlag, string archiveDigest, Vector<string> reachRows, Vector<string> cycleRows, Vector<string> nativeRows, Vector<string> weakDetachRows) {
 		StringBuilder digest = StringBuilder();
 		digest.append("btrc-generic-base-v1\n");
 		for value in [context, ownerGroup, Strings.fromInt(shardIndex), Strings.fromInt(shardCount), ownerSource, scopedInterface, realtimeFlag, stdlibFlag, archiveDigest] {
 			ModuleUnitCompiler.appendKeyField(digest, value);
 		}
-		for section in [reachRows, cycleRows, nativeRows] {
+		for section in [reachRows, cycleRows, nativeRows, weakDetachRows] {
 			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(section.length));
 			for value in section { ModuleUnitCompiler.appendKeyField(digest, value); }
 		}
@@ -3303,12 +3319,12 @@ class ModuleUnitCompiler {
 	}
 
 	/// Rebuilds a shard's program digest when it owns no generic instances.
-	class string nonGenericShardDigest(string group, Map<string, bool> dependencies, Vector<string> shardFlags, Map<string, Vector<string>> reachRows, Map<string, Vector<string>> cycleRows, Map<string, Vector<string>> nativeRows) {
+	class string nonGenericShardDigest(string group, Map<string, bool> dependencies, Vector<string> shardFlags, Map<string, Vector<string>> reachRows, Map<string, Vector<string>> cycleRows, Map<string, Vector<string>> nativeRows, Vector<string> weakDetachRows) {
 		Vector<string> empty = [];
 		var reach = reachRows.has(group) ? reachRows.get(group) : empty;
 		var cycles = ModuleUnitCompiler.scopedCycles(dependencies, cycleRows);
 		var natives = nativeRows.has(group) ? nativeRows.get(group) : empty;
-		return ModuleUnitCompiler.shardProgramDigest(shardFlags, reach, cycles, natives, empty, empty, empty, empty, empty, empty, empty);
+		return ModuleUnitCompiler.shardProgramDigest(shardFlags, reach, cycles, natives, empty, empty, empty, empty, empty, weakDetachRows, empty);
 	}
 
 	private ShardFactTable prepareShardFacts(Map<string, bool> visitors) {
@@ -3376,6 +3392,8 @@ class ModuleUnitCompiler {
 				if (visited) { cyclableTypes.put(declaration.name, true); }
 				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
 				table.cycles.get(owner).push(declaration.name + ":" + (visited ? "1" : "0"));
+				if (!table.weakDetachByGroup.has(owner)) { table.weakDetachByGroup.put(owner, []); }
+				table.weakDetachByGroup.get(owner).push(ModuleUnitCompiler.weakDetachRow(input.analyzed, declaration.name));
 			}
 			if (declaration.kind == NK_PREPROCESSOR_DIRECTIVE) {
 				if (declaration.text.indexOf(".c") >= 0) { table.hasBase.put(owner, true); }
@@ -3440,7 +3458,7 @@ class ModuleUnitCompiler {
 			cVals.extend(ModuleUnitCompiler.factArguments(plan.instance.args, renderer));
 			table.classFactBySymbol.put(plan.instance.mangled, ModuleUnitCompiler.factRow(cVals));
 			if (!table.weakDetachByBase.has(plan.instance.base)) {
-				table.weakDetachByBase.put(plan.instance.base, self.classNeedsWeakDetach(plan.instance.base));
+				table.weakDetachByBase.put(plan.instance.base, ModuleUnitCompiler.classNeedsWeakDetach(input.analyzed, plan.instance.base));
 			}
 		}
 
@@ -3472,6 +3490,8 @@ class ModuleUnitCompiler {
 			Map<string, bool> baseDeps = {};
 			self.addGroupDeps(group, baseDeps);
 			var cy = ModuleUnitCompiler.scopedCycles(baseDeps, table.cycles);
+			Vector<string> baseWeak = table.weakDetachByGroup.has(group) ? table.weakDetachByGroup.get(group) : empty;
+			baseWeak.sort();
 			for (int shard = 0; shard < shards; shard++) {
 				string shardKey = group + "\t" + Strings.fromInt(shard);
 				Vector<string> cv = [];
@@ -3514,6 +3534,7 @@ class ModuleUnitCompiler {
 				for b in wdBases.keys().sorted() {
 					wd.push(b + ":" + ((table.weakDetachByBase.has(b) && table.weakDetachByBase.get(b)) ? "1" : "0"));
 				}
+				wd.extend(baseWeak);
 				Vector<string> ta = taSet.keys();
 				ta.sort();
 				Vector<string> re = table.reachByGroup.has(group) ? table.reachByGroup.get(group) : empty;
@@ -4139,7 +4160,8 @@ class ModuleUnitCompiler {
 			string fragName = shard.name + "#inst:base";
 			Vector<string> baseReach = table.reachByGroup.has(owner) ? table.reachByGroup.get(owner) : empty;
 			Vector<string> baseNatives = table.natives.has(owner) ? table.natives.get(owner) : empty;
-			string baseKey = ModuleUnitCompiler.baseCacheKey(context, owner, shard.shardIndex, shard.shardCount, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, baseReach, baseCycles, baseNatives);
+			Vector<string> baseWeak = table.weakDetachByGroup.has(owner) ? table.weakDetachByGroup.get(owner) : empty;
+			string baseKey = ModuleUnitCompiler.baseCacheKey(context, owner, shard.shardIndex, shard.shardCount, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, baseReach, baseCycles, baseNatives, baseWeak);
 			ModuleUnitGroupState frag = ModuleUnitGroupState(fragName, baseKey, owner, shard.shardIndex, shard.shardCount);
 			frag.lines = shard.lines;
 			frag.errorGroup = "inst-base-" + BtrccFastDigest.digest(shard.name).substring(0, 16);

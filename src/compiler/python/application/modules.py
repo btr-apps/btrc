@@ -3009,6 +3009,7 @@ class _ShardFacts(TypedDict):
     class_fact_by_symbol: dict[str, str]
     method_fact_by_symbol: dict[str, str]
     weak_detach_by_base: dict[str, bool]
+    weak_detach_by_group: dict[str, list[str]]
     class_type_arg_rows: dict[str, list[str]]
     method_type_arg_rows: dict[str, list[str]]
     shard_program_digests: dict[tuple[str, int], str]
@@ -3228,6 +3229,19 @@ class ModuleUnitCompiler:
                     pending.append(iface.parent)
         return False
 
+    @classmethod
+    def _weak_detach_row(cls, analyzed, name: str) -> str:
+        return f"{name}:{int(cls._class_needs_weak_detach(analyzed, name))}"
+
+    @classmethod
+    def weak_detach_rows(cls, analyzed, declarations: Iterable[object]) -> list[str]:
+        """Key each concrete destructor by the weak references it must detach."""
+        return sorted(
+            cls._weak_detach_row(analyzed, decl.name)
+            for decl in declarations
+            if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect
+        )
+
     @staticmethod
     def _collect_type_names(type_exprs: Iterable[TypeExpr], out: list[str]) -> None:
         pending = list(type_exprs)
@@ -3400,6 +3414,7 @@ class ModuleUnitCompiler:
         reach_rows: Sequence[str],
         cycle_rows: Sequence[str],
         native_rows: Sequence[str],
+        weak_detach_rows: Sequence[str],
     ) -> str:
         digest = hashlib.sha256(b"btrc-generic-base-v1\n")
         for value in (
@@ -3412,7 +3427,7 @@ class ModuleUnitCompiler:
             *flags,
         ):
             cls._append_key_field(digest, value)
-        for section in (reach_rows, cycle_rows, native_rows):
+        for section in (reach_rows, cycle_rows, native_rows, weak_detach_rows):
             cls._append_key_field(digest, str(len(section)))
             for value in section:
                 cls._append_key_field(digest, value)
@@ -3466,6 +3481,7 @@ class ModuleUnitCompiler:
         reach_rows: Mapping[str, Sequence[str]],
         cycle_rows: Mapping[str, Sequence[str]],
         native_rows: Mapping[str, Sequence[str]],
+        weak_detach_rows: Sequence[str],
     ) -> str:
         """Rebuild a shard's program digest when it owns no generic instances."""
         return cls._shard_program_digest(
@@ -3473,6 +3489,7 @@ class ModuleUnitCompiler:
             reach_rows.get(group, ()),
             cls._scoped_cycles(dependencies, cycle_rows),
             native_rows.get(group, ()),
+            weak_detach=weak_detach_rows,
         )
 
     @classmethod
@@ -3503,6 +3520,7 @@ class ModuleUnitCompiler:
 
         classes, method_owners = cls._class_declarations(analyzed)
         cycles: dict[str, list[str]] = {}
+        weak_detach_by_group: dict[str, list[str]] = {}
         natives: dict[str, list[str]] = {}
         reach_by_group: dict[str, list[str]] = {}
         reach_by_template: dict[tuple[str, str], list[str]] = {}
@@ -3567,6 +3585,7 @@ class ModuleUnitCompiler:
                 if visited:
                     cyclable_types.add(declaration.name)
                 cycles.setdefault(owner, []).append(f"{declaration.name}:{'1' if visited else '0'}")
+                weak_detach_by_group.setdefault(owner, []).append(cls._weak_detach_row(analyzed, declaration.name))
             if isinstance(declaration, PreprocessorDirective):
                 if ".c" in declaration.text:
                     has_base[owner] = True
@@ -3655,6 +3674,8 @@ class ModuleUnitCompiler:
             shards = group_shards.get(group, 1)
             base_deps = dependencies.get(group, frozenset({group}))
             cy_rows = cls._scoped_cycles(base_deps, cycles)
+            base_weak_rows = weak_detach_by_group.get(group, [])
+            base_weak_rows.sort()
             for shard in range(shards):
                 c_views = shard_class_views.get((group, shard), ())
                 m_views = shard_method_views.get((group, shard), ())
@@ -3703,6 +3724,7 @@ class ModuleUnitCompiler:
                 me_rows.sort()
                 ca_rows.sort()
                 wd_rows = [f"{b}:{'1' if weak_detach_by_base.get(b, False) else '0'}" for b in sorted(wd_bases)]
+                wd_rows.extend(base_weak_rows)
                 ta_rows = sorted(ta_set)
                 shard_program_digests[(group, shard)] = cls._shard_program_digest(
                     flags,
@@ -3731,6 +3753,7 @@ class ModuleUnitCompiler:
             "class_fact_by_symbol": class_fact_by_symbol,
             "method_fact_by_symbol": method_fact_by_symbol,
             "weak_detach_by_base": weak_detach_by_base,
+            "weak_detach_by_group": weak_detach_by_group,
             "class_type_arg_rows": class_type_arg_rows,
             "method_type_arg_rows": method_type_arg_rows,
             "shard_program_digests": shard_program_digests,
@@ -4617,6 +4640,7 @@ class ModuleUnitCompiler:
                 reach_by_group.get(owner, ()),
                 base_cycles,
                 natives.get(owner, ()),
+                shard_facts["weak_detach_by_group"].get(owner, ()),
             )
             base_err = (
                 "inst-base-" + hashlib.sha256(shard.name.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
