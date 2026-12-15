@@ -309,8 +309,9 @@ def test_emit_ir_with_native_tray_unit(tmp_path):
     source_text = (
         "import Library.UI.Native.Tray;\n"
         "int main() {\n"
-        "    TrayIcon? tray = null;\n"
-        "    if (tray != null) { return 1; }\n"
+        '    var tray = SystemTray("IR probe");\n'
+        "    tray.show();\n"
+        "    tray.close();\n"
         "    return 0;\n"
         "}\n"
     )
