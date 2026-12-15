@@ -59,7 +59,12 @@ def _build_and_run(
     output = tmp_path / f"arc-concurrency-{Path(compiler).name}"
     fixture = FIXTURE.read_text()
     assert fixture.count(MARKER) == 1
-    source.write_text(fixture.replace(MARKER, RUNTIME))
+    # Pause a snapshot's release at the atomic decrement, after the object
+    # becomes shared. The setter can now drop its edge without the object lock.
+    decrement = "__BTRC_AFS(&header->rc, 1, memory_order_seq_cst)"
+    assert decrement in RUNTIME
+    runtime = RUNTIME.replace(decrement, f"(before_ref_drop(), {decrement})")
+    source.write_text(fixture.replace(MARKER, runtime))
     environment = _compiler_environment(compiler)
     build = subprocess.run(
         [

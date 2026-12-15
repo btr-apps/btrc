@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void before_ref_drop(void);
 /* BTRC_RUNTIME_HELPERS */
 
 #define MAX_NODE_IDS 2048
@@ -688,6 +689,56 @@ static const __btrc_arc_type leaf_type = {
     .raise = NULL,
 };
 
+static _Thread_local Barrier* pending_drop;
+
+static void before_ref_drop(void) {
+    Barrier* sync = pending_drop;
+    if (!sync) return;
+    pending_drop = NULL;
+    barrier_wait(sync);
+    barrier_wait(sync);
+}
+
+#ifdef __BTRC_ARC_BIASED
+static Barrier setter_sync;
+
+static void* drop_mutex_value(void* raw) {
+    LeafObj* leaf = raw;
+    /* Returning the setter's local reference asks the snapshot owner to
+     * merge its bias. Wait for that merge before replacing the mutex value. */
+    __btrc_arc_release(leaf, &leaf_type);
+    barrier_wait(&setter_sync);
+    barrier_wait(&setter_sync);
+    if (atomic_load(&leaf->arc.bias_owner) != __BTRC_BIAS_SHARED) abort();
+    __btrc_arc_release_edge(leaf, &leaf_type, NULL);
+    barrier_wait(&setter_sync);
+    return NULL;
+}
+
+static void test_edge_drop_during_bias_merge(void) {
+    Node* owner = new_node(1101);
+    barrier_init(&setter_sync, 2);
+    for (int acyclic = 0; acyclic <= 1; acyclic++) {
+        LeafObj* leaf = __btrc_safe_calloc(1, sizeof(*leaf));
+        leaf->arc.rc = 1;
+        leaf->arc.type = &leaf_type;
+        leaf->arc.state = __BTRC_ARC_LIVE;
+        __btrc_arc_retain_edge(leaf, owner);
+        __btrc_arc_retain(leaf);
+        pthread_t setter;
+        if (pthread_create(&setter, NULL, drop_mutex_value, leaf)) abort();
+        barrier_wait(&setter_sync);
+        pending_drop = &setter_sync;
+        if (acyclic) __btrc_arc_release_acyclic(leaf, &leaf_type);
+        else __btrc_arc_release(leaf, &leaf_type);
+        if (pending_drop || pthread_join(setter, NULL)) abort();
+        if (atomic_exchange(&leaf_destroyed[0], 0) != 1) abort();
+    }
+    barrier_destroy(&setter_sync);
+    __btrc_arc_release(owner, &node_type);
+}
+#endif
+
 typedef struct AcyclicEdgeRaceArgs {
     pthread_mutex_t* lock;
     LeafObj* slot;
@@ -769,6 +820,9 @@ int main(void) {
     test_replace_vs_persistent_delete_transaction();
     test_collector_vs_final_release();
     test_snapshot_during_terminal_cycle_drain();
+#ifdef __BTRC_ARC_BIASED
+    test_edge_drop_during_bias_merge();
+#endif
     test_acyclic_leaf_edge_vs_root_release();
     __btrc_cycle_state_cleanup();
     return 0;

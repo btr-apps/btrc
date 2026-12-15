@@ -2681,19 +2681,21 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_locked_obj_ex(
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
-    cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
     if (edge) {
         int prev_erc = __BTRC_AFS(
             &header->edge_rc, 1, memory_order_acq_rel);
         if (prev_erc <= 0) { fprintf(stderr, "btrc: reference count underflow\n"); exit(1); }
-        cur_erc = prev_erc - 1;
     }
     leaf_pinned = !type->visit;
     if (leaf_pinned)
         __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
+    /* Once bias is shared, leaf edges can drop without the object lock.
+     * Each drops edge_rc before rc, so sample edge_rc after taking our
+     * reference off rc to observe all edges that went away before it. */
+    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
+    cur_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
 #ifdef __BTRC_ARC_BIASED
     if (bo != __BTRC_BIAS_SHARED) {
-        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         new_rc = prev_rc - 1;
         if (new_rc <= cur_erc
                 && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
@@ -2710,7 +2712,6 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_locked_obj_ex(
         return 0;
     }
 #endif
-    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
     if (prev_rc <= 0) { fprintf(stderr, "btrc: reference count underflow\n"); exit(1); }
     new_rc = prev_rc - 1;
     if (new_rc == 0) {
@@ -3528,8 +3529,8 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drop_acyclic(void* object) {
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
-    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
     int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
+    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
     if (prev_rc <= 0) {
         fprintf(stderr, "btrc: reference count underflow\n");
         exit(1);
@@ -3644,13 +3645,13 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
         fprintf(stderr, "btrc: release of non-live managed object\n");
         exit(1);
     }
-    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_relaxed);
     int leaf_pinned = !runtime_type->visit;
     if (leaf_pinned)
         __BTRC_AFA(&header->pin_lock, 1u, memory_order_acq_rel);
+    int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
+    int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
 #ifdef __BTRC_ARC_BIASED
     if (bo != __BTRC_BIAS_SHARED) {
-        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         int new_rc = prev_rc - 1;
         if (new_rc <= cur_erc
                 && (__BTRC_AL(&header->witness_root, memory_order_seq_cst) & 1u)) {
@@ -3664,7 +3665,6 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
     } else
 #endif
     {
-        int prev_rc = __BTRC_AFS(&header->rc, 1, memory_order_seq_cst);
         if (prev_rc <= 0) {
             fprintf(stderr, "btrc: reference count underflow\n");
             exit(1);
