@@ -412,6 +412,34 @@ def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(ar
     assert header.read_bytes() == original
 
 
+@pytest.mark.parametrize(
+    ("alias", "diagnostic"),
+    [("source", "same file as a source input"), ("primary", "output paths must name different files")],
+)
+def test_cached_module_rejects_unit_alias_before_repairing_missing_header(artifact_build, alias, diagnostic):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "1")
+    build.compile(hit=False, extra=flags)
+    outputs = build.output_files()
+    expected = {path: path.read_bytes() for path in [*outputs, *build.root.glob("*.h"), build.source]}
+    unit = outputs[1]
+    header = next(build.root.glob("unit-Helper-*.h"))
+    target = build.source if alias == "source" else build.generated
+    header.unlink()
+    unit.unlink()
+    os.link(target, unit)
+
+    result = build.compile(hit=True, extra=flags, success=False)
+    assert diagnostic in result.stderr
+    assert unit.samefile(target)
+    assert not header.exists()
+    assert all(path.read_bytes() == data for path, data in expected.items() if path not in {unit, header})
+
+    unit.unlink()
+    build.compile(hit=True, extra=flags)
+    assert {path: path.read_bytes() for path in expected} == expected
+
+
 @pytest.mark.parametrize("damage", ["corrupt-header", "missing-unit"])
 def test_held_output_does_not_mask_damaged_module_storage(artifact_build, damage):
     build = artifact_build

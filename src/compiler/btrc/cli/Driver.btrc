@@ -563,10 +563,13 @@ class BtrccPathIdentity {
  * it is not itself a transaction or a substitute for publication locks. */
 /// Validates that requested outputs are distinct and do not alias any compilation input.
 class BtrccOutputPaths {
+	/* The two full-width fields FileSnapshot.sameObject compares. */
+	private string objectKey(FileSnapshot snapshot) { return f"{snapshot.device()}:{snapshot.inode()}"; }
+
 	/// Checks `requested` output paths against each other and `inputs`, returning a diagnostic or `""`.
 	public string validate(Vector<string> requested, Vector<string> inputs) {
 		if (requested.length == 0) { return ""; }
-		Vector<FileSnapshot> protectedSnapshots = [];
+		Map<string, bool> protectedObjects = {};
 		Map<string, bool> protectedPaths = {};
 		Map<string, bool> seenInputs = {};
 		Map<string, string> directories = {};
@@ -578,9 +581,9 @@ class BtrccOutputPaths {
 			if (!identity.diagnostic.isEmpty()) { return identity.diagnostic; }
 			protectedPaths.put(windows ? identity.path.toLower() : identity.path, true);
 			FileSnapshot? snap = identity.snapshot;
-			if (snap != null) { protectedSnapshots.push(snap); }
+			if (snap != null) { protectedObjects.put(self.objectKey(snap), true); }
 		}
-		Vector<FileSnapshot> outputSnapshots = [];
+		Map<string, bool> outputObjects = {};
 		Map<string, bool> outputPaths = {};
 		for path in requested {
 			if (path.isEmpty() || path.endsWith("/") || (windows && path.endsWith("\\"))) {
@@ -601,13 +604,10 @@ class BtrccOutputPaths {
 			if (protectedPaths.has(key)) { return "output path is the same file as a source input: " + path; }
 			if (outputPaths.has(key)) { return "output paths must name different files: " + path; }
 			if (snap != null) {
-				for source in protectedSnapshots {
-					if (snap.sameObject(source)) { return "output path is the same file as a source input: " + path; }
-				}
-				for previous in outputSnapshots {
-					if (snap.sameObject(previous)) { return "output paths must name different files: " + path; }
-				}
-				outputSnapshots.push(snap);
+				string identityKey = self.objectKey(snap);
+				if (protectedObjects.has(identityKey)) { return "output path is the same file as a source input: " + path; }
+				if (outputObjects.has(identityKey)) { return "output paths must name different files: " + path; }
+				outputObjects.put(identityKey, true);
 			}
 			outputPaths.put(key, true);
 		}
@@ -1107,6 +1107,12 @@ class BtrccFilePublication {
 		return true;
 	}
 
+	private Map<string, bool> lockedPaths() {
+		Map<string, bool> locked = {};
+		for path in self.locks.destinations() { locked.put(path, true); }
+		return locked;
+	}
+
 	private void validate() {
 		string diagnostic = self.locks.validate(self.paths, self.inputs, self.ownedJournals());
 		if (!diagnostic.isEmpty()) { throw diagnostic; }
@@ -1114,9 +1120,9 @@ class BtrccFilePublication {
 		if (guard != null) { guard.validatePublicationAuthority(); }
 		var lock = self.transactionLock;
 		if (lock == null || !lock.validate().ok()) { throw "publication owner lock changed"; }
-		var resolved = self.locks.destinations();
-		for target in self.targets { if (!resolved.contains(target.path)) { throw "publication output binding changed"; } self.exists(target.path); }
-		for target in self.prior { if (!resolved.contains(target.path)) { throw "publication recovery binding changed"; } self.exists(target.path); }
+		var resolved = self.lockedPaths();
+		for target in self.targets { if (!resolved.has(target.path)) { throw "publication output binding changed"; } self.exists(target.path); }
+		for target in self.prior { if (!resolved.has(target.path)) { throw "publication recovery binding changed"; } self.exists(target.path); }
 	}
 
 	private void acquire() {
@@ -1149,8 +1155,7 @@ class BtrccFilePublication {
 	public void replaceInventory(Vector<BtrccPublicationTarget> targets) {
 		self.validateInventory(targets);
 		if (targets.get(0).path != self.targets.get(0).path) { throw "publication anchor changed"; }
-		Map<string, bool> locked = {};
-		for path in self.locks.destinations() { locked.put(path, true); }
+		var locked = self.lockedPaths();
 		for target in targets { if (!locked.has(target.path)) { throw "new publication target is outside the locked inventory"; } }
 		self.targets = targets;
 		self.validate();
