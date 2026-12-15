@@ -70,6 +70,24 @@ void verifyControlMetrics() {
 	Expect.isTrue(desk.minHitTargetPt() == ControlMetrics.minimumHitTarget(), "pointer viewport uses platform minimum");
 	var phone = ViewportMetrics(390.0, 844.0, 3.0, INPUT_MODALITY_TOUCH);
 	Expect.isTrue(phone.minHitTargetPt() >= 44.0, "touch viewport enforces at least 44 pt");
+
+	// Compact frames, ordinary native controls and touch input have different minima.
+	Expect.isTrue(ControlMetrics.fit(56.0, 68.25, desk) == 69.0, "native button rounds up fractional title padding");
+	Expect.isTrue(ControlMetrics.fit(92.0, 73.5, desk) == 92.0, "extra room is preserved");
+	Expect.isTrue(ControlMetrics.fit(64.0, 93.5) == 94.0, "a pop-up reserves the native value and arrow");
+	Expect.isTrue(ControlMetrics.symbolWidth(0.0, 54.5) == 55.0, "an unspecified symbol slot uses its measurement");
+	Expect.isTrue(ControlMetrics.target(24.0, phone) == phone.minHitTargetPt(), "touch controls reserve their hit target");
+	Expect.isTrue(24.0 + ControlMetrics.growth(24.0, phone) == phone.minHitTargetPt(), "centering uses the same minimum");
+	var hybrid = ViewportMetrics(1024.0, 768.0, 2.0, INPUT_MODALITY_HYBRID);
+	Expect.isTrue(ControlMetrics.symbolWidth(20.0, 22.0, hybrid) == hybrid.minHitTargetPt(), "hybrid symbols keep touch targets");
+	if (Platform.isMacOS()) {
+		Expect.isTrue(ControlMetrics.symbolWidth(20.0, 42.0, desk) == 20.0, "compact symbols omit AppKit push padding");
+		Expect.isTrue(ControlMetrics.growth(24.0) == 0.0, "no extra space for a compact Mac row");
+	}
+	if (Platform.isLinux()) {
+		Expect.isTrue(ControlMetrics.target(24.0) == ControlMetrics.minimumHitTarget(), "toolkit minimum protects small rows");
+		Expect.isTrue(ControlMetrics.symbolWidth(20.0, 42.0, desk) == 42.0, "toolkit decorations fit the measured slot");
+	}
 }
 
 void verifyGestureCapabilities() {
