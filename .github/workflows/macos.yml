@@ -403,6 +403,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Retain partial C11 failures
+        if: always() && matrix.c11_cc
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: failure-report-macos-tests-${{ matrix.shard }}
+          path: |
+            build/failure-report-c11-*.jsonl
+            build/failure-report-c11-*.progress.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       # The bootstrap shard's boundary-check writes build/boundary-report.json;
       # the release bundle ingests it.
       - name: Retain the boundary report

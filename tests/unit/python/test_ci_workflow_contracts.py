@@ -1647,16 +1647,20 @@ def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
     assert "podman" not in job
 
 
-def test_unit_shards_preserve_partial_failures_before_final_reports() -> None:
+@pytest.mark.parametrize(
+    ("suite", "selector", "pattern"),
+    [("unit", "unit_partition", "unit"), ("C11", "c11_cc", "c11-*")],
+)
+def test_shards_preserve_partial_failures_before_final_reports(suite: str, selector: str, pattern: str) -> None:
     for workflow in ("ci", "macos"):
         steps = _parsed(f"{workflow}.yml")["jobs"]["tests"]["steps"]
-        upload = next(step for step in steps if step.get("name") == "Retain partial unit failures")
+        upload = next(step for step in steps if step.get("name") == f"Retain partial {suite} failures")
         shard = "${{ matrix.shard }}"
-        assert upload["if"] == "always() && matrix.unit_partition"
+        assert upload["if"] == f"always() && matrix.{selector}"
         assert upload["uses"] == UPLOAD_ARTIFACT
         assert upload["with"] == {
             "name": f"failure-report-{workflow}-tests-{shard}",
-            "path": "build/failure-report-unit.jsonl\nbuild/failure-report-unit.progress.json\n",
+            "path": f"build/failure-report-{pattern}.jsonl\nbuild/failure-report-{pattern}.progress.json\n",
             "if-no-files-found": "ignore",
             "retention-days": "14",
         }

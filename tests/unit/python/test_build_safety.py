@@ -976,7 +976,10 @@ def test_gcc16_c11_executables_keep_strict_warnings_with_startup_tls():
 
 
 def _c11_cells(output: str) -> list[tuple[str, str]]:
-    return re.findall(r"--skip-report=build/skip-report-c11-([a-z0-9-]+)-(O[0-3])\.json", output)
+    cells = re.findall(r"--skip-report=build/skip-report-c11-([a-z0-9-]+)-(O[0-3])\.json", output)
+    failures = re.findall(r"--failure-report=build/failure-report-c11-([a-z0-9-]+)-(O[0-3])\.jsonl", output)
+    assert failures == cells
+    return cells
 
 
 def test_c11_gate_runs_each_ci_configuration_through_the_shard_target():
