@@ -29,6 +29,21 @@ interface IAudioBlockDecoder {
 	PcmFileRegion? pcmRegion();
 }
 
+/// A revision of a stereo waveform, read on the I/O lane. A PCM region
+/// supplies this directly. A registered source shares its playback decoder.
+interface IWaveformSource {
+	/// Stable identity including the revision and channel selection.
+	string key();
+	/// The sample rate and number of channels.
+	RealtimeAudioFormat format();
+	/// Source length in frames.
+	long long frames();
+	/// Whether the captured revision is still available.
+	@blocking(io) bool isCurrent();
+	/// Fills the borrowed channels and returns the frame count or -1 on error.
+	@blocking(io) int decodeInto(long long first, Span<float> left, Span<float> right);
+}
+
 /// The cache budgets resident audio independently of the number of clips.
 class StreamingCacheOptions {
 	/// Initial size of the sample pool in bytes.
@@ -235,6 +250,22 @@ class StreamingDecoderSlot {
 	/// Creates an unassigned lease and its own decoder lock.
 	public StreamingDecoderSlot() { self._lock = MutexLock(); }
 
+	/// Inspect the file outside the decoder lock. Custom decoders use the
+	/// registration key to identify the current revision.
+	@blocking(io)
+	public bool isCurrent() {
+		PcmFileRegion? region = null;
+		self._lock.lock();
+		try {
+			var decoder = self.decoder;
+			if (decoder == null) { return false; }
+			region = decoder.pcmRegion();
+		} finally {
+			self._lock.unlock();
+		}
+		return region == null || region.isCurrent();
+	}
+
 	/// Serializes access to this decoder without holding the planner lock.
 	@blocking(io)
 	public int decode(long long firstFrame, int frames, float* left, float* right) {
@@ -432,7 +463,7 @@ enum PcmSampleFormat {
 
 /// A PCM region with an immutable file identity and selected output channels.
 /// Construct a new region to pick up edits made to the recorded file.
-class PcmFileRegion implements IAudioBlockDecoder {
+class PcmFileRegion implements IAudioBlockDecoder, IWaveformSource {
 	private string _path;
 	private long long _offset;
 	private PcmSampleFormat _encoding;
@@ -485,8 +516,18 @@ class PcmFileRegion implements IAudioBlockDecoder {
 	/// File identity and revision at registration time.
 	public FileSnapshot snapshot() { return self._snapshot; }
 
+	/// Checks for a replacement, edit or removal since the region was opened.
+	@blocking(io)
+	public bool isCurrent() {
+		var snapshot = FileSystem.inspect(self._path, true);
+		return snapshot != null && self._snapshot.sameVersion(snapshot);
+	}
+
 	/// Frames available from the first sample of the region.
 	public long long frameCount() { return self._frames; }
+
+	/// Source length for an offline waveform build.
+	public long long frames() { return self._frames; }
 
 	/// Exposes this region to the cache's direct PCM path.
 	public PcmFileRegion? pcmRegion() { return self; }
@@ -499,9 +540,12 @@ class PcmFileRegion implements IAudioBlockDecoder {
 		long long available = self._frames - firstFrame;
 		int count = available < (long long)frames ? (int)available : frames;
 		int read = btrcStreamReadPcm(self._path, self._offset, (int)self._encoding, self._format.channels(), self._a, self._b, firstFrame, count, left, right);
-		var snapshot = FileSystem.inspect(self._path, true);
-		return snapshot != null && self._snapshot.sameVersion(snapshot) ? read : -1;
+		return self.isCurrent() ? read : -1;
 	}
+
+	/// Decodes a waveform block without registering a playback source.
+	@blocking(io)
+	public int decodeInto(long long first, Span<float> left, Span<float> right) { return self.decode(first, left, right); }
 
 	/// Reads the requested pair into stereo spans with a positioned file read.
 	@blocking(io)
@@ -527,13 +571,12 @@ class PcmFileRegion implements IAudioBlockDecoder {
 			written += read;
 			if (read < chunk) { break; }
 		}
-		var snapshot = FileSystem.inspect(self._path, true);
-		return snapshot != null && self._snapshot.sameVersion(snapshot) ? written : -1;
+		return self.isCurrent() ? written : -1;
 	}
 }
 
 /// One registration of an audio source. A duplicate key shares all blocks.
-class StreamingSource {
+class StreamingSource implements IWaveformSource {
 	private StreamingCoordinator _owner;
 	private BtrcStreamSourceRef _source;
 	private StreamingDecoderSlot _decoder;
@@ -554,6 +597,10 @@ class StreamingSource {
 
 	/// Identity supplied at registration, including the revision for a PCM region.
 	public string key() { return self._key; }
+
+	/// Checks the registration and, for PCM, the underlying file revision.
+	@blocking(io)
+	public bool isCurrent() { return self.native() != null && self._decoder.isCurrent(); }
 
 	/// Registered sample format.
 	public RealtimeAudioFormat format() {
