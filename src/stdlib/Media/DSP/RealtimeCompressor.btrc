@@ -200,7 +200,7 @@ class RealtimeCompressor {
 		if (!(p.kneeDb >= 0.0f && p.kneeDb <= 24.0f && p.makeupGain > 0.0f && p.makeupGain <= 16.0f && p.mix >= 0.0f && p.mix <= 1.0f)) { return false; }
 		if (!(p.attackPole >= 0.0f && p.attackPole < 1.0f && p.releasePole >= 0.0f && p.releasePole < 1.0f && p.optoPole >= 0.0f && p.optoPole < 1.0f)) { return false; }
 		if (!(p.dcPole >= 0.0f && p.dcPole < 1.0f && p.rmsPole >= 0.0f && p.rmsPole < 1.0f && p.smoothingPole >= 0.0f && p.smoothingPole < 1.0f)) { return false; }
-		return !p.highPass || (p.filter.a1 > 0.0f && p.filter.a1 <= 1.0f && p.filter.a2 > 0.0f && p.filter.a2 < 0.5f && p.filter.a3 > 0.0f && p.filter.a3 < 1.0f && p.filter.m1 == -1.41421356f);
+		return !p.highPass || (p.filter.a1 > 0.0f && p.filter.a1 <= 1.0f && p.filter.a2 > 0.0f && p.filter.a2 < 0.5f && p.filter.a3 > 0.0f && p.filter.a3 < 1.0f && p.filter.m0 == 1.0f && p.filter.m1 == -1.41421356f && p.filter.m2 == -1.0f);
 	}
 
 	@realtime
@@ -309,11 +309,15 @@ class RealtimeCompressor {
 			float v2 = h->ic2 + c->a2 * h->ic1 + c->a3 * v3;
 			h->ic1 = dspSanitizeSample(2.0f * v1 - h->ic1);
 			h->ic2 = dspSanitizeSample(2.0f * v2 - h->ic2);
-			x = x + c->m1 * v1 - v2;
+			// Preserve each filter's rounding order on targets with fused multiply-add.
+			x = s->params.fast ? x + c->m1 * v1 - v2 : c->m0 * x + c->m1 * v1 + c->m2 * v2;
 		}
+		// On the second channel the peak is still the first magnitude.
+		// Form the live stereo power as one expression before updating it.
+		if (s->params.fast && key->channels == 1) { key->sumSquares = key->peak * key->peak + x * x; }
+		else { key->sumSquares += x * x; }
 		float magnitude = dspAbs(x);
 		if (magnitude > key->peak) { key->peak = magnitude; }
-		key->sumSquares += x * x;
 		key->channels++;
 	}
 
@@ -379,7 +383,14 @@ class RealtimeCompressor {
 			if (p->fast) {
 				if (s->rmsSquare > 1.0e-12f) { rms = RealtimeEffectMath.fastExp2(0.5f * RealtimeEffectMath.fastLog2(s->rmsSquare)); }
 			} else { rms = sqrtf(s->rmsSquare > 1.0e-12f ? s->rmsSquare : 1.0e-12f); }
-			level = p->mode == (int)COMPRESSOR_OPTO ? rms : (key.peak * 0.7f + rms * 0.3f);
+			if (p->mode == (int)COMPRESSOR_OPTO) { level = rms; }
+			else if (p->fast) { level = key.peak * 0.7f + rms * 0.3f; }
+			else {
+				// Full-precision renders round both contributions before summing.
+				float peakPart = key.peak * 0.7f;
+				float rmsPart = rms * 0.3f;
+				level = peakPart + rmsPart;
+			}
 		}
 		float db = RealtimeEffectMath.levelDb(level, p->fast);
 		if (db > s->peakInputDb) { s->peakInputDb = db; }

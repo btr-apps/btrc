@@ -13,6 +13,7 @@ from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.unit.python.test_network_runtime import _transpile
 
 SOURCE = r"""
+import Library.Core.Math;
 import Library.Core.Memory.RuntimeCounters;
 import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.RealtimeCompressor;
@@ -86,6 +87,44 @@ int linked(struct RealtimeCompressorParams p, struct RealtimeCompressorParams hi
 	return 0;
 }
 
+// Match the original transfer expressions on targets that can fuse a multiply-add.
+// A one-bit detector change is enough to move subsequent gain and meter samples.
+int detectorRounding(struct RealtimeCompressorParams p) {
+	struct RealtimeCompressorState s = {};
+	p.rmsPole = 0.0f;
+	if (!RealtimeCompressor.prepare(&s, p)) { return 1; }
+	for (int i = 0; i < 512; i++) {
+		float a = (float)((i * 73) % 257 - 128) * 0.00390625f;
+		float b = (float)((i * 43) % 251 - 125) * 0.00390625f;
+		float filtered[2];
+		for (int ch = 0; ch < 2; ch++) {
+			float x = ch == 0 ? a : b;
+			float first = ch == 0 ? s.left.ic1 : s.right.ic1;
+			float second = ch == 0 ? s.left.ic2 : s.right.ic2;
+			float v3 = x - second;
+			float v1 = p.filter.a1 * first + p.filter.a2 * v3;
+			float v2 = second + p.filter.a2 * first + p.filter.a3 * v3;
+			filtered[ch] = p.fast ? x - 1.41421356f * v1 - v2 : p.filter.m0 * x + p.filter.m1 * v1 + p.filter.m2 * v2;
+		}
+		struct CompressorKey key = {};
+		RealtimeCompressor.addKey(&s, &key, a);
+		RealtimeCompressor.addKey(&s, &key, b);
+		float peak = Math.fmax(Math.fabs(filtered[0]), Math.fabs(filtered[1]));
+		if (key.peak != peak) { return 2; }
+		RealtimeCompressor.beginBlock(&s);
+		RealtimeCompressor.advance(&s, key);
+		if (p.fast) {
+			float mean = 0.5f * (filtered[0] * filtered[0] + filtered[1] * filtered[1]);
+			if (s.rmsSquare != mean) { return 3; }
+		} else {
+			float peakPart = peak * 0.7f;
+			float rmsPart = Math.sqrt(s.rmsSquare) * 0.3f;
+			if (s.peakInputDb != 20.0f * Math.log10(peakPart + rmsPart)) { return 4; }
+		}
+	}
+	return 0;
+}
+
 @realtime
 int split(struct RealtimeCompressorParams p, struct RealtimeCompressorParams edit, int channels) {
 	struct RealtimeCompressorState direct = {};
@@ -140,6 +179,8 @@ int main() {
 		struct RealtimeCompressorParams std = RealtimeCompressor.studio(8000, -12.0f, 4.0f, 1.0f, 10.0f, 0.0f, 0.0f, 1.0f, 0, 0.0f, fast);
 		struct RealtimeCompressorParams hp = RealtimeCompressor.studio(8000, -12.0f, 4.0f, 1.0f, 10.0f, 0.0f, 0.0f, 1.0f, 0, 150.0f, fast);
 		start = RuntimeCounters.allocations();
+		status = detectorRounding(hp);
+		if (status != 0) { return 50 + status; }
 		status = linked(std, hp);
 		if (status != 0) { return 20 + status; }
 		if (RuntimeCounters.allocationsSince(start) != 0ULL) { return 91; }
