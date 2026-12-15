@@ -2098,6 +2098,9 @@ class ModularHeaderIndex:
         self.group_symbols: dict[str, set[str]] = {name: set() for name in self.group_order}
         self.stdlib_groups: set[str] = set()
         self.class_and_interface_owner: dict[str, str] = {}
+        self.native_handle_tags: set[str] = set()
+        self.native_wrapper_owners: dict[str, str] = {}
+        self._index_native_bindings(source, groups)
         self._index_program_symbols(analyzed, groups, facts)
         self.instance_layout_headers = frozenset(self.inst_header_by_class.values())
         self._prologue_digest_cache = ""
@@ -2197,6 +2200,30 @@ class ModularHeaderIndex:
 
     def export_native_headers(self) -> dict[str, tuple[str, ...]]:
         return {header: tuple(sorted(names)) for header, names in sorted(self.native_header_names.items())}
+
+    def _index_native_bindings(self, source: ResolvedSource, groups: CompilationGroups) -> None:
+        """Coalesced imports share one adapter owner, which can be outside a scoped program."""
+        for decl in source.native_declarations:
+            origin = getattr(decl, "source_file", None)
+            if not isinstance(origin, NativeHeaderSource) or origin.coalesced:
+                continue
+            owner = groups.group_of(str(origin)) if origin else ""
+            symbols: list[str] = []
+            if isinstance(decl, ClassDecl):
+                self.native_handle_tags.add(f"__btrc_native_{decl.name}")
+                prefix = "__btrc_objc_" if origin.language == "objective-c" else "__btrc_native_"
+                symbols.extend(f"{prefix}{decl.name}_{op}" for op in ("retain", "release", "try_cast"))
+                symbols.extend(f"{decl.name}_{m.name}" for m in decl.members if isinstance(m, MethodDecl))
+            elif isinstance(decl, FunctionDecl) and origin.call_contract is not None:
+                adapter = origin.call_contract.adapter_symbol(decl.name)
+                if adapter != decl.name:
+                    symbols.append(adapter)
+            elif isinstance(decl, VarDeclStmt):
+                symbols.extend(f"__btrc_{op}_{decl.name}" for op in ("native_read", "objc_read", "objc_address"))
+            if owner in self.group_symbols:
+                for symbol in symbols:
+                    self.native_wrapper_owners.setdefault(symbol, owner)
+                    self.group_symbols[owner].add(symbol)
 
     def _index_program_symbols(self, analyzed, groups: CompilationGroups, facts: ProgramLoweringFacts) -> None:
         type_owner: dict[str, str] = {}
@@ -2375,6 +2402,9 @@ class ModularHeaderIndex:
                 names = sorted(self.native_header_names[header])
                 parts.append(ModuleUnitCompiler._fact_row((header, str(len(names)), *names)))
             parts.append("\n")
+            for symbol, owner in sorted(self.native_wrapper_owners.items()):
+                parts.append(ModuleUnitCompiler._fact_row((symbol, owner)))
+            parts.append("\n")
             parts.append("1\n" if self.has_program_header else "0\n")
             for sym in sorted(self.program_header_symbols):
                 parts.append(ModuleUnitCompiler._fact_row((sym,)))
@@ -2517,7 +2547,9 @@ class ModularHeaderIndex:
         for sym in sorted(header_refs):
             if sym in provided[0]:
                 continue
-            needs_fwd = sym in self.all_generic_classes or sym in self.program_header_structs
+            needs_fwd = (
+                sym in self.all_generic_classes or sym in self.program_header_structs or sym in self.native_handle_tags
+            )
             if sym in self.class_and_interface_owner and self.class_and_interface_owner[sym] != group:
                 needs_fwd = True
             if needs_fwd:
@@ -2597,6 +2629,7 @@ class ModularHeaderIndex:
             owner
             for token in tokens
             if token not in self.class_and_interface_owner
+            and token not in self.native_handle_tags
             and (owner := self.group_by_symbol.get(token))
             and owner != group
             and owner in self.reached[group]
@@ -2942,6 +2975,13 @@ class ModularHeaderIndex:
             group_reached = self.reached.get(group, frozenset())
             extra_groups: set[str] = set()
             for tok in used:
+                if tok in self.native_handle_tags:
+                    continue
+                if tok in self.native_wrapper_owners:
+                    owner = self.native_wrapper_owners[tok]
+                    if owner != group and owner not in empty_groups:
+                        extra_groups.add(owner)
+                    continue
                 owner = self.group_by_symbol.get(tok)
                 if (
                     owner
@@ -3162,7 +3202,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v4")
+        cls._append_key_field(digest, "m4-headers-v5")
         return digest.hexdigest()
 
     @classmethod

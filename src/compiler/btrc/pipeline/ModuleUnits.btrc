@@ -993,6 +993,8 @@ class ModularHeaderIndex {
 	public Map<string, Map<string, bool>> groupSymbols = {};
 	public Map<string, bool> stdlibGroups = {};
 	public Map<string, string> classAndInterfaceOwner = {};
+	private Map<string, bool> nativeHandleTags = {};
+	private Map<string, string> nativeWrapperOwners = {};
 	private string prologueDigestCache = "";
 
 	public ModularHeaderIndex(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>>? seededNatives = null) {
@@ -1093,6 +1095,7 @@ class ModularHeaderIndex {
 			self.userDirectiveKeys.put(ModularHeaderIndex.directiveKey(d), true);
 		}
 		for plan in facts.classPlans { self.allGenericClasses.put(plan.instance.mangled, true); }
+		self.indexNativeBindings(resolved, groups);
 		self.indexProgramSymbols(analyzed, program, resolved, groups, groupOfFile, facts, hostedAbi, nativeByDecl);
 	}
 
@@ -1271,6 +1274,35 @@ class ModularHeaderIndex {
 			out.put(header, names);
 		}
 		return out;
+	}
+
+	/* Coalesced imports share one adapter owner, which can be outside a scoped program. */
+	private void indexNativeBindings(FeResolvedSource resolved, FeCompilationGroups groups) {
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		for imp in resolved.nativeDeclarations {
+			if (imp.coalesced || imp.generatedInput) { continue; }
+			string owner = imp.module.isEmpty() ? "" : groups.groupOfIdentity(paths.identity(imp.module));
+			Node decl = imp.declaration;
+			Vector<string> symbols = [];
+			if (decl.kind == NK_CLASS_DECL) {
+				self.nativeHandleTags.put("__btrc_native_" + decl.name, true);
+				string prefix = imp.language == "objective-c" ? "__btrc_objc_" : "__btrc_native_";
+				for op in ["retain", "release", "try_cast"] { symbols.push(prefix + decl.name + "_" + op); }
+				for m in decl.members() {
+					if (m.kind == NK_METHOD_DECL) { symbols.push(decl.name + "_" + m.name); }
+				}
+			} else if (decl.kind == NK_FUNCTION_DECL && imp.callContract != null) {
+				string adapter = imp.callContract.adapterSymbol(decl.name);
+				if (adapter != decl.name) { symbols.push(adapter); }
+			} else if (decl.kind == NK_VAR_DECL_STMT) {
+				for op in ["native_read", "objc_read", "objc_address"] { symbols.push("__btrc_" + op + "_" + decl.name); }
+			}
+			if (!self.groupSymbols.has(owner)) { continue; }
+			for symbol in symbols {
+				if (!self.nativeWrapperOwners.has(symbol)) { self.nativeWrapperOwners.put(symbol, owner); }
+				self.groupSymbols.get(owner).put(symbol, true);
+			}
+		}
 	}
 
 	private void regGroupSymbol(string owner, string symbol) {
@@ -1467,6 +1499,13 @@ class ModularHeaderIndex {
 			for name in names { ModuleUnitCompiler.appendKeyField(buf, name); }
 		}
 		buf.append("\n");
+		Vector<string> adapters = self.nativeWrapperOwners.keys();
+		adapters.sort();
+		for symbol in adapters {
+			ModuleUnitCompiler.appendKeyField(buf, symbol);
+			ModuleUnitCompiler.appendKeyField(buf, self.nativeWrapperOwners.get(symbol));
+		}
+		buf.append("\n");
 		buf.append(self.hasProgramHeader ? "1\n" : "0\n");
 		Vector<string> syms = self.programHeaderSymbols.keys();
 		syms.sort();
@@ -1650,7 +1689,7 @@ class ModularHeaderIndex {
 		Vector<string> fwdNames = [];
 		for tok in headerRefs.keys() {
 			if (provided.get(0).has(tok)) { continue; }
-			bool needsFwd = self.allGenericClasses.has(tok) || self.programHeaderStructs.has(tok);
+			bool needsFwd = self.allGenericClasses.has(tok) || self.programHeaderStructs.has(tok) || self.nativeHandleTags.has(tok);
 			if (self.classAndInterfaceOwner.has(tok) && self.classAndInterfaceOwner.get(tok) != group) { needsFwd = true; }
 			if (needsFwd) { fwdNames.push(tok); }
 		}
@@ -1712,7 +1751,7 @@ class ModularHeaderIndex {
 		Map<string, bool> reached = self.reached.get(group);
 		Map<string, bool> owners = {};
 		for tok in tokens.keys() {
-			if (self.classAndInterfaceOwner.has(tok) || !self.groupBySymbol.has(tok)) { continue; }
+			if (self.classAndInterfaceOwner.has(tok) || self.nativeHandleTags.has(tok) || !self.groupBySymbol.has(tok)) { continue; }
 			string owner = self.groupBySymbol.get(tok);
 			if (owner != group && reached.has(owner)) { owners.put(owner, true); }
 		}
@@ -2040,6 +2079,12 @@ class ModularHeaderIndex {
 			Map<string, bool> groupReached = self.reached.has(group) ? self.reached.get(group) : {};
 			Map<string, bool> extraGroups = {};
 			for tok in used.keys() {
+				if (self.nativeHandleTags.has(tok)) { continue; }
+				if (self.nativeWrapperOwners.has(tok)) {
+					string adapterOwner = self.nativeWrapperOwners.get(tok);
+					if (adapterOwner != group && !emptyGroups.has(adapterOwner)) { extraGroups.put(adapterOwner, true); }
+					continue;
+				}
 				if (self.groupBySymbol.has(tok)) {
 					string owner = self.groupBySymbol.get(tok);
 					if (owner != group && !emptyGroups.has(owner) && (groupReached.has(owner) || !self.strictImports || self.stdlibGroups.has(owner))) { extraGroups.put(owner, true); }
@@ -2921,7 +2966,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
-		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v4");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v5");
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
