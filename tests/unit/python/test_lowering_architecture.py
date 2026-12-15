@@ -36,6 +36,7 @@ OWNER_MODULES = {
     "native/objc.py": "ObjcNativeLowerer",
     "ownership.py": "OwnershipLowerer",
     "session.py": "LoweringSession",
+    "span_helpers.py": "SpanHelperRegistry",
     "statements.py": "StatementLowerer",
     "storage.py": "StorageLowerer",
     "translation_unit.py": "TranslationUnitLowerer",
@@ -170,6 +171,7 @@ EXPECTED_INTERNAL_IMPORTS = {
     "native/objc.py": {"calls.py", "exceptions.py", "native/boundary.py", "ownership.py", "session.py", "types.py"},
     "ownership.py": {"session.py", "types.py"},
     "session.py": {"generics.py"},
+    "span_helpers.py": {"session.py"},
     "statements.py": {
         "calls.py",
         "control_flow.py",
@@ -201,7 +203,7 @@ EXPECTED_INTERNAL_IMPORTS = {
         "session.py",
         "types.py",
     },
-    "types.py": {"session.py"},
+    "types.py": {"session.py", "span_helpers.py"},
 }
 
 # The primary owner graph is intentionally a DAG. These are retained lowering
@@ -425,6 +427,7 @@ EXPECTED_PRIMARY_RETAINED = {
         "TypedSlotAdapters",
     },
     "CTypeLowerer": {"LoweringSession"},
+    "SpanHelperRegistry": {"LoweringSession", "SpanTypeRenderer"},
 }
 
 BEHAVIOR_ARGUMENTS = frozenset(
@@ -718,10 +721,10 @@ def _is_callable_annotation(annotation: ast.expr, aliases: set[str]) -> bool:
     return bool(_annotation_names(annotation) & aliases)
 
 
-def test_lowering_package_has_the_exact_twenty_seven_file_tree() -> None:
+def test_lowering_package_has_the_exact_twenty_eight_file_tree() -> None:
     relative_files = {path.relative_to(LOWERING_ROOT).as_posix() for path in LOWERING_ROOT.rglob("*.py")}
     assert relative_files == EXPECTED_FILES
-    assert len(relative_files) == 27
+    assert len(relative_files) == 28
     assert not (LOWERING_ROOT.parent / "gen").exists()
     for filename, owner in OWNER_MODULES.items():
         _owner_class(LOWERING_ROOT / filename, owner)

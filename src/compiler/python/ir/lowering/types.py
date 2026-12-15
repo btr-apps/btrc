@@ -153,8 +153,9 @@ class GpuValueLowering:
     GpuCatalog, exactly as GpuValueSemantics computed it in Stage 3.
     """
 
-    def __init__(self, types: CTypeLowerer) -> None:
+    def __init__(self, types: CTypeLowerer, session: LoweringSession) -> None:
         self._types = types
+        self._session = session
         self._catalog = GpuCatalog.shared()
 
     def _plain_base(self, type_expr) -> str | None:
@@ -274,7 +275,7 @@ class GpuValueLowering:
                     ("length", IRFieldAccess(obj=IRVar(name=value.name), field="length", arrow=False)),
                 ],
             )
-        temp_name = self._types._session.fresh_temp("__btrc_span_ro")
+        temp_name = self._session.fresh_temp("__btrc_span_ro")
         decl = IRVarDecl(c_type=CType(text=source_c_type), name=temp_name)
         var = IRVar(name=temp_name)
         rebuilt = IRCompoundLiteral(
@@ -409,7 +410,7 @@ class CTypeLowerer:
         self._atomic_types: dict[str, TypeExpr] = {}
         self._span_types: dict[str, TypeExpr] = {}
         self.span_helpers = SpanHelperRegistry(session, self)
-        self.gpu_values = GpuValueLowering(self)
+        self.gpu_values = GpuValueLowering(self, session)
         self._reference_classes: Container[str] = ChainMap(analyzed.class_table, analyzed.interface_table)
 
     def volatile_qualifies_object(self, type_expr: TypeExpr | None) -> bool:

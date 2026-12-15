@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from src.compiler.python.analyzer.types import TypeSystem
 from src.compiler.python.syntax.ast.generated import TypeExpr
@@ -41,7 +41,6 @@ from ..nodes import (
 
 if TYPE_CHECKING:
     from .session import LoweringSession
-    from .types import CTypeLowerer
 
 _ONE_BYTE_SCALARS = frozenset({"char", "signed char", "unsigned char", "byte", "int8_t", "uint8_t", "bool"})
 _UNSIGNED_BYTE_SCALARS = frozenset({"unsigned char", "uint8_t", "bool"})
@@ -49,6 +48,14 @@ _FLOATING_SCALARS = frozenset({"float", "double", "long double"})
 _ARITHMETIC_TYPE_WORDS = frozenset(
     {"_Bool", "bool", "char", "double", "float", "int", "long", "short", "signed", "unsigned"}
 )
+
+
+class SpanTypeRenderer(Protocol):
+    """Type operations needed to specialize a span helper."""
+
+    def render(self, type_expr: TypeExpr | None) -> str: ...
+
+    def canonical_type(self, type_expr: TypeExpr | None) -> TypeExpr | None: ...
 
 
 class SpanHelperRegistry:
@@ -65,7 +72,7 @@ class SpanHelperRegistry:
             return IRLiteral(text="0")
         return IRCompoundLiteral(c_type=CType(text=text), fields=[])
 
-    def __init__(self, session: LoweringSession, types: CTypeLowerer) -> None:
+    def __init__(self, session: LoweringSession, types: SpanTypeRenderer) -> None:
         self._session = session
         self._types = types
         self._helpers: dict[str, tuple[IRFunctionDecl, IRFunctionDef]] = {}

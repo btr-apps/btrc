@@ -1,5 +1,5 @@
 import Library.System.FileSystem.IO;
-import Library.Core.Text.Strings;
+import Library.Testing.Expect;
 
 import ../../../../src/compiler/btrc/analyzer/Analyzer.btrc;
 import ../../../../src/compiler/btrc/analyzer/HostedAbi.btrc;
@@ -8,6 +8,7 @@ import ../../../../src/compiler/btrc/analyzer/Types.btrc;
 import ../../../../src/compiler/btrc/generated/ast/Node.btrc;
 import ../../../../src/compiler/btrc/generated/hosted_abi/Tables.btrc;
 import ../../../../src/compiler/btrc/generated/runtime/Catalog.btrc;
+import ../../../../src/compiler/btrc/ir/Model.btrc;
 import ../../../../src/compiler/btrc/ir/lowering/Aggregates.btrc;
 import ../../../../src/compiler/btrc/ir/lowering/Types.btrc;
 import ../../../../src/compiler/btrc/ir/lowering/ownership/Operands.btrc;
@@ -16,7 +17,6 @@ import ../../../../src/compiler/btrc/parser/Parser.btrc;
 import ../../../../src/compiler/btrc/parser/SourceMacros.btrc;
 import ../../../../src/compiler/btrc/syntax/Grammar.btrc;
 import ../../../../src/compiler/btrc/syntax/Tokens.btrc;
-#include <assert.h>
 
 /* Feed designators through the existing ASDL shape until r10's parser and
  * lowering land together. Member/index expression parsing supplies the path. */
@@ -27,7 +27,7 @@ class InitializerPathFixture {
 		if (path == "pos") { return result; }
 		var parser = Parser(Lexer("value" + path, grammar).tokenize(), grammar);
 		Node? expression = parser.parseExpression();
-		assert(!parser.failed);
+		Expect.isTrue(!parser.failed);
 		Vector<Node> reversed = [];
 		while (expression != null && (expression.kind == NK_FIELD_ACCESS_EXPR || expression.kind == NK_INDEX_EXPR)) {
 			Node part = Node();
@@ -48,14 +48,14 @@ class InitializerPathFixture {
 	}
 }
 
-int main(int argc, char** argv) {
-	assert(argc == 4);
-	var grammar = EbnfGrammarParser(Path.readAll(Strings.copy(argv[1]))).parse();
-	var parser = Parser(Lexer(Path.readAll(Strings.copy(argv[2])), grammar).tokenize(), grammar);
+int main(Vector<string> args) {
+	Expect.isTrue(args.length == 3);
+	var grammar = EbnfGrammarParser(Path.readAll(args.get(0))).parse();
+	var parser = Parser(Lexer(Path.readAll(args.get(1)), grammar).tokenize(), grammar);
 	Node program = parser.parseProgram();
-	assert(!parser.failed);
+	Expect.isTrue(!parser.failed);
 	Node brace = program.declarations().get(program.declarations().length - 1).bodyNode.statements().get(0).initializer;
-	Vector<string> paths = Strings.split(Strings.copy(argv[3]), "\n");
+	Vector<string> paths = Strings.split(args.get(2), "\n");
 	for (int index = 0; index < paths.length; index++) {
 		brace.entriesMut().push(InitializerPathFixture.designation(grammar, paths.get(index), index));
 	}
@@ -68,10 +68,10 @@ int main(int argc, char** argv) {
 	Analyzed analyzed = analyzer.analyze(program, abi);
 	if (analyzed.structTable.has("B")) {
 		SemanticInitializerPlan plan = SemanticTypeSystem.initializerSlots(analyzed.structTable.get("B"), brace, analyzed);
-		assert(plan.slots.get(0).member().name == "y");
+		Expect.isTrue(plan.slots.get(0).member().name == "y");
 		Node? slotType = plan.slots.get(0).type;
-		assert(slotType != null && slotType.base == "double");
-		var operands = OwnershipOperandPlanner(analyzed, analyzer.operatorSemantics(), analyzer.expressionTypes(), CTypeLowerer(analyzed, abi));
+		Expect.isTrue(slotType != null && slotType.base == "double");
+		var operands = OwnershipOperandPlanner(analyzed, analyzer.operatorSemantics(), analyzer.expressionTypes(), CTypeLowerer(analyzed, abi, IRTemporaryNames()));
 		var aggregates = AggregateValueLowerer(analyzed, analyzer.managedValueSemantics(), operands);
 		Map<string, Node> empty = {};
 		Map<string, string> emptyBindings = {};
@@ -82,13 +82,13 @@ int main(int argc, char** argv) {
 		expected.base = "B";
 		AggregateEvaluationPlan recordPlan = aggregates.plan(brace, expected, environment);
 		Node? recordType = recordPlan.operands.get(0).contextualType;
-		assert(recordType != null && recordType.base == "double");
+		Expect.isTrue(recordType != null && recordType.base == "double");
 		expected.base = "double";
 		expected.isArray = true;
 		AggregateEvaluationPlan arrayPlan = aggregates.plan(brace, expected, environment);
 		Node? arrayType = arrayPlan.operands.get(0).contextualType;
-		assert(arrayType != null && arrayType.base == "double");
+		Expect.isTrue(arrayType != null && arrayType.base == "double");
 	}
-	printf("ok\n");
+	print("ok");
 	return 0;
 }
