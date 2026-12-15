@@ -68,7 +68,7 @@ class MsixLayout {
 		string xmllint = BundleTool.locate("xmllint", ["/usr/bin/xmllint"]);
 		if (!xmllint.isEmpty()) { self.tool.run(xmllint, ["--noout", manifest]); }
 		self.checkImports(work, programs);
-		BundleFiles.copyResourceFiles(self.config.resourceFiles, self.rootDir, work);
+		BundleFiles.copyResourceFiles(self.config.resourceFiles, self.config.windows.resourceFiles, self.rootDir, work);
 		BundleFiles.install(work, layout);
 		return layout;
 	}

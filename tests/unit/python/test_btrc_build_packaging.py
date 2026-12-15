@@ -150,12 +150,15 @@ def _resource_workspace(root: Path) -> Path:
     return workspace
 
 
-def _bundle_files(binary, workspace, files, resources=("assets/note.txt",)):
+def _bundle_files(binary, workspace, files, resources=("assets/note.txt",), **platform_files):
     _write_text(
         workspace / "btrc.toml",
         BASE_MANIFEST
         + '[bundle]\nbin = "app"\nid = "dev.example.app"\nicon = "icon.png"\n'
-        + f"resources = {json.dumps(resources)}\nresource_files = {json.dumps(files)}\n",
+        + f"resources = {json.dumps(resources)}\nresource_files = {json.dumps(files)}\n"
+        + "".join(
+            f"[bundle.{target}]\nresource_files = {json.dumps(paths)}\n" for target, paths in platform_files.items()
+        ),
     )
     return _run(binary, ["bundle", "--target", "windows-x86_64", "--no-build", "--out", "out"], workspace)
 
@@ -166,7 +169,16 @@ def test_bundle_resource_files_preserve_selected_paths(btrc_build, tmp_path):
     for path in definitions:
         _write_text(workspace / path, json.dumps({"name": Path(path).parent.name}))
         _write_text((workspace / path).with_name("unselected.txt"), "not for distribution")
-    result = _bundle_files(btrc_build, workspace, definitions)
+    _write_text(workspace / "windows/defaults.txt", "Windows\n")
+    _write_text(workspace / "macos/defaults.txt", "Mac\n")
+    result = _bundle_files(
+        btrc_build,
+        workspace,
+        definitions,
+        macos=["macos/defaults.txt"],
+        linux=["missing-linux.txt"],
+        windows=["windows/defaults.txt"],
+    )
     assert result.returncode == 0, result.stderr
     layout = workspace / "out/app.msix-layout"
     assert {p.relative_to(layout).as_posix() for p in layout.rglob("*") if p.is_file()} == {
@@ -174,10 +186,12 @@ def test_bundle_resource_files_preserve_selected_paths(btrc_build, tmp_path):
         "AppxManifest.xml",
         "Assets/icon.png",
         "note.txt",
+        "windows/defaults.txt",
         *definitions,
     }
     assert (layout / "note.txt").read_text() == "flat\n"
     assert (layout / "Assets/icon.png").read_bytes() == (workspace / "icon.png").read_bytes()
+    assert (layout / "windows/defaults.txt").read_text() == "Windows\n"
     for path in definitions:
         assert (layout / path).read_bytes() == (workspace / path).read_bytes()
 
@@ -204,6 +218,16 @@ def test_bundle_resource_files_reject_invalid_paths_and_collisions(btrc_build, t
         result = _bundle_files(btrc_build, workspace, files)
         assert result.returncode != 0, files
         assert "[bundle].resource_files" in result.stderr and diagnostic in result.stderr, result.stderr
+        assert (layout / "data/value.txt").read_text() == "source"
+    for windows, diagnostic in (
+        (["./data/value.txt"], "collides"),
+        (["note.txt"], "collides"),
+        (["../escape"], "escape the workspace"),
+        (["missing"], "regular file"),
+    ):
+        result = _bundle_files(btrc_build, workspace, ["data/value.txt"], windows=windows)
+        assert result.returncode != 0, windows
+        assert "[bundle.windows].resource_files" in result.stderr and diagnostic in result.stderr, result.stderr
         assert (layout / "data/value.txt").read_text() == "source"
 
 
@@ -314,8 +338,12 @@ resource_files = ["assets/note.txt"]
 substitutions = { GREETING = "hello" }
 
 [bundle.macos]
+resource_files = ["macos/defaults.txt"]
 info_plist = "Info.plist.in"
 category = "public.app-category.developer-tools"
+
+[bundle.windows]
+resource_files = ["missing-windows.txt"]
 """,
     )
     _write_text(root / "Greet.btrc", "class Greet {\n\tclass int value() { return greetValue(); }\n}\n")
@@ -326,6 +354,7 @@ category = "public.app-category.developer-tools"
     _write_text(root / "Helper.btrc", 'int main() {\n\tprint("helper ok");\n\treturn 0;\n}\n')
     _write_text(root / "assets" / "note.txt", "note\n")
     _write_text(root / "assets" / "data" / "nested.txt", "nested\n")
+    _write_text(root / "macos/defaults.txt", "Mac\n")
     plist = {
         "CFBundleExecutable": "@BUNDLE_EXECUTABLE@",
         "CFBundleIdentifier": "@BUNDLE_ID@",
@@ -355,6 +384,7 @@ def test_macos_bundle_relinks_signs_verifies_and_launches(btrc_build, tmp_path):
     assert sorted(path.name for path in (contents / "Frameworks").iterdir()) == ["libgreet.1.dylib", "libinner.dylib"]
     assert (contents / "Resources" / "note.txt").read_text() == "note\n"
     assert (contents / "Resources/assets/note.txt").read_text() == "note\n"
+    assert (contents / "Resources/macos/defaults.txt").read_text() == "Mac\n"
     assert (contents / "Resources" / "data" / "nested.txt").read_text() == "nested\n"
     linked = subprocess.run(
         ["otool", "-L", str(contents / "MacOS" / "GreetApp")],
@@ -548,7 +578,11 @@ resources = ["note.txt"]
 resource_files = ["assets/note.txt"]
 
 [bundle.linux]
+resource_files = ["linux/defaults.txt"]
 categories = ["Development"]
+
+[bundle.macos]
+resource_files = ["missing-macos.txt"]
 """,
     )
     _write_text(root / "Greet.btrc", "class Greet {\n\tclass int value() { return greetValue(); }\n}\n")
@@ -559,6 +593,7 @@ categories = ["Development"]
     _write_text(root / "Helper.btrc", 'int main() {\n\tprint("helper ok");\n\treturn 0;\n}\n')
     _write_text(root / "note.txt", "note\n")
     _write_text(root / "assets/note.txt", "nested\n")
+    _write_text(root / "linux/defaults.txt", "Linux\n")
     # A 48x48 PNG header is all the icon placement reads.
     (root / "icon.png").write_bytes(
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (48).to_bytes(4, "big") * 2 + b"\x08\x06\x00\x00\x00"
@@ -578,6 +613,7 @@ def test_linux_appdir_bundles_libraries_in_an_fhs_tree(btrc_build, tmp_path):
     assert sorted(path.name for path in (usr / "lib").iterdir()) == ["libgreet.so.1", "libinner.so"]
     assert (usr / "share" / "greet-app" / "note.txt").read_text() == "note\n"
     assert (usr / "share/greet-app/assets/note.txt").read_text() == "nested\n"
+    assert (usr / "share/greet-app/linux/defaults.txt").read_text() == "Linux\n"
     desktop = (usr / "share" / "applications" / "dev.btrc.greet-app.desktop").read_text()
     assert "Exec=greet-app" in desktop and "Categories=Development;" in desktop
     assert "Comment=Greets through two libraries" in desktop and "Icon=dev.btrc.greet-app" in desktop
