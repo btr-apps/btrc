@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
+#include <unistd.h>
 #if defined(__linux__)
 #include <sys/ioctl.h>
 #include <linux/fs.h>
@@ -37,6 +38,17 @@ static inline int btrcHeldRemove(int fd, const char *name) {
     int result = fremovexattr(fd, name);
 #endif
     return result == 0 ? 0 : errno;
+}
+
+/* The extent selectors are SDK extensions, including on GNU/Linux. */
+static inline long long btrcHeldSeek(int fd, long long offset, int hole) {
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+    off_t found = lseek(fd, (off_t)offset, hole ? SEEK_HOLE : SEEK_DATA);
+    return found < 0 ? -(long long)errno : (long long)found;
+#else
+    (void)fd; (void)offset; (void)hole;
+    return -ENOTSUP;
+#endif
 }
 
 static inline int btrcHeldPunch(int fd, long long offset, long long length) {
