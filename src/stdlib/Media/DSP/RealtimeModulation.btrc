@@ -212,8 +212,18 @@ class RealtimeModulation {
 	}
 
 	@realtime
+	private class struct EffectStereoFrame bypassed(struct RealtimeModulationState* s, float left, float right) {
+		if (s->primed || s->line.written > 0) { RealtimeModulation.reset(s); }
+		struct EffectStereoFrame dry = {left, right};
+		return dry;
+	}
+
+	@realtime
 	private class struct EffectStereoFrame pedalFrame(struct RealtimeModulationState* s, float left, float right, float active) {
 		struct RealtimeModulationParams* p = &s->params;
+		left = RealtimeModulation.bounded(left);
+		right = RealtimeModulation.bounded(right);
+		if (active == 0.0f) { return RealtimeModulation.bypassed(s, left, right); }
 		float wave = (float)s->sine;
 		wave = wave < -1.0f ? -1.0f : (wave > 1.0f ? 1.0f : wave);
 		double nextCosine = s->cosine * p->rotationCosine - s->sine * p->rotationSine;
@@ -314,6 +324,9 @@ class RealtimeModulation {
 	@realtime
 	private class struct EffectStereoFrame studioFrame(struct RealtimeModulationState* s, float left, float right, float active) {
 		struct RealtimeModulationParams* p = &s->params;
+		left = RealtimeEffectMath.studioSample(left, p->fast);
+		right = RealtimeEffectMath.studioSample(right, p->fast);
+		if (active == 0.0f) { return RealtimeModulation.bypassed(s, left, right); }
 		s->primed = true;
 		s->depth = RealtimeModulation.glide(s->depth, p->depth, p);
 		s->feedback = RealtimeModulation.glide(s->feedback, p->feedback, p);
@@ -370,15 +383,9 @@ class RealtimeModulation {
 	class struct EffectStereoFrame processFrame(struct RealtimeModulationState* s, float left, float right) {
 		struct EffectStereoFrame dry = {left, right};
 		if (s == null || s->line.capacity < 4) { return dry; }
-		dry.left = s->params.pedal ? RealtimeModulation.bounded(left) : RealtimeEffectMath.studioSample(left, s->params.fast);
-		dry.right = s->params.pedal ? RealtimeModulation.bounded(right) : RealtimeEffectMath.studioSample(right, s->params.fast);
 		float active = EffectControls.next(&s->active);
-		if (active == 0.0f) {
-			if (s->primed || s->line.written > 0) { RealtimeModulation.reset(s); }
-			return dry;
-		}
-		if (s->params.pedal) { return RealtimeModulation.pedalFrame(s, dry.left, dry.right, active); }
-		return RealtimeModulation.studioFrame(s, dry.left, dry.right, active);
+		if (s->params.pedal) { return RealtimeModulation.pedalFrame(s, left, right, active); }
+		return RealtimeModulation.studioFrame(s, left, right, active);
 	}
 
 	/// Render interleaved audio in place. Mono feeds both taps and returns

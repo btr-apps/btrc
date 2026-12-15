@@ -127,8 +127,7 @@ class RealtimeGate {
 	}
 
 	@realtime
-	private class float follow(struct GateFollower* f, struct RealtimeGateParams* p, float peak, float high, float low, float floorGain) {
-		float level = p->scale == GATE_LINEAR ? peak : RealtimeGate.levelDb(peak, p->scale == GATE_FAST_DB);
+	private class float follow(struct GateFollower* f, struct RealtimeGateParams* p, float level, float high, float low, float floorGain) {
 		float pole = level > f->envelope ? p->detectorAttack : p->detectorRelease;
 		f->envelope = pole * f->envelope + (1.0f - pole) * level;
 		if (f->envelope >= (f->open ? low : high)) {
@@ -155,14 +154,27 @@ class RealtimeGate {
 		return scale == GATE_DB ? (x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x)) : x;
 	}
 
+	// Keep decibel conversion out of the linear detector's sample loop.
+	@realtime
+	private class float processDbChannel(struct GateFollower* f, struct RealtimeGateParams* p, float sample) {
+		float x = RealtimeGate.clean(sample, p->scale);
+		float level = RealtimeGate.levelDb(x < 0.0f ? -x : x, p->scale == GATE_FAST_DB);
+		float gain = RealtimeGate.follow(f, p, level, p->openThreshold, p->closeThreshold, p->floorGain);
+		return RealtimeGate.clean(x * gain, p->scale);
+	}
+
 	/// Process an independent channel with an immutable plan and no meter.
 	/// Use a separate follower for each channel that must open independently.
 	@realtime
 	class float processChannel(struct GateFollower* f, struct RealtimeGateParams* p, float sample) {
 		if (f == null || p == null) { return sample; }
-		float x = RealtimeGate.clean(sample, p->scale);
+		if (p->scale != GATE_LINEAR) { return RealtimeGate.processDbChannel(f, p, sample); }
+		float x = RealtimeGate.clean(sample, GATE_LINEAR);
 		float gain = RealtimeGate.follow(f, p, x < 0.0f ? -x : x, p->openThreshold, p->closeThreshold, p->floorGain);
-		return RealtimeGate.clean(x * gain, p->scale);
+		// The follower caps gain at unity. Only a malformed history or
+		// plan can push a bounded input out of range.
+		float y = x * gain;
+		return gain >= 0.0f ? y : RealtimeGate.clean(y, GATE_LINEAR);
 	}
 
 	/// Install a plan and reset all history. Invalid plans leave the voice intact.
@@ -244,7 +256,9 @@ class RealtimeGate {
 		s->closeThreshold = RealtimeGate.glide(s->closeThreshold, p->closeThreshold, p);
 		s->floorGain = RealtimeGate.glide(s->floorGain, p->floorGain, p);
 		float key = RealtimeGate.clean(peak, p->scale);
-		float gain = RealtimeGate.follow(&s->follower, p, key < 0.0f ? -key : key, s->openThreshold, s->closeThreshold, s->floorGain);
+		float level = key < 0.0f ? -key : key;
+		if (p->scale != GATE_LINEAR) { level = RealtimeGate.levelDb(level, p->scale == GATE_FAST_DB); }
+		float gain = RealtimeGate.follow(&s->follower, p, level, s->openThreshold, s->closeThreshold, s->floorGain);
 		if (active != 1.0f) { gain = (1.0f - active) + active * gain; }
 		float reduction = -RealtimeGate.levelDb(gain > 1.0e-5f ? gain : 1.0e-5f, p->scale == GATE_FAST_DB);
 		if (reduction > s->peakReductionDb) { s->peakReductionDb = reduction; }

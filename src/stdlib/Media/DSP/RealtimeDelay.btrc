@@ -79,8 +79,13 @@ class StereoDelayLines {
 	private class float linearTap(struct StereoDelayLine* line, float* plane, float frames) {
 		if (!(frames >= 1.0f && frames < (float)line->capacity)) { return 0.0f; }
 		int age = (int)frames;
-		float near = StereoDelayLines.sample(line, plane, age);
-		float far = StereoDelayLines.sample(line, plane, age + 1);
+		// Both taps are silent past the live window. On its last frame
+		// the older neighbor alone is silent, even after a reset.
+		if (age > line->written) { return 0.0f; }
+		int pos = line->cursor - age;
+		if (pos < 0) { pos += line->capacity; }
+		float near = plane[pos];
+		float far = age < line->written ? plane[pos == 0 ? line->capacity - 1 : pos - 1] : 0.0f;
 		return near + (frames - (float)age) * (far - near);
 	}
 
@@ -243,11 +248,18 @@ class RealtimeDelay {
 	@realtime
 	private class struct EffectStereoFrame render(struct RealtimeDelayState* s, float left, float right, struct EffectStereoFrame wet, float fb, float mix, float cross) {
 		struct EffectStereoFrame result;
-		float sendL = left + wet.left * fb;
-		float sendR = right + wet.right * fb;
-		if (cross > 0.0f) {
-			sendL = sendL * (1.0f - cross) + ((left + right) * 0.5f + wet.right * fb) * cross;
-			sendR = sendR * (1.0f - cross) + wet.left * fb * cross;
+		float sendL;
+		float sendR;
+		if (cross == 1.0f) {
+			sendL = (left + right) * 0.5f + wet.right * fb;
+			sendR = wet.left * fb;
+		} else {
+			sendL = left + wet.left * fb;
+			sendR = right + wet.right * fb;
+			if (cross > 0.0f) {
+				sendL = sendL * (1.0f - cross) + ((left + right) * 0.5f + wet.right * fb) * cross;
+				sendR = sendR * (1.0f - cross) + wet.left * fb * cross;
+			}
 		}
 		StereoDelayLines.write(&s->line, clamp(sendL, -4.0f, 4.0f), clamp(sendR, -4.0f, 4.0f));
 		result.left = left * (1.0f - mix) + wet.left * mix;
