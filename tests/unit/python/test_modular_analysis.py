@@ -289,6 +289,68 @@ def test_cross_compiler_modular_cache_interchange(
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_signature_batch_keeps_per_group_keys_and_visibility(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """A provider's two callers and their importer share analysis, but not imports or cache keys."""
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+
+    def write(name: str, text: str) -> None:
+        (src / f"{name}.btrc").write_text(text + "\n", encoding="utf-8")
+
+    def emit(label: str, store: Path = cache) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
+        return _run_compile(frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"])
+
+    def check(label: str, counts: tuple[int, int, int]) -> str:
+        incremental, units, primary = emit(label)
+        assert incremental.returncode == 0, incremental.stderr
+        assert _parse_modular(incremental.stderr) == counts, incremental.stderr
+        clean_label = f"clean_{label}"
+        clean, fresh_units, fresh_primary = emit(clean_label, tmp_path / f"cache_{label}")
+        assert clean.returncode == 0, clean.stderr
+        assert (units, primary) == (fresh_units, fresh_primary)
+        assert {p.name: p.read_bytes() for p in (tmp_path / label).glob("*.h")} == {
+            p.name: p.read_bytes() for p in (tmp_path / clean_label).glob("*.h")
+        }
+        return incremental.stderr
+
+    write("Provider", "int scale(int x, int n = 2) { return x * n; }")
+    write("Private", "int privateValue() { return 7; }")
+    write("Side", "int sideValue() { return 3; }")
+    write(
+        "Left", 'import "./Provider.btrc";\nimport "./Private.btrc";\nint leftValue() { return scale(privateValue()); }'
+    )
+    write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(4); }')
+    write(
+        "Main",
+        'import "./Left.btrc";\nimport "./Right.btrc";\nimport "./Side.btrc";\n'
+        "int main() { return leftValue() + rightValue() + sideValue(); }",
+    )
+    cold, _, _ = emit("cold")
+    assert cold.returncode == 0, cold.stderr
+
+    # An independent dirty dependency of Main must be ready before its batch.
+    write("Provider", "int scale(int x, int n = 3) { return x * n; }")
+    write("Side", "int sideValue() { return 5; }")
+    stderr = check("signature", (5, 1, 0))
+    if frontend == "btrcc":
+        assert re.findall(r"m2-batch=(\d+)", stderr) == ["3"], stderr
+
+    # A later body edit must read the individual records produced by the batch.
+    write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(6); }')
+    check("body", (1, 5, 1))
+
+    # Right still has no access to Left's import, even in a shared analysis.
+    write("Provider", "int scale(int x, int n = 4) { return x * n; }")
+    write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(privateValue()); }')
+    invalid, _, _ = emit("invalid")
+    assert invalid.returncode != 0, invalid.stderr
+    assert "does not import" in invalid.stderr and "Private.btrc" in invalid.stderr, invalid.stderr
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_signature_edit_and_summary_propagation_catch_errors(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
 ) -> None:
