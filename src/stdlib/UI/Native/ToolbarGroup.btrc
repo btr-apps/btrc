@@ -278,7 +278,11 @@ class WindowCommandAction implements IButtonAction {
 /// window.attachRoot(root);
 /// var commands = WindowCommandGroup(window, root);
 /// commands.addButton("open", "Open…", "folder", "Open a file");
-/// double top = commands.arrange(window.state().viewportMetrics());
+/// var message = GUI.createLabel("No file open");
+/// root.attach(message);
+/// var viewport = window.state().viewportMetrics();
+/// double top = commands.arrange(viewport);
+/// message.arrange(viewport.safeAreaLeft, top, message.fittingWidth(), message.fittingHeight());
 /// window.close();
 /// GUI.close();
 /// ```

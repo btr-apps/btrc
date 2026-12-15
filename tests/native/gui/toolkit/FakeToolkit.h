@@ -11,53 +11,55 @@ static int fakeCalls = 0;
 	static type fake_##member parameters { fakeCalls++; return (type)0; }
 #define FAKE_VOID_FUNCTION(function, member, parameters, arguments) \
 	static void fake_##member parameters { fakeCalls++; }
-BTRC_SHIM_CORE(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_CONTROLS(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_SURFACE(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_CANVAS(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_MATERIAL(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_SHARED_FRAME(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_ACCESSIBILITY(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_EXTERNAL(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_PORTAL(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_HOST(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_TOOLBAR(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_SPLIT(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_TABLE(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_POPOVER(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_DIALOG(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_TABS(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_BACKDROP(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_WEB(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_LIST(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_CHILD_SURFACE(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_SWITCH(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_PICTURE_CROP(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-BTRC_SHIM_SEGMENTED(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
-
 #define FAKE_ENTRY(type, function, member, parameters, arguments) .member = fake_##member,
 #define FAKE_VOID_ENTRY(function, member, parameters, arguments) .member = fake_##member,
-static BtrcShimCoreFamily fakeCore = {.size = sizeof(BtrcShimCoreFamily), BTRC_SHIM_CORE(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimControlsFamily fakeControls = {.size = sizeof(BtrcShimControlsFamily), BTRC_SHIM_CONTROLS(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimSurfaceFamily fakeSurface = {.size = sizeof(BtrcShimSurfaceFamily), BTRC_SHIM_SURFACE(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimCanvasFamily fakeCanvas = {.size = sizeof(BtrcShimCanvasFamily), BTRC_SHIM_CANVAS(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimMaterialFamily fakeMaterial = {.size = sizeof(BtrcShimMaterialFamily), BTRC_SHIM_MATERIAL(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimSharedFrameFamily fakeSharedFrame = {.size = sizeof(BtrcShimSharedFrameFamily), BTRC_SHIM_SHARED_FRAME(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimAccessibilityFamily fakeAccessibility = {.size = sizeof(BtrcShimAccessibilityFamily), BTRC_SHIM_ACCESSIBILITY(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimExternalFamily fakeExternal = {.size = sizeof(BtrcShimExternalFamily), BTRC_SHIM_EXTERNAL(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimPortalFamily fakePortal = {.size = sizeof(BtrcShimPortalFamily), BTRC_SHIM_PORTAL(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimHostFamily fakeHost = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimToolbarFamily fakeToolbar = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimSplitFamily fakeSplit = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimTableFamily fakeTable = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimPopoverFamily fakePopover = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimDialogFamily fakeDialog = {.size = sizeof(BtrcShimDialogFamily), BTRC_SHIM_DIALOG(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimTabsFamily fakeTabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimBackdropFamily fakeBackdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimWebFamily fakeWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimListFamily fakeList = {.size = sizeof(BtrcShimListFamily), BTRC_SHIM_LIST(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimChildSurfaceFamily fakeChildSurface = {.size = sizeof(BtrcShimChildSurfaceFamily), BTRC_SHIM_CHILD_SURFACE(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimSwitchFamily fakeSwitch = {.size = sizeof(BtrcShimSwitchFamily), BTRC_SHIM_SWITCH(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimPictureCropFamily fakePictureCrop = {.size = sizeof(BtrcShimPictureCropFamily), BTRC_SHIM_PICTURE_CROP(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-static BtrcShimSegmentedFamily fakeSegmented = {.size = sizeof(BtrcShimSegmentedFamily), BTRC_SHIM_SEGMENTED(FAKE_ENTRY, FAKE_VOID_ENTRY)};
+#define FAKE_FAMILY(name, members) \
+	BTRC_SHIM_##members(FAKE_FUNCTION, FAKE_VOID_FUNCTION) \
+	static BtrcShim##name##Family fake##name = { \
+		.size = sizeof(fake##name), BTRC_SHIM_##members(FAKE_ENTRY, FAKE_VOID_ENTRY) \
+	}
+
+FAKE_FAMILY(Core, CORE);
+FAKE_FAMILY(Controls, CONTROLS);
+FAKE_FAMILY(Surface, SURFACE);
+
+#ifdef MODULE_VARIANT
+FAKE_FAMILY(Material, MATERIAL);
+FAKE_FAMILY(Accessibility, ACCESSIBILITY);
+FAKE_FAMILY(External, EXTERNAL);
+FAKE_FAMILY(Host, HOST);
+FAKE_FAMILY(Toolbar, TOOLBAR);
+FAKE_FAMILY(Split, SPLIT);
+FAKE_FAMILY(Table, TABLE);
+FAKE_FAMILY(Popover, POPOVER);
+FAKE_FAMILY(Dialog, DIALOG);
+FAKE_FAMILY(Tabs, TABS);
+FAKE_FAMILY(Backdrop, BACKDROP);
+FAKE_FAMILY(Web, WEB);
+FAKE_FAMILY(List, LIST);
+FAKE_FAMILY(ChildSurface, CHILD_SURFACE);
+FAKE_FAMILY(Switch, SWITCH);
+FAKE_FAMILY(PictureCrop, PICTURE_CROP);
+FAKE_FAMILY(Segmented, SEGMENTED);
+#else
+FAKE_FAMILY(Canvas, CANVAS);
+FAKE_FAMILY(SharedFrame, SHARED_FRAME);
+FAKE_FAMILY(Portal, PORTAL);
+
+const BtrcShimToolkit btrcShimBuiltinToolkit = {
+	.size = sizeof(BtrcShimToolkit),
+	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
+	.name = "fake",
+	.probe = NULL,
+	.core = &fakeCore,
+	.controls = &fakeControls,
+	.surface = &fakeSurface,
+	.canvas = &fakeCanvas,
+	.material = NULL,
+	.sharedFrame = &fakeSharedFrame,
+	.accessibility = NULL,
+	.external = NULL,
+	.portal = &fakePortal,
+};
+#endif
 #endif

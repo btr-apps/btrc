@@ -77,10 +77,13 @@ class WebMaterialView extends WebDomView implements IMaterialView {
 
 /// Package provider behind `Library.UI.Native.MaterialView` on `web-wasm32`.
 class MaterialViewProvider {
+	/// Creates a browser container for the toolbar’s buttons.
 	class IContainer toolbarGroup() { return GUIApplicationSlot.require().createContainer(); }
 
+	/// Returns null so the shared toolbar lays out the row with a standard stack.
 	class IStack? toolbarRow(double spacing) { return null; }
 
+	/// Leaves the button’s appearance to the browser and the toolbar stylesheet.
 	class void toolbarAction(IButton button) {}
 
 	/// A material `<div>` for the active GUI application, or null when the

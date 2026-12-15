@@ -50,8 +50,6 @@ static BtrcShimControl* moduleWebCreate(unsigned int id) {
 	return id == (unsigned int)fakeCalls ? (BtrcShimControl*)&fakeCalls : NULL;
 }
 
-static BtrcShimWebFamily web = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-
 static bool moduleShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha) {
 	return window != NULL && width == 640 && height == 480 && red == 5 && green == 47 && blue == 129 && alpha == 254;
 }
@@ -163,7 +161,6 @@ BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned in
 	 * there, and what lies past its end (accessibility, external, portal)
 	 * is not its own. */
 	if (MODULE_VARIANT == MODULE_FIRST_TABLE) { table.size = (unsigned int)BTRC_SHIM_TOOLKIT_FIRST_SIZE; }
-	(void)fakePortal;
 	if (MODULE_VARIANT == MODULE_VIEWS || MODULE_VARIANT == MODULE_NO_HOST || MODULE_VARIANT == MODULE_ACCESSIBLE_TABLE) {
 		fakeToolbar.toolbarCreate = moduleToolbarCreate;
 		fakeBackdrop.backdropLimitation = moduleBackdropLimitation;
@@ -187,9 +184,9 @@ BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned in
 	if (MODULE_VARIANT == MODULE_ACCESSIBLE_TABLE) { table.size = (unsigned int)offsetof(BtrcShimToolkit, host); }
 	if (MODULE_VARIANT == MODULE_STORE) { table.accessibility = NULL; }
 	if (MODULE_VARIANT == MODULE_WEB || MODULE_VARIANT == MODULE_BAD_WEB || MODULE_VARIANT == MODULE_BEFORE_WEB) {
-		web.webCreate = moduleWebCreate;
-		table.web = &web;
-		if (MODULE_VARIANT == MODULE_BAD_WEB) { web.webPost = NULL; }
+		fakeWeb.webCreate = moduleWebCreate;
+		table.web = &fakeWeb;
+		if (MODULE_VARIANT == MODULE_BAD_WEB) { fakeWeb.webPost = NULL; }
 		if (MODULE_VARIANT == MODULE_BEFORE_WEB) { table.size = (unsigned int)offsetof(BtrcShimToolkit, web); }
 	}
 	if (MODULE_VARIANT == MODULE_COLOR || MODULE_VARIANT == MODULE_BAD_COLOR || MODULE_VARIANT == MODULE_BEFORE_COLOR) {

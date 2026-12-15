@@ -61,6 +61,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	private long long _reservedGeneration = 0LL;
 	private bool _borderless = false;
 	private bool _search = false;
+	private double _searchHeight = 0.0;
 
 	public MacOSTextField(string text = "", string placeholder = "", bool search = false) {
 		self._control = null;
@@ -83,7 +84,11 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 			 * rounded bezel while constructing the scoped native subclass. */
 			if (!search) { control.setBezelStyle(NSTextFieldRoundedBezel); }
 			self.setPlaceholder(placeholder); control.setDelegate(self, self._native);
-			if (search) { control.setTarget(MacOSSearchAction(self), self._native); }
+			if (search) {
+				// The large system size meets the toolbar hit target without stretching the bezel.
+				control.setControlSize(NSControlSizeLarge);
+				control.setTarget(MacOSSearchAction(self), self._native);
+			}
 		} catch (string error) {
 			try { self._native.cancel(); } catch (string ignored) {}
 			if (view != null) { try { view.close(); } catch (string ignored) {} }
@@ -119,7 +124,12 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 
 	public double fittingWidth() { self.nativeControl(); return self._view.fittingWidth(); }
 
-	public double fittingHeight() { self.nativeControl(); return self._view.fittingHeight(); }
+	public double fittingHeight() {
+		self.nativeControl();
+		if (!self._search || self._borderless) { return self._view.fittingHeight(); }
+		if (self._searchHeight == 0.0) { self._searchHeight = self._view.fittingHeight(); }
+		return self._searchHeight;
+	}
 
 	public bool isVisible() { self.nativeControl(); return self._view.isVisible(); }
 
@@ -151,6 +161,14 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 
 	public void arrange(double x, double y, double width, double height) {
 		var control = self.nativeControl();
+		if (self._search && !self._borderless) {
+			// A stretched NSSearchField can draw both the cell and frame outlines.
+			double natural = self.fittingHeight();
+			if (natural > 0.0 && height > natural) {
+				y += (height - natural) * 0.5;
+				height = natural;
+			}
+		}
 		self._view.arrange(x, y, width, height);
 		if (!self._search && !self._borderless) { control.btrcApplySingleBezelForHeight(height); }
 	}
@@ -580,8 +598,9 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	public void setFont(double size) {
 		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid native text field font size"; }
 		var control = self.nativeControl();
-		control.setControlSize(size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
+		control.setControlSize((self._search && !self._borderless) || size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
 		control.setFont(NSFont.systemFontOfSize(size));
+		self._searchHeight = 0.0;
 		var frame = control.frame();
 		if (!self._search && !self._borderless && frame.size.height > 0.0) { control.btrcApplySingleBezelForHeight(frame.size.height); }
 	}
@@ -596,6 +615,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	public void setBorderless(bool borderless) {
 		var control = self.nativeControl();
 		self._borderless = borderless;
+		self._searchHeight = 0.0;
 		var frame = control.frame();
 		control.btrcSetBorderless(borderless, frame.size.height);
 	}

@@ -101,6 +101,9 @@ static uint32_t unicodeSymbol(uint32_t scalar) {
 /* Normalize legacy printable symbols at keymap load. Keep keypad, control and
  * modifier symbols distinct so callers still receive their public key codes. */
 static uint32_t normalizedSymbol(uint32_t symbol) {
+    /* XF86Numeric0 through XF86NumericPound are printable remote keys.
+     * Unlike KP_0 through KP_9 they do not participate in Num Lock. */
+    if (symbol >= 0x10081200 && symbol <= 0x1008120b) { return "0123456789*#"[symbol - 0x10081200]; }
     if (symbol < 0x100 || symbol >= 0xfe00) { return symbol; }
     size_t first = 0, end = sizeof(legacyKeysyms) / sizeof(legacyKeysyms[0]);
     while (first < end) {
@@ -119,6 +122,15 @@ static uint32_t symbol(Token t) {
     }
     if (t.size >= 5 && t.start[0] == 'U' && number((Token){t.start+1,t.size-1},16,&value) && value <= 0x10ffff) {
         return unicodeSymbol(value);
+    }
+    static const char prefix[] = "XF86Numeric";
+    size_t prefixLength = sizeof(prefix) - 1;
+    if (t.size > prefixLength && !memcmp(t.start, prefix, prefixLength)) {
+        Token suffix = {t.start + prefixLength, t.size - prefixLength};
+        if (suffix.size == 1 && isdigit((unsigned char)*suffix.start)) { return (unsigned char)*suffix.start; }
+        if (is(suffix, "Star")) { return '*'; }
+        if (is(suffix, "Pound")) { return '#'; }
+        return 0;
     }
     size_t first = 0, end = sizeof(keysymNames) / sizeof(keysymNames[0]);
     while (first < end) {

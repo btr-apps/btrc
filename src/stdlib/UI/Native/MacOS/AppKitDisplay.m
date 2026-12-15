@@ -510,7 +510,10 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 }
 
 - (void)btrcSetWrapping:(BOOL)wrapping preferredMaxWidth:(double)width {
-	self.usesSingleLineMode = !wrapping;
+	/* AppKit's single-line cell can draw a second, offset impression of
+	 * small type. Limit the label to one line in the regular text layout
+	 * so it uses the same glyphs as the first line of a wrapping label. */
+	self.usesSingleLineMode = NO;
 	self.maximumNumberOfLines = wrapping ? 0 : 1;
 	self.lineBreakMode = wrapping ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
 	self.preferredMaxLayoutWidth = (wrapping && isfinite(width) && width > 0.0) ? (CGFloat)width : 0.0;

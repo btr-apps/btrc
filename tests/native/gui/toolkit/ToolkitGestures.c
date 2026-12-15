@@ -21,22 +21,6 @@
 #include "Shim/ShimSelection.h"
 #include "../conformance/probes/shim/ShimProbe.h"
 
-const BtrcShimToolkit btrcShimBuiltinToolkit = {
-	.size = sizeof(BtrcShimToolkit),
-	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
-	.name = "fake",
-	.probe = NULL,
-	.core = &fakeCore,
-	.controls = &fakeControls,
-	.surface = &fakeSurface,
-	.canvas = &fakeCanvas,
-	.material = NULL,
-	.sharedFrame = &fakeSharedFrame,
-	.accessibility = NULL,
-	.external = NULL,
-	.portal = &fakePortal,
-};
-
 static int failures = 0;
 
 static void expect(bool condition, const char* what) {
@@ -151,16 +135,37 @@ static void pump(int milliseconds) {
 
 static uint32_t now(void) { return (uint32_t)(btrcShimTicksNS() / 1000000ull); }
 
+/* GTK can combine several pointer frames before its next dispatch. Let
+ * each move reach the window before sending the next one. */
+static bool waitForScrollMove(int first, double dy) {
+	unsigned long long deadline = btrcShimTicksNS() + 250000000ull;
+	do {
+		pump(8);
+		while (first < seenCount) {
+			const BtrcShimEvent* event = &seen[first++];
+			if (event->type == BTRC_SHIM_EVENT_MOUSE_WHEEL &&
+				event->data2 == BTRC_SHIM_SCROLL_PHASES(BTRC_SHIM_SCROLL_CHANGED, BTRC_SHIM_SCROLL_NONE)) {
+				dy -= event->wheelY;
+				if (fabs(dy) < 0.5) { return true; }
+			}
+		}
+	} while (btrcShimTicksNS() < deadline);
+	return false;
+}
+
 /* A touchpad scroll: the fingers move down the pad, then lift. */
 static void scroll(void) {
 	const struct wl_pointer_listener* pointer = focus->listener;
 	struct wl_pointer* proxy = (struct wl_pointer*)focus->proxy;
+	const int steps = 12;
+	const double distance = 14.0;
 	forget();
-	for (int step = 0; step < 12; step++) {
+	for (int step = 0; step < steps; step++) {
+		int first = seenCount;
 		pointer->axis_source(focus->data, proxy, WL_POINTER_AXIS_SOURCE_FINGER);
-		pointer->axis(focus->data, proxy, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(14.0));
+		pointer->axis(focus->data, proxy, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(distance));
 		pointer->frame(focus->data, proxy);
-		pump(8);
+		expect(waitForScrollMove(first, -distance), "the window receives the finger movement");
 	}
 	pointer->axis_source(focus->data, proxy, WL_POINTER_AXIS_SOURCE_FINGER);
 	pointer->axis_stop(focus->data, proxy, now(), WL_POINTER_AXIS_VERTICAL_SCROLL);
@@ -185,8 +190,8 @@ static void scroll(void) {
 	}
 	if (getenv("BTRC_GESTURES_TRACE") != NULL) { fprintf(stderr, "scroll: began %d changed %d ended %d momentum %d %d %d fingers %.1f momentum %.1f order %d\n", began, changed, ended, momentumBegan, momentumChanged, momentumEnded, fingers, momentum, order); }
 	expect(began == 1 && ended == 1, "the fingers' scroll begins and ends once");
-	expect(changed >= 10, "each move of the fingers changes the scroll");
-	expect(fabs(fingers + 12.0 * 14.0) < 1.0, "the fingers move the content their distance, away from the user");
+	expect(changed >= steps, "each move of the fingers changes the scroll");
+	expect(fabs(fingers + steps * distance) < 1.0, "the fingers move the content their distance, away from the user");
 	expect(momentumBegan == 1 && momentumEnded == 1 && momentumChanged >= 5, "momentum follows the lift, frame by frame, and ends");
 	expect(momentum < -20.0, "momentum carries on the way the fingers went");
 	expect(order == 4, "the phases come in order: begin, changes, end, then the momentum's");

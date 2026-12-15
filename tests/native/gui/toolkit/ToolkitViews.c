@@ -16,22 +16,6 @@
 #include "../conformance/probes/ConformanceProbe.h"
 #include "../conformance/probes/shim/ShimProbe.h"
 
-const BtrcShimToolkit btrcShimBuiltinToolkit = {
-	.size = sizeof(BtrcShimToolkit),
-	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
-	.name = "fake",
-	.probe = NULL,
-	.core = &fakeCore,
-	.controls = &fakeControls,
-	.surface = &fakeSurface,
-	.canvas = &fakeCanvas,
-	.material = NULL,
-	.sharedFrame = &fakeSharedFrame,
-	.accessibility = NULL,
-	.external = NULL,
-	.portal = &fakePortal,
-};
-
 static int failures = 0;
 
 static void expect(bool condition, const char* what) {

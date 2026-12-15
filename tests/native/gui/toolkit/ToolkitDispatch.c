@@ -7,23 +7,8 @@
 #include "FakeToolkit.h"
 #include "Shim/ShimSelection.h"
 
+BTRC_SHIM_WEB(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
 const BtrcShimWebFamily btrcShimBuiltinWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
-
-const BtrcShimToolkit btrcShimBuiltinToolkit = {
-	.size = sizeof(BtrcShimToolkit),
-	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
-	.name = "fake",
-	.probe = NULL,
-	.core = &fakeCore,
-	.controls = &fakeControls,
-	.surface = &fakeSurface,
-	.canvas = &fakeCanvas,
-	.material = NULL,
-	.sharedFrame = &fakeSharedFrame,
-	.accessibility = NULL,
-	.external = NULL,
-	.portal = &fakePortal,
-};
 
 static int failures = 0;
 

@@ -35,6 +35,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ def _hookimpl(**kwargs: Any):
     return pytest.hookimpl(**kwargs) if pytest is not None else (lambda func: func)
 
 
+WAYLAND_SCHEMA = "btrc.gui-partition/3"
 SCHEMA = "btrc.gui-partition/2"
 LEGACY_SCHEMA = "btrc.gui-partition/1"
 NODE_PROPERTY = "btrc.gui-shard-nodeid"
@@ -163,25 +165,50 @@ class GUIPartition:
             return "linux-devcontainer"
         raise ValueError(f"Unknown GUI session: {session}")
 
+    @staticmethod
+    def schema(session: str) -> str:
+        return WAYLAND_SCHEMA if session == "wayland" else SCHEMA
+
+    @staticmethod
+    def _wayland_nodes(whole: list[str], index: int, count: int) -> list[str]:
+        # Rotate full blocks within each file. A block crossing a file boundary
+        # could put two expensive variants on one runner and none on another.
+        # Distribute partial blocks across runners in round-robin order.
+        selected = []
+        rotation = 0
+        remainder = 0
+        for _, group in groupby(whole, key=lambda node: node.partition("::")[0]):
+            nodes = list(group)
+            end = len(nodes) - len(nodes) % count
+            for start in range(0, end, count):
+                selected.append(nodes[start + (index - rotation) % count])
+                rotation += 1
+            offset = (index - remainder) % count
+            if end + offset < len(nodes):
+                selected.append(nodes[end + offset])
+            remainder += len(nodes) - end
+        return selected
+
     @classmethod
     def create(
-        cls, whole: list[str], session: str, index: int, count: int, revision: str, *, schema: str = SCHEMA
+        cls, whole: list[str], session: str, index: int, count: int, revision: str, *, schema: str | None = None
     ) -> dict:
         cls.runner(session)
         whole = cls.nodes(whole)
         if count < 1 or not 0 <= index < count or len(whole) < count:
             raise ValueError("GUI partition index/count must describe nonempty cells")
-        if schema not in (SCHEMA, LEGACY_SCHEMA):
-            raise ValueError("Unsupported GUI partition schema")
-        # Fixed strides align repeated parameter matrices with individual cells.
-        # Rotate each block while retaining sorted invocation order and full coverage.
-        selected = (
-            whole[index::count]
-            if schema == LEGACY_SCHEMA
-            else [
+        if schema is None:
+            schema = cls.schema(session)
+        if schema == WAYLAND_SCHEMA and session == "wayland":
+            selected = cls._wayland_nodes(whole, index, count)
+        elif schema == SCHEMA:
+            selected = [
                 node for position, node in enumerate(whole) if (position % count + position // count) % count == index
             ]
-        )
+        elif schema == LEGACY_SCHEMA:
+            selected = whole[index::count]
+        else:
+            raise ValueError("Unsupported GUI partition schema")
         return {
             "schema": schema,
             "session": session,
@@ -197,7 +224,9 @@ class GUIPartition:
 
     @classmethod
     def validate(cls, record: dict, session: str, count: int, revision: str) -> list[str]:
-        expected = cls.create(record["whole"], session, record["index"], count, revision, schema=record.get("schema"))
+        if not isinstance(record.get("schema"), str):
+            raise ValueError("Unsupported GUI partition schema")
+        expected = cls.create(record["whole"], session, record["index"], count, revision, schema=record["schema"])
         if any(record.get(key) != value for key, value in expected.items() if key != "status"):
             raise ValueError("GUI partition source, manifest, hash or membership differs")
         if record.get("status") != "passed":
@@ -328,7 +357,7 @@ class GUIShardRun:
             timeout=TOOL_TIMEOUT,
         ).strip()
         self.record = {
-            "schema": SCHEMA,
+            "schema": GUIPartition.schema(self.session),
             "session": self.session,
             "index": self.index,
             "count": self.count,

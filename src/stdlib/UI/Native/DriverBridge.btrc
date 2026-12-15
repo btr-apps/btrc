@@ -50,8 +50,14 @@ interface IUITelemetryBridge {
 	double gpuAllocatedMb();
 }
 
+/// A synchronous screenshot succeeds only after the PNG has been closed.
+interface IUIAppDriverScreenshotWriter {
+	/// Writes the captured pixels to `path` and reports whether the file is ready to read.
+	@ui bool writeScreenshotPng(string path, Image pixels);
+}
+
 /// Optional native inspection and synthetic input adapter implemented by Shim and Web driver hosts.
-interface IUIAppDriverNativeHost {
+interface IUIAppDriverNativeHost extends IUIAppDriverScreenshotWriter {
 	/// Serializes open windows and their view subtrees as a JSON array string.
 	@ui string inspectWindowsJson();
 	/// Injects one low-level pointer event into window `windowIndex`.
@@ -66,8 +72,6 @@ interface IUIAppDriverNativeHost {
 	@ui bool injectKey(int windowIndex, string keyName, unsigned int modifiers, string text);
 	/// Returns a monotonic timestamp in seconds.
 	@ui double monotonicSeconds();
-	/// Writes an RGBA screenshot PNG synchronously to `path` when no worker thread handles encoding.
-	@ui bool writeScreenshotPng(string path, Image pixels);
 }
 
 /// Optional keyboard focus for the driver's `focus` method, implemented by the Shim driver host.
