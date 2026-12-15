@@ -447,7 +447,7 @@ def test_module_receipts_follow_edits_and_reject_a_changed_previous_manifest(art
     assert all_held in build.compile(hit=True, extra=flags).stderr
     helper.write_text(original)
     build.compile(hit=True, extra=flags)
-    assert f"held-artifacts=units:{units}," in build.compile(hit=True, extra=flags).stderr
+    assert all_held in build.compile(hit=True, extra=flags).stderr
 
     # A different byte sequence must not supply proofs, even if it is valid JSON.
     cold_path.write_bytes(cold_path.read_bytes() + b"\n")

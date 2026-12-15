@@ -3040,12 +3040,18 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			rawContents.push(raw);
 			hashes.push(index == 1 && payload.textDigest.length == 64 ? payload.textDigest : self.payloadDigest(-1 - index, content));
 		}
-		for (int index = 0; index < names.length; index++) {
-			if (!lease.replaceRegularChildAtomically(names.get(index), rawContents.get(index + 1)).ok()) { return; }
-		}
 		string version = bundle ? "btrc-module-cache-entry-v2\n" : "btrc-module-cache-entry-v1\n";
 		string framed = version + self.key(identity, true) + "\n" + Strings.join(hashes, " ") + "\n" + payload.record;
 		Bytes record = Bytes.fromString(framed);
+		/* A body edit can regenerate the very same header. Replacing it
+		 * would invalidate the proof still held by the generation we undo to. */
+		if (!bundle && payload.record == "unit-header-v1" && self.heldHeaders.length > 0 && payload.textDigest.length == 64) {
+			self.rememberModule(identity, payload, record, rawContents.get(1), lease);
+			if (!payload.writtenRevision.isEmpty()) { return; }
+		}
+		for (int index = 0; index < names.length; index++) {
+			if (!lease.replaceRegularChildAtomically(names.get(index), rawContents.get(index + 1)).ok()) { return; }
+		}
 		if (!lease.replaceRegularChildAtomically("record.txt", record).ok()) { return; }
 		if (payload.textDigest.length == 64) { self.rememberModule(identity, payload, record, rawContents.get(1), lease); }
 	}
