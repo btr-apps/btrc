@@ -1,0 +1,302 @@
+//! Hysteretic noise gate for independent channels or a linked mix.
+//! Prepare coefficients on the control thread. One audio thread owns each
+//! state. Split blocks at parameter edits and advance once per audio frame.
+
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+
+/// Detector thresholds and envelope are in the selected units.
+enum GateLevelScale {
+	GATE_LINEAR = 0,
+	GATE_DB = 1,
+	GATE_FAST_DB = 2
+};
+
+/// Coefficients from pedal() or studio(). All poles are history weights.
+struct RealtimeGateParams {
+	GateLevelScale scale;
+	float openThreshold;
+	float closeThreshold;
+	int holdFrames;
+	float floorGain;
+	float detectorAttack;
+	float detectorRelease;
+	float gainAttack;
+	float gainRelease;
+	float smoothingPole;
+};
+
+/// Independent channel history. Multiple followers can share a single plan.
+struct GateFollower {
+	float envelope;
+	float gain;
+	int holdRemaining;
+	bool open;
+};
+
+/// Linked gate with smoothed thresholds, a bypass ramp and a reduction meter.
+struct RealtimeGateState {
+	struct RealtimeGateParams params;
+	struct GateFollower follower;
+	float openThreshold;
+	float closeThreshold;
+	float floorGain;
+	struct EffectRamp active;
+	bool primed;
+	/// Largest attenuation since beginBlock(), in positive dB.
+	float peakReductionDb;
+};
+
+/// A peak detector with independent envelope and gain time constants.
+/// The gate opens at the high threshold and closes only after the signal
+/// has stayed below the lower threshold for the entire hold interval.
+class RealtimeGate {
+	/// Controls in studio preset order. The floor glides in linear gain.
+	class EffectControl studioControl(int index) {
+		if (index == 0) { return EffectControl("threshold_db", "Threshold", "dB", -80.0f, 0.0f, -40.0f, 12.0f); }
+		if (index == 1) { return EffectControl("hysteresis_db", "Hysteresis", "dB", 0.0f, 18.0f, 4.0f, 12.0f); }
+		if (index == 2) { return EffectControl("attack_ms", "Attack", "ms", 0.1f, 50.0f, 2.0f, 0.0f); }
+		if (index == 3) { return EffectControl("hold_ms", "Hold", "ms", 0.0f, 500.0f, 40.0f, 0.0f); }
+		if (index == 4) { return EffectControl("release_ms", "Release", "ms", 5.0f, 1000.0f, 120.0f, 0.0f); }
+		if (index == 5) { return EffectControl("range_db", "Floor / Range", "dB", -80.0f, 0.0f, -60.0f, 12.0f); }
+		throw "Invalid gate control";
+	}
+
+	/// Linked peak gate in dB. The detector rises immediately and falls
+	/// over 12 ms. The live setting uses polynomial level conversion.
+	class struct RealtimeGateParams studio(int sampleRate, float thresholdDb, float hysteresisDb, float attackMs, float holdMs, float releaseMs, float rangeDb, bool fast = false) {
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid gate sample rate"; }
+		if (!(thresholdDb >= -80.0f && thresholdDb <= 0.0f && hysteresisDb >= 0.0f && hysteresisDb <= 18.0f && rangeDb >= -80.0f && rangeDb <= 0.0f)) { throw "Invalid gate levels"; }
+		if (!(attackMs >= 0.1f && attackMs <= 50.0f && holdMs >= 0.0f && holdMs <= 500.0f && releaseMs >= 5.0f && releaseMs <= 1000.0f)) { throw "Invalid gate timing"; }
+		struct RealtimeGateParams p = {};
+		p.scale = fast ? GATE_FAST_DB : GATE_DB;
+		p.openThreshold = thresholdDb;
+		p.closeThreshold = thresholdDb - hysteresisDb;
+		p.holdFrames = (int)(holdMs * 0.001f * (float)sampleRate);
+		p.floorGain = Math.exp(rangeDb * 0.11512925465f);
+		p.detectorRelease = Math.exp(-1.0f / (0.012f * (float)sampleRate));
+		p.gainAttack = EffectControls.smoothingPole(sampleRate, attackMs);
+		p.gainRelease = EffectControls.smoothingPole(sampleRate, releaseMs);
+		p.smoothingPole = fast ? p.detectorRelease : EffectControls.smoothingPole(sampleRate, 12.0f);
+		return p;
+	}
+
+	/// Linear peak gate. The lower threshold is half the upper threshold,
+	/// with a 60 ms hold and a 2 ms opening ramp. Detector times below
+	/// one millisecond use one millisecond.
+	class struct RealtimeGateParams pedal(int sampleRate, int thresholdPermille = 30, int attackMs = 2, int releaseMs = 80) {
+		if (sampleRate < 8000 || sampleRate > 768000 || thresholdPermille < 0 || thresholdPermille > 1000) { throw "Invalid pedal gate settings"; }
+		if (attackMs < 0 || attackMs > 5000 || releaseMs < 0 || releaseMs > 5000) { throw "Invalid pedal gate timing"; }
+		struct RealtimeGateParams p = {};
+		p.scale = GATE_LINEAR;
+		p.openThreshold = (float)thresholdPermille / 1000.0f;
+		p.closeThreshold = p.openThreshold * 0.5f;
+		p.holdFrames = (60 * sampleRate + 999) / 1000;
+		p.detectorAttack = EffectControls.smoothingPole(sampleRate, (float)(attackMs < 1 ? 1 : attackMs));
+		p.detectorRelease = EffectControls.smoothingPole(sampleRate, (float)(releaseMs < 1 ? 1 : releaseMs));
+		p.gainAttack = EffectControls.smoothingPole(sampleRate, 2.0f);
+		p.gainRelease = p.detectorRelease;
+		return p;
+	}
+
+	@realtime
+	private class bool valid(struct RealtimeGateParams p) {
+		if (p.holdFrames < 0 || !(p.floorGain >= 0.0f && p.floorGain <= 1.0f)) { return false; }
+		if (!(p.detectorAttack >= 0.0f && p.detectorAttack < 1.0f && p.detectorRelease >= 0.0f && p.detectorRelease < 1.0f)) { return false; }
+		if (!(p.gainAttack >= 0.0f && p.gainAttack < 1.0f && p.gainRelease >= 0.0f && p.gainRelease < 1.0f && p.smoothingPole >= 0.0f && p.smoothingPole < 1.0f)) { return false; }
+		if (!(p.closeThreshold <= p.openThreshold)) { return false; }
+		if (p.scale == GATE_LINEAR) { return p.closeThreshold >= 0.0f && p.openThreshold <= 1.0f; }
+		return (p.scale == GATE_DB || p.scale == GATE_FAST_DB) && p.closeThreshold >= -98.0f && p.openThreshold <= 0.0f;
+	}
+
+	/// Convert a peak to decibels with the studio silence floor. In live
+	/// mode, split a positive normal float into its unbiased exponent and
+	/// fractional significand for the base-two logarithm polynomial.
+	@realtime
+	class float levelDb(float peak, bool fast = false) {
+		if (!(peak > 1.0e-6f)) { return -120.0f; }
+		if (!fast) { return 20.0f * log10f(peak); }
+		uint bits = floatBitsToUint(peak);
+		float exponent = (float)((int)(bits >> 23) - 127);
+		float t = (float)(bits & 8388607u) * 1.1920928955078125e-7f;
+		float poly = t * (1.442695f + t * (-0.721347f + t * (0.480898f + t * (-0.3150f + t * 0.11275f))));
+		return DSP_LOG2_TO_DB * (exponent + poly);
+	}
+
+	/// Clear a compact channel. A zero-initialized follower starts ready for
+	/// a linear gate. Pass its plan when resetting a decibel detector.
+	@realtime
+	class void resetFollower(struct GateFollower* f, struct RealtimeGateParams* p = null) {
+		if (f == null) { return; }
+		f->envelope = p != null && p->scale != GATE_LINEAR ? -120.0f : 0.0f;
+		f->gain = p != null ? p->floorGain : 0.0f;
+		f->open = false;
+		f->holdRemaining = 0;
+	}
+
+	@realtime
+	private class float follow(struct GateFollower* f, struct RealtimeGateParams* p, float peak, float high, float low, float floorGain) {
+		float level = p->scale == GATE_LINEAR ? peak : RealtimeGate.levelDb(peak, p->scale == GATE_FAST_DB);
+		float pole = level > f->envelope ? p->detectorAttack : p->detectorRelease;
+		f->envelope = pole * f->envelope + (1.0f - pole) * level;
+		if (f->envelope >= (f->open ? low : high)) {
+			f->open = true;
+			f->holdRemaining = p->holdFrames;
+		} else if (f->open) {
+			if (f->holdRemaining > 0) { f->holdRemaining--; }
+			else { f->open = false; }
+		}
+		float target = f->open ? 1.0f : floorGain;
+		pole = target > f->gain ? p->gainAttack : p->gainRelease;
+		float gain = pole * f->gain + (1.0f - pole) * target;
+		if (p->scale != GATE_LINEAR) { gain = dspSanitizeSample(gain); }
+		f->gain = gain > 1.0f ? 1.0f : gain;
+		return f->gain;
+	}
+
+	@realtime
+	private class float clean(float x, GateLevelScale scale) {
+		if (x != x) { return 0.0f; }
+		if (scale == GATE_LINEAR) { return x < -4.0f ? -4.0f : (x > 4.0f ? 4.0f : x); }
+		if (scale == GATE_FAST_DB) { x = x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x); }
+		x = dspSanitizeSample(x);
+		return scale == GATE_DB ? (x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x)) : x;
+	}
+
+	/// Process an independent channel with an immutable plan and no meter.
+	/// Use a separate follower for each channel that must open independently.
+	@realtime
+	class float processChannel(struct GateFollower* f, struct RealtimeGateParams* p, float sample) {
+		if (f == null || p == null) { return sample; }
+		float x = RealtimeGate.clean(sample, p->scale);
+		float gain = RealtimeGate.follow(f, p, x < 0.0f ? -x : x, p->openThreshold, p->closeThreshold, p->floorGain);
+		return RealtimeGate.clean(x * gain, p->scale);
+	}
+
+	/// Install a plan and reset all history. Invalid plans leave the voice intact.
+	@realtime
+	class bool prepare(struct RealtimeGateState* s, struct RealtimeGateParams params) {
+		if (s == null || !RealtimeGate.valid(params)) { return false; }
+		s->params = params;
+		EffectControls.reset(&s->active, 1.0f);
+		RealtimeGate.reset(s);
+		return true;
+	}
+
+	/// Clear envelope, latch and meter on a seek without changing bypass.
+	@realtime
+	class void reset(struct RealtimeGateState* s) {
+		if (s == null) { return; }
+		RealtimeGate.resetFollower(&s->follower, &s->params);
+		s->openThreshold = s->params.openThreshold;
+		s->closeThreshold = s->params.closeThreshold;
+		s->floorGain = s->params.floorGain;
+		s->peakReductionDb = 0.0f;
+		s->primed = false;
+		EffectControls.reset(&s->active, s->active.target);
+	}
+
+	/// Apply an edit before the next sample, retaining the detector and hold.
+	/// Re-prepare to switch between linear and decibel threshold units.
+	@realtime
+	class bool setParams(struct RealtimeGateState* s, struct RealtimeGateParams params) {
+		if (s == null || !RealtimeGate.valid(params) || (s->params.scale == GATE_LINEAR) != (params.scale == GATE_LINEAR)) { return false; }
+		s->params = params;
+		if (!s->primed) {
+			s->openThreshold = params.openThreshold;
+			s->closeThreshold = params.closeThreshold;
+			s->floorGain = params.floorGain;
+			s->follower.gain = params.floorGain;
+		}
+		return true;
+	}
+
+	/// Fade to dry or back to gated audio. Full bypass discards hidden history.
+	@realtime
+	class void setBypassed(struct RealtimeGateState* s, bool bypassed, int frames) {
+		if (s == null) { return; }
+		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
+		if (bypassed && s->active.value == 0.0f) { RealtimeGate.reset(s); }
+	}
+
+	/// Start a new metering interval for frame or sidechain processing.
+	@realtime
+	class void beginBlock(struct RealtimeGateState* s) {
+		if (s != null) { s->peakReductionDb = 0.0f; }
+	}
+
+	@realtime
+	private class float glide(float x, float target, struct RealtimeGateParams* p) {
+		float delta = target - x;
+		if (p->scale == GATE_DB && (delta == -1.0e-7f || delta == 1.0e-7f)) { return target; }
+		return EffectControls.smooth(x, target, p->smoothingPole);
+	}
+
+	/// Advance once for an external peak and apply the returned linear gain
+	/// to every linked channel. Supply zero after the key ends.
+	@realtime
+	class float nextGain(struct RealtimeGateState* s, float peak) {
+		if (s == null) { return 1.0f; }
+		float active = EffectControls.next(&s->active);
+		if (active == 0.0f) {
+			if (s->primed) {
+				float reduction = s->peakReductionDb;
+				RealtimeGate.reset(s);
+				s->peakReductionDb = reduction;
+			}
+			return 1.0f;
+		}
+		struct RealtimeGateParams* p = &s->params;
+		s->primed = true;
+		s->openThreshold = RealtimeGate.glide(s->openThreshold, p->openThreshold, p);
+		s->closeThreshold = RealtimeGate.glide(s->closeThreshold, p->closeThreshold, p);
+		s->floorGain = RealtimeGate.glide(s->floorGain, p->floorGain, p);
+		float key = RealtimeGate.clean(peak, p->scale);
+		float gain = RealtimeGate.follow(&s->follower, p, key < 0.0f ? -key : key, s->openThreshold, s->closeThreshold, s->floorGain);
+		if (active != 1.0f) { gain = (1.0f - active) + active * gain; }
+		float reduction = -RealtimeGate.levelDb(gain > 1.0e-5f ? gain : 1.0e-5f, p->scale == GATE_FAST_DB);
+		if (reduction > s->peakReductionDb) { s->peakReductionDb = reduction; }
+		return gain;
+	}
+
+	/// Link the stereo detector to the louder input. An optional nonnegative
+	/// key replaces the internal peak without entering the audio output.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct RealtimeGateState* s, float left, float right, float key = -1.0f) {
+		struct EffectStereoFrame y = {left, right};
+		if (s == null) { return y; }
+		GateLevelScale scale = s->params.scale;
+		left = RealtimeGate.clean(left, scale);
+		right = RealtimeGate.clean(right, scale);
+		if (key < 0.0f) {
+			float l = left < 0.0f ? -left : left;
+			float r = right < 0.0f ? -right : right;
+			key = l > r ? l : r;
+		}
+		float gain = RealtimeGate.nextGain(s, key);
+		y.left = RealtimeGate.clean(left * gain, scale);
+		y.right = RealtimeGate.clean(right * gain, scale);
+		return y;
+	}
+
+	/// Gate an interleaved mono or stereo block in place. Each call starts a
+	/// new peak reduction interval. Invalid spans leave all history intact.
+	@realtime
+	class bool processBlock(struct RealtimeGateState* s, Span<float> interleaved, int channels, int frames) {
+		if (s == null || (channels != 1 && channels != 2) || frames < 0) { return false; }
+		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		RealtimeGate.beginBlock(s);
+		for (int i = 0; i < frames; i++) {
+			size_t offset = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			float right = 0.0f;
+			interleaved.tryGet(offset, &left);
+			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
+			struct EffectStereoFrame y = RealtimeGate.processFrame(s, left, channels == 2 ? right : left);
+			interleaved.trySet(offset, y.left);
+			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+		}
+		return true;
+	}
+}
