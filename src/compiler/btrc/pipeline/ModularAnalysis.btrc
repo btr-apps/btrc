@@ -2354,6 +2354,18 @@ class ModularCompiler {
 			cyclesG.seedExternalCycleFacts(priorCycRtSet);
 		}
 
+		/* The instance store checks the exact type digests of specializations
+		 * whose arguments depend on the reanalyzed groups. */
+		if (sigChangedGroups.length > 0 && priorGen.programGenericInstances.length > 0) {
+			Map<string, bool> genericTokens = {};
+			for demand in priorGen.programGenericInstances { RuntimeReferenceCollector.collectIdentifiers(demand, genericTokens); }
+			for grp in analyzedGroups.keys() {
+				for decl in analyzedGroups.get(grp).ownDeclarations {
+					if (genericTokens.has(ModularCompiler.groupTypeName(decl))) { return null; }
+				}
+			}
+		}
+
 		string? primaryText = ModularCompiler.loadTextBlob(store, priorGen.primaryKey, priorGen.primaryDigest);
 		if (primaryText == null) { return null; }
 		Map<string, bool> primaryTokens = {};

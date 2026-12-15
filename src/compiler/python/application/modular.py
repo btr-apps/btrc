@@ -2421,6 +2421,21 @@ class ModularCompiler:
                     if cycles_g.generic_instance_needs_visitor(base, list(args)) != (mangled in prior_vis_set):
                         return None
 
+        # A changed argument can invalidate a specialization in another group.
+        # Let the instance store compare individual type digests in that case.
+        if sig_changed_groups and prior_gen.program_generic_instances:
+            generic_tokens = {
+                token
+                for demand in prior_gen.program_generic_instances
+                for token in IROptimizer.identifier_tokens(demand)
+            }
+            if any(
+                self._group_type_name(decl) in generic_tokens
+                for group in analyzed_groups.values()
+                for decl in group.own_declarations
+            ):
+                return None
+
         primary_text = self.load_text_blob(store, prior_gen.primary_key, prior_gen.primary_digest, input_path)
         if primary_text is None:
             return None
