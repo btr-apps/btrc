@@ -15,7 +15,8 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection, wait
@@ -954,6 +955,9 @@ class InlineModuleUnitWorkers:
     def await_reply(self) -> tuple[int, dict]:
         return 0, self._answers.pop(0)
 
+    def poll_reply(self) -> tuple[int, dict] | None:
+        return self.await_reply() if self._answers else None
+
     def close(self) -> None:
         self._answers.clear()
 
@@ -1074,8 +1078,18 @@ class ForkedModuleUnitWorkers:
             raise CodegenError(f"module-unit worker failed: {error}") from error
 
     def await_reply(self) -> tuple[int, dict]:
+        reply = self._receive(timeout=None)
+        assert reply is not None
+        return reply
+
+    def poll_reply(self) -> tuple[int, dict] | None:
+        return self._receive(timeout=0)
+
+    def _receive(self, timeout: int | None) -> tuple[int, dict] | None:
         busy = {self._workers[index][1]: index for index, active in enumerate(self._busy) if active}
-        ready = wait(list(busy))
+        ready = wait(list(busy), timeout)
+        if not ready:
+            return None
         index = busy[ready[0]]
         try:
             kind, payload = self._workers[index][1].recv()
@@ -4245,24 +4259,26 @@ class ModuleUnitCompiler:
             timed(profile, "lower", start)
 
             start = time.perf_counter()
-            requests = []
-            for state in stale:
-                own_hdr = (
-                    header_index.group_header_name(state.base_group) if state.base_group in groups_with_header else ""
-                )
-                if state.is_fragment and state.fragment_kind in ("class", "method"):
-                    hdr_name = header_index.instance_header_name(state.fragment_symbol)
-                    dep_hdrs = header_index.resolve_instance_dep_headers(
-                        state.fragment_kind, state.fragment_symbol, state.base_group, empty_groups
+
+            def finish_requests() -> Iterator[tuple[int, dict]]:
+                for state in stale:
+                    own_hdr = (
+                        header_index.group_header_name(state.base_group)
+                        if state.base_group in groups_with_header
+                        else ""
                     )
-                elif state.shard_index == 0 and (not state.is_fragment or state.fragment_kind == "base"):
-                    hdr_name = header_index.group_header_name(state.base_group) if state.has_header else ""
-                    dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
-                else:
-                    hdr_name = ""
-                    dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
-                requests.append(
-                    (
+                    if state.is_fragment and state.fragment_kind in ("class", "method"):
+                        hdr_name = header_index.instance_header_name(state.fragment_symbol)
+                        dep_hdrs = header_index.resolve_instance_dep_headers(
+                            state.fragment_kind, state.fragment_symbol, state.base_group, empty_groups
+                        )
+                    elif state.shard_index == 0 and (not state.is_fragment or state.fragment_kind == "base"):
+                        hdr_name = header_index.group_header_name(state.base_group) if state.has_header else ""
+                        dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
+                    else:
+                        hdr_name = ""
+                        dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
+                    yield (
                         state.worker,
                         {
                             "op": "finish",
@@ -4283,12 +4299,14 @@ class ModuleUnitCompiler:
                             "empty_groups": empty_groups,
                         },
                     )
-                )
+
             finished = (
-                self._exchange(self._pool(local, lowering, header_index, options, len(stale)), requests)
-                if requests
-                else []
+                self._exchange(self._pool(local, lowering, header_index, options, len(stale)), finish_requests())
+                if stale
+                else ()
             )
+            # Store complete records in submission order as they arrive. Assembly
+            # and generation publication still require a successful worker close.
             helpers: set[str] = set()
             hosted: list[tuple[str, str]] = []
             for state, (_worker, reply) in zip(stale, finished, strict=True):
@@ -4652,32 +4670,59 @@ class ModuleUnitCompiler:
         )
 
     @staticmethod
-    def _exchange(workers, requests: Sequence[tuple[int, dict]]) -> list[tuple[int, dict]]:
-        """Deliver requests and return (worker, reply) in request order.
+    def _exchange(workers, requests: Iterable[tuple[int, dict]]) -> Iterator[tuple[int, dict]]:
+        """Start work during request preparation and yield replies in submission order.
 
-        A request with a worker affinity goes only to that worker, which holds
-        its group's unit; the others go to whichever worker is idle.
+        Lowering can use any idle worker. Later steps need the worker holding
+        the lowered unit. Only its queue and the shared queue compete when
+        that worker replies, with the earliest request taking precedence.
         """
-        replies: list[tuple[int, dict] | None] = [None] * len(requests)
-        sent = [False] * len(requests)
+        shared: deque[tuple[int, dict]] = deque()
+        pinned: list[deque[tuple[int, dict]]] = [deque() for _ in range(workers.size)]
         serving = [-1] * workers.size
-        done = 0
-        while done < len(requests):
-            for worker in range(workers.size):
-                if serving[worker] >= 0:
-                    continue
-                for index, (affinity, request) in enumerate(requests):
-                    if sent[index] or affinity not in (-1, worker):
-                        continue
-                    sent[index] = True
-                    serving[worker] = index
-                    workers.send(worker, request)
+        replies: list[tuple[int, dict] | None] = []
+        first_idle = 0
+        for index, (affinity, request) in enumerate(requests):
+            if not -1 <= affinity < workers.size:
+                raise CodegenError("invalid module-unit worker affinity")
+            replies.append(None)
+            if affinity == -1:
+                while first_idle < workers.size and serving[first_idle] >= 0:
+                    first_idle += 1
+                worker = first_idle
+            else:
+                worker = affinity
+            if worker < workers.size and serving[worker] < 0:
+                workers.send(worker, request)
+                serving[worker] = index
+            else:
+                queue = shared if affinity == -1 else pinned[affinity]
+                queue.append((index, request))
+
+        remaining = len(replies)
+        for cursor in range(len(replies)):
+            # Refill before returning a record to the owner, even if the next
+            # reply was buffered. Never wait for a later reply to do so.
+            while remaining:
+                response = workers.await_reply() if replies[cursor] is None else workers.poll_reply()
+                if response is None:
                     break
-            worker, reply = workers.await_reply()
-            replies[serving[worker]] = (worker, reply)
-            serving[worker] = -1
-            done += 1
-        return replies
+                worker, reply = response
+                replies[serving[worker]] = (worker, reply)
+                remaining -= 1
+                queue = pinned[worker]
+                if shared and (not queue or shared[0][0] < queue[0][0]):
+                    queue = shared
+                if queue:
+                    index, request = queue.popleft()
+                    workers.send(worker, request)
+                    serving[worker] = index
+                if replies[cursor] is not None:
+                    break
+            answer = replies[cursor]
+            assert answer is not None
+            replies[cursor] = None
+            yield answer
 
     @staticmethod
     def _active_states(states: Sequence[_GroupState]) -> list[_GroupState]:
@@ -5179,7 +5224,7 @@ class ModuleUnitCompiler:
         order = sorted(states, key=lambda state: -state.lines)
         replies = self._exchange(
             workers,
-            [
+            (
                 (
                     -1,
                     {
@@ -5194,7 +5239,7 @@ class ModuleUnitCompiler:
                     },
                 )
                 for state in order
-            ],
+            ),
         )
         for state, (worker, reply) in zip(order, replies, strict=True):
             state.stale = True
@@ -5291,7 +5336,7 @@ class ModuleUnitCompiler:
                         needed.add(group)
                         continue
                     calls.extend((group, name, callee, (*path, name)) for callee in callees)
-            requests = [
+            requests = (
                 (
                     by_name[group].worker,
                     {
@@ -5302,7 +5347,7 @@ class ModuleUnitCompiler:
                     },
                 )
                 for group in requested
-            ]
+            )
             for group, (_worker, reply) in zip(requested, self._exchange(workers, requests), strict=True):
                 proofs = by_name[group].realtime_proofs
                 for start, callee, path in reply["pending"]:

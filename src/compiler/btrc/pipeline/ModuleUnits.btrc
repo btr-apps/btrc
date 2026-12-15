@@ -2812,6 +2812,105 @@ class ShardFactTable {
 	public ShardFactTable() {}
 }
 
+/* Submit a wave only once the group's interfaces are final. Lowering can run
+ * anywhere. Later waves must visit the worker that owns each lowered unit.
+ * Queue zero holds unbound work and queue w+1 holds work pinned to worker w.
+ * On each reply only those two heads compete, in original submission order. */
+class ModuleUnitDispatch {
+	private IWorkerPool workers;
+	private Vector<Vector<int>> queues = [];
+	private Vector<int> fronts = [];
+	private Vector<int> serving = [];
+	private Vector<string> requests = [];
+	private Vector<WorkerReply?> replies = [];
+	private int firstIdle = 0;
+	private int remaining = 0;
+	private int cursor = 0;
+
+	public ModuleUnitDispatch(IWorkerPool workers) {
+		self.workers = workers;
+		for (int i = 0; i <= workers.size(); i++) {
+			Vector<int> empty = [];
+			self.queues.push(empty);
+			self.fronts.push(0);
+			if (i < workers.size()) { self.serving.push(-1); }
+		}
+	}
+
+	private void fail(string reason) {
+		self.workers.terminate();
+		fprintf(stderr, "error: module-unit worker failed: %s\n", reason);
+		exit(1);
+	}
+
+	private void send(int worker, int index) {
+		if (!self.workers.send(worker, self.requests.get(index))) { self.fail("a module-unit worker stopped accepting requests"); }
+		self.serving.set(worker, index);
+		self.requests.set(index, "");
+	}
+
+	/* Prime idle workers while the owner is still constructing the wave.
+	 * The owner finishes submitting before it begins to collect replies. */
+	public void submit(string request, int affinity) {
+		int count = self.serving.length;
+		if (affinity < -1 || affinity >= count) { self.fail("invalid module-unit worker affinity"); }
+		int index = self.requests.length;
+		self.requests.push(request);
+		self.replies.push(null);
+		self.remaining++;
+		int worker = affinity;
+		if (worker < 0) {
+			while (self.firstIdle < count && self.serving.get(self.firstIdle) >= 0) { self.firstIdle++; }
+			worker = self.firstIdle;
+		}
+		if (worker < count && self.serving.get(worker) < 0) { self.send(worker, index); }
+		else { self.queues.get(affinity + 1).push(index); }
+	}
+
+	private int head(int queue) {
+		int front = self.fronts.get(queue);
+		Vector<int> ready = self.queues.get(queue);
+		return front < ready.length ? ready.get(front) : self.requests.length;
+	}
+
+	private void refill(int worker) {
+		int queue = self.head(0) < self.head(worker + 1) ? 0 : worker + 1;
+		int index = self.head(queue);
+		if (index == self.requests.length) { return; }
+		self.fronts.set(queue, self.fronts.get(queue) + 1);
+		self.send(worker, index);
+	}
+
+	public bool drained() { return self.remaining == 0; }
+
+	/* Retire in submission order, independently of which worker answered.
+	 * Even when a reply is buffered, refill a ready worker before letting the
+	 * owner decode another record. Never wait on a later reply to do so. */
+	public WorkerReply nextReply() {
+		while (self.remaining > 0) {
+			bool waiting = self.replies.get(self.cursor) == null;
+			WorkerReply reply = waiting ? self.workers.awaitReply() : self.workers.pollReply();
+			if (!waiting && reply.kind == WorkerReplyKind.WORKER_REPLY_TIMEOUT) { break; }
+			if (reply.kind == WorkerReplyKind.WORKER_REPLY_RAISED) {
+				self.workers.terminate();
+				throw reply.error;
+			}
+			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
+				self.fail(reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY ? "no module-unit request could be delivered" : reply.error);
+			}
+			self.replies.set(self.serving.get(reply.worker), reply);
+			self.remaining--;
+			self.refill(reply.worker);
+			if (self.replies.get(self.cursor) != null) { break; }
+		}
+		WorkerReply? answer = self.replies.get(self.cursor);
+		if (answer == null) { throw "missing module-unit reply"; }
+		self.replies.set(self.cursor, null);
+		self.cursor++;
+		return answer;
+	}
+}
+
 /* Lower, optimize and emit one C unit per group, reusing unchanged units.
  * Every stale group is lowered on its own against the whole analyzed program,
  * so a unit's text depends only on its group's inputs. Program facts that
@@ -3842,65 +3941,16 @@ class ModuleUnitCompiler {
 		return started;
 	}
 
-	/* Deliver requests and collect their replies in request order. A request
-	 * with an affinity goes to that worker (which holds its group's unit);
-	 * the others go to whichever worker is idle, and `assigned` records which
-	 * one answered. A worker failure fails the compile. */
-	private Vector<string> exchange(IWorkerPool workers, Vector<string> requests, Vector<int> affinity, Vector<int> assigned) {
-		Vector<string> replies = [];
-		Vector<bool> sent = [];
-		for request in requests {
-			replies.push("");
-			sent.push(false);
-			assigned.push(-1);
-		}
-		Vector<int> serving = [];
-		for (int worker = 0; worker < workers.size(); worker++) { serving.push(-1); }
-		int done = 0;
-		int first = 0;
-		while (done < requests.length) {
-			for (int worker = 0; worker < workers.size(); worker++) {
-				if (serving.get(worker) >= 0) { continue; }
-				while (first < requests.length && sent.get(first)) { first = first + 1; }
-				for (int index = first; index < requests.length; index++) {
-					if (sent.get(index) || (affinity.get(index) >= 0 && affinity.get(index) != worker)) { continue; }
-					sent.set(index, true);
-					serving.set(worker, index);
-					if (!workers.send(worker, requests.get(index))) { self.workersFailed(workers, "a module-unit worker stopped accepting requests"); }
-					break;
-				}
-			}
-			WorkerReply reply = workers.awaitReply();
-			/* What a worker's request threw, such as a lowering diagnostic, is
-			 * thrown again here, whether the worker is a forked process or the
-			 * owner itself, so it surfaces as it would from one compile. */
-			if (reply.kind == WorkerReplyKind.WORKER_REPLY_RAISED) {
-				workers.terminate();
-				throw reply.error;
-			}
-			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
-				self.workersFailed(workers, reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY ? "no module-unit request could be delivered" : reply.error);
-			}
-			int index = serving.get(reply.worker);
-			replies.set(index, reply.payload);
-			assigned.set(index, reply.worker);
-			serving.set(reply.worker, -1);
-			done = done + 1;
-		}
-		return replies;
-	}
-
 	/* Each forked worker's own timing report, in worker order. Only the owner
 	 * writes to stderr, so lines from several workers never interleave. */
 	private Vector<string> workerTimings(IWorkerPool workers) {
-		Vector<string> requests = [];
-		Vector<int> affinity = [];
+		ModuleUnitDispatch wave = ModuleUnitDispatch(workers);
 		for (int worker = 0; worker < workers.size(); worker++) {
-			requests.push(self.request("timing", "").stringify());
-			affinity.push(worker);
+			wave.submit(self.request("timing", "").stringify(), worker);
 		}
-		Vector<int> assigned = [];
-		return self.exchange(workers, requests, affinity, assigned);
+		Vector<string> reports = [];
+		for (int worker = 0; worker < workers.size(); worker++) { reports.push(wave.nextReply().payload); }
+		return reports;
 	}
 
 	/* A worker's report with `usage=user:Nus,sys:Nus,maxrss:NKiB` appended:
@@ -3918,12 +3968,6 @@ class ModuleUnitCompiler {
 
 	private void relowered(string reason) { self.relowerReasons.put(reason, (self.relowerReasons.has(reason) ? self.relowerReasons.get(reason) : 0) + 1); }
 
-	private void workersFailed(IWorkerPool workers, string reason) {
-		workers.terminate();
-		fprintf(stderr, "error: module-unit worker failed: %s\n", reason);
-		exit(1);
-	}
-
 	private JSONValue request(string operation, string group) {
 		JSONValue message = JSONValue.makeObject();
 		message.set("op", JSONValue.makeString(operation));
@@ -3940,7 +3984,6 @@ class ModuleUnitCompiler {
 		return reply;
 	}
 
-	/* Lower every group in `toLower` on the workers, largest first. */
 	private void appendErrorRules(string owner, Vector<ErrorClause> rules, Vector<ErrorClause> all, Map<string, string> entryOwners) {
 		for rule in rules {
 			all.push(rule);
@@ -3951,21 +3994,13 @@ class ModuleUnitCompiler {
 		}
 	}
 
+	/* Lower every group in `toLower` on the workers, largest first. */
 	private void lowerGroups(IWorkerPool workers, Vector<ModuleUnitGroupState> toLower, Map<string, bool> lowered) {
 		Vector<ModuleUnitGroupState> order = [];
 		for state in toLower { order.push(state); }
-		/* Largest groups start first so one long group does not end the run alone. */
-		for (int outer = 1; outer < order.length; outer++) {
-			int inner = outer;
-			while (inner > 0 && order.get(inner - 1).lines < order.get(inner).lines) {
-				ModuleUnitGroupState swapped = order.get(inner - 1);
-				order.set(inner - 1, order.get(inner));
-				order.set(inner, swapped);
-				inner = inner - 1;
-			}
-		}
-		Vector<string> requests = [];
-		Vector<int> affinity = [];
+		/* Stable ties preserve group order for equal weights. */
+		order.sortBy((ModuleUnitGroupState left, ModuleUnitGroupState right) => left.lines > right.lines);
+		ModuleUnitDispatch wave = ModuleUnitDispatch(workers);
 		for state in order {
 			JSONValue message = self.request("lower", state.name);
 			message.set("base", JSONValue.makeString(state.baseGroup));
@@ -3974,16 +4009,13 @@ class ModuleUnitCompiler {
 			message.set("fragment-kind", JSONValue.makeString(state.fragmentKind));
 			message.set("fragment-symbol", JSONValue.makeString(state.fragmentSymbol));
 			message.set("error-group", JSONValue.makeString(state.errorGroup));
-			requests.push(message.stringify());
-			affinity.push(-1);
+			wave.submit(message.stringify(), -1);
 		}
-		Vector<int> assigned = [];
-		Vector<string> replies = self.exchange(workers, requests, affinity, assigned);
-		for (int index = 0; index < order.length; index++) {
-			ModuleUnitGroupState state = order.get(index);
-			JSONValue reply = self.parseReply(replies.get(index), state.name);
+		for state in order {
+			WorkerReply response = wave.nextReply();
+			JSONValue reply = self.parseReply(response.payload, state.name);
 			state.stale = true;
-			state.worker = assigned.get(index);
+			state.worker = response.worker;
 			state.exports = [];
 			state.realtimeRoots = [];
 			state.realtimeSafe = [];
@@ -4123,20 +4155,15 @@ class ModuleUnitCompiler {
 					callPaths.push(proof.paths.get(index));
 				}
 			}
-			Vector<string> requests = [];
-			Vector<int> affinity = [];
+			ModuleUnitDispatch wave = ModuleUnitDispatch(workers);
 			for group in requested {
 				JSONValue message = self.request("realtime", group);
 				message.set("names", ModuleUnitRecord.stringsJson(groupNames.get(group)));
 				message.set("paths", ModuleUnitRecord.stringsJson(groupPaths.get(group)));
-				requests.push(message.stringify());
-				affinity.push(byName.get(group).worker);
+				wave.submit(message.stringify(), byName.get(group).worker);
 			}
-			Vector<int> assigned = [];
-			Vector<string> replies = self.exchange(workers, requests, affinity, assigned);
-			for (int index = 0; index < requested.length; index++) {
-				string group = requested.get(index);
-				JSONValue reply = self.parseReply(replies.get(index), group);
+			for group in requested {
+				JSONValue reply = self.parseReply(wave.nextReply().payload, group);
 				Vector<string> replyStarts = [];
 				Vector<string> replyCallees = [];
 				Vector<string> replyPaths = [];
@@ -4988,9 +5015,9 @@ class ModuleUnitCompiler {
 		Vector<string> emptyGroupsList = emptyGroups.keys();
 		emptyGroupsList.sort();
 		Vector<string> noStrings = [];
-		Vector<string> requests = [];
-		Vector<int> affinity = [];
+		ModuleUnitDispatch? finished = null;
 		for state in stale {
+			if (finished == null) { finished = ModuleUnitDispatch(self.pool(local, headerIndex, stale.length)); }
 			string ownHdr = groupsWithHeader.has(state.baseGroup) ? ModularHeaderIndex.groupHeaderName(state.baseGroup) : "";
 			string hdrName = "";
 			Vector<string> depHdrs = [];
@@ -5030,20 +5057,21 @@ class ModuleUnitCompiler {
 			message.set("dep-headers", ModuleUnitRecord.stringsJson(depHdrs));
 			message.set("pkg-headers", ModuleUnitRecord.stringsJson(statePkg));
 			message.set("empty-groups", ModuleUnitRecord.stringsJson(emptyGroupsList));
-			requests.push(message.stringify());
-			affinity.push(state.worker);
+			finished.submit(message.stringify(), state.worker);
 		}
-		Vector<string> finished = [];
-		if (requests.length > 0) {
-			Vector<int> assigned = [];
-			finished = self.exchange(self.pool(local, headerIndex, stale.length), requests, affinity, assigned);
-		}
-		BtrccPhaseTimer.mark("u-optimize");
+		/* The owner can store each complete, content-addressed record as soon
+		 * as its turn arrives. Shard assembly and generation publication still
+		 * wait for every worker to finish and close successfully. */
+		bool optimized = finished == null;
+		if (optimized) { BtrccPhaseTimer.mark("u-optimize"); }
 		Vector<string> hostedReferences = [];
-		for (int index = 0; index < stale.length; index++) {
-			ModuleUnitGroupState state = stale.get(index);
-			string reply = finished.get(index);
-			finished.set(index, "");
+		for state in stale {
+			if (finished == null) { throw "missing module-unit finish wave"; }
+			string reply = finished.nextReply().payload;
+			if (!optimized && finished.drained()) {
+				BtrccPhaseTimer.mark("u-optimize");
+				optimized = true;
+			}
 			int newline = reply.indexOf("\n");
 			int tab = newline > 0 ? reply.indexOf("\t") : -1;
 			int headerLength = (tab > 0 && tab < newline) ? Strings.toInt(reply.substring(0, tab)) : -1;
@@ -6852,6 +6880,18 @@ class ParallelBodyWorker implements IWorkerRequestHandler {
 	}
 }
 
+/* Stable descending cost order for dispatch, with a separate source-order
+ * slot for the journal the owner will replay. */
+class WeightedBodySlice {
+	public int index;
+	public int weight;
+
+	public WeightedBodySlice(int index, int weight) {
+		self.index = index;
+		self.weight = weight;
+	}
+}
+
 /* Runs semantic body-validation slices across forked workers and decodes their
  * journals back into exact AST facts for deterministic source-order replay. */
 class ParallelBodyRunner implements IParallelBodyRunner {
@@ -6917,27 +6957,20 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 			return empty;
 		}
 		IWorkerPool workers = opened;
-		Vector<int> order = [];
-		for (int i = 0; i < declIndices.length; i++) { order.push(i); }
-		for (int outer = 1; outer < order.length; outer++) {
-			int inner = outer;
-			while (inner > 0 && weights.get(order.get(inner - 1)) < weights.get(order.get(inner))) {
-				int swapped = order.get(inner - 1);
-				order.set(inner - 1, order.get(inner));
-				order.set(inner, swapped);
-				inner = inner - 1;
-			}
-		}
+		Vector<WeightedBodySlice> order = [];
+		for (int i = 0; i < declIndices.length; i++) { order.push(WeightedBodySlice(i, weights.get(i))); }
+		order.sortBy((WeightedBodySlice left, WeightedBodySlice right) => left.weight > right.weight);
 		Vector<string> replies = [];
 		for (int i = 0; i < declIndices.length; i++) { replies.push(""); }
 		Vector<int> serving = [];
-		for (int worker = 0; worker < workers.size(); worker++) { serving.push(-1); }
+		for (int slot = 0; slot < workers.size(); slot++) { serving.push(-1); }
+		/* Fill the pool once, then feed only the worker that replied. */
+		int worker = 0;
 		int nextTask = 0;
 		int done = 0;
 		while (done < order.length) {
-			for (int worker = 0; worker < workers.size(); worker++) {
-				if (serving.get(worker) >= 0 || nextTask >= order.length) { continue; }
-				int idx = order.get(nextTask);
+			if (nextTask < order.length) {
+				int idx = order.get(nextTask).index;
 				nextTask = nextTask + 1;
 				serving.set(worker, idx);
 				string payload = Strings.fromInt(declIndices.get(idx)) + "\t" + Strings.fromInt(memberStarts.get(idx)) + "\t" + Strings.fromInt(memberEnds.get(idx));
@@ -6946,6 +6979,7 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 					workers.terminate();
 					return empty;
 				}
+				if (nextTask < workers.size() && nextTask < order.length) { worker++; continue; }
 			}
 			WorkerReply reply = workers.awaitReply();
 			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
@@ -6953,9 +6987,8 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 				workers.terminate();
 				return empty;
 			}
-			int idx = serving.get(reply.worker);
-			replies.set(idx, reply.payload);
-			serving.set(reply.worker, -1);
+			worker = reply.worker;
+			replies.set(serving.get(worker), reply.payload);
 			done = done + 1;
 		}
 		if (!workers.close()) {
@@ -7005,12 +7038,13 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		Vector<string> replies = [];
 		for (int i = 0; i < count; i++) { replies.push(""); }
 		Vector<int> serving = [];
-		for (int worker = 0; worker < workers.size(); worker++) { serving.push(-1); }
+		for (int slot = 0; slot < workers.size(); slot++) { serving.push(-1); }
+		/* Fill the pool once, then feed only the worker that replied. */
+		int worker = 0;
 		int nextTask = 0;
 		int done = 0;
 		while (done < count) {
-			for (int worker = 0; worker < workers.size(); worker++) {
-				if (serving.get(worker) >= 0 || nextTask >= count) { continue; }
+			if (nextTask < count) {
 				int idx = nextTask;
 				nextTask = nextTask + 1;
 				serving.set(worker, idx);
@@ -7018,15 +7052,15 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 					workers.terminate();
 					return false;
 				}
+				if (nextTask < workers.size() && nextTask < count) { worker++; continue; }
 			}
 			WorkerReply reply = workers.awaitReply();
 			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
 				workers.terminate();
 				return false;
 			}
-			int idx = serving.get(reply.worker);
-			replies.set(idx, reply.payload);
-			serving.set(reply.worker, -1);
+			worker = reply.worker;
+			replies.set(serving.get(worker), reply.payload);
 			done = done + 1;
 		}
 		if (!workers.close()) { return false; }
