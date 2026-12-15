@@ -796,25 +796,32 @@ class UIAppDriver {
 		return mask;
 	}
 
-	private class string inspectWindowsJson() {
+	private class string inspectReplyJson(int reqId, bool hasId) {
 		var native = UIAppDriver.nativeHost();
 		if (native != null) {
-			string inspected = native.inspectWindowsJson();
-			return inspected.isEmpty() ? "[]" : inspected;
+			/* An adapter supplies arbitrary text. Keep validation and the
+			 * empty-array fallback at that boundary. */
+			var windows = JSONValue.parse(native.inspectWindowsJson());
+			var reply = UIAppDriver.makeOkReply(reqId, hasId);
+			reply.set("windows", windows.isError() ? JSONValue.makeArray() : windows);
+			return reply.stringify();
 		}
+		/* AppKit emits one complete escaped JSON array or fails the
+		 * snapshot. Wrap it once without rebuilding the tree on the UI thread. */
+		string snapshot = "[]";
 #if defined(__APPLE__) && TARGET_OS_OSX
 		var buffer = btrcDriverInspectWindowsJson();
-		if (buffer == null) { return "[]"; }
-		string out = "[]";
-		try {
-			out = Strings.copy((char*)btrcTelemetryBufferText(buffer));
-		} finally {
-			btrcTelemetryBufferRelease(buffer);
+		if (buffer != null) {
+			try {
+				snapshot = Strings.copy((char*)btrcTelemetryBufferText(buffer));
+			} finally {
+				btrcTelemetryBufferRelease(buffer);
+			}
 		}
-		return out.isEmpty() ? "[]" : out;
-#else
-		return "[]";
 #endif
+		if (snapshot.isEmpty()) { snapshot = "[]"; }
+		string idField = hasId ? f"\"id\":{reqId}," : "";
+		return f"{{{idField}\"ok\":true,\"windows\":{snapshot}}}";
 	}
 
 	/// Executes one synchronous or asynchronous JSON-RPC command on the UI thread.
@@ -863,12 +870,7 @@ class UIAppDriver {
 			return UIAppDriver.makeOkReply(reqId, hasId).stringify();
 		}
 
-		if (method == "inspect") {
-			var windowsArr = JSONValue.parse(UIAppDriver.inspectWindowsJson());
-			var reply = UIAppDriver.makeOkReply(reqId, hasId);
-			reply.set("windows", windowsArr.isError() ? JSONValue.makeArray() : windowsArr);
-			return reply.stringify();
-		}
+		if (method == "inspect") { return UIAppDriver.inspectReplyJson(reqId, hasId); }
 
 		if (method == "quit") {
 			var host = UIAppDriver._host;

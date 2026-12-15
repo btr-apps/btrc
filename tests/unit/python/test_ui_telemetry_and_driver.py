@@ -19,6 +19,7 @@ from src.tools.driver.btrc_drive import (
     assert_visual_change,
     compare_pngs,
     evaluate_budgets,
+    find_matching_view,
 )
 from tests.harness.skips import HOSTED_RUNNERS
 from tests.unit.python.native_import_fixtures import apple_environment
@@ -199,7 +200,8 @@ def _build_live_metal_app(native_project, native_compile) -> Path:
         'os = ["macos"]\n',
         encoding="utf-8",
     )
-    program = """import Library.Core.Math;
+    program = r"""import Library.Core.Collections.Vector;
+import Library.Core.Math;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.Interop.Callback;
 import Library.Media.Image;
@@ -212,8 +214,10 @@ import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.ILabel;
 import Library.UI.Native.IPanel;
+import Library.UI.Native.ISlider;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
+import Library.UI.Native.UIAppDriver;
 
 class AppCounters {
 	public int paintClicks = 0;
@@ -378,8 +382,50 @@ class MetalFrameTicker implements IApplicationWork {
 	}
 }
 
-int main() {
+/* The same provider as the socket driver, including its optional ID
+ * contract. Emit one line per snapshot so control bytes cannot go unnoticed. */
+int inspectSnapshots() {
+	string inspect = "{\"method\":\"inspect\"}";
+	print(UIAppDriver.executeJsonCommand(inspect));
+	var window = GUI.createWindow("Inspection", 320.0, 200.0);
+	var root = GUI.createContainer();
+	var group = GUI.createContainer();
+	var label = GUI.createLabel("One\n\"two\"\t\\ café");
+	var slider = GUI.createSlider(0.0, 1.0);
+	window.attachRoot(root);
+	root.attach(group);
+	group.attach(label);
+	group.attach(slider);
+	group.arrange(10.25, 12.5, 200.0, 80.0);
+	label.arrange(3.5, 5.25, 124.75, 20.5);
+	label.setAccessibilityLabel("First");
+	slider.arrange(2.5, 42.0, 150.0, 24.0);
+	slider.setValue(0.375);
+	group.setVisible(false);
+	window.show();
+	print(UIAppDriver.executeJsonCommand("{\"id\":-3,\"method\":\"inspect\"}"));
+	label.setAccessibilityLabel("Next \"label\"");
+	label.setText("Updated");
+	group.setVisible(true);
+	print(UIAppDriver.executeJsonCommand(inspect));
+
+	/* A child beyond the provider's recursion limit invalidates the
+	 * whole snapshot, including siblings already serialized. */
+	IContainer branch = root;
+	for (int level = 0; level <= 32; level++) {
+		var next = GUI.createContainer();
+		branch.attach(next);
+		branch = next;
+	}
+	print(UIAppDriver.executeJsonCommand(inspect));
+	window.close();
+	GUI.close();
+	return 0;
+}
+
+int main(Vector<string> args) {
 	GUI.initialize();
+	for arg in args { if (arg == "--inspect-snapshots") { return inspectSnapshots(); } }
 	var scope = CallbackScope();
 	var counters = AppCounters();
 
@@ -459,10 +505,34 @@ int main() {
 HOSTED_33MS_HITCHES = 2
 
 
+def _assert_inspection_snapshots(app_bin: Path) -> None:
+    env = apple_environment()
+    env.pop("BTRC_DRIVER_SOCK", None)
+    env.pop("BTRC_DRIVER_ADDR", None)
+    env.update(BTRC_GUI_BACKGROUND="1", BTRC_UI_WATCHDOG_FAIL="1", MTL_DEBUG_LAYER="1")
+    run = subprocess.run(
+        [str(app_bin), "--inspect-snapshots"], env=env, text=True, capture_output=True, timeout=20, check=False
+    )
+    assert run.returncode == 0, run.stderr
+    empty, before, after, too_deep = map(json.loads, run.stdout.strip().splitlines())
+    assert empty == too_deep == {"ok": True, "windows": []}
+    assert list(before) == ["id", "ok", "windows"] and before["id"] == -3 and before["ok"] is True
+    assert list(after) == ["ok", "windows"] and after["ok"] is True
+    hidden = find_matching_view(before, {"role": "label", "visible": False, "accessibilityLabel": "First"})
+    assert hidden and hidden["localVisible"] is True
+    assert hidden["text"] == hidden["value"] == 'One\n"two"\t\\ café'
+    assert [hidden[k] for k in ("x", "y", "w", "h")] == [13.75, 17.75, 124.75, 20.5]
+    slider = find_matching_view(before, {"role": "slider", "visible": False})
+    assert slider and slider["numericValue"] == 0.375
+    changed = find_matching_view(after, {"role": "label", "accessibilityLabel": 'Next "label"'})
+    assert changed and changed["text"] == "Updated"
+
+
 @pytest.mark.macos_gui
 def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_compile, tmp_path: Path) -> None:
     """Prove healthy Metal+AppKit CUJ, 1000 Hz mouse burst, 120 ms hitch catch, and MCP server on btrcpy and btrcc."""
     app_bin = _build_live_metal_app(native_project, native_compile)
+    _assert_inspection_snapshots(app_bin)
 
     # 1. Healthy Metal + AppKit CUJ scenario driven by `btrc-drive run`.
     artifacts_dir = tmp_path / "healthy_artifacts"
