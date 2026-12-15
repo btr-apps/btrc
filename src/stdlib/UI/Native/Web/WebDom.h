@@ -255,6 +255,7 @@ void btrcWebDomElementSetTooltip(int elementId, const char* tooltip);
 void btrcWebDomElementSetAccessibilityLabel(int elementId, const char* label);
 void btrcWebDomElementFocus(int elementId);
 void btrcWebDomElementSetButtonRole(int elementId, int role);
+bool btrcWebDomElementButtonSize(int elementId, int* width, int* height);
 void btrcWebDomElementSetButtonSymbol(int elementId, const char* symbolName, const char* svgMarkup);
 const char* btrcWebDomElementButtonSymbol(int elementId);
 const char* btrcWebDomElementButtonSvg(int elementId);

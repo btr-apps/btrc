@@ -38,8 +38,11 @@ import Library.UI.Native.ViewportMetrics;
 class ToolbarGroup {
 	private IContainer _group;
 	private double _height;
-	private double _buttonWidths = 0.0;
-	private int _count = 0;
+	private Vector<double> _widths = [];
+	private double _next = 0.0;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private bool _placed = false;
 
 	/// Attaches one group of equal-height actions. Append the actions before moving it.
 	public ToolbarGroup(IContainer parent, double buttonHeight) {
@@ -49,21 +52,132 @@ class ToolbarGroup {
 		parent.attach(self._group);
 	}
 
-	/// Adds an action after the previous one, preserving its entire hit target.
+	/// Adds an existing action with a fixed width chosen by its owner.
 	public void append(IButton button, string accessibilityLabel, double width) {
 		if (!Math.isFinite(width) || width <= 0.0) { throw "A toolbar button needs a positive width"; }
 		ToolbarGroup.add(self._group, button, accessibilityLabel);
-		double offset = self._buttonWidths + (double)self._count * ToolbarGroup.spacing();
-		ToolbarGroup.place(button, offset, width, self._height);
-		self._buttonWidths += width;
-		self._count++;
+		self.remember(button, width, self._height);
 	}
 
-	/// Places the whole group. The buttons begin at y in the parent.
-	public void move(double x, double y) { ToolbarGroup.arrange(self._group, x, y, self.fittingWidth(), self._height); }
+	/// Creates a measured, momentary action with a scoped callback. Use
+	/// setSelected only for toggles. A visible title is independent of the
+	/// accessible label. Pass reserveTitle for the widest alternate title.
+	public IButton appendAction(string label, string symbol, string tip, IButtonAction action, CallbackScope scope, string title = "", ButtonRole role = BUTTON_ROLE_DEFAULT, string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		var button = GUIApplicationSlot.require().createButton("");
+		try {
+			button.setRole(role);
+			button.onAction(action, scope);
+			self.appendButton(button, label, symbol, tip, title, reserveTitle, fallbackSymbol, fallbackTitle);
+		} catch (string error) { button.close(); throw error; }
+		return button;
+	}
 
-	/// Total width including the group's outer padding.
-	public double fittingWidth() { return ToolbarGroup.width(self._buttonWidths, self._count); }
+	/// Adds a prebound button without changing its role, selection or callback.
+	/// Try symbol, then fallbackSymbol. When neither is available, show
+	/// title, fallbackTitle or the accessible label, in that order.
+	public void appendButton(IButton button, string label, string symbol, string tip, string title = "", string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		ToolbarGroup.style(button, label);
+		string visible = ToolbarGroup.present(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		double height = ControlMetrics.fit(ControlMetrics.minimumHitTarget(), button.fittingHeight());
+		double width = ControlMetrics.fit(Math.maxDouble(self._height, height), button.fittingWidth());
+		if (reserveTitle != null && !reserveTitle.isEmpty() && reserveTitle != visible) {
+			button.setTitle(reserveTitle);
+			width = ControlMetrics.fit(width, button.fittingWidth());
+			height = ControlMetrics.fit(height, button.fittingHeight());
+			button.setTitle(visible);
+		}
+		self._group.attach(button);
+		self.remember(button, width, height);
+	}
+
+	/// Updates presentation in place. Wider content grows its slot and
+	/// moves its neighbours. Shorter content keeps the reserved hit target.
+	public void updateAction(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		int index = self.indexOf(button);
+		ToolbarGroup.present(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		double height = ControlMetrics.fit(self._height, button.fittingHeight());
+		double previous = self._widths.get(index);
+		double width = ControlMetrics.fit(previous, button.fittingWidth());
+		if (width == previous && height == self._height) { return; }
+		self._widths.set(index, width);
+		self._height = height;
+		self.layout(true);
+	}
+
+	private class string present(IButton button, string label, string symbol, string tip, string title, string fallbackSymbol, string fallbackTitle) {
+		if (label == null || label.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		string icon = "";
+		if (symbol != null && !symbol.isEmpty() && button.supportsSystemSymbol(symbol)) { icon = symbol; }
+		else if (fallbackSymbol != null && !fallbackSymbol.isEmpty() && button.supportsSystemSymbol(fallbackSymbol)) { icon = fallbackSymbol; }
+		string visible = title == null ? "" : title;
+		if (visible.isEmpty() && icon.isEmpty()) {
+			visible = fallbackTitle != null && !fallbackTitle.isEmpty() ? fallbackTitle : label;
+		}
+		button.setAccessibilityLabel(label);
+		button.setToolTip(tip);
+		button.setTitle(visible);
+		button.setSystemSymbol(icon);
+		return visible;
+	}
+
+	private void remember(IButton button, double width, double height) {
+		self._widths.push(width);
+		if (self._placed || height > self._height) {
+			self._height = Math.maxDouble(height, self._height);
+			self.layout(true);
+		} else if (button.isVisible()) {
+			self._next = ToolbarGroup.place(button, self._next, width, self._height);
+		}
+	}
+
+	private int indexOf(IButton button) {
+		for (int i = 0; i < self._widths.length; i++) {
+			if (self._group.childAt(i) == button) { return i; }
+		}
+		throw "Button does not belong to this toolbar group";
+	}
+
+	/// The reserved width, even when hidden. Use width(sum, count) to
+	/// compare alternate arrangements without changing visibility.
+	public double widthFor(IButton button) { return self._widths.get(self.indexOf(button)); }
+
+	/// Left edge inside the group including its padding, or -1 when hidden.
+	public double offsetFor(IButton button) { return self.layout(false, self.indexOf(button)); }
+
+	/// Places visible actions in declaration order. Call after changing visibility.
+	/// The buttons begin at y and the group's material extends by padding() on each side.
+	public void move(double x, double y) {
+		self._x = x;
+		self._y = y;
+		self._placed = true;
+		self.layout(true);
+	}
+
+	/// Width of visible actions including the group's outer padding.
+	public double fittingWidth() { return self.layout(false); }
+
+	/// Button height measured from the y coordinate passed to move().
+	public double fittingHeight() { return self._height; }
+
+	private double layout(bool place, int find = -1) {
+		double offset = 0.0;
+		for (int i = 0; i < self._widths.length; i++) {
+			var child = self._group.childAt(i);
+			bool visible = child.isVisible();
+			double x = ToolbarGroup.buttonX(0.0, offset);
+			if (i == find) { return visible ? x : -1.0; }
+			if (!visible) { continue; }
+			double width = self._widths.get(i);
+			if (place) { child.arrange(x, ToolbarGroup.padding(), width, self._height); }
+			offset += width + ToolbarGroup.spacing();
+		}
+		double total = offset == 0.0 ? 0.0 : offset - ToolbarGroup.spacing() + 2.0 * ToolbarGroup.padding();
+		if (place) {
+			self._next = offset;
+			if (self._placed) { ToolbarGroup.arrange(self._group, self._x, self._y, total, self._height); }
+		}
+		return total;
+	}
 
 	/// Whether the owning container still has this group open.
 	public bool isOpen() { return self._group.isOpen(); }
@@ -75,12 +189,16 @@ class ToolbarGroup {
 	/// title, symbol, tooltip, role, selection and callback stay intact.
 	/// Only call setSelected on controls that should toggle.
 	class void add(IContainer group, IButton button, string accessibilityLabel) {
+		ToolbarGroup.style(button, accessibilityLabel);
+		button.setAccessibilityLabel(accessibilityLabel);
+		group.attach(button);
+	}
+
+	private class void style(IButton button, string accessibilityLabel) {
 		if (accessibilityLabel == null || accessibilityLabel.isEmpty()) { throw "A toolbar action needs an accessible name"; }
 		button.setBordered(true);
 		button.setTransparent(false);
-		button.setAccessibilityLabel(accessibilityLabel);
 		MaterialView.toolbarAction(button);
-		group.attach(button);
 	}
 
 	/// Inset between the group's edge and each outer button's full hit target.

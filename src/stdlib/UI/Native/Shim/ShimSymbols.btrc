@@ -46,7 +46,8 @@ class ShimSymbols {
 			"speaker.slash.fill", "terminal", "pianokeys", "scissors", "slider.horizontal.3",
 			"music.note", "plus", "trash", "arrow.uturn.backward", "arrow.uturn.forward",
 			"square.and.arrow.up", "waveform.path.ecg",
-			"line.3.horizontal", "square.and.arrow.down", "arrow.counterclockwise"
+			"line.3.horizontal", "square.and.arrow.down", "arrow.counterclockwise",
+			"record.circle", "record.circle.fill", "stop.circle.fill"
 		];
 		if (name == null) { return -1; }
 		for (int index = 0; index < names.length; index++) { if (names.get(index) == name) { return index; } }
@@ -215,6 +216,11 @@ class ShimSymbols {
 			double ay = cy + r * 0.68 * Math.sin(-2.25f);
 			painter.line(ax, ay, ax + r * 0.34, ay - r * 0.08, stroke, color);
 			painter.line(ax, ay, ax + r * 0.06, ay - r * 0.36, stroke, color);
+		} else if (symbol == 33 || symbol == 34 || symbol == 35) {
+			// Recording and stop keep the same outer extent across state changes.
+			painter.strokeCircle(cx, cy, r - stroke * 0.5, color, stroke);
+			if (symbol == 35) { painter.fillRect(cx - r * 0.39, cy - r * 0.39, r * 0.78, r * 0.78, color, r * 0.1); }
+			else { painter.fillCircle(cx, cy, r * (symbol == 33 ? 0.42 : 0.60), color); }
 		}
 	}
 

@@ -139,12 +139,14 @@ class ShimButton extends ShimNodeView implements IButton {
 	}
 
 	public void setSystemSymbol(string name) {
-		int symbol = ShimSymbols.symbol(name);
-		if (symbol < 0) { throw "Native button system symbol is unavailable"; }
+		bool clear = name != null && name.isEmpty();
+		int symbol = clear ? -1 : ShimSymbols.symbol(name);
+		if (!clear && symbol < 0) { throw "Native button system symbol is unavailable"; }
 		if (self._symbol == symbol) { return; }
 		self._symbol = symbol;
 		self.invalidateMeasure();
-		self.drawSymbol();
+		if (clear) { btrcShimButtonBeginSymbol(self.control(), 0.0); }
+		else { self.drawSymbol(); }
 		self.node().invalidate();
 	}
 
