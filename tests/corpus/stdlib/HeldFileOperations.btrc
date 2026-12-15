@@ -151,6 +151,53 @@ void checkBorrowed(string directory, string path, string name) {
 }
 #endif
 
+void checkSparseGrowth(string root) {
+	string path = PathTools.join(root, "sparse");
+	string original = PathTools.join(root, "moved-sparse");
+	var file = FileHandle.openOrCreateExact(path).value();
+	Expect.intEq(FileSystem.rename(path, original), 0);
+	Expect.isTrue(FileSystem.writeText(path, "replacement"));
+	var invalid = file.resizeSparse(-1LL);
+	Expect.isTrue(invalid != null && invalid.kind() == FS_INVALID_ARGUMENT);
+	var reader = FileHandle.openExact(original).value();
+	Expect.isTrue(reader.resizeSparse(1LL) != null);
+	Expect.intEq(reader.snapshot().value().size(), 0LL);
+	reader.close();
+	/* Start empty and grow before any write or punch could enable sparse I/O. */
+	long long initial = 1048576LL;
+	var growth = file.resizeSparse(initial);
+	if (growth == null) {
+		Expect.intEq(file.snapshot().value().size(), initial);
+		Expect.intEq(file.seekHole(0LL).offset(), 0LL);
+		Expect.isTrue(file.seekData(0LL).error().kind() == FS_NOT_FOUND);
+		Expect.isTrue(file.readAt(initial - 4LL, 4).bytes() == Bytes.zeros(4));
+		Expect.isTrue(file.writeAt(0LL, Bytes.fromString("kept")) == null);
+		long long extended = 4294967313LL;
+		Expect.isTrue(file.resizeSparse(extended) == null);
+		Expect.intEq(file.snapshot().value().size(), extended);
+		Expect.intEq(file.seekHole(initial).offset(), initial);
+		Expect.isTrue(file.seekData(initial).error().kind() == FS_NOT_FOUND);
+		Expect.isTrue(file.storage().value().allocatedBytes() < extended);
+		Expect.isTrue(file.resizeSparse(4LL) == null);
+		Expect.strEq(FileSystem.readText(original), "kept");
+		/* The last block may already be allocated. Only accept a verified hole. */
+		var partial = file.resizeSparse(5LL);
+		if (partial == null) { Expect.intEq(file.seekHole(4LL).offset(), 4LL); }
+		else {
+			Expect.isTrue(partial.kind() == FS_UNSUPPORTED);
+			Expect.intEq(file.snapshot().value().size(), 4LL);
+		}
+		Expect.strEq(file.readAt(0LL, 4).bytes().toString(), "kept");
+	} else {
+		Expect.isTrue(growth.kind() == FS_UNSUPPORTED);
+		Expect.intEq(file.snapshot().value().size(), 0LL);
+	}
+	Expect.strEq(FileSystem.readText(path), "replacement");
+	file.close();
+	var closed = file.resizeSparse(0LL);
+	Expect.isTrue(closed != null && closed.kind() == FS_CLOSED);
+}
+
 void checkPathOperations(string root) {
 	string directory = PathTools.join(root, "éspace");
 	string linkPath = PathTools.join(root, "alias");
@@ -217,6 +264,7 @@ int main() {
 	if (opened.ok()) { opened.value().close(); }
 	else { Expect.isTrue(opened.error().kind() == FS_UNSUPPORTED); }
 #else
+	checkSparseGrowth(root);
 	checkPathOperations(root);
 	FileHandle file = opened.value();
 #if !defined(_WIN32)

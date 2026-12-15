@@ -68,12 +68,21 @@ static inline int btrcHeldWinLock(void *handle, int acquire, int shared) {
     return ok ? 0 : (int)GetLastError();
 }
 
+/* Mark the stream before extending EOF. Marking an already allocated range
+ * sparse does not turn the bytes in that range into a hole. */
+static inline int btrcHeldWinSparse(void *handle) {
+    DWORD received = 0;
+    return DeviceIoControl(handle, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &received, NULL)
+        ? 0 : (int)GetLastError();
+}
+
 static inline int btrcHeldWinPunch(void *handle, long long offset, long long length) {
+    int status = btrcHeldWinSparse(handle);
+    if (status != 0) { return status; }
     FILE_ZERO_DATA_INFORMATION zero;
     zero.FileOffset.QuadPart = offset;
     zero.BeyondFinalZero.QuadPart = offset + length;
     DWORD received = 0;
-    if (!DeviceIoControl(handle, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &received, NULL)) { return (int)GetLastError(); }
     return DeviceIoControl(handle, FSCTL_SET_ZERO_DATA, &zero, sizeof zero, NULL, 0, &received, NULL)
         ? 0 : (int)GetLastError();
 }

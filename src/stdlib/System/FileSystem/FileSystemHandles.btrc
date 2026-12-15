@@ -712,6 +712,44 @@ class FileHandle {
 		return FileSystemHostProvider.resizeFile(self._state, self._path, size);
 	}
 
+	/// Resizes a writable file, requiring all newly added bytes to be holes.
+	/// Existing data below the new end is preserved. Serialize writes and size
+	/// changes through completion. A failed growth check attempts to restore
+	/// the old length. Discard the result on error even if the length changed.
+	///
+	/// @returns null on success or an error, including `FS_UNSUPPORTED` when
+	/// the file system reports allocated space in the extension, for example
+	/// when growing from inside a partially filled block
+	/// @platform web unsupported Sparse files are unavailable.
+	public FileSystemError? resizeSparse(long long size) {
+		if (!self.isOpen()) { return FileSystemError.closed("resize sparse file", self._path); }
+		if (size < 0LL) { return FileSystemError.invalid("resize sparse file", self._path); }
+		var before = self.snapshot();
+		if (!before.ok()) { return before.error(); }
+		long long start = before.value().size();
+		var prepared = FileSystemHostProvider.prepareSparse(self._state, self._path);
+		if (prepared != null) { return prepared; }
+		var resized = self.resize(size);
+		if (resized != null || size <= start) { return resized; }
+		var hole = self.seekHole(start);
+		if (hole.ok() && hole.offset() == start) {
+			var data = self.seekData(start);
+			if (!data.ok() && data.error().kind() == FS_NOT_FOUND) { return null; }
+			if (!data.ok()) { return self.undoSparseGrowth(start, size, data.error()); }
+		}
+		if (!hole.ok() && hole.error().kind() != FS_NOT_FOUND) { return self.undoSparseGrowth(start, size, hole.error()); }
+		return self.undoSparseGrowth(start, size, FileSystemError(FS_UNSUPPORTED, "resize sparse file", self._path, 0, "file extension is not a hole"));
+	}
+
+	private FileSystemError undoSparseGrowth(long long start, long long size, FileSystemError failure) {
+		var after = self.snapshot();
+		if (!after.ok()) { return after.error(); }
+		if (after.value().size() != size) { return FileSystemError.changed("resize sparse file", self._path); }
+		var restored = self.resize(start);
+		if (restored != null) { return restored; }
+		return failure;
+	}
+
 	/// Flushes the held file to storage. Returns null on success or the error.
 	public FileSystemError? sync() {
 		if (!self.isOpen()) { return FileSystemError.closed("sync file", self._path); }

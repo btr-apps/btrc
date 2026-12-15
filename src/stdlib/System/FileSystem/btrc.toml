@@ -67,7 +67,7 @@ module = "Windows.Win32FileSystemProvider"
 header = "Windows/HeldFile.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcHeldWinOpen", "btrcHeldWinWrite", "btrcHeldWinResize", "btrcHeldWinStorage", "btrcHeldWinTime", "btrcHeldWinLock", "btrcHeldWinPunch", "btrcHeldWinRange", "btrcHeldWinGet", "btrcHeldWinSet"]
+symbols = ["btrcHeldWinOpen", "btrcHeldWinWrite", "btrcHeldWinResize", "btrcHeldWinStorage", "btrcHeldWinTime", "btrcHeldWinLock", "btrcHeldWinSparse", "btrcHeldWinPunch", "btrcHeldWinRange", "btrcHeldWinGet", "btrcHeldWinSet"]
 read-only-borrows = ["btrcHeldWinOpen.path", "btrcHeldWinGet.name", "btrcHeldWinSet.name"]
 os = ["windows"]
 

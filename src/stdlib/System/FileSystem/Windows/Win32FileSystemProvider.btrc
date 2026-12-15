@@ -635,6 +635,12 @@ class FileSystemHostProvider {
 		return null;
 	}
 
+	class FileSystemError? prepareSparse(NativeFileState state, string path) {
+		int code = btrcHeldWinSparse(state.handle);
+		if (code != 0) { return FileSystemHostProvider.errorFromNative("enable sparse file", path, code); }
+		return null;
+	}
+
 	class FileSystemError? resizeFile(NativeFileState state, string path, long long size) {
 		int code = btrcHeldWinResize(state.handle, size);
 		if (code != 0) { return FileSystemHostProvider.errorFromNative("resize file", path, code); }

@@ -572,6 +572,14 @@ class FileSystemHostProvider {
 		return null;
 	}
 
+	class FileSystemError? prepareSparse(NativeFileState state, string path) {
+		/* ftruncate needs no enable flag. Probe the extent API first, including
+		 * the supported but empty case where no position precedes EOF. */
+		var probe = FileSystemHostProvider.seekExtent(state.descriptor, path, 0LL, true);
+		if (!probe.ok() && probe.error().kind() != FS_NOT_FOUND) { return probe.error(); }
+		return null;
+	}
+
 	class FileSystemError? resizeFile(NativeFileState state, string path, long long size) {
 		if ((long long)(off_t)size != size) { return FileSystemError.invalid("resize file", path); }
 		int result = -1;
