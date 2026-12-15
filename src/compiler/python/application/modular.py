@@ -1,7 +1,7 @@
 """Per-group modular frontend, bottom-up DAG analysis with early cutoff, and scoped incremental lowering (M2).
 
 Mirrors `src/compiler/btrc/pipeline/ModularAnalysis.btrc` with identical flat-text wire format
-(`btrc-modgrp-v3` / `btrc-modgen-v6`) and identical cache keys so `btrcpy` and `btrcc` share
+(`btrc-modgrp-v3` / `btrc-modgen-v7`) and identical cache keys so `btrcpy` and `btrcc` share
 modular analysis and unit caches seamlessly.
 """
 
@@ -433,6 +433,7 @@ class ModularGenerationRecord:
     program_owned_entries: dict[str, list[str]] = field(default_factory=dict)
     program_weak_targets: list[str] = field(default_factory=list)
     program_generic_instances: list[str] = field(default_factory=list)
+    type_argument_groups: list[str] = field(default_factory=list)
     program_kept_instances: list[str] = field(default_factory=list)
     program_helper_counts: dict[str, int] = field(default_factory=dict)
     program_unreached_stdlib: list[str] = field(default_factory=list)
@@ -464,7 +465,7 @@ class ModularGenerationRecord:
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgen-v6")
+        w.write_str("btrc-modgen-v7")
         w.write_str(self.context)
         w.write_str(self.stdlib_source_digest)
         w.write_str(self.native_identity)
@@ -526,6 +527,7 @@ class ModularGenerationRecord:
             w.write_strings(self.program_owned_entries[k])
         w.write_strings(self.program_weak_targets)
         w.write_strings(self.program_generic_instances)
+        w.write_strings(self.type_argument_groups)
         w.write_strings(self.program_kept_instances)
         hkeys = sorted(self.program_helper_counts)
         w.write_int(len(hkeys))
@@ -587,7 +589,7 @@ class ModularGenerationRecord:
     @classmethod
     def from_text(cls, text: str) -> ModularGenerationRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgen-v6" or not r.ok:
+        if r.read_str() != "btrc-modgen-v7" or not r.ok:
             return None
         rec = cls()
         rec.context = r.read_str()
@@ -700,6 +702,7 @@ class ModularGenerationRecord:
             rec.program_owned_entries[k] = vals
         rec.program_weak_targets = r.read_strings()
         rec.program_generic_instances = r.read_strings()
+        rec.type_argument_groups = r.read_strings()
         rec.program_kept_instances = r.read_strings()
         hn = r.read_int()
         if not r.ok or hn < 0:
@@ -1654,6 +1657,7 @@ class ModularCompiler:
         gen.program_owned_entries = {k: list(v) for k, v in snap.owned_entries.items()}
         gen.program_weak_targets = sorted(analyzed.weak_target_bases)
         gen.program_generic_instances = self.canonical_generic_demands(analyzed)
+        gen.type_argument_groups = list(snap.type_argument_groups)
         gen.program_kept_instances = list(snap.kept_instances)
         gen.program_helper_counts = dict(snap.helper_counts)
         gen.program_unreached_stdlib = self.unreached_stdlib_names(source_declarations, analyzed)
@@ -2483,18 +2487,8 @@ class ModularCompiler:
 
         # A changed argument can invalidate a specialization in another group.
         # Let the instance store compare individual type digests in that case.
-        if sig_changed_groups and prior_gen.program_generic_instances:
-            generic_tokens = {
-                token
-                for demand in prior_gen.program_generic_instances
-                for token in IROptimizer.identifier_tokens(demand)
-            }
-            if any(
-                self._group_type_name(decl) in generic_tokens
-                for group in analyzed_groups.values()
-                for decl in group.own_declarations
-            ):
-                return None
+        if not sig_changed_groups.isdisjoint(prior_gen.type_argument_groups):
+            return None
 
         primary_text = self.load_text_blob(store, prior_gen.primary_key, prior_gen.primary_digest, input_path)
         if primary_text is None:

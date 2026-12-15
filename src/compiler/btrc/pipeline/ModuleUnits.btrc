@@ -2368,6 +2368,7 @@ class ModularGenUnitRow {
 
 /// Whole-program lowering snapshot exported by `ModuleUnitCompiler.compile()` for M2 generation persistence.
 class ModularUnitSnapshot {
+	public Vector<string> typeArgumentGroups = [];
 	public Vector<IRPreprocessorDecl> sharedPreprocessor = [];
 	public Vector<IRPreprocessorDecl> unitPreprocessor = [];
 	public Vector<string> globalErrorAtoms = [];
@@ -2688,6 +2689,7 @@ class ShardFactTable {
 	public Map<string, bool> weakDetachByBase = {};
 	public Map<string, Vector<string>> weakDetachByGroup = {};
 	public Map<string, Vector<string>> classTypeArgRows = {};
+	public Vector<string> typeArgumentGroups = [];
 	public Map<string, Vector<string>> methodTypeArgRows = {};
 	public Map<string, string> shardProgramDigests = {};
 	public Vector<string> flags = [];
@@ -3127,9 +3129,7 @@ class ModuleUnitCompiler {
 		return false;
 	}
 
-	private class string weakDetachRow(Analyzed analyzed, string name) {
-		return name + (ModuleUnitCompiler.classNeedsWeakDetach(analyzed, name) ? ":1" : ":0");
-	}
+	private class string weakDetachRow(Analyzed analyzed, string name) { return name + (ModuleUnitCompiler.classNeedsWeakDetach(analyzed, name) ? ":1" : ":0"); }
 
 	/// Keys each concrete destructor by the weak references it must detach.
 	class Vector<string> weakDetachRows(Analyzed analyzed, Vector<Node> declarations) {
@@ -3542,6 +3542,12 @@ class ModuleUnitCompiler {
 				table.shardProgramDigests.put(shardKey, ModuleUnitCompiler.shardProgramDigest(table.flags, re, cy, na, cv, mv, cl, me, ca, wd, ta));
 			}
 		}
+		Map<string, bool> argumentGroups = {};
+		for name in typeDigestMemo.keys() {
+			if (table.typeGroups.has(name)) { argumentGroups.put(table.typeGroups.get(name), true); }
+		}
+		table.typeArgumentGroups = argumentGroups.keys();
+		table.typeArgumentGroups.sort();
 		return table;
 	}
 
@@ -5136,6 +5142,7 @@ class ModuleUnitCompiler {
 		if (outStore != null && build.failure.isEmpty()) {
 			ModularUnitSnapshot snap = ModularUnitSnapshot();
 			snap.shardFlags = shardFacts.flags;
+			snap.typeArgumentGroups = shardFacts.typeArgumentGroups;
 			snap.cycleRows = shardFacts.cycles;
 			snap.nativeRows = shardFacts.natives;
 			snap.reachRows = shardFacts.reachByGroup;

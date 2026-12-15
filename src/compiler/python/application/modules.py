@@ -491,6 +491,7 @@ class ModularUnitSnapshot:
     program_releases_cyclable: bool = False
     releases_cyclable_count: int = 0
     kept_instances: tuple[str, ...] = ()
+    type_argument_groups: tuple[str, ...] = ()
     helper_counts: dict[str, int] = field(default_factory=dict)
     group_shards: dict[str, int] = field(default_factory=dict)
     shard_flags: tuple[str, str, str] = ("0", "0", "")
@@ -3012,6 +3013,7 @@ class _ShardFacts(TypedDict):
     weak_detach_by_group: dict[str, list[str]]
     class_type_arg_rows: dict[str, list[str]]
     method_type_arg_rows: dict[str, list[str]]
+    type_argument_groups: tuple[str, ...]
     shard_program_digests: dict[tuple[str, int], str]
     flags: tuple[str, str, str]
 
@@ -3756,6 +3758,7 @@ class ModuleUnitCompiler:
             "weak_detach_by_group": weak_detach_by_group,
             "class_type_arg_rows": class_type_arg_rows,
             "method_type_arg_rows": method_type_arg_rows,
+            "type_argument_groups": tuple(sorted({type_groups[n] for n in type_digest_memo if n in type_groups})),
             "shard_program_digests": shard_program_digests,
             "flags": flags,
         }
@@ -4424,6 +4427,7 @@ class ModuleUnitCompiler:
                 program_releases_cyclable=releases,
                 releases_cyclable_count=releases_count,
                 kept_instances=tuple(sorted(all_kept_inst)),
+                type_argument_groups=shard_facts["type_argument_groups"],
                 helper_counts=helper_counts,
                 group_shards=dict(group_shards),
                 shard_flags=shard_facts["flags"],

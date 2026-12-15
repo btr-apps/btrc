@@ -343,6 +343,7 @@ class ModularGenerationRecord {
 	public Map<string, Vector<string>> programOwnedEntries = {};
 	public Vector<string> programWeakTargets = [];
 	public Vector<string> programGenericInstances = [];
+	public Vector<string> typeArgumentGroups = [];
 	public Vector<string> programKeptInstances = [];
 	public Map<string, int> programHelperCounts = {};
 	public Vector<string> programUnreachedStdlib = [];
@@ -383,7 +384,7 @@ class ModularGenerationRecord {
 	/// Serializes this generation record as fast length-prefixed flat text.
 	public string toText() {
 		ModularTextWriter w = ModularTextWriter();
-		w.writeStr("btrc-modgen-v6");
+		w.writeStr("btrc-modgen-v7");
 		w.writeStr(self.context);
 		w.writeStr(self.stdlibSourceDigest);
 		w.writeStr(self.nativeIdentity);
@@ -467,6 +468,7 @@ class ModularGenerationRecord {
 		}
 		w.writeStrings(self.programWeakTargets);
 		w.writeStrings(self.programGenericInstances);
+		w.writeStrings(self.typeArgumentGroups);
 		w.writeStrings(self.programKeptInstances);
 		Vector<string> hkeys = self.programHelperCounts.keys();
 		hkeys.sort();
@@ -542,7 +544,7 @@ class ModularGenerationRecord {
 	/// Decodes a `ModularGenerationRecord` from flat text, or returns null when malformed.
 	class ModularGenerationRecord? fromText(string text) {
 		ModularTextReader r = ModularTextReader(text);
-		if (r.readStr() != "btrc-modgen-v6" || !r.ok) { return null; }
+		if (r.readStr() != "btrc-modgen-v7" || !r.ok) { return null; }
 		ModularGenerationRecord rec = ModularGenerationRecord();
 		rec.context = r.readStr();
 		rec.stdlibSourceDigest = r.readStr();
@@ -651,6 +653,7 @@ class ModularGenerationRecord {
 		}
 		r.readStrings(rec.programWeakTargets);
 		r.readStrings(rec.programGenericInstances);
+		r.readStrings(rec.typeArgumentGroups);
 		r.readStrings(rec.programKeptInstances);
 		int hn = r.readInt();
 		if (!r.ok || hn < 0) { return null; }
@@ -1389,6 +1392,7 @@ class ModularCompiler {
 		gen.programWeakTargets = analyzed.weakTargetBases.keys();
 		gen.programWeakTargets.sort();
 		gen.programGenericInstances = ModularCompiler.canonicalGenericDemands(analyzed);
+		gen.typeArgumentGroups = snap.typeArgumentGroups;
 		gen.programKeptInstances = snap.keptInstances;
 		gen.programHelperCounts = snap.helperCounts;
 		gen.programUnreachedStdlib = ModularCompiler.unreachedStdlibNames(sourceDeclarations, analyzed);
@@ -2419,14 +2423,8 @@ class ModularCompiler {
 
 		/* The instance store checks the exact type digests of specializations
 		 * whose arguments depend on the reanalyzed groups. */
-		if (sigChangedGroups.length > 0 && priorGen.programGenericInstances.length > 0) {
-			Map<string, bool> genericTokens = {};
-			for demand in priorGen.programGenericInstances { RuntimeReferenceCollector.collectIdentifiers(demand, genericTokens); }
-			for grp in analyzedGroups.keys() {
-				for decl in analyzedGroups.get(grp).ownDeclarations {
-					if (genericTokens.has(ModularCompiler.groupTypeName(decl))) { return null; }
-				}
-			}
+		for grp in priorGen.typeArgumentGroups {
+			if (sigChangedGroups.has(grp)) { return null; }
 		}
 
 		string? primaryText = ModularCompiler.loadTextBlob(store, priorGen.primaryKey, priorGen.primaryDigest);
