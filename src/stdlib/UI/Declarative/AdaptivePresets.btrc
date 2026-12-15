@@ -221,7 +221,9 @@ class UIFlowBarItem {
 /// One button or toggle mounted in a flow bar. Its position is a stable
 /// menu id even when the set of displaced actions changes.
 class UIFlowCommand implements IUIActionSink {
+	/// Zero-based position in the declared flow bar. The menu uses `index + 1` as the command id.
 	public int index;
+	/// True when the current layout moves this command from the bar into its overflow menu.
 	public bool displaced = false;
 	private string _label;
 	private IButton? _button;

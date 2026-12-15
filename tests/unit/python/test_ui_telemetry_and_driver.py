@@ -18,6 +18,7 @@ from src.tools.driver.btrc_drive import (
     assert_no_jump,
     assert_visual_change,
     compare_pngs,
+    decode_png_rgba,
     evaluate_budgets,
     find_matching_view,
 )
@@ -1022,6 +1023,7 @@ def test_telemetry_watchdog_pause_excludes_screenshot_capture_and_catches_real_h
     source_code = f"""import Library.Core.Collections.Vector;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Timer;
+import Library.System.FileSystem;
 import Library.Testing.Expect;
 import Library.UI.Native;
 import Library.UI.Native.GUICaptureLayer;
@@ -1080,7 +1082,16 @@ class PauseVerificationWork implements IApplicationWork {{
 			var doc = JSONValue.parse(reply);
 			Expect.isTrue(!doc.isError() && doc.get("ok").asBool(), f"screenshot command succeeded: {{reply}}");
 			Expect.isTrue(doc.get("width").asInt() > 0 && doc.get("height").asInt() > 0, f"screenshot captured window pixels: {{reply}}");
+			Expect.isTrue(doc.get("path").asString() == self._shotPath && FileSystem.isFile(self._shotPath), "PNG exists when the in-process call returns");
 			Expect.isTrue(self._provider.calls == 1, "capture provider ran once");
+			print(reply);
+
+			/* The first PNG is a regular file, so it cannot contain a second PNG. */
+			reqObj.set("id", JSONValue.makeInt(2));
+			paramsObj.set("path", JSONValue.makeString(f"{{self._shotPath}}/invalid.png"));
+			var refused = JSONValue.parse(UIAppDriver.executeJsonCommand(reqObj.stringify()));
+			Expect.isTrue(refused.get("id").asInt() == 2 && !refused.get("ok").asBool(), "invalid output path fails");
+			Expect.isTrue(refused.get("error").asString().contains("failed to write screenshot PNG"), "report the failed write");
 			self._step = 2;
 			GUI.postAfter(0.04, self);
 			return;
@@ -1094,7 +1105,9 @@ class PauseVerificationWork implements IApplicationWork {{
 			Expect.isTrue(h100 == 0ULL, f"screenshot capture must not add hitches_100ms (got {{h100}}, max={{maxMs}} ms)");
 			Expect.isTrue(maxMs < 25.0, f"screenshot capture must keep max_hitch_ms < 25 ms (got {{maxMs}} ms)");
 			Expect.isTrue(stalls == 0, f"screenshot capture must not add UIWatchdog stalls (got {{stalls}})");
-			/* Now trigger an unpaused 65 ms stall to prove both watchdogs still enforce real app hitches. */
+			/* A delayed watchdog thread must catch a stall on the first turn after reset. */
+			UITelemetry.reset();
+			UIWatchdog.resetMetrics();
 			spinMillis(65LL);
 			self._step = 3;
 			GUI.postAfter(0.04, self);
@@ -1171,6 +1184,10 @@ int main() {{
             sock_path.unlink()
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "PASS_WATCHDOG_PAUSE_SCREENSHOT" in proc.stdout
+    reply = json.loads(next(line for line in proc.stdout.splitlines() if line.startswith("{")))
+    width, height, rgba = decode_png_rgba(shot_path)
+    assert (width, height) == (reply["width"], reply["height"])
+    assert len(set(rgba[::4])) > 1, "the label should be visible against the window background"
 
 
 @pytest.mark.macos_gui

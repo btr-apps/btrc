@@ -190,6 +190,38 @@ def test_a_direct_import_decides_between_two_reachable_declarations(semantic_btr
     assert _output(reference_c, tmp_path) == "2104 sched:direct"
 
 
+def test_realtime_pool_coexists_with_a_plugins_audio_block(semantic_btrcc: Path, tmp_path: Path) -> None:
+    plugin = tmp_path / "plugin"
+    (plugin / "src").mkdir(parents=True)
+    (plugin / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "plugin"\nexports = ["Audio"]\n')
+    (plugin / "src/Audio.btrc").write_text(
+        "class AudioBlock {\n"
+        "\tpublic int frameCount;\n"
+        "\tpublic AudioBlock(int frames) { self.frameCount = frames; }\n"
+        "}\n"
+    )
+    (tmp_path / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "app"\nexports = []\n[dependencies]\nplugin = { path = "plugin" }\n'
+    )
+    program = tmp_path / "Main.btrc"
+    program.write_text(
+        "import Library.Media.Realtime.AudioBlockPool;\n"
+        "import plugin.Audio;\n"
+        "int main() {\n"
+        "\tvar pool = AudioBlockPool(2u, 2u, 128u);\n"
+        "\tvar audio = AudioBlock((int)pool.blockFrames());\n"
+        "\treturn (uint)audio.frameCount == pool.blockFrames() ? 0 : 1;\n"
+        "}\n"
+    )
+
+    reference, reference_c, selfhost = _compile_both(semantic_btrcc, program)
+
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert selfhost.stdout == reference_c
+    assert _output(reference_c, tmp_path) == ""
+
+
 def test_a_reference_that_fits_two_declarations_is_refused(semantic_btrcc: Path, tmp_path: Path) -> None:
     program = _packages(tmp_path) / "Main.btrc"
     program.write_text(

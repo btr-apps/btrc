@@ -10,7 +10,8 @@ static NSRange selection;
 	NSSearchFieldCell *cell = field.cell;
 	NSSearchField *reference = [[NSSearchField alloc] initWithFrame:field.frame];
 	BOOL matches = [cell isKindOfClass:NSSearchFieldCell.class] && cell.searchButtonCell && cell.cancelButtonCell
-		&& field.isBezeled && [field.font isEqual:reference.font] && [field.accessibilityLabel isEqualToString:@"Library search"];
+		&& field.isBezeled && NSHeight(field.frame) == field.fittingSize.height
+		&& [field.font isEqual:reference.font] && [field.accessibilityLabel isEqualToString:@"Library search"];
 	[reference release];
 	for (NSAppearanceName appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
 		field.window.appearance = [NSAppearance appearanceNamed:appearance];
@@ -29,7 +30,8 @@ static NSRange selection;
 }
 
 + (BOOL)sameEditor:(NSView *)view {
-	return [(NSSearchField *)view currentEditor] == editor && NSEqualRanges(editor.selectedRange, selection);
+	return [(NSSearchField *)view currentEditor] == editor && NSEqualRanges(editor.selectedRange, selection)
+		&& NSHeight(view.frame) == view.fittingSize.height && NSMidY(view.frame) == NSMidY(view.superview.bounds);
 }
 
 + (BOOL)clear:(NSView *)view {

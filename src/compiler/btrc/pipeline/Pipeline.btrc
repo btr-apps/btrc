@@ -1058,19 +1058,39 @@ class CompilerPipeline {
 		return "";
 	}
 
-	/// Resolves imports, packages, native headers, and cache identities for `source`.
-	public BtrccResolvedCompilation resolve(string source, string sourcePath, BtrccOptions options) {
+	private FeResolvedPackages resolvePackages(string sourcePath, BtrccOptions options) {
 		/* Canonical paths are memoized for one compile: a process that compiles
 		 * repeatedly must not answer from a tree that has changed since. */
 		FeCanonicalPath.reset();
 		FeResolvedPackages packages = FePackageGraphResolver(self.sourceFiles).resolveFor(sourcePath, options.target);
 		BtrccPhaseTimer.mark("packages");
+		return packages;
+	}
+
+	private FeResolvedSource resolveSources(string source, string sourcePath, BtrccOptions options, FeResolvedPackages packages) {
 		FeFrontendResolver resolver = FeFrontendResolver(self.grammar, self.stdlib, options.includeStdlib, options.strictImports, packages, options.useCache ? self.directiveCache : null, self.conditionalEnvironment(packages));
 		FeResolvedSource resolved = resolver.resolve(source, sourcePath);
 		BtrccPhaseTimer.mark("resolve");
 		Vector<string> sources = resolved.dependencies.sourceIdentities();
 		packages.linkPlan.restrictToSources(sources);
 		packages.linkPlan.includeStdlib(self.stdlib.directory(), sources, self.sourceFiles);
+		return resolved;
+	}
+
+	/// Parses complete stdlib interfaces for the installed SDK without importing native headers.
+	public void seedStdlibInterfaces(string source, string sourcePath, BtrccOptions options, IBtrccArtifactCache store) {
+		var packages = self.resolvePackages(sourcePath, options);
+		var resolved = self.resolveSources(source, sourcePath, options, packages);
+		FeDiagnosticSources.configure(resolved, sourcePath);
+		var prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory());
+		var compiler = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments());
+		prebuilt.seedInterfaces(store, resolved, packages, compiler, self.hostedAbi, self.stdlib.directory());
+	}
+
+	/// Resolves imports, packages, native headers, and cache identities for `source`.
+	public BtrccResolvedCompilation resolve(string source, string sourcePath, BtrccOptions options) {
+		var packages = self.resolvePackages(sourcePath, options);
+		var resolved = self.resolveSources(source, sourcePath, options, packages);
 		var nativeImporter = FeNativeDeclarationImporter(self.grammar, self.nativeHeaderReader, self.sourceFiles);
 		if (options.stdlibArchiveGiven) { nativeImporter.setFallbackCacheDirectory(PathTools.join(options.stdlibArchive, "cache/native-headers-v1")); }
 		nativeImporter.prepare(packages.linkPlan, options.useCache);
@@ -1153,7 +1173,12 @@ class CompilerPipeline {
 		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
 			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), requireReachability);
 			if (modular != null && store != null) {
-				prebuilt.prepare(store, modularContext, allowPrebuilt, retryGroups);
+				string seedContext = modularContext;
+				var dspRoots = packages.dspOnlyRootMap();
+				if (dspRoots.length > 0 && !prebuilt.coveredByDspRoot(dspRoots)) {
+					seedContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), {}, "", requireReachability);
+				}
+				prebuilt.prepare(store, seedContext, allowPrebuilt, retryGroups);
 			}
 		}
 		bool restoredSyntax = prebuilt != null && (prebuilt.records.length > 0 || prebuilt.completeInterfaces.length > 0);
@@ -1258,19 +1283,22 @@ class CompilerPipeline {
 			if (reusedStdlib) {
 				for imported in originalNatives { nativeNodes.push(AspectWeaver.cloneNode(imported.declaration)); }
 			}
-			resolved.nativeDeclarations = nativeDeclarations;
 			GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
 			SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
 			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
-			analyzer.configureNativeDeclarations(resolved.nativeDeclarations);
+			analyzer.configureNativeDeclarations(nativeDeclarations);
 			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);
 			BtrccPhaseTimer.mark("catalog");
 			ModuleUnitInterfaces? interfaces = null;
 			if (moduleUnitsActive && resolved.strictImports) {
+				/* Generated record classes belong to the binding's interface.
+				 * Keep their module identities until the snapshot has been taken.
+				 * Analysis and lowering treat them as ordinary classes. */
 				interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty());
 			}
+			resolved.nativeDeclarations = nativeDeclarations;
 			IWorkerPoolFactory? bodyPools = self.workerPools;
 			if (bodyPools != null && options.moduleJobs != 1) {
 				analyzer.configureParallelBodies(ParallelBodyRunner(bodyPools, options.moduleJobs, interfaces));
@@ -1305,7 +1333,7 @@ class CompilerPipeline {
 			if (prebuilt != null && reusedStdlib && !prebuilt.verify(analyzed)) {
 				BtrccPhaseTimer.note("prebuilt-stdlib-miss=dependency");
 				/* At most one selective retry. Any further miss starts clean. */
-				return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, allowPrebuilt ? prebuilt.retryGroups : null);
+				return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, allowPrebuilt ? prebuilt.retryGroups(prebuilt.staleGroups) : null);
 			}
 			packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
 			if (moduleUnitsActive) {
@@ -1340,7 +1368,10 @@ class CompilerPipeline {
 				unitProgram.stdlibArchive = stdlibPartition;
 				if (interfaces != null) { interfaces.configureInput(unitProgram); }
 				ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
-				if (reusedStdlib && (build.prebuiltMiss || !build.failure.isEmpty())) {
+				if (reusedStdlib && prebuilt != null && build.missingPrebuilt.length > 0) {
+					return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, allowPrebuilt ? prebuilt.retryGroups(build.missingPrebuilt) : null);
+				}
+				if (reusedStdlib && !build.failure.isEmpty()) {
 					return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes);
 				}
 				if (!build.failure.isEmpty()) {

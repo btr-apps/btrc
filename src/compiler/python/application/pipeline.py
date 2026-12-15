@@ -1345,7 +1345,18 @@ class CompilationPipeline:
                 select_seed = getattr(module_store, "with_module_seed", None)
                 if select_seed is not None:
                     module_store = select_seed(self.frontend.stdlib.directory())
-                prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt, retry_groups)
+                # A closed stdlib group cannot depend on app-only DSP roots.
+                # Generation lookup and live analysis still use every root.
+                seed_context = modular_context
+                if source.dsp_only_roots and not prebuilt.covered_by_dsp_root(source.dsp_only_roots):
+                    seed_context = ModularCompiler.context_digest(
+                        options,
+                        source.native_plan.target.label,
+                        source.native_plan.preprocessor_definitions(),
+                        (),
+                        require_reachability=require_reachability,
+                    )
+                prebuilt.prepare(module_store, seed_context, input_path, allow_prebuilt, retry_groups)
                 prebuilt_time = time.perf_counter() - started
 
         original_source = source
@@ -1536,8 +1547,11 @@ class CompilationPipeline:
                     profile=profile,
                     timed=self._timed,
                 )
-            except PrebuiltMiss:
-                return retry_from_source()
+            except PrebuiltMiss as miss:
+                # Reparse every shard of a missing owner. The retry rechecks
+                # the remaining records against the freshly parsed owners.
+                assert prebuilt is not None
+                return retry_from_source(frozenset(prebuilt.interfaces) | (frozenset(prebuilt.records) - miss.groups))
             except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
                 if prebuilt and prebuilt.records:
                     return retry_from_source()

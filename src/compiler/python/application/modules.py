@@ -96,6 +96,10 @@ _C_TYPE_WORDS = frozenset(
 class PrebuiltMiss(Exception):
     """A required stdlib unit is missing after its source bodies were elided."""
 
+    def __init__(self, groups: frozenset[str]) -> None:
+        super().__init__(groups)
+        self.groups = groups
+
 
 class CachedModuleArtifacts(Protocol):
     """Value-only view of one verified module artifact bundle."""
@@ -2256,27 +2260,32 @@ class ModularHeaderIndex:
                     self.group_symbols[owner].add(symbol)
 
     @staticmethod
-    def _plain_declaration(decl: object) -> bool:
+    def _has_plain_prologue(decl: object) -> bool:
         if isinstance(decl, ImportDecl):
             return True
         if isinstance(decl, (StructDecl, EnumDecl)):
             return not decl.decorators
         if isinstance(decl, FunctionDecl):
             return decl.body is not None and not (decl.decorators or decl.gpu or decl.dsp_mode or decl.is_ui)
-        if not isinstance(decl, ClassDecl) or (
-            decl.generic_params
-            or decl.generic_value_params
-            or decl.parent
-            or decl.interfaces
-            or decl.is_aspect
-            or decl.decorators
-            or decl.is_ui
-            or decl.dsp_mode
-        ):
+        if not isinstance(decl, (ClassDecl, InterfaceDecl)):
+            return False
+        if decl.generic_value_params or decl.parent or decl.decorators:
+            return False
+        template_type = bool(decl.generic_params)
+        if isinstance(decl, InterfaceDecl):
+            return template_type
+        if (not template_type and decl.interfaces) or decl.is_aspect or decl.is_ui or decl.dsp_mode:
             return False
         return not any(
             isinstance(member, MethodDecl)
-            and (member.generic_params or member.generic_value_params or member.decorators or member.gpu)
+            and (
+                (not template_type and member.generic_params)
+                or member.generic_value_params
+                or member.decorators
+                or member.gpu
+                or member.dsp_mode
+                or member.is_ui
+            )
             for member in decl.members
         )
 
@@ -2284,6 +2293,7 @@ class ModularHeaderIndex:
         self, analyzed, source: ResolvedSource, groups: CompilationGroups, facts: ProgramLoweringFacts
     ) -> None:
         type_owner: dict[str, str] = {}
+        templates: set[str] = set()
         ambient = {
             groups.group_of(SourceDependencyGraph.canonical_file(path)) for path, _ in source.module_native_digests
         }
@@ -2309,8 +2319,10 @@ class ModularHeaderIndex:
                 continue
             if isinstance(src, CompilerStdlibSource):
                 self.stdlib_groups.add(owner)
-                if not self._plain_declaration(decl):
+                if not self._has_plain_prologue(decl):
                     ambient.add(owner)
+                elif isinstance(decl, (ClassDecl, InterfaceDecl)) and decl.generic_params:
+                    templates.add(owner)
             else:
                 ambient.add(owner)
             # A C header owns its raw declarations. The binding module only
@@ -2396,13 +2408,19 @@ class ModularHeaderIndex:
         # Groups are in dependency order. A mixed SCC, native binding, source
         # directive or unclassified dependency keeps the full program prologue.
         if self.strict_imports and not self.freestanding and self.stdlib_archive is None:
+            # Template owners can acquire app types at instantiation. Preserve
+            # their full prologue without passing unrelated app directives to
+            # a concrete caller that uses only stdlib declarations.
+            plain: set[str] = set()
             for group in self.group_order:
                 if (
                     group in self.stdlib_groups
                     and group not in ambient
-                    and all(dep in self.closed_groups for dep in self.direct_deps[group])
+                    and all(dep in plain for dep in self.direct_deps[group])
                 ):
-                    self.closed_groups.add(group)
+                    plain.add(group)
+                    if group not in templates:
+                        self.closed_groups.add(group)
 
         def _collect_arg_groups(
             type_exprs: Iterable[TypeExpr], extra_type_names: Iterable[str] = ()
@@ -2489,11 +2507,29 @@ class ModularHeaderIndex:
         if group not in self.closed_groups:
             return program_digest or self.prologue_digest()
         if not self._closed_digest:
-            parts = ["btrc-m5-closed-prologue-v1\n", "1\n" if self.has_program_header else "0\n"]
-            for sym in sorted(self.program_header_symbols):
-                parts.append(ModuleUnitCompiler._fact_row((sym,)))
-            self._closed_digest = hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
+            self._closed_digest = self._closed_prologue_digest(self.has_program_header, self.program_header_symbols)
         return self._closed_digest
+
+    @staticmethod
+    def _closed_prologue_digest(has_header: bool, symbols: frozenset[str]) -> str:
+        parts = ["btrc-m5-closed-prologue-v1\n", "1\n" if has_header else "0\n"]
+        for sym in sorted(symbols):
+            parts.append(ModuleUnitCompiler._fact_row((sym,)))
+        return hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
+
+    def accepts_seed_prologue(self, group: str, record: ModuleUnitRecord, headers: Mapping[str, str]) -> bool:
+        """A closed seed with no program header must still have no program symbol references."""
+        if group not in self.closed_groups or record.uses_program_header or record.defines_entry:
+            return False
+        if record.declaration_table != self._closed_prologue_digest(False, frozenset()):
+            return False
+        symbols = self.program_header_symbols
+        if not symbols.isdisjoint(IROptimizer.identifier_tokens(record.text)):
+            return False
+        return all(
+            headers[name] and symbols.isdisjoint(IROptimizer.identifier_tokens(headers[name]))
+            for name, *_ in record.headers
+        )
 
     def prologue_digest(self) -> str:
         """64-hex digest of program-wide prologue state (directives, native header table, program header symbols)."""
@@ -2615,7 +2651,8 @@ class ModularHeaderIndex:
             if gd.is_static:
                 continue
             if gd.name not in provided[7]:
-                header_mod.global_decls.append(copy.copy(gd))
+                # Header emission reads the full declarator as extern and skips its initializer.
+                header_mod.global_decls.append(gd)
                 provided[7].add(gd.name)
 
         if unit.gpu_descriptors:
@@ -2692,11 +2729,18 @@ class ModularHeaderIndex:
             tokens.update(SharedDeclarations._referenced((item.c_type, item.array_size)))
         return tokens
 
+    @staticmethod
+    def _needs_gpu_driver(header_mod: IRModule, tokens: set[str]) -> bool:
+        """A dispatch signature can name driver records without owning a kernel."""
+        return bool(header_mod.gpu_descriptors) or any(IROptimizer._spells_gpu_driver_record(tok) for tok in tokens)
+
     def header_is_pure(self, header_mod: IRModule, is_empty: bool, group: str) -> bool:
         """Whether a group header has no native includes, no user macros, and no unit-program.h dependency."""
-        if is_empty or self.freestanding or header_mod.gpu_descriptors:
+        if is_empty or self.freestanding:
             return False
         tokens = self._header_referenced_tokens(header_mod)
+        if self._needs_gpu_driver(header_mod, tokens):
+            return False
         if self.has_program_header and (tokens & self.program_header_symbols):
             return False
         if group in self.closed_groups:
@@ -2860,7 +2904,7 @@ class ModularHeaderIndex:
         preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
         if not self.freestanding:
             preproc.append(IRInclude(header=self.RUNTIME_HEADER, is_system=False))
-            if header_mod.gpu_descriptors:
+            if self._needs_gpu_driver(header_mod, tokens):
                 preproc.append(IRInclude(header=GpuLowerer.DRIVER_HEADER, is_system=False))
             if tokens & {
                 "pthread_t",
@@ -3333,7 +3377,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v7")
+        cls._append_key_field(digest, "m4-headers-v8")
         cls._append_key_field(digest, "m4-native-owners-v1")
         cls._append_key_field(digest, "m4-runtime-visitors-v1")
         cls._append_key_field(digest, "m5-module-roots-v1")
@@ -4217,9 +4261,13 @@ class ModuleUnitCompiler:
                     != NativeLinkPlan.module_fragment(self.unit_name(state_name), state.record.text, state.record.kept)
                 ):
                     state.record = None
-                if state.record is not None and state.record.declaration_table != header_index.group_prologue_digest(
-                    name
-                ):
+                check_seed = (
+                    state.record is not None
+                    and state.record.declaration_table != header_index.group_prologue_digest(name)
+                )
+                # Effect checks can require real bodies while the exact closed
+                # unit is still reusable after that analysis.
+                if check_seed and (name not in header_index.closed_groups or state.has_fragments):
                     state.record = None
                 if (
                     state.record is not None
@@ -4235,6 +4283,12 @@ class ModuleUnitCompiler:
                     state.record = None
                 if state.record is not None and not ModularHeaderIndex.load_cached_headers(
                     state.record, store, input_path, header_texts
+                ):
+                    state.record = None
+                if (
+                    state.record is not None
+                    and check_seed
+                    and not header_index.accepts_seed_prologue(name, state.record, header_texts)
                 ):
                     state.record = None
                 if state.record is None and state.has_fragments:
@@ -4265,8 +4319,13 @@ class ModuleUnitCompiler:
                 active = self._active_states(states)
                 to_lower = [state for state in active if state.record is None and not state.stale]
                 if to_lower:
-                    if prebuilt_shards and any(state.base_group in prebuilt_shards for state in to_lower):
-                        raise PrebuiltMiss
+                    if prebuilt_shards:
+                        missing = [state for state in to_lower if state.base_group in prebuilt_shards]
+                        if missing:
+                            if profile is not None:
+                                for state in missing:
+                                    profile[f"prebuilt-stdlib-miss={self.unit_name(state.name)}"] = 0.0
+                            raise PrebuiltMiss(frozenset(state.base_group for state in missing))
                     self._lower_groups(self._pool(local, lowering, header_index, options, len(to_lower)), to_lower)
                     lowered.update(state.name for state in to_lower)
                 stale = [state for state in active if state.stale]

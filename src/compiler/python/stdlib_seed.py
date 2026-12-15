@@ -40,6 +40,11 @@ PORTABLE_EXPORTS = (
 UNIT_ONLY_EXPORTS = ("Crypto.Hash.Fnv1a32", "UI.Canvas.Semantics", "UI.Canvas.Text")
 
 
+# These public entry points reach native bindings. The SDK can still
+# publish complete syntax for the ordinary modules in their import graphs.
+INTERFACE_ROOTS = ("Media.DSP", "UI.Native", "UI.Native.IMaterialView", "UI.Native.IRecycledRows")
+
+
 class StdlibSeed:
     """Build the portable stdlib cache for both runtimes and publish it once."""
 
@@ -63,7 +68,9 @@ class StdlibSeed:
         return "".join(imports) + "int main() { return 0; }\n", owners
 
     @staticmethod
-    def seed_entries(cache: Path, owners: dict[str, str]) -> dict[str, ModuleUnitArtifacts]:
+    def seed_entries(
+        cache: Path, owners: dict[str, str], *, interfaces_only: bool = False
+    ) -> dict[str, ModuleUnitArtifacts]:
         """Keep only the requested owners and their verified header, interface and summary blobs."""
         store = ModuleUnitStore(AtomicFileStore(), CompilerCache.MAX_ENTRY_BYTES)
         entries = {}
@@ -77,6 +84,8 @@ class StdlibSeed:
             if entry is None:
                 raise ValueError(f"invalid module payload {key}")
             kind = entry.record
+            if interfaces_only and kind not in (PrebuiltStdlib.INTERFACE_KIND, ModularGroupRecord.BTRI_KIND):
+                raise ValueError(f"unexpected stdlib interface payload {key}")
             if kind == PrebuiltStdlib.KIND:
                 text = entry.text[128:]
                 if entry.text[:64] != hashlib.sha256(text.encode()).hexdigest():
@@ -138,7 +147,14 @@ class StdlibSeed:
 
     @classmethod
     def compile_seed(
-        cls, out: Path, source: Path, destination: Path, owners: dict[str, str], flags: tuple[str, ...]
+        cls,
+        out: Path,
+        source: Path,
+        destination: Path,
+        owners: dict[str, str],
+        flags: tuple[str, ...],
+        *,
+        interfaces_only: bool = False,
     ) -> None:
         home = out / "share/btrc"
         # The compiler opens private caches without following symlink ancestors.
@@ -147,9 +163,10 @@ class StdlibSeed:
         with tempfile.TemporaryDirectory(dir=temp_root) as temporary:
             work = Path(temporary)
             cache = work / "cache"
-            subprocess.run(
-                [
-                    out / "bin/btrcc",
+            if interfaces_only:
+                arguments = ["--seed-stdlib-interfaces", source]
+            else:
+                arguments = [
                     "--strict-imports",
                     *flags,
                     "--module-units",
@@ -162,7 +179,9 @@ class StdlibSeed:
                     source,
                     "-o",
                     work / "program.c",
-                ],
+                ]
+            subprocess.run(
+                [out / "bin/btrcc", *arguments],
                 cwd=home,
                 env={
                     "PATH": os.environ["PATH"],
@@ -174,9 +193,14 @@ class StdlibSeed:
                 },
                 check=True,
             )
-            for key, entry in cls.seed_entries(cache, owners).items():
+            entries = cls.seed_entries(cache, owners, interfaces_only=interfaces_only)
+            if interfaces_only and not entries:
+                raise ValueError("empty stdlib interface seed")
+            for key, entry in entries.items():
                 directory = destination / key
                 if directory.exists():  # Both runtimes share content-addressed blobs.
+                    if interfaces_only and (directory / "unit.c").read_bytes() != entry.text.encode():
+                        raise ValueError(f"conflicting stdlib interface payload {key}")
                     continue
                 directory.mkdir()
                 names = ["record.txt", "unit.c"]
@@ -205,8 +229,15 @@ class StdlibSeed:
             with tempfile.TemporaryDirectory(dir=out) as stage:
                 destination = Path(stage) / "modules-v1"
                 destination.mkdir()
-                cls.compile_seed(out, source, destination, owners, ())
-                cls.compile_seed(out, source, destination, owners, ("--batch-runtime",))
+                # Realtime analysis changes the shard key and can change
+                # bounded-loop lowering. Build both keys with the compiler.
+                for roots in ("", "@realtime int seedTick() { return 0; }\n"):
+                    if roots:
+                        source.write_text(program + roots)
+                    for flags in ((), ("--batch-runtime",)):
+                        cls.compile_seed(out, source, destination, owners, flags)
+                source.write_text("".join(f"import Library.{name};\n" for name in INTERFACE_ROOTS))
+                cls.compile_seed(out, source, destination, {}, (), interfaces_only=True)
                 seed = home / "prebuilt"
                 seed.mkdir()
                 destination.rename(seed / "modules-v1").chmod(0o555)

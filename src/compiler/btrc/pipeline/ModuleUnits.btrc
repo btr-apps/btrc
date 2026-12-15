@@ -1337,13 +1337,17 @@ class ModularHeaderIndex {
 		return self.sortGroupsByRank(foundGroups.keys());
 	}
 
-	private class bool plainDeclaration(Node decl) {
+	private class bool hasPlainPrologue(Node decl) {
 		if (decl.kind == NK_IMPORT_DECL) { return true; }
 		if (decl.kind == NK_STRUCT_DECL || decl.kind == NK_ENUM_DECL) { return decl.decorators().length == 0; }
 		if (decl.kind == NK_FUNCTION_DECL) { return decl.bodyNode != null && decl.decorators().length == 0 && decl.gpu == null && decl.dspMode.isEmpty() && !decl.isUi; }
-		if (decl.kind != NK_CLASS_DECL || decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty()) { return false; }
+		if (decl.kind != NK_CLASS_DECL && decl.kind != NK_INTERFACE_DECL) { return false; }
+		if (decl.genericValueParams().length > 0 || decl.parent != null || decl.decorators().length > 0) { return false; }
+		bool templateType = decl.genericParams().length > 0;
+		if (decl.kind == NK_INTERFACE_DECL) { return templateType; }
+		if ((!templateType && decl.interfaces().length > 0) || decl.isAspect || decl.isUi || !decl.dspMode.isEmpty()) { return false; }
 		for member in decl.members() {
-			if (member.kind == NK_METHOD_DECL && (member.genericParams().length > 0 || member.genericValueParams().length > 0 || member.decorators().length > 0 || member.gpu != null)) { return false; }
+			if (member.kind == NK_METHOD_DECL && ((!templateType && member.genericParams().length > 0) || member.genericValueParams().length > 0 || member.decorators().length > 0 || member.gpu != null || !member.dspMode.isEmpty() || member.isUi)) { return false; }
 		}
 		return true;
 	}
@@ -1352,6 +1356,7 @@ class ModularHeaderIndex {
 		FeSourcePathPolicy paths = FeSourcePathPolicy();
 		Map<string, string> typeOwner = {};
 		Map<string, bool> ambient = {};
+		Map<string, bool> templates = {};
 		for path in resolved.nativeModuleDigests.keys() { ambient.put(groups.groupOfIdentity(paths.identity(path)), true); }
 		for decl in program.declarations() {
 			string key = AstIdentity.key(decl);
@@ -1371,7 +1376,8 @@ class ModularHeaderIndex {
 			if (owner.isEmpty() || !self.groupSymbols.has(owner)) { continue; }
 			if (hostedAbi.compilerStdlibNode(decl)) {
 				self.stdlibGroups.put(owner, true);
-				if (nativeImp != null || !ModularHeaderIndex.plainDeclaration(decl)) { ambient.put(owner, true); }
+				if (nativeImp != null || !ModularHeaderIndex.hasPlainPrologue(decl)) { ambient.put(owner, true); }
+				else if ((decl.kind == NK_CLASS_DECL || decl.kind == NK_INTERFACE_DECL) && decl.genericParams().length > 0) { templates.put(owner, true); }
 			} else { ambient.put(owner, true); }
 			/* A C header owns its raw declarations. The binding module only
 			 * emits adapters, already indexed by indexNativeBindings. A transitive
@@ -1457,13 +1463,19 @@ class ModularHeaderIndex {
 		/* Groups are in dependency order. A mixed SCC, native binding, source
 		 * directive or unclassified dependency keeps the full program prologue. */
 		if (self.strictImports && self.stdlibArchive == null) {
+			/* Template owners can acquire app types at instantiation. Preserve
+			 * their full prologue without passing unrelated app directives to
+			 * a concrete caller that uses only stdlib declarations. */
+			Map<string, bool> plain = {};
 			for group in self.groupOrder {
 				if (!self.stdlibGroups.has(group) || ambient.has(group)) { continue; }
 				bool closed = true;
 				for dep in self.directDeps.get(group) {
-					if (!self.closedGroups.has(dep)) { closed = false; break; }
+					if (!plain.has(dep)) { closed = false; break; }
 				}
-				if (closed) { self.closedGroups.put(group, true); }
+				if (!closed) { continue; }
+				plain.put(group, true);
+				if (!templates.has(group)) { self.closedGroups.put(group, true); }
 			}
 		}
 
@@ -1530,15 +1542,34 @@ class ModularHeaderIndex {
 	public string groupPrologueDigest(string group, string programDigest = "") {
 		if (!self.closedGroups.has(group)) { return programDigest.isEmpty() ? self.prologueDigest() : programDigest; }
 		if (self.closedDigest.isEmpty()) {
-			StringBuilder buf = StringBuilder();
-			buf.append("btrc-m5-closed-prologue-v1\n");
-			buf.append(self.hasProgramHeader ? "1\n" : "0\n");
-			Vector<string> syms = self.programHeaderSymbols.keys();
-			syms.sort();
-			for sym in syms { ModuleUnitCompiler.appendKeyField(buf, sym); }
-			self.closedDigest = BtrccFastDigest.digest(buf.toString());
+			self.closedDigest = ModularHeaderIndex.closedPrologueDigest(self.hasProgramHeader, self.programHeaderSymbols.keys());
 		}
 		return self.closedDigest;
+	}
+
+	private class string closedPrologueDigest(bool hasHeader, Vector<string> symbols) {
+		StringBuilder buf = StringBuilder();
+		buf.append("btrc-m5-closed-prologue-v1\n");
+		buf.append(hasHeader ? "1\n" : "0\n");
+		symbols.sort();
+		for sym in symbols { ModuleUnitCompiler.appendKeyField(buf, sym); }
+		return BtrccFastDigest.digest(buf.toString());
+	}
+
+	/* A concrete, closed seed built without a program header can cross into
+	 * a program with one only if neither its C nor any of its own headers
+	 * refers to a new program symbol. Check members and forward types too. */
+	public bool acceptsSeedPrologue(string group, ModuleUnitRecord record, Map<string, string> headers) {
+		if (!self.closedGroups.has(group) || record.usesProgramHeader || record.textDeferred || record.definesEntry) { return false; }
+		if (record.declarationTable != ModularHeaderIndex.closedPrologueDigest(false, [])) { return false; }
+		Map<string, bool> hits = {};
+		RuntimeReferenceCollector.collectIdentifiers(record.text, hits, self.programHeaderSymbols);
+		for header in record.headers {
+			string text = headers.get(header.name);
+			if (text.isEmpty() || hits.length > 0) { return false; }
+			RuntimeReferenceCollector.collectIdentifiers(text, hits, self.programHeaderSymbols);
+		}
+		return hits.length == 0;
 	}
 
 	public string prologueDigest() {
@@ -1693,14 +1724,8 @@ class ModularHeaderIndex {
 		for gd in unit.globalDecls {
 			if (gd.isStatic) { continue; }
 			if (!provided.get(7).has(gd.name)) {
-				IRGlobalDecl copied = IRGlobalDecl(gd.cType, gd.name);
-				copied.arraySize = gd.arraySize;
-				copied.isUnsizedArray = gd.isUnsizedArray;
-				copied.isStatic = false;
-				copied.isExtern = gd.isExtern;
-				copied.isVolatile = gd.isVolatile;
-				copied.effectiveIsVolatile = gd.effectiveIsVolatile;
-				headerMod.globalDecls.push(copied);
+				/* Header emission reads the full declarator as extern and skips its initializer. */
+				headerMod.globalDecls.push(gd);
 				provided.get(7).put(gd.name, true);
 			}
 		}
@@ -1766,9 +1791,17 @@ class ModularHeaderIndex {
 		return ModularExtractedHeader(headerMod, provided, headerExported, isEmpty);
 	}
 
+	/* A dispatch signature can name driver records without owning a kernel. */
+	class bool needsGpuDriver(IRModule headerMod, Map<string, bool> tokens) {
+		if (headerMod.gpuDescriptors.length > 0) { return true; }
+		for tok in tokens.keys() { if (IROptimizer.spellsGpuDriver(tok)) { return true; } }
+		return false;
+	}
+
 	public bool headerIsPure(IRModule headerMod, bool isEmpty, string group) {
-		if (isEmpty || headerMod.gpuDescriptors.length > 0) { return false; }
+		if (isEmpty) { return false; }
 		Map<string, bool> tokens = ModularHeaderIndex.headerReferencedTokens(headerMod);
+		if (ModularHeaderIndex.needsGpuDriver(headerMod, tokens)) { return false; }
 		if (self.hasProgramHeader) {
 			for tok in tokens.keys() { if (self.programHeaderSymbols.has(tok)) { return false; } }
 		}
@@ -1960,7 +1993,7 @@ class ModularHeaderIndex {
 		}
 		if (tokens.has("jmp_buf") || tokens.has("sigjmp_buf")) { extraSysMap.put("setjmp.h", true); }
 		Vector<IRPreprocessorDecl> preproc = [IRPreprocessorDecl.include(ModularHeaderIndex.runtimeHeader(), false)];
-		if (headerMod.gpuDescriptors.length > 0) { preproc.push(IRPreprocessorDecl.include(GpuLowerer.driverHeader(), false)); }
+		if (ModularHeaderIndex.needsGpuDriver(headerMod, tokens)) { preproc.push(IRPreprocessorDecl.include(GpuLowerer.driverHeader(), false)); }
 		Vector<string> sortedSys = extraSysMap.keys();
 		sortedSys.sort();
 		for hdr in sortedSys { preproc.push(IRPreprocessorDecl.include(hdr, true)); }
@@ -2586,7 +2619,7 @@ class ModularUnitSnapshot {
 /* The finished units of one module-unit compile and how they were made. */
 /// Holds the final emitted primary unit, secondary units, paths, and reuse diagnostics.
 class ModuleUnitBuild {
-	public bool prebuiltMiss = false;
+	public Map<string, bool> missingPrebuilt = {};
 	public Vector<string> moduleRoots = [];
 	public string primary = "";
 	public Vector<string> units = [];
@@ -3155,7 +3188,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
-		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v7");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v8");
 		ModuleUnitCompiler.appendKeyField(digest, "m4-native-owners-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m4-runtime-visitors-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
@@ -4928,7 +4961,10 @@ class ModuleUnitCompiler {
 					}
 					state.stored = state.record != null;
 					ModuleUnitRecord? loaded = state.record;
-					if (loaded != null && loaded.declarationTable != headerIndex.groupPrologueDigest(name)) {
+					bool checkSeed = loaded != null && loaded.declarationTable != headerIndex.groupPrologueDigest(name);
+					/* Effect checks can require real bodies while the exact closed
+					 * unit is still reusable after that analysis. */
+					if (checkSeed && (!headerIndex.closedGroups.has(name) || state.hasFragments)) {
 						state.record = null;
 						state.stored = false;
 						loaded = null;
@@ -4952,7 +4988,7 @@ class ModuleUnitCompiler {
 							}
 						}
 					}
-					if (loaded != null && !ModularHeaderIndex.loadCachedHeaders(loaded, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred)) {
+					if (loaded != null && (!ModularHeaderIndex.loadCachedHeaders(loaded, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred) || (checkSeed && !headerIndex.acceptsSeedPrologue(name, loaded, headerTexts)))) {
 						state.record = null;
 						state.stored = false;
 					}
@@ -4980,11 +5016,14 @@ class ModuleUnitCompiler {
 			if (input.prebuiltShards.length > 0) {
 				for state in toLower {
 					if (input.prebuiltShards.has(state.baseGroup)) {
-						IWorkerPool? pool = self.workerPool;
-						if (pool != null) { pool.terminate(); self.workerPool = null; }
-						build.prebuiltMiss = true;
-						return build;
+						build.missingPrebuilt.put(state.baseGroup, true);
+						if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note("prebuilt-stdlib-miss=" + ModuleUnitCompiler.unitName(state.name)); }
 					}
+				}
+				if (build.missingPrebuilt.length > 0) {
+					IWorkerPool? pool = self.workerPool;
+					if (pool != null) { pool.terminate(); self.workerPool = null; }
+					return build;
 				}
 			}
 			if (toLower.length > 0) { self.lowerGroups(self.pool(local, headerIndex, toLower.length), toLower, lowered); }

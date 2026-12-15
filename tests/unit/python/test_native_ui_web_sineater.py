@@ -347,6 +347,9 @@ globalThis.window = {{
 
 // Initialize JS helpers
 btrcJsInstallStyles();
+btrcJsInstallControlStyles();
+assert.ok(head.children.some(style => style.textContent.includes(".btrc-menubar")));
+assert.ok(head.children.some(style => style.textContent.includes("[data-btrc-role=primary]")));
 btrcJsDomInitState();
 btrcJsDomInitListeners();
 btrcJsInstallPickerFsHelpers();

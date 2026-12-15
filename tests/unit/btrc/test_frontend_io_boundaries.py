@@ -350,7 +350,10 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
     second_source = 'import Library.Mutable;\n#include "isolated.btrc"\nint secondValue;\n'
     refreshed_module = "class AfterRefresh { }\n"
     manifest = stdlib_path / "btrc.toml"
-    original = 'manifest-version = 1\n[package]\nname = "Original"\n'
+    original = (
+        'manifest-version = 1\n[package]\nname = "Original"\nexports = ["Mutable"]\n'
+        '[[native.defines]]\nname = "MODE"\nvalue = "1"\n'
+    )
     changed = original.replace("Original", "Modified")
     program.write_text(
         f"import {json.dumps(str(stage))};\n"
@@ -363,6 +366,15 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
         f"    FeStdlibRepository stdlib = FeStdlibRepository({json.dumps(str(stdlib_path))}, sourceFiles);\n"
         f"    string manifest = {json.dumps(str(manifest))};\n"
         "    if (FileSystem.isFile(manifest)) {\n"
+        "        string text = sourceFiles.readRequired(manifest);\n"
+        "        string root = stdlib.directory();\n"
+        "        var deferred = FePackageManifestParser(text, manifest, root).parse(true);\n"
+        "        if (deferred.nativeBlocks.length != 1 || deferred.finisher == null) { return 12; }\n"
+        "        var parsed = FePackageManifestParser(text, manifest, root).parse(false, deferred);\n"
+        "        if (parsed != deferred || parsed.nativeBlocks.length != 0 || parsed.finisher != null) { return 13; }\n"
+        "        parsed.ensureFinished();\n"
+        '        if (parsed.nativeDeclarations.length != 1 || parsed.nativeDeclarations.get(0).value != "MODE") { return 14; }\n'
+        "        if (parsed.exportPaths(root).length != 1 || parsed.exportedModules.length != 1) { return 15; }\n"
         "        var discovery = stdlib.importPolicy();\n"
         '        if (discovery.manifestName(manifest) != "Original") { return 6; }\n'
         "        var graph = stdlib.importPolicy(null, discovery);\n"

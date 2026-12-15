@@ -85,6 +85,7 @@ from tests.unit.python.test_native_c_completions import (
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "modules"
 C_COMPILER = host_c_compiler()
+_CALL_SITE_UNIT = ModuleUnitCompiler.unit_name(str(ROOT / "src/stdlib/Core/AOP/CallSite.btrc"))
 
 
 def test_groups_merge_import_cycles_and_reciprocal_includes(tmp_path):
@@ -520,7 +521,17 @@ def test_module_cache_distinguishes_output_destinations(
     warm, warm_primary, warm_units = build(configurations[1], root / "shared-cache")
     clean, clean_primary, clean_units = build(configurations[1], root / "fresh-cache")
     assert first == clean == (17, 0)
-    assert len(warm_units) == len(clean_units) == 4
+    owners = {
+        "unit-runtime",
+        ModuleUnitCompiler.unit_name(str(source)),
+        ModuleUnitCompiler.unit_name(str(root / "Leaf.btrc")),
+        ModuleUnitCompiler.unit_name(str(ROOT / "src/stdlib/Core/Time/Timer.btrc")),
+    }
+    # Release builds emit complete portable groups for linker GC. Debug
+    # builds retain the source-reachable groups and their destination lines.
+    if not debug:
+        owners.add(_CALL_SITE_UNIT)
+    assert sorted(name.removesuffix(".c") for name in clean_units) == sorted(owners)
     assert warm_primary == clean_primary
     assert warm_units == clean_units
     assert warm == ((17, 0) if debug else (0, 17))
@@ -1111,8 +1122,11 @@ def test_module_enum_declarations_match_their_owning_group_order(tmp_path, reque
         suffix = "_Tag" if rich else ""
         assert [name for name, _body in main_declarations] == [f"LocalKind{suffix}"]
         assert [name for name, _body in shared_declarations] == [f"SharedKind{suffix}"]
-        assert f'#include "{shared_header.name}"' in main_header.read_text()
+        # Only main's body uses SharedKind. Its public header stays independent.
+        include = f'#include "{shared_header.name}"'
+        assert include not in main_header.read_text()
         main_unit = next(path for path in sources if ".unit-Main-" in path.name)
+        assert main_unit.read_text().count(include) == 1
         assert re.findall(enum_pattern, main_unit.read_text(), re.M) == []
         for mode in ("strict", "sanitized"):
             native_compiler = sanitizer.command if mode == "sanitized" else C_COMPILER
@@ -1453,7 +1467,13 @@ int buildCycle() {
     "Main.btrc": """import ./Build.btrc;
 import ./Model/Node.btrc;
 
+CallSite cycleSite() {
+	return new CallSite("", "buildCycle", "buildCycle");
+}
+
 int main() {
+	CallSite site = cycleSite();
+	site.proceed();
 	int built = buildCycle();
 	print(f"{built} {nodeCount}");
 	return 0;
@@ -1467,7 +1487,9 @@ def test_module_units_emit_the_whole_program_functions(compiler: str, tmp_path, 
 
     `Build` holds a `Vector<Node>` whose specialization it does not lower; the
     descriptor it builds must still name the visitor, as a whole-program build
-    does, so every function body matches and the cycle is reclaimed.
+    does, so every function body matches and the cycle is reclaimed. Exercise
+    CallSite too, so whole-program pruning retains the complete prelude class
+    emitted by a modular release build.
     """
     if compiler == "python":
         command = [sys.executable, "-m", "src.compiler.python.main"]
@@ -1507,7 +1529,7 @@ def test_module_units_emit_the_whole_program_functions(compiler: str, tmp_path, 
     whole = build(tmp_path.resolve() / "whole")
     units = build(tmp_path.resolve() / "units", "--module-units", "--jobs", "2")
     bodies = _function_bodies(path.read_text() for path in units)
-    assert "buildCycle" in bodies
+    assert {"buildCycle", "CallSite_new", "CallSite_proceed", "__btrc_string_retain"} <= bodies.keys()
     assert bodies == _function_bodies(path.read_text() for path in whole)
     if C_COMPILER is None:
         pytest.skip("module-unit execution needs a C compiler")
@@ -1765,11 +1787,11 @@ def _c_source_includes(text: str) -> list[str]:
     return [line for line in text.split("\n") if line.startswith("#include") and line.endswith('helper.c"')]
 
 
-def test_every_unit_carries_the_whole_directive_list_in_source_order(compiler: str, tmp_path, request):
-    """A `#define` / `#include` pair split across groups keeps its order in every unit.
+def test_application_directives_keep_source_order_outside_closed_stdlib_units(compiler: str, tmp_path, request):
+    """A `#define` / `#include` pair split across groups keeps its source order.
 
-    Each unit, the runtime unit included, carries the whole program's directive
-    list in source order, so it compiles as strict C11 and the program runs.
+    The runtime and application units carry the full directive list. The
+    closed CallSite group stays independent of the application's macros.
     Macros are never deduplicated, identical includes are, and an imported C
     source stays in its own group's unit. A warm build after a directive edit
     equals a cold one.
@@ -1810,8 +1832,11 @@ def test_every_unit_carries_the_whole_directive_list_in_source_order(compiler: s
         return {path.name: path.read_text() for path in sorted(output.glob("p*.c"))}
 
     def check(texts: dict[str, str], whole: str, directives: tuple[str, ...]) -> None:
+        closed = f"p.{_CALL_SITE_UNIT}.c"
+        assert closed in texts
         for name, text in texts.items():
-            assert _source_directives(text, directives) == list(directives), name
+            expected = [] if name == closed else list(directives)
+            assert _source_directives(text, directives) == expected, name
         # Only Probe's unit includes the C source, at its place in the whole list.
         including = [name for name, text in texts.items() if _c_source_includes(text)]
         assert len(including) == 1 and ".unit-Probe-" in including[0], including
@@ -1827,12 +1852,13 @@ def test_every_unit_carries_the_whole_directive_list_in_source_order(compiler: s
     assert len([name for name in units if ".unit-" in name]) >= 3
     check(units, whole["p.c"], _DIRECTIVES)
 
-    # Every key covers the directive text: a warm build after a directive edit
-    # gives the same C as a cold build.
+    # A directive edit must preserve the closed unit and rebuild the others
+    # exactly as a cold build does.
     main = source / "Main.btrc"
     main.write_text(main.read_text().replace("#define MAIN_OFFSET 10", "#define MAIN_OFFSET 20"))
     warm = build(root / "warm", root / "cache", "--module-units")
     assert warm == build(root / "cold", root / "cold-cache", "--module-units")
+    assert {name for name, text in warm.items() if units[name] == text} == {f"p.{_CALL_SITE_UNIT}.c"}
     edited = (*_DIRECTIVES[:-1], "#define MAIN_OFFSET 20")
     check(
         warm,
@@ -4408,7 +4434,7 @@ def test_native_headers_follow_code_references(compiler, tmp_path, request, refe
 
 @pytest.mark.parametrize("explicit_headers", [False, True])
 def test_runtime_headers_follow_live_unit_dependencies(compiler: str, tmp_path, request, explicit_headers):
-    """Derived headers stay with their live uses; source includes stay in every unit."""
+    """Source includes reach the app, while a closed stdlib group derives its own runtime includes."""
     workspace = _Workspace(tmp_path.resolve())
     (workspace.modules / "Leaf.btrc").write_text("int leaf() { return 7; }\n")
     (workspace.modules / "Work.btrc").write_text(
@@ -4450,12 +4476,14 @@ def test_runtime_headers_follow_live_unit_dependencies(compiler: str, tmp_path, 
     assert ran.returncode == 0, ran.stderr
     leaf = next(text for name, text in units.items() if ".unit-Leaf-" in name)
     work = next(text for name, text in units.items() if ".unit-Work-" in name)
+    closed = f"program.{_CALL_SITE_UNIT}.c"
     for header in ("setjmp.h", "stdatomic.h"):
         include = f"#include <{header}>"
         assert (include in leaf) == explicit_headers, (compiler, header, leaf)
         assert (include in work) == (explicit_headers or header != "setjmp.h")
+        assert units[closed].count(include) == (1 if header == "stdatomic.h" else 0)
         if explicit_headers:
-            assert all(include in text for text in units.values())
+            assert all(include in text for name, text in units.items() if name != closed)
 
 
 @pytest.mark.parametrize("jobs", [1, 2])
@@ -6229,12 +6257,16 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
         ]
 
     ordinary, _ = build("ordinary", summaries=False)
-    # Modular analysis shares content-addressed summary files. Only an
-    # explicit request may publish a generation or its input indexes.
-    ordinary_records = _summary_records(cache)
-    assert set(ordinary_records.values()) == {"summary-file-v5"}
+    # Ordinary modular analysis writes its own summary blobs. Only an
+    # explicit request may publish the exported generation or input indexes.
+    assert not _summary_records(cache)
+    ordinary_records = {p: p.read_bytes() for p in records("group-summary-v2")}
+    assert len(ordinary_records) == 2
     cold = build("cold", counts=(2, 0))
-    assert ordinary_records.keys() <= _summary_records(cache).keys()
+    assert ordinary_records == {p: p.read_bytes() for p in records("group-summary-v2")}
+    assert sorted(base64.b64decode(data, validate=True) for data in ordinary_records.values()) == sorted(
+        data for name, data in cold[1].items() if name != "program.bts"
+    )
     assert cold[0] == ordinary
     assert build("warm", hit=True) == cold
     assert build("checked", check=True) == cold

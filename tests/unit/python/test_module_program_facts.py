@@ -196,7 +196,8 @@ def test_module_edits_invalidate_shared_cache_dependencies(
         affected = {str(leaf)}
     else:
         leaf.write_text(original.replace("value = 3", "value = 4"))
-        affected = {str(leaf), str(main), str(tmp_path / "Middle.btrc")}
+        # Middle omits the argument. Main calls answer() with an unchanged signature.
+        affected = {str(leaf), str(tmp_path / "Middle.btrc")}
     changed = build(consumer, "changed", warm["records"])
     assert (changed["lowered"], changed["reused"]) == (len(affected), 4 - len(affected))
     new_records = {
@@ -210,7 +211,19 @@ def test_module_edits_invalidate_shared_cache_dependencies(
     fresh = build(consumer, "fresh")
     assert (fresh["lowered"], fresh["reused"]) == (4, 0)
     assert (changed["output"], changed["units"]) == (fresh["output"], fresh["units"])
-    assert _modules(changed["records"]) == {**_modules(cold["records"]), **_modules(fresh["records"])}
+    assert changed["headers"] == fresh["headers"]
+    # A clean build keys Main against the new transitive interface. Scoped
+    # invalidation can retain its old key only with an identical payload.
+    expected = _modules(cold["records"])
+    for key, payload in _modules(fresh["records"]).items():
+        owner = payload[0].splitlines()[1].removeprefix("group\t")
+        if owner in affected:
+            expected[key] = payload
+        elif owner == str(main):
+            assert payload in expected.values()
+        else:
+            assert expected[key] == payload
+    assert _modules(changed["records"]) == expected
     # Returning to the original source reuses its content-addressed entries,
     # including entries written by the other frontend before the edit.
     leaf.write_text(original)

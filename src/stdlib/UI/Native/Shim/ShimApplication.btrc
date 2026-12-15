@@ -9,6 +9,7 @@ import Library.Media.Image;
 import Library.System.Platform;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.DriverBridge;
+import Library.UI.Native.DriverScreenshotFile;
 import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IClipboard;
@@ -350,7 +351,9 @@ class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost, IUIApp
 		return window != null && window.isOpen() && window.focusView(viewId);
 	}
 
-	public bool writeScreenshotPng(string path, Image pixels) { return false; }
+	public bool writeScreenshotPng(string path, Image pixels) {
+		return DriverScreenshotFile.writePng(path, pixels);
+	}
 }
 
 class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetirer, IShimMenuSource, IShimWindowFinder {

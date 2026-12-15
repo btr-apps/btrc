@@ -37,6 +37,12 @@ int main() {
 	if (sourcePaths.normalizeAbsoluteFor("\\Main.btrc", "C:/work/compiler", true) != "C:/Main.btrc") { return 1; }
 	if (sourcePaths.normalizeAbsoluteFor("\\\\server\\share\\folder\\..\\..\\..\\Main.btrc", "C:/ignored", true) != "//server/share/Main.btrc") { return 1; }
 
+	if (!FeSourcePathPolicy.rootOwnsFor("c:/work/src/Main.btrc", "c:/work", true)) { return 1; }
+	if (!FeSourcePathPolicy.rootOwnsFor("C:\\work\\Main.btrc", "C:\\work", true)) { return 1; }
+	if (!FeSourcePathPolicy.rootOwnsFor("C:/Main.btrc", "C:/", true)) { return 1; }
+	if (FeSourcePathPolicy.rootOwnsFor("c:/workshop/Main.btrc", "c:/work", true)) { return 1; }
+	if (FeSourcePathPolicy.rootOwnsFor("/work\\Main.btrc", "/work", false)) { return 1; }
+
 	if (PathTools.joinFor("C:\\base", "C:tail", true) != "C:\\base\\tail") { return 1; }
 	if (PathTools.joinFor("C:\\base", "D:tail", true) != "D:tail") { return 1; }
 	if (PathTools.joinFor("C:", "tail", true) != "C:tail") {

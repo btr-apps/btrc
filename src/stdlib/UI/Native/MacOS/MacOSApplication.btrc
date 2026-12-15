@@ -58,6 +58,8 @@ import Library.UI.Native.MacOS.MacOSGrid;
 import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.UITelemetry;
 import Library.UI.Native.UIAppDriver;
+import Library.UI.Native.DriverBridge;
+import Library.UI.Native.DriverScreenshotFile;
 import Library.UI.Native.MacOS.MacOSComposedCapture;
 import Library.Media.Image;
 import Library.Media.Image.SystemImageDecoder;
@@ -425,7 +427,7 @@ interface IMacOSApplication extends IApplication {
 
 /* Bridges opt-in UIAppDriver commands into MacOSApplication without creating an
  * import cycle with the public GUI facade. Cleared before shutdown completes. */
-class MacOSDriverHost implements IUIAppDriverHost {
+class MacOSDriverHost implements IUIAppDriverHost, IUIAppDriverScreenshotWriter {
 	private MacOSApplication? _application;
 
 	public MacOSDriverHost(MacOSApplication application) { self._application = application; }
@@ -482,6 +484,10 @@ class MacOSDriverHost implements IUIAppDriverHost {
 		var decoded = SystemImageDecoder().decode(encoded, EncodedImageDecodeLimits(134217728, 16384, 16384, 16777216LL));
 		if (!decoded.succeeded()) { return null; }
 		return decoded.image();
+	}
+
+	public bool writeScreenshotPng(string path, Image pixels) {
+		return DriverScreenshotFile.writePng(path, pixels);
 	}
 }
 

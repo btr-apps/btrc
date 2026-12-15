@@ -22,7 +22,7 @@ from src.runtime.link_plan.native_plan import (
     _HeaderNames,
     _ObjectCache,
 )
-from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT, host_c_compiler
+from tests.harness.toolchains import HOST_CLANG, RUN_TIMEOUT, TOOL_TIMEOUT, host_c_compiler
 
 
 @pytest.fixture(params=["preprocessed", "observed"])
@@ -42,6 +42,11 @@ def program(tmp_path, monkeypatch, request):
     if request.param == "preprocessed":
         monkeypatch.setenv("BTRC_NATIVE_OBSERVED_COMPILES", "0")
     else:
+        # Only Clang can report skipped headers while compiling. The custom
+        # runners below must use the same driver as the ordinary build helper.
+        if HOST_CLANG is None:
+            pytest.skip("observed compiles require Clang")
+        monkeypatch.setenv("CC", shlex.quote(HOST_CLANG))
         monkeypatch.delenv("BTRC_NATIVE_OBSERVED_COMPILES", raising=False)
         monkeypatch.setattr(_ObjectCache, "OBSERVED_SLACK_NS", 0)
     plan = tmp_path / "program.link.json"
@@ -307,7 +312,7 @@ def test_changed_environment_misses(program, monkeypatch):
 def test_changed_compiler_misses(program):
     if os.name == "nt":
         pytest.skip("this compiler-wrapper fixture uses a POSIX shell")
-    compiler = host_c_compiler()
+    compiler = [HOST_CLANG] if program.observed else host_c_compiler()
     if compiler is None:
         pytest.skip("a native C compiler is unavailable")
     wrapper = program.tmp / "compiler"

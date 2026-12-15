@@ -159,7 +159,7 @@ int main() {
 	owned.close();
 
 	AudioBlockPool pool = AudioBlockPool(2u, 2u, 4u);
-	struct AudioBlock block;
+	struct PooledAudioBlock block;
 	if (!pool.tryAcquire(&block)) { return 32; }
 	{
 		Span<float> ch0 = pool.asSpan(block, 0u);

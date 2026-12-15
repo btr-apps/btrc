@@ -10,7 +10,7 @@ struct PoolContext {
 
 /* What an audio callback does with a block a loader queued for it. */
 @realtime int playOne(struct PoolContext* context) {
-	struct AudioBlock block;
+	struct PooledAudioBlock block;
 	if (!SPSCQueues.tryPopBorrowed(context->played, &block)) { return -1; }
 	float* left = AudioBlockPools.channel(context->pool, block, 0u);
 	int value = left == null ? -2 : (int)left[0];
@@ -30,7 +30,7 @@ void checkContract() {
 	Expect.isTrue(AudioBlockPools.tryOpen(3u, 2u, 8u, &raw) == AUDIO_BLOCK_POOL_OPENED && raw != null, "open");
 	Expect.intEq((long long)AudioBlockPools.freeBlocks(raw), 3LL, "all free");
 
-	struct AudioBlock blocks[3];
+	struct PooledAudioBlock blocks[3];
 	for (int index = 0; index < 3; index++) {
 		blocks[index].frameCount = 99u;
 		blocks[index].position = 99ULL;
@@ -38,7 +38,7 @@ void checkContract() {
 		Expect.isTrue(blocks[index].frameCount == 0u && blocks[index].position == 0ULL, "acquire clears the description");
 	}
 	Expect.isTrue(blocks[0].index != blocks[1].index && blocks[1].index != blocks[2].index && blocks[0].index != blocks[2].index, "distinct blocks");
-	struct AudioBlock extra;
+	struct PooledAudioBlock extra;
 	extra.index = 77u;
 	Expect.isTrue(!AudioBlockPools.tryAcquire(raw, &extra) && extra.index == 77u, "an empty pool leaves the output alone");
 	Expect.isTrue(!AudioBlockPools.tryAcquire(raw, null) && !AudioBlockPools.tryAcquire(null, &extra), "null arguments");
@@ -74,7 +74,7 @@ void checkContract() {
 
 	/* A realtime callback takes a queued block and returns it to the pool. */
 	struct SPSCQueueStorage* played = null;
-	Expect.isTrue(SPSCQueues.tryOpen(3u, sizeof(struct AudioBlock), &played) == SPSC_QUEUE_OPENED, "queue");
+	Expect.isTrue(SPSCQueues.tryOpen(3u, sizeof(struct PooledAudioBlock), &played) == SPSC_QUEUE_OPENED, "queue");
 	struct PoolContext context = {raw, played};
 	Expect.intEq((long long)playOne(&context), -1LL, "nothing queued");
 	Expect.isTrue(SPSCQueues.tryPushBorrowed(played, &blocks[2]), "queue a block");
@@ -102,12 +102,12 @@ int backOff(int misses) {
 void checkOrderedHandoff() {
 	int total = 60000;
 	AudioBlockPool pool = AudioBlockPool(8u, 2u, 16u);
-	SPSCQueue<AudioBlock> ready = SPSCQueue(8u);
+	SPSCQueue<PooledAudioBlock> ready = SPSCQueue(8u);
 	Thread<int> consumer = spawn(() => {
 			int expected = 0;
 			int misses = 0;
 			while (expected < total) {
-				struct AudioBlock block;
+				struct PooledAudioBlock block;
 				if (!ready.tryPop(&block)) {
 					misses = backOff(misses);
 					continue;
@@ -127,7 +127,7 @@ void checkOrderedHandoff() {
 	int sent = 0;
 	int misses = 0;
 	while (sent < total) {
-		struct AudioBlock block;
+		struct PooledAudioBlock block;
 		if (!pool.tryAcquire(&block)) {
 			misses = backOff(misses);
 			continue;
@@ -156,9 +156,9 @@ void checkSharedRelease() {
 	AudioBlockPool pool = AudioBlockPool(6u, 1u, 4u);
 	MPSCQueue<long long> counts = MPSCQueue(4u);
 	MPSCQueue<long long> sums = MPSCQueue(4u);
-	SPSCQueue<AudioBlock> first = SPSCQueue(4u);
-	SPSCQueue<AudioBlock> second = SPSCQueue(4u);
-	SPSCQueue<AudioBlock> third = SPSCQueue(4u);
+	SPSCQueue<PooledAudioBlock> first = SPSCQueue(4u);
+	SPSCQueue<PooledAudioBlock> second = SPSCQueue(4u);
+	SPSCQueue<PooledAudioBlock> third = SPSCQueue(4u);
 	Atomic<bool> finished = Atomic(false);
 	Atomic<bool>* done = &finished;
 	Thread<int> a = spawn(() => { return releaseWorker(pool, first, counts, sums, done); });
@@ -168,7 +168,7 @@ void checkSharedRelease() {
 	int sent = 0;
 	int misses = 0;
 	while (sent < total) {
-		struct AudioBlock block;
+		struct PooledAudioBlock block;
 		if (!pool.tryAcquire(&block)) {
 			misses = backOff(misses);
 			continue;
@@ -206,12 +206,12 @@ void checkSharedRelease() {
 	Expect.intEq((long long)pool.freeBlocks(), 6LL, "every block came back");
 }
 
-int releaseWorker(AudioBlockPool pool, SPSCQueue<AudioBlock> lane, MPSCQueue<long long> counts, MPSCQueue<long long> sums, Atomic<bool>* done) {
+int releaseWorker(AudioBlockPool pool, SPSCQueue<PooledAudioBlock> lane, MPSCQueue<long long> counts, MPSCQueue<long long> sums, Atomic<bool>* done) {
 	long long count = 0LL;
 	long long sum = 0LL;
 	int misses = 0;
 	while (true) {
-		struct AudioBlock block;
+		struct PooledAudioBlock block;
 		if (!lane.tryPop(&block)) {
 			if (done->load(MemoryOrder.ACQUIRE) && lane.length == 0u) { break; }
 			misses = backOff(misses);

@@ -461,6 +461,34 @@ def test_rotated_cells_cover_irregular_collections_once(count, size):
     assert max(map(len, selected)) - min(map(len, selected)) <= 1
 
 
+def test_wayland_rotates_within_files_and_distributes_partial_blocks():
+    files = {"a": 2, "b": 4, "c": 1, "d": 9, "e": 3}
+    nodes = [f"test_{name}.py::test_value[{i}]" for name, size in files.items() for i in range(size)]
+    parts = [GUIPartition.create(nodes, "wayland", index, 4, HEAD) for index in range(4)]
+    for index, part in enumerate(parts):
+        assert part["schema"] == "btrc.gui-partition/3"
+        assert part == GUIPartition.create(list(reversed(nodes)), "wayland", index, 4, HEAD)
+        assert part["selected"] == sorted(part["selected"])
+    selected = [part["selected"] for part in parts]
+    assert sorted(node for cell in selected for node in cell) == sorted(nodes)
+    assert max(map(len, selected)) - min(map(len, selected)) <= 1
+    for name in files:
+        counts = [sum(node.startswith(f"test_{name}.py::") for node in cell) for cell in selected]
+        assert max(counts) - min(counts) <= 1
+
+
+def test_prior_wayland_receipts_use_the_same_rotation_as_x11_and_macos():
+    nodes = ["a.py::test_other", *NODES]
+    for index in range(4):
+        record = GUIPartition.create(nodes, "wayland", index, 4, HEAD, schema="btrc.gui-partition/2")
+        record["status"] = "passed"
+        expected = GUIPartition.validate(record, "wayland", 4, HEAD)
+        for session in ("x11", "macos"):
+            part = GUIPartition.create(nodes, session, index, 4, HEAD)
+            assert part["schema"] == "btrc.gui-partition/2"
+            assert part["selected"] == expected
+
+
 def test_complete_historical_stride_receipts_remain_verifiable(cells):
     cells, session = cells
     for path in cells.glob("*/partition.json"):

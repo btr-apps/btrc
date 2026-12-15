@@ -59,8 +59,8 @@ int main() {
 	Expect.isTrue(SearchProbe.typeDraft(view), "the active native field editor accepts text");
 	dispatchSearch(editor);
 	Expect.isTrue(search.query() == "ocean" && listener.changes == 0 && search.isClearVisible(), "draft is debounced");
-	search.setFrame(0.0, 0.0, minimum, height);
-	Expect.isTrue(SearchProbe.sameEditor(view), "narrow layout preserves selection and focus");
+	search.setFrame(0.0, 0.0, minimum, height + 12.0);
+	Expect.isTrue(SearchProbe.sameEditor(view), "a taller, narrower row keeps the editor centered at its native height with selection and focus");
 	Expect.isTrue(SearchProbe.clear(view), "native cancel button clears the draft");
 	dispatchSearch(editor);
 	Expect.isTrue(search.query().isEmpty() && !search.isClearVisible() && listener.changes == 1 && listener.last.isEmpty() && listener.submissions == 0, "clear cancels debounce and reports once");

@@ -159,8 +159,7 @@ def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, 
     ).sources
     probe_sources = ProviderSources.fixture(SUITE, "linux-x86_64", "ShellInput.btrc", "WaylandInput.btrc").sources
     sources = [REPO / f"tests/native/gui/toolkit/{name}.c", *shim_sources, *probe_sources]
-    # FakeToolkit.h defines every family, and the linked-in table here uses few.
-    flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable"]
+    flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
     flags += ["-D_GNU_SOURCE", "-DBTRC_SHIM_DISPATCHED=1"]
     includes = [f"-I{native}", f"-I{REPO / 'tests/native/gui/toolkit'}", f"-I{probes / 'shim'}"]
     subprocess.run(

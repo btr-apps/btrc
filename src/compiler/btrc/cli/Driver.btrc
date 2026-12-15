@@ -237,9 +237,19 @@ class BtrccCommandLine {
 		return options;
 	}
 
+	/* Private SDK post-install operation. It never takes compile flags or
+	 * an output path, and cannot turn a compilation into a syntax check. */
+	public bool seedingInterfaces() { return self.arguments.length > 0 && self.arguments.get(0) == "--seed-stdlib-interfaces"; }
+
 	/// Parses all CLI options and returns a `BtrccOptions` record.
 	public BtrccOptions parse() {
 		BtrccOptions options = BtrccOptions();
+		if (self.seedingInterfaces()) {
+			if (self.arguments.length != 2 || self.arguments.get(1).startsWith("-")) { return self.invalid(options, "--seed-stdlib-interfaces requires one import file"); }
+			options.inputIndex = 1;
+			options.moduleUnits = true;
+			return options;
+		}
 		int index = 0;
 		int importMode = 0;
 		int inputIndex = -1;
@@ -3211,6 +3221,12 @@ class BtrccDriver {
 			return self.fail("input file does not exist: " + sourcePath);
 		}
 		string source = self.sourceFiles.readRequired(sourcePath);
+		if (self.commandLine.seedingInterfaces()) {
+			var store = BtrccArtifactCache(runtimePaths.executablePath(), self.sourceFiles, "", null, dataPaths.root, sourcePath);
+			var seedPipeline = CompilerPipeline(grammar, dataPaths.stdlib, self.sourceFiles);
+			seedPipeline.seedStdlibInterfaces(source, sourcePath, options, store);
+			return 0;
+		}
 		BtrccArtifactDigests? artifactDigests = null;
 		if (!options.outputPath.isEmpty()) { artifactDigests = BtrccArtifactDigests(self.artifactDigestProvider); }
 		IBtrccArtifactCache? cache = null;

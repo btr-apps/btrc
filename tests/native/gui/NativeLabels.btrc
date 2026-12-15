@@ -75,6 +75,13 @@ class LabelLayout implements IApplicationWork {
 		label.setText("MMMM");
 		var shortText = labelPixels(self._background);
 		Expect.isTrue(label.text() == "MMMM" && finalGlyphHeight(shortText) > 8 * scale);
+		// A caption that fits on one line must keep the same ink when wrapping
+		// changes. AppKit's single-line drawing mode doubled small glyphs.
+		label.setText("Original  Target  Analyze");
+		label.setFont(9.0);
+		int captionRows = labelInkRows(labelPixels(self._background));
+		label.setWrapping(true);
+		Expect.isTrue(captionRows > 0 && captionRows == labelInkRows(labelPixels(self._background)), "a short caption has the same height in both modes");
 		Expect.isTrue(self._background.detach(label) == label);
 		label.close();
 		label.close();

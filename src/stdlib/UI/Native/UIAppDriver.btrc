@@ -829,6 +829,7 @@ class UIAppDriver {
 	/// Synchronous commands return their JSON reply directly; multi-step timed
 	/// gestures schedule onto the host and return empty string when `asyncAllowed`
 	/// is true (completing via `completeJson` on the final step).
+	/// A synchronous `screenshot` returns success only when its PNG is ready to read.
 	///
 	/// @param requestJson newline-free JSON-RPC command object
 	/// @param asyncAllowed true when running from the live socket driver loop
@@ -958,7 +959,7 @@ class UIAppDriver {
 			var targetWin = windows.get(idx);
 			Image? captured = null;
 			bool asyncDispatched = false;
-			bool writeFailed = false;
+			string writeError = "";
 			/* Pause telemetry and turn watchdogs around synchronous harness capture so
 			 * OS window bitmap readback does not pollute the app's own hitch budgets (#354). */
 			UITelemetry.pauseWatchdog();
@@ -984,12 +985,16 @@ class UIAppDriver {
 #endif
 					}
 					if (!asyncDispatched) {
-						var native = UIAppDriver.nativeHost();
-						if (native != null && !native.writeScreenshotPng(path, captured)) {
-							writeFailed = true;
+						var writer = (IUIAppDriverScreenshotWriter?)host;
+						if (writer == null) {
+							writeError = "synchronous screenshot writer unavailable";
+						} else if (!writer.writeScreenshotPng(path, captured)) {
+							writeError = f"failed to write screenshot PNG to {path}";
 						}
 					}
 				}
+			} catch (string error) {
+				return UIAppDriver.makeErrorReply(reqId, hasId, f"screenshot failed: {error}");
 			} finally {
 				UIWatchdog.leaveBlocking();
 				UIWatchdog.resume();
@@ -1001,8 +1006,8 @@ class UIAppDriver {
 			if (asyncDispatched) {
 				return "";
 			}
-			if (writeFailed) {
-				return UIAppDriver.makeErrorReply(reqId, hasId, "failed to write screenshot PNG");
+			if (!writeError.isEmpty()) {
+				return UIAppDriver.makeErrorReply(reqId, hasId, writeError);
 			}
 			var reply = UIAppDriver.makeOkReply(reqId, hasId);
 			reply.set("path", JSONValue.makeString(path));

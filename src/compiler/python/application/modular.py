@@ -17,7 +17,7 @@ from typing import Any
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.exports import ExportAnalyzer
 from ..analyzer.ownership import OwnershipAnalyzer
-from ..analyzer.program import AnalyzedProgram
+from ..analyzer.program import STRING_CONSTANT_NODES, AnalyzedProgram
 from ..analyzer.reachability import PrebuiltStdlibSource, StdlibReachability
 from ..analyzer.types import TypeIdentity
 from ..backend.c_emitter import CEmitter
@@ -1133,6 +1133,14 @@ class PrebuiltStdlib:
         self.diverges: set[str] = set()
         self.borrow: dict[str, frozenset[int]] = {}
 
+    def covered_by_dsp_root(self, roots: Sequence[tuple[str, str]]) -> bool:
+        """Keep the full DSP context when a root governs any stdlib declaration."""
+        for group in self.stdlib:
+            for path in self.scan.files_by_group[group]:
+                if any(path == root or path.startswith(os.path.join(root, "")) for _, root in roots):
+                    return True
+        return False
+
     @staticmethod
     def _complete(decls: Sequence[Any]) -> bool:
         """True when BTRI holds every node, including the bodies of templates."""
@@ -1257,6 +1265,11 @@ class PrebuiltStdlib:
                 return False
         while pending:
             node = pending.pop()
+            if isinstance(node, STRING_CONSTANT_NODES):
+                continue
+            # Keep jumps and the scopes they cross available for lifetime checks.
+            if isinstance(node, (ast.GotoStmt, ast.LabelStmt)):
+                return False
             if isinstance(node, ast.SizeofType):
                 # sizeof(local) is syntactically ambiguous until name resolution.
                 if node.type.generic_args or node.type.is_array or node.type.pointer_depth:
@@ -1297,7 +1310,6 @@ class PrebuiltStdlib:
                     ast.FieldDecl,
                     ast.EnumValue,
                     ast.SelfExpr,
-                    ast.StringLiteral,
                     ast.NullLiteral,
                     ast.ThrowStmt,
                     ast.IndexExpr,
@@ -1607,7 +1619,12 @@ class PrebuiltStdlib:
         return "\n".join(lines)
 
     def publish(
-        self, store: ModuleUnitStore, record: ModularGroupRecord, key: str, input_path: str | None, shards: int
+        self,
+        store: ModuleUnitStore,
+        record: ModularGroupRecord,
+        records: Mapping[str, ModularGroupRecord],
+        input_path: str | None,
+        shards: int,
     ) -> None:
         if self._context and record.group in self.pending_interfaces:
             receipt = self._interface_key(record.group)
@@ -1627,6 +1644,9 @@ class PrebuiltStdlib:
         if record.has_pruned_bodies or record.needs_foreign_bodies or record.warnings or record.weak_targets:
             return
         if not 1 <= shards <= ModuleUnitCompiler.MAX_GROUP_SHARDS:
+            return
+        key = ModularCompiler.group_analysis_key(self._context, record.group, self.scan, records, False, "")
+        if not key:
             return
         receipt = self._inputs[record.group]
         writer = ModularTextWriter()
@@ -2413,7 +2433,7 @@ class ModularCompiler:
                     store.store_module_unit(akey, ModularGroupRecord.RECORD_KIND, rec.to_text(), input_path)
                 analysis_keys[grp] = akey
                 if prebuilt is not None and not source.qualified_names:
-                    prebuilt.publish(store, rec, akey, input_path, snap.group_shards.get(grp, 0))
+                    prebuilt.publish(store, rec, built_records, input_path, snap.group_shards.get(grp, 0))
 
         gen = ModularGenerationRecord()
         gen.context = context

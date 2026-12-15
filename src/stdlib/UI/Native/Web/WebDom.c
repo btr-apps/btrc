@@ -730,7 +730,17 @@ EM_JS(void, btrcJsInstallStyles, (void), {
 		".btrc-menu-shortcut{margin-left:auto;opacity:0.72;font-size:12px;}" +
 		".btrc-menu-sep{height:1px;margin:4px 8px;background:var(--btrc-border,#d2d2d7);}" +
 		"dialog.btrc-sheet{padding:0;border:none;border-radius:10px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 16px 40px rgba(0,0,0,0.35);overflow:hidden;}" +
-		"dialog.btrc-sheet::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);}" +
+		"dialog.btrc-sheet::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);}";
+	(document.head || document.documentElement).appendChild(st);
+});
+
+EM_JS(void, btrcJsInstallControlStyles, (void), {
+	if (typeof document === "undefined" || document.getElementById("btrc-web-control-styles")) {
+		return;
+	}
+	var st = document.createElement("style");
+	st.id = "btrc-web-control-styles";
+	st.textContent =
 		"[data-btrc-id][hidden]{display:none!important;}" +
 		/* Inline buttons retain their native hit area, font and focus ring.
 		 * Do not restyle an app's explicit borderless or transparent surface. */
@@ -1774,6 +1784,7 @@ EM_JS(void, btrcJsInstallWindowModeInput, (void), {
 
 static void btrcJsDomInit(void) {
 	btrcJsInstallStyles();
+	btrcJsInstallControlStyles();
 	btrcJsDomInitState();
 	btrcJsDomInitListeners();
 	btrcJsInstallWindowModes();
@@ -7479,9 +7490,10 @@ uint64_t btrcWebTelemetryInputEventsReceived(void) { return gWebTel.inputEventsR
 double btrcWebTelemetryDisplayRefreshHz(void) { return gWebTel.displayRefreshHz > 0.0 ? gWebTel.displayRefreshHz : 120.0; }
 
 const char* btrcWebTelemetrySnapshotJson(void) {
-	double presentCopy[BTRC_WEB_TEL_RING_CAP];
-	double gpuExecCopy[BTRC_WEB_TEL_RING_CAP];
-	double nextWaitCopy[BTRC_WEB_TEL_RING_CAP];
+	double samples[BTRC_WEB_TEL_RING_CAP];
+	const size_t presentCount = gWebTel.presentCount;
+	const size_t gpuExecCount = gWebTel.gpuExecCount;
+	const size_t nextWaitCount = gWebTel.nextDrawableWaitCount;
 
 	double presentP50 = 0.0;
 	double presentP95 = 0.0;
@@ -7490,37 +7502,37 @@ const char* btrcWebTelemetrySnapshotJson(void) {
 	double fpsAvg = 0.0;
 	double fps1Low = 0.0;
 	double fps01Low = 0.0;
-	if (gWebTel.presentCount > 0u) {
+	if (presentCount > 0u) {
 		double sum = 0.0;
-		memcpy(presentCopy, gWebTel.presentIntervalsMs, gWebTel.presentCount * sizeof(double));
-		for (size_t i = 0u; i < gWebTel.presentCount; i++) {
-			sum += presentCopy[i];
+		memcpy(samples, gWebTel.presentIntervalsMs, presentCount * sizeof(double));
+		for (size_t i = 0u; i < presentCount; i++) {
+			sum += samples[i];
 		}
-		qsort(presentCopy, gWebTel.presentCount, sizeof(double), btrcWebTelCmpDouble);
-		presentP50 = btrcWebTelPercentile(presentCopy, gWebTel.presentCount, 0.50);
-		presentP95 = btrcWebTelPercentile(presentCopy, gWebTel.presentCount, 0.95);
-		presentP99 = btrcWebTelPercentile(presentCopy, gWebTel.presentCount, 0.99);
-		presentMax = presentCopy[gWebTel.presentCount - 1u];
-		double meanMs = sum / (double)gWebTel.presentCount;
+		qsort(samples, presentCount, sizeof(double), btrcWebTelCmpDouble);
+		presentP50 = btrcWebTelPercentile(samples, presentCount, 0.50);
+		presentP95 = btrcWebTelPercentile(samples, presentCount, 0.95);
+		presentP99 = btrcWebTelPercentile(samples, presentCount, 0.99);
+		presentMax = samples[presentCount - 1u];
+		double meanMs = sum / (double)presentCount;
 		fpsAvg = meanMs > 1e-6 ? (1000.0 / meanMs) : 0.0;
-		fps1Low = btrcWebTelLowTailFps(presentCopy, gWebTel.presentCount, 0.01);
-		fps01Low = btrcWebTelLowTailFps(presentCopy, gWebTel.presentCount, 0.001);
+		fps1Low = btrcWebTelLowTailFps(samples, presentCount, 0.01);
+		fps01Low = btrcWebTelLowTailFps(samples, presentCount, 0.001);
 	}
 
 	double gpuExecP95 = 0.0;
 	double gpuExecMax = 0.0;
-	if (gWebTel.gpuExecCount > 0u) {
-		memcpy(gpuExecCopy, gWebTel.gpuExecMs, gWebTel.gpuExecCount * sizeof(double));
-		qsort(gpuExecCopy, gWebTel.gpuExecCount, sizeof(double), btrcWebTelCmpDouble);
-		gpuExecP95 = btrcWebTelPercentile(gpuExecCopy, gWebTel.gpuExecCount, 0.95);
-		gpuExecMax = gpuExecCopy[gWebTel.gpuExecCount - 1u];
+	if (gpuExecCount > 0u) {
+		memcpy(samples, gWebTel.gpuExecMs, gpuExecCount * sizeof(double));
+		qsort(samples, gpuExecCount, sizeof(double), btrcWebTelCmpDouble);
+		gpuExecP95 = btrcWebTelPercentile(samples, gpuExecCount, 0.95);
+		gpuExecMax = samples[gpuExecCount - 1u];
 	}
 
 	double nextWaitP95 = 0.0;
-	if (gWebTel.nextDrawableWaitCount > 0u) {
-		memcpy(nextWaitCopy, gWebTel.nextDrawableWaitMs, gWebTel.nextDrawableWaitCount * sizeof(double));
-		qsort(nextWaitCopy, gWebTel.nextDrawableWaitCount, sizeof(double), btrcWebTelCmpDouble);
-		nextWaitP95 = btrcWebTelPercentile(nextWaitCopy, gWebTel.nextDrawableWaitCount, 0.95);
+	if (nextWaitCount > 0u) {
+		memcpy(samples, gWebTel.nextDrawableWaitMs, nextWaitCount * sizeof(double));
+		qsort(samples, nextWaitCount, sizeof(double), btrcWebTelCmpDouble);
+		nextWaitP95 = btrcWebTelPercentile(samples, nextWaitCount, 0.95);
 	}
 
 	double displayHz = btrcWebTelemetryDisplayRefreshHz();
@@ -7570,7 +7582,7 @@ const char* btrcWebTelemetrySnapshotJson(void) {
 		fps1Low,
 		fps01Low,
 		(unsigned long long)gWebTel.droppedVsyncs,
-		gWebTel.gpuExecCount,
+		gpuExecCount,
 		gpuExecP95,
 		gpuExecMax,
 		nextWaitP95,

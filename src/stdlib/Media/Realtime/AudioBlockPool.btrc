@@ -10,9 +10,9 @@
 //! played it; or the audio callback acquires blocks, records into them and
 //! queues them for a writer, which releases them.
 //!
-//! The free list is an `MPSCQueue` of block numbers and the samples are one
-//! `OwnedBuffer`. A block travels between threads as an `AudioBlock` value
-//! through an `SPSCQueue<AudioBlock>` or `MPSCQueue<AudioBlock>`.
+//! The free list is an `MPSCQueue` of block numbers. One `OwnedBuffer` holds
+//! all the samples. Threads pass a `PooledAudioBlock` value through an
+//! `SPSCQueue<PooledAudioBlock>` or `MPSCQueue<PooledAudioBlock>`.
 //!
 //! `AudioBlockPools` is the raw boundary for realtime callbacks that keep
 //! only plain data, and `AudioBlockPool` the managed owner for ordinary
@@ -23,15 +23,15 @@
 //!     import Library.Media.Realtime.SPSC;
 //!
 //!     AudioBlockPool pool = AudioBlockPool(4u, 2u, 64u);
-//!     SPSCQueue<AudioBlock> ready = SPSCQueue(4u);
-//!     struct AudioBlock block;
+//!     SPSCQueue<PooledAudioBlock> ready = SPSCQueue(4u);
+//!     struct PooledAudioBlock block;
 //!     if (!pool.tryAcquire(&block)) { return 1; }
 //!     float* left = pool.channel(block, 0u);
 //!     left[0] = 0.25f;
 //!     block.frameCount = 1u;
 //!     block.position = 48000ULL;
 //!     if (!ready.tryPush(block)) { return 1; }
-//!     struct AudioBlock played;
+//!     struct PooledAudioBlock played;
 //!     if (!ready.tryPop(&played) || pool.channel(played, 0u)[0] != 0.25f || played.position != 48000ULL) { return 1; }
 //!     if (!pool.tryRelease(played) || pool.tryRelease(played)) { return 1; }
 
@@ -59,7 +59,7 @@ enum AudioBlockPoolOpenKind {
 /// `tryAcquire` fills in `index` and clears the rest. The holder sets
 /// `frameCount` and `position` to describe what it wrote, and the receiving
 /// thread reads them; the pool never looks at either.
-struct AudioBlock {
+struct PooledAudioBlock {
 	/// The block's number in its pool.
 	uint index;
 	/// How many of the block's frames carry audio.
@@ -96,9 +96,9 @@ struct AudioBlockPoolStorage {
 ///
 ///     struct AudioBlockPoolStorage* pool = null;
 ///     if (AudioBlockPools.tryOpen(2u, 1u, 8u, &pool) != AUDIO_BLOCK_POOL_OPENED) { return 1; }
-///     struct AudioBlock first;
-///     struct AudioBlock second;
-///     struct AudioBlock third;
+///     struct PooledAudioBlock first;
+///     struct PooledAudioBlock second;
+///     struct PooledAudioBlock third;
 ///     bool ok = AudioBlockPools.tryAcquire(pool, &first) && AudioBlockPools.tryAcquire(pool, &second);
 ///     ok = ok && !AudioBlockPools.tryAcquire(pool, &third) && first.index != second.index;
 ///     ok = ok && AudioBlockPools.channel(pool, first, 0u) != null && AudioBlockPools.channel(pool, first, 1u) == null;
@@ -166,7 +166,7 @@ class AudioBlockPools {
 	/// left unchanged when nothing is acquired
 	/// @returns false when every block is on loan or an argument is null
 	@realtime
-	class bool tryAcquire(struct AudioBlockPoolStorage* pool, struct AudioBlock* output) {
+	class bool tryAcquire(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock* output) {
 		if (pool == null || output == null) { return false; }
 		uint index = 0u;
 		if (!MPSCQueues.tryPopBorrowed(pool->freeList, &index)) { return false; }
@@ -190,7 +190,7 @@ class AudioBlockPools {
 	/// free list on every one of a bounded number of attempts; release it
 	/// again.
 	@realtime
-	class bool tryRelease(struct AudioBlockPoolStorage* pool, struct AudioBlock block) {
+	class bool tryRelease(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock block) {
 		if (pool == null || block.index >= pool->blockCount) { return false; }
 		uint held = 1u;
 		if (!pool->held[block.index].compareExchangeStrong(&held, 0u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return false; }
@@ -217,7 +217,7 @@ class AudioBlockPools {
 	/// @returns the samples, or null for a null pool, a block number the
 	/// pool does not have, or a channel past the last
 	@realtime
-	class float* channel(struct AudioBlockPoolStorage* pool, struct AudioBlock block, uint channel) {
+	class float* channel(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock block, uint channel) {
 		if (pool == null || block.index >= pool->blockCount || channel >= pool->channelCount) { return null; }
 		size_t offset = ((size_t)block.index * (size_t)pool->channelCount + (size_t)channel) * (size_t)pool->blockFrames;
 		return pool->base + offset;
@@ -268,7 +268,7 @@ class AudioBlockPools {
 ///
 ///     AudioBlockPool pool = AudioBlockPool(2u, 2u, 16u);
 ///     if (pool.blockCount() != 2u || pool.channelCount() != 2u || pool.blockFrames() != 16u || pool.freeBlocks() != 2u) { return 1; }
-///     struct AudioBlock block;
+///     struct PooledAudioBlock block;
 ///     if (!pool.tryAcquire(&block) || pool.freeBlocks() != 1u) { return 1; }
 ///     pool.channel(block, 1u)[15] = 1.0f;
 ///     if (!pool.tryRelease(block) || pool.freeBlocks() != 2u) { return 1; }
@@ -318,13 +318,13 @@ class AudioBlockPool {
 	/// @param output receives the block; left unchanged when nothing is
 	/// acquired
 	/// @returns false when every block is on loan
-	public bool tryAcquire(struct AudioBlock* output) { return AudioBlockPools.tryAcquire(self._pool, output); }
+	public bool tryAcquire(struct PooledAudioBlock* output) { return AudioBlockPools.tryAcquire(self._pool, output); }
 
 	/// Puts a block back, from any thread.
 	///
 	/// @param block a block `tryAcquire` handed out
 	/// @returns false when the block is not on loan
-	public bool tryRelease(struct AudioBlock block) { return AudioBlockPools.tryRelease(self._pool, block); }
+	public bool tryRelease(struct PooledAudioBlock block) { return AudioBlockPools.tryRelease(self._pool, block); }
 
 	/// One channel of a block: `blockFrames` samples.
 	///
@@ -332,7 +332,7 @@ class AudioBlockPool {
 	/// @param channel the channel, from 0
 	/// @returns the samples, or null for a block or channel the pool does
 	/// not have
-	public float* channel(struct AudioBlock block, uint channel) { return AudioBlockPools.channel(self._pool, block, channel); }
+	public float* channel(struct PooledAudioBlock block, uint channel) { return AudioBlockPools.channel(self._pool, block, channel); }
 
 	/// Returns a mutable zero-copy view of one channel's samples in a block.
 	///
@@ -342,7 +342,7 @@ class AudioBlockPool {
 	/// @param block a block on loan
 	/// @param channel the channel, from 0
 	/// @returns a mutable span of `blockFrames` samples, or an empty span for an invalid block or channel
-	public Span<float> asSpan(struct AudioBlock block, uint channel) {
+	public Span<float> asSpan(struct PooledAudioBlock block, uint channel) {
 		float* samples = AudioBlockPools.channel(self._pool, block, channel);
 		if (samples == null) { return Span((float*)null, (size_t)0); }
 		return Span(samples, (size_t)self._pool->blockFrames);
@@ -356,7 +356,7 @@ class AudioBlockPool {
 	/// @param block a block on loan
 	/// @param channel the channel, from 0
 	/// @returns a read-only span of `blockFrames` samples, or an empty span for an invalid block or channel
-	public Span<const float> asConstSpan(struct AudioBlock block, uint channel) {
+	public Span<const float> asConstSpan(struct PooledAudioBlock block, uint channel) {
 		float* samples = AudioBlockPools.channel(self._pool, block, channel);
 		if (samples == null) { return Span((const float*)null, (size_t)0); }
 		return Span((const float*)samples, (size_t)self._pool->blockFrames);

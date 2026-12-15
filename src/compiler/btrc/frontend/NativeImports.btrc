@@ -284,6 +284,7 @@ class FeNativeDeclarationImporter {
 	 * Clang driver that later builds the generated C++ unit reports the directories it searches;
 	 * the header reader must see identical headers. BTRC_NATIVE_CXX names that driver. */
 	private Vector<string> cxxToolchainIncludes(string standard, string target, string sysroot) {
+		if (self.headerReader == null) { self.state.fail("SDK header scanning is unavailable in this compiler host build"); }
 		Vector<string> compiler = [];
 		for part in Strings.split(Environment.get("BTRC_NATIVE_CXX", ""), " ") { if (!part.isEmpty()) { compiler.push(part); } }
 		if (compiler.length == 0) { compiler.push("clang++"); }
@@ -855,7 +856,8 @@ class FeNativeDeclarationImporter {
 			self.state.header = binding.header;
 			self.state.language = binding.language;
 			if (self.state.language != "c" && self.state.language != "objective-c" && self.state.language != "c++") { self.state.fail("Objective-C++ call adapters are not implemented"); }
-			if (self.headerReader == null) { self.state.fail("SDK header scanning is unavailable in this compiler host build"); }
+			/* prepare() can also supply these declarations from btrc.headers
+			 * on a host without a live SDK reader. */
 			NativeNode decoded = FeNativeHeaderCodec().decode(self.pendingResponses.get(index), target);
 			self.state.callbackExports = {};
 			for declaration in decoded.exports { self.state.callbackExports.put(declaration.name, declaration); }

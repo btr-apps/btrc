@@ -71,22 +71,71 @@ int sweep(struct RealtimeModulationParams p) {
 }
 
 @realtime
+int pedalChorus(struct RealtimeModulationParams full, struct RealtimeModulationParams edit, struct RealtimeModulationParams flanger) {
+	// At 8 kHz the triangle sweeps from 32 to 160 frames about 96.
+	float l[162];
+	float r[162];
+	struct RealtimeModulationState s = {};
+	if (RealtimeModulation.requiredFrames(full) != 162 || !RealtimeModulation.bind(&s, l, r, 162, full)) { return 1; }
+	for (int i = 0; i < 162; i++) {
+		float x = (float)(i - 162) * 0.015625f;
+		StereoDelayLines.write(&s.line, x, x);
+	}
+	if (RealtimeModulation.bind(&s, l, r, 161, full) || RealtimeModulation.setParams(&s, flanger)) { return 2; }
+	var y = RealtimeModulation.processFrame(&s, 1.0e-24f, -1.0e-24f);
+	if (y.left != -0.5f || y.right != -2.5f || l[0] != 1.0e-24f || r[0] != -l[0]) { return 3; }
+	// A 20 Hz sweep advances 0.01 per frame. Preserve fractional overshoot
+	// at both endpoints, reading the taps before advancing.
+	s.phase = 0.996f;
+	y = RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+	if (!near(y.left, (1.0f - 159.744f) / 64.0f) || !near(y.right, (1.0f - 32.256f) / 64.0f)) { return 4; }
+	if (!s.descending || !near(s.phase, 0.994f)) { return 5; }
+	s.phase = -0.997f;
+	RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+	if (s.descending || !near(s.phase, -0.993f)) { return 6; }
+	float phase = s.phase;
+	if (!RealtimeModulation.setParams(&s, edit) || s.phase != phase || s.line.written != 162) { return 7; }
+	RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+	if (s.depth != edit.smoothingPole || s.mix != edit.smoothingPole || s.phase != phase + edit.phaseStep) { return 8; }
+	RealtimeModulation.setBypassed(&s, true, 2);
+	RealtimeModulation.processFrame(&s, 1.0f, -1.0f);
+	if (s.active.value != 0.5f) { return 9; }
+	y = RealtimeModulation.processFrame(&s, -0.5f, 0.25f);
+	if (y.left != -0.5f || y.right != 0.25f || s.phase != -1.0f || s.descending || s.line.written != 0) { return 10; }
+	RealtimeModulation.setBypassed(&s, false, 0);
+	if (!RealtimeModulation.setParams(&s, full)) { return 11; }
+	for (int i = 0; i < 162; i++) {
+		y = RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+		if (y.left != 0.0f || y.right != 0.0f) { return 12; }
+	}
+	if (!RealtimeModulation.bind(&s, l, r, 98, edit) || RealtimeModulation.setParams(&s, full)) { return 13; }
+	if (s.params.depth != 0.0f || s.line.capacity != 98) { return 14; }
+	struct RealtimeModulationParams invalid = edit;
+	invalid.phaseStep = 0.0f;
+	if (RealtimeModulation.setParams(&s, invalid)) { return 15; }
+	invalid = edit;
+	invalid.depthFrames = invalid.baseFrames;
+	if (RealtimeModulation.requiredFrames(invalid) != 0) { return 16; }
+	return 0;
+}
+
+@realtime
 int split(struct RealtimeModulationParams p, struct RealtimeModulationParams edit, int channels) {
-	float a[59];
-	float b[59];
-	float x[59];
-	float y[59];
+	float a[162];
+	float b[162];
+	float x[162];
+	float y[162];
 	float work[62];
 	struct RealtimeModulationState direct = {};
 	struct RealtimeModulationState packed = {};
-	if (!RealtimeModulation.bind(&direct, a, b, 59, p) || !RealtimeModulation.bind(&packed, x, y, 59, p)) { return 1; }
+	if (!RealtimeModulation.bind(&direct, a, b, 162, p) || !RealtimeModulation.bind(&packed, x, y, 162, p)) { return 1; }
 	if (RealtimeModulation.processBlock(&packed, Span(work), 2, 32) || RealtimeModulation.processBlock(&packed, Span(work), 3, 1)) { return 2; }
 	if (packed.line.written != 0 || !RealtimeModulation.processBlock(&packed, Span(work), channels, 0)) { return 3; }
 	int pos = 0;
 	for (int part = 0; part < 97; part++) {
 		if (part == 9) {
 			if (!RealtimeModulation.setParams(&direct, edit) || !RealtimeModulation.setParams(&packed, edit)) { return 4; }
-			if (direct.mix != (p.pedal ? edit.mix : p.mix)) { return 5; }
+			if (direct.mix != (p.pedal && p.mode == 1 ? edit.mix : p.mix)) { return 5; }
 		}
 		int frames = (part * 11) & 31;
 		for (int j = 0; j < frames; j++) {
@@ -98,7 +147,7 @@ int split(struct RealtimeModulationParams p, struct RealtimeModulationParams edi
 		for (int j = 0; j < frames; j++) {
 			float value = (float)(((pos + j) & 31) - 15) * 0.03125f;
 			struct EffectStereoFrame frame = RealtimeModulation.processFrame(&direct, value, channels == 2 ? -0.5f * value : value);
-			if (part == 9 && j == 0 && !p.pedal) {
+			if (part == 9 && j == 0 && (!p.pedal || p.mode == 0)) {
 				if (!near(direct.mix, p.mix * edit.smoothingPole + (1.0f - edit.smoothingPole) * edit.mix)) { return 7; }
 			}
 			if (work[channels * j] != frame.left || (channels == 2 && work[channels * j + 1] != frame.right)) { return 8; }
@@ -107,7 +156,9 @@ int split(struct RealtimeModulationParams p, struct RealtimeModulationParams edi
 	}
 	// The new rate is 8 Hz at 8 kHz, so studio phase has wrapped. Pedal
 	// normalization must stay independent of block and automation boundaries.
-	if (p.pedal) {
+	if (p.pedal && p.mode == 0) {
+		if (direct.phase != packed.phase || direct.descending != packed.descending || direct.line.cursor != packed.line.cursor) { return 12; }
+	} else if (p.pedal) {
 		if (direct.rotationFrames != (pos & 511) || packed.rotationFrames != direct.rotationFrames) { return 9; }
 		if (!near((float)(direct.cosine * direct.cosine + direct.sine * direct.sine), 1.0f)) { return 10; }
 	} else if (!(direct.phase > 0.0f && direct.phase < 6.283185307179586f && direct.phase == packed.phase)) { return 11; }
@@ -170,14 +221,25 @@ int main() {
 	struct RealtimeModulationParams fastChorus = RealtimeModulation.studio(8000, 0, 0.8f, 0.0f, 0.25f, 1.0f, true);
 	struct RealtimeModulationParams fastPhaser = RealtimeModulation.studio(8000, 2, 0.8f, 0.5f, 0.25f, 1.0f, true);
 	if (!near(pedal.feedback, 0.54f) || !near(edited.mix, 0.23f)) { return 4; }
+	var rate = RealtimeModulation.pedalChorusControl(0);
+	var depth = RealtimeModulation.pedalChorusControl(1);
+	var mix = RealtimeModulation.pedalChorusControl(2);
+	if (rate.unit != "mHz" || rate.defaultValue != 1500.0f || rate.step != 1.0f || depth.defaultValue != 200.0f || mix.defaultValue != 0.0f) { return 5; }
+	if (RealtimeModulation.requiredFrames(RealtimeModulation.pedalChorus(44100, 10, 500, 350)) != 707) { return 6; }
+	var triangle = RealtimeModulation.pedalChorus(8000, 20000, 1000, 1000);
+	var dry = RealtimeModulation.pedalChorus(8000, 1317, 0, 0);
 	unsigned long long start = RuntimeCounters.allocations();
-	int status = sweep(pedal);
+	int status = pedalChorus(triangle, dry, pedal);
+	if (status != 0) { return 180 + status; }
+	status = sweep(pedal);
 	if (status != 0) { return 10 + status; }
 	status = sweep(studio);
 	if (status != 0) { return 30 + status; }
 	status = sweep(live);
 	if (status != 0) { return 50 + status; }
 	for (int channels = 1; channels <= 2; channels++) {
+		status = split(dry, triangle, channels);
+		if (status != 0) { return 200 + status; }
 		status = split(pedal, edited, channels);
 		if (status != 0) { return 70 + status; }
 		status = split(studio, slowEdit, channels);

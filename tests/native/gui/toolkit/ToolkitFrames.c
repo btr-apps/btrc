@@ -43,22 +43,6 @@
 #include "Shim/ShimSelection.h"
 #include "Shim/ShimSurface.h"
 
-const BtrcShimToolkit btrcShimBuiltinToolkit = {
-	.size = sizeof(BtrcShimToolkit),
-	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
-	.name = "fake",
-	.probe = NULL,
-	.core = &fakeCore,
-	.controls = &fakeControls,
-	.surface = &fakeSurface,
-	.canvas = &fakeCanvas,
-	.material = NULL,
-	.sharedFrame = &fakeSharedFrame,
-	.accessibility = NULL,
-	.external = NULL,
-	.portal = &fakePortal,
-};
-
 /* presentation-time.xml, requests and events in opcode order. */
 static const struct wl_interface* noTypes[8];
 static const struct wl_interface feedbackInterface;

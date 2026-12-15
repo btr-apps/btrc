@@ -394,6 +394,22 @@ def _prebuilt_project(compiler, request, tmp_path, monkeypatch, exports):
     return library, build
 
 
+def test_prebuilt_string_constants_and_jump_scopes(compiler, request, tmp_path, monkeypatch):
+    library, build = _prebuilt_project(compiler, request, tmp_path, monkeypatch, ["Joined", "Jump"])
+    (library / "Joined.btrc").write_text('class Joined { class string word() { return "a" "b"; } }\n')
+    (library / "Jump.btrc").write_text("class Jump { class int value() { goto done; done: return 1; } }\n")
+    literal = 'import Library.Joined;\nint main() { return Joined.word() == "ab" ? 0 : 1; }\n'
+    jump = "import Library.Jump;\nint main() { return Jump.value() - 1; }\n"
+    build("SeedLiteral", literal)
+    build("SeedJump", jump)
+    profile, reused = build("Literal", literal)
+    assert "prebuilt-stdlib=1" in profile, profile
+    assert reused == build("Literal", literal, fresh=True)[1]
+    profile, analyzed = build("Branch", jump)
+    assert "prebuilt-stdlib=" not in profile, profile
+    assert analyzed == build("Branch", jump, fresh=True)[1]
+
+
 def test_prebuilt_concrete_parameters_require_direct_current_owners(compiler, request, tmp_path, monkeypatch):
     """A changed owner invalidates the direct reader. A transitive reader stays live."""
     library, build = _prebuilt_project(compiler, request, tmp_path, monkeypatch, ["Value", "Reader", "Relay"])

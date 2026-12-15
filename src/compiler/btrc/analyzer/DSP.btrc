@@ -605,8 +605,7 @@ class DspAnalyzer {
 		string bestPkg = "";
 		int bestLen = -1;
 		for root in self.dspOnlyRoots.keys() {
-			string prefix = root.endsWith("/") ? root : root + "/";
-			if ((cmp == root || cmp.startsWith(prefix)) && root.length > bestLen) {
+			if (root.length > bestLen && FeSourcePathPolicy.rootOwns(cmp, root)) {
 				bestPkg = self.dspOnlyRoots.get(root);
 				bestLen = root.length;
 			}

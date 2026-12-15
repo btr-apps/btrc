@@ -60,10 +60,16 @@ def compile_both(btrcc: Path, source: Path, target: str, environment: dict[str, 
 @pytest.mark.parametrize(
     "target", ["windows-x86_64", "windows-aarch64", "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"]
 )
-def test_both_compilers_read_the_committed_descriptions_without_a_reader(semantic_btrcc, tmp_path, target):
+def test_both_compilers_read_the_committed_descriptions_without_a_reader(
+    semantic_btrcc, selfhost_driver, tmp_path, target
+):
     source = tmp_path / "Exists.btrc"
     source.write_text(PROGRAM, encoding="utf-8")
     output = tmp_path / "Exists.c"
+    # WindowsMain has no scanner callback. Clearing the environment alone
+    # leaves that callback available in a Unix build of the compiler.
+    if target.startswith("windows-") and os.name != "nt":
+        semantic_btrcc = selfhost_driver(REPOSITORY / "src/compiler/btrc/cli/WindowsMain.btrc")
     reference, selfhost = compile_both(semantic_btrcc, source, target, without_reader(tmp_path), output)
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr

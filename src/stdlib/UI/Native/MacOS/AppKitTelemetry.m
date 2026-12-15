@@ -291,7 +291,6 @@ typedef struct BtrcTelemetryState {
 	pthread_t watchdogThread;
 	bool threadRunning;
 	bool stopRequested;
-	bool pingNowRequested;
 	int hitchSamplesInFlight;
 	atomic_int active;
 	uint64_t startNs;
@@ -354,7 +353,6 @@ static BtrcTelemetryState gTel = {
 	.sampleDoneCond = PTHREAD_COND_INITIALIZER,
 	.threadRunning = false,
 	.stopRequested = false,
-	.pingNowRequested = false,
 	.hitchSamplesInFlight = 0,
 	.active = 0,
 	.startNs = 0ULL,
@@ -707,7 +705,8 @@ static void btrcTelCaptureHitchSample(double durationMs, uint64_t expectedSeq, b
 	/* Claim hitchSampled and bump hitchSamplesInFlight atomically under gTel.lock
 	 * so btrcTelemetrySnapshotJson can never observe hitchSampled == 1 with
 	 * hitchSamplesInFlight == 0 before the sample is committed. */
-	if (atomic_exchange_explicit(&gTel.hitchSampled, 1, memory_order_acq_rel) != 0) {
+	if ((expectedSeq != 0ULL && atomic_load_explicit(&gTel.pingSeq, memory_order_acquire) != expectedSeq) ||
+		atomic_exchange_explicit(&gTel.hitchSampled, 1, memory_order_acq_rel) != 0) {
 		pthread_mutex_unlock(&gTel.lock);
 		return;
 	}
@@ -813,6 +812,36 @@ static double btrcTelLivePendingHitchMsLocked(void) {
 	return (double)netNs / 1e6;
 }
 
+/* Retire the previous acknowledgement even when a reset is paused or inactive. */
+static uint64_t btrcTelPreparePingLocked(bool send) {
+	uint64_t seq = atomic_fetch_add_explicit(&gTel.pingSeq, 1ULL, memory_order_acq_rel) + 1ULL;
+	atomic_store_explicit(&gTel.pingSentNs, send ? btrcTelNowNs() : 0ULL, memory_order_release);
+	gTel.pingPausedNs = 0ULL;
+	atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_relaxed);
+	atomic_store_explicit(&gTel.pingInFlight, send, memory_order_release);
+	return seq;
+}
+
+static void btrcTelDispatchPing(uint64_t seq) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&gTel.lock);
+		if (atomic_load_explicit(&gTel.active, memory_order_acquire) == 0 ||
+			atomic_load_explicit(&gTel.pingSeq, memory_order_acquire) != seq ||
+			atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire) == 0) {
+			pthread_mutex_unlock(&gTel.lock);
+			return;
+		}
+		double delayMs = btrcTelLivePendingHitchMsLocked();
+		btrcTelRecordCompletedHitchLocked(delayMs);
+		bool shouldSample = delayMs >= 100.0 && atomic_load_explicit(&gTel.hitchSampled, memory_order_acquire) == 0;
+		atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
+		pthread_mutex_unlock(&gTel.lock);
+		if (shouldSample) {
+			btrcTelCaptureHitchSample(delayMs, seq, true);
+		}
+	});
+}
+
 static void* btrcTelWatchdogMain(void* unused) {
 	(void)unused;
 	while (true) {
@@ -825,11 +854,10 @@ static void* btrcTelWatchdogMain(void* unused) {
 		}
 
 		pthread_mutex_lock(&gTel.lock);
-		if (!gTel.stopRequested && !gTel.pingNowRequested) {
+		if (!gTel.stopRequested) {
 			pthread_cond_timedwait(&gTel.stopCond, &gTel.lock, &ts);
 		}
 		bool shouldStop = gTel.stopRequested;
-		gTel.pingNowRequested = false;
 		bool sendPing = false;
 		bool captureEarly = false;
 		bool captureFull = false;
@@ -838,11 +866,7 @@ static void* btrcTelWatchdogMain(void* unused) {
 		if (!shouldStop && gTel.watchdogPauseDepth == 0) {
 			int inFlight = atomic_load_explicit(&gTel.pingInFlight, memory_order_acquire);
 			if (inFlight == 0) {
-				seq = atomic_fetch_add_explicit(&gTel.pingSeq, 1ULL, memory_order_relaxed) + 1ULL;
-				atomic_store_explicit(&gTel.pingSentNs, btrcTelNowNs(), memory_order_release);
-				gTel.pingPausedNs = 0ULL;
-				atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_relaxed);
-				atomic_store_explicit(&gTel.pingInFlight, 1, memory_order_release);
+				seq = btrcTelPreparePingLocked(true);
 				sendPing = true;
 			} else {
 				seq = atomic_load_explicit(&gTel.pingSeq, memory_order_acquire);
@@ -865,27 +889,7 @@ static void* btrcTelWatchdogMain(void* unused) {
 		}
 
 		if (sendPing) {
-			dispatch_async(dispatch_get_main_queue(), ^{
-				pthread_mutex_lock(&gTel.lock);
-				if (atomic_load_explicit(&gTel.active, memory_order_acquire) == 0) {
-					atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
-					pthread_mutex_unlock(&gTel.lock);
-					return;
-				}
-				uint64_t curSeq = atomic_load_explicit(&gTel.pingSeq, memory_order_acquire);
-				if (curSeq != seq) {
-					pthread_mutex_unlock(&gTel.lock);
-					return;
-				}
-				double delayMs = btrcTelLivePendingHitchMsLocked();
-				btrcTelRecordCompletedHitchLocked(delayMs);
-				bool shouldSample = delayMs >= 100.0 && atomic_load_explicit(&gTel.hitchSampled, memory_order_acquire) == 0;
-				atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
-				pthread_mutex_unlock(&gTel.lock);
-				if (shouldSample) {
-					btrcTelCaptureHitchSample(delayMs, seq, true);
-				}
-			});
+			btrcTelDispatchPing(seq);
 		} else {
 			if (captureEarly) {
 				btrcTelCaptureEarlyPcs(seq);
@@ -1044,17 +1048,16 @@ void btrcTelemetryReset(void) {
 	gTel.nextDrawableWaitMaxNs = 0ULL;
 	gTel.drawableRetries = 0ULL;
 	atomic_store_explicit(&gTel.inputEventsReceived, 0ULL, memory_order_relaxed);
-	atomic_store_explicit(&gTel.pingInFlight, 0, memory_order_release);
-	atomic_fetch_add_explicit(&gTel.pingSeq, 1ULL, memory_order_acq_rel);
-	atomic_store_explicit(&gTel.hitchSampled, 0, memory_order_relaxed);
-	gTel.pingPausedNs = 0ULL;
 	if (gTel.watchdogPauseDepth > 0) {
 		gTel.watchdogPausedAtNs = gTel.startNs;
 	}
 	gTel.displayRefreshHz = btrcTelQueryDisplayRefreshHz();
-	gTel.pingNowRequested = true;
-	pthread_cond_signal(&gTel.stopCond);
+	/* The first turn after reset can stall before the watchdog thread next
+	 * runs. Queue its acknowledgement now, then resume periodic sampling. */
+	bool sendPing = gTel.threadRunning && gTel.watchdogPauseDepth == 0;
+	uint64_t seq = btrcTelPreparePingLocked(sendPing);
 	pthread_mutex_unlock(&gTel.lock);
+	if (sendPing) { btrcTelDispatchPing(seq); }
 }
 
 void btrcTelemetryPauseWatchdog(void) {
