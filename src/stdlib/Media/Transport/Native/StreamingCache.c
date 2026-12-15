@@ -424,6 +424,10 @@ BtrcStreamGroupRef btrcStreamGroupOpen(BtrcStreamCacheRef cache, int rate) {
     atomic_init(&group->loopPublication, 0);
     atomic_init(&group->loopStart, 0);
     atomic_init(&group->loopEnd, 0);
+    atomic_init(&group->requestGeneration, 0);
+    atomic_init(&group->requestStart, 0);
+    atomic_init(&group->requestEnd, 0);
+    atomic_init(&group->requestPosition, 0);
     atomic_init(&group->epoch, 0);
     atomic_init(&group->publication, 0);
     atomic_init(&group->playhead, 0);

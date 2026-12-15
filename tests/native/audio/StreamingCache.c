@@ -67,6 +67,51 @@ static void pcm(void) {
     CHECK(!remove(path));
 }
 
+static void seekRequests(void) {
+    BtrcStreamCacheRef cache = btrcStreamOpen(5 * BYTES, 5 * BYTES, FRAMES, 0);
+    BtrcStreamGroupRef group = btrcStreamGroupOpen(cache, FRAMES);
+    BtrcStreamSourceRef source = btrcStreamSourceOpen(cache, "seek", 6 * FRAMES, 1);
+    CHECK(group && source && btrcStreamWindow(group, 0, 0));
+    spans(group, source, 0, 6 * FRAMES);
+    CHECK(fill(cache) == 1);
+    /* The overlapping replacement is the only hint the planner sees. */
+    CHECK(btrcStreamRequestPrefetch(group, FRAMES, 3 * FRAMES));
+    CHECK(btrcStreamRequestPrefetch(group, 2 * FRAMES, 3 * FRAMES));
+    CHECK(!btrcStreamRequestPrefetch(group, -1, 0));
+    CHECK(!btrcStreamRequestPrefetch(group, FRAMES, 0));
+    CHECK(btrcStreamPlan(cache, 4) == 1);
+    int old = btrcStreamSlot(cache, 0);
+    CHECK(btrcStreamJobStart(cache, old) == 2 * FRAMES && btrcStreamDeadline(cache, old) == 0);
+    /* A superseded job drops. An independent offline request survives. */
+    CHECK(!btrcStreamPrefetch(group, FRAMES, 2 * FRAMES));
+    CHECK(btrcStreamRequestPrefetch(group, 3 * FRAMES, 4 * FRAMES));
+    CHECK(fill(cache) == 2 && btrcStreamDeadline(cache, old) < 0);
+    btrcStreamComplete(cache, old, 0);
+    CHECK(btrcStreamPrefetch(group, FRAMES, 2 * FRAMES) == 1);
+    CHECK(fill(cache) == 0);
+    btrcStreamInvalidate(source);
+    CHECK(fill(cache) == 2); /* playhead and offline lease, ready hint retired */
+    CHECK(btrcStreamPrefetch(group, 0, 0));
+    CHECK(btrcStreamRequestPrefetch(group, 3 * FRAMES, 4 * FRAMES));
+    CHECK(btrcStreamRequestPrefetch(group, 0, 0) && fill(cache) == 0);
+    /* A skipped block retires even if the planner had no job capacity. */
+    CHECK(btrcStreamRequestPrefetch(group, 2 * FRAMES, 3 * FRAMES));
+    CHECK(btrcStreamPlan(cache, 0) == 0);
+    btrcStreamSetPlayhead(group, 4 * FRAMES, 1.0);
+    CHECK(fill(cache) == 1 && btrcStreamJobStart(cache, btrcStreamSlot(cache, 0)) == 4 * FRAMES);
+    /* The old callback position must not cancel a newly requested backward seek. */
+    CHECK(btrcStreamRequestPrefetch(group, 2 * FRAMES, 3 * FRAMES));
+    CHECK(btrcStreamPlan(cache, 1) == 1);
+    old = btrcStreamSlot(cache, 0);
+    CHECK(btrcStreamJobStart(cache, old) == 2 * FRAMES);
+    btrcStreamSetPlayhead(group, FRAMES, -1.0);
+    CHECK(fill(cache) == 0 && btrcStreamDeadline(cache, old) < 0);
+    btrcStreamComplete(cache, old, 0);
+    btrcStreamGroupClose(group);
+    CHECK(!btrcStreamRequestPrefetch(group, 0, FRAMES));
+    btrcStreamClose(cache);
+}
+
 static void sharing(void) {
     CHECK(!btrcStreamOpen(1, BYTES, FRAMES, 0));
     BtrcStreamCacheRef cache = btrcStreamOpen(2 * BYTES, 5 * BYTES, FRAMES, 0);
@@ -361,6 +406,7 @@ static void reuse(void) {
 int main(void) {
     pcm();
     sharing();
+    seekRequests();
     publication();
     publishWhilePlanning();
     interpolation();

@@ -27,7 +27,7 @@ symbols = [
 	"btrcStreamGroupOpen", "btrcStreamGroupClose", "btrcStreamWindow", "btrcStreamBeginSpans", "btrcStreamAddSpan",
 	"btrcStreamPrepareSpans", "btrcStreamCancelSpans", "btrcStreamReadRange", "btrcStreamReaderVersion",
 	"btrcStreamCommitSpans", "btrcStreamPin", "btrcStreamCue", "btrcStreamReaderOpen", "btrcStreamReaderClose",
-	"btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric", "btrcStreamReadPcm", "btrcStreamPrefetch",
+	"btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric", "btrcStreamReadPcm", "btrcStreamPrefetch", "btrcStreamRequestPrefetch",
 	"btrcStreamPlan", "btrcStreamSlot", "btrcStreamDeadline", "btrcStreamJobDecoder", "btrcStreamJobStart",
 	"btrcStreamJobFrames", "btrcStreamJobChannel", "btrcStreamComplete"
 ]

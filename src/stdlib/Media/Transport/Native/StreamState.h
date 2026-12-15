@@ -120,6 +120,16 @@ struct BtrcStreamGroup {
     _Atomic unsigned loopPublication;
     _Atomic long long loopStart;
     _Atomic long long loopEnd;
+    /* Only the planner changes the active hint. A publisher can replace
+     * the request while the previous one is being scheduled or retired. */
+    _Atomic uint64_t requestGeneration;
+    _Atomic long long requestStart;
+    _Atomic long long requestEnd;
+    _Atomic long long requestPosition;
+    uint64_t observedRequest;
+    long long hintStart;
+    long long hintEnd;
+    long long hintPosition;
     long long prefetchStart;
     long long prefetchEnd;
     long long *cues;

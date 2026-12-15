@@ -223,11 +223,22 @@ static int blockRange(const StreamSpan *span, long long from, long long to, int 
     return 1;
 }
 
-int btrcStreamPrefetch(BtrcStreamGroupRef group, long long from, long long to) {
-    if (!group || group->closed || from < 0 || to < from) { return -1; }
-    btrcStreamAdoptSpans(group);
-    group->prefetchStart = from;
-    group->prefetchEnd = to;
+/* A single attempt reserves the publication. The planner never waits
+ * for a publisher, and the callback remains the sole playhead writer. */
+int btrcStreamRequestPrefetch(BtrcStreamGroupRef group, long long from, long long to) {
+    if (!group || group->closed || from < 0 || to < from) { return 0; }
+    uint64_t generation = atomic_load_explicit(&group->requestGeneration, memory_order_relaxed);
+    if ((generation & 1) || !atomic_compare_exchange_strong_explicit(&group->requestGeneration,
+            &generation, generation + 1, memory_order_acquire, memory_order_relaxed)) { return 0; }
+    long long position = atomic_load_explicit(&group->playhead, memory_order_acquire);
+    atomic_store_explicit(&group->requestStart, from, memory_order_release);
+    atomic_store_explicit(&group->requestEnd, to, memory_order_release);
+    atomic_store_explicit(&group->requestPosition, position, memory_order_release);
+    atomic_store_explicit(&group->requestGeneration, generation + 2, memory_order_release);
+    return 1;
+}
+
+static int rangeReady(BtrcStreamGroupRef group, long long from, long long to) {
     if (to == from) { return 1; }
     for (int i = firstOverlap(group, from); i < group->count; i++) {
         StreamSpan *span = &group->spans[i];
@@ -243,6 +254,41 @@ int btrcStreamPrefetch(BtrcStreamGroupRef group, long long from, long long to) {
     return 1;
 }
 
+int btrcStreamPrefetch(BtrcStreamGroupRef group, long long from, long long to) {
+    if (!group || group->closed || from < 0 || to < from) { return -1; }
+    btrcStreamAdoptSpans(group);
+    group->prefetchStart = from;
+    group->prefetchEnd = to;
+    return rangeReady(group, from, to);
+}
+
+/* Consume each generation once. Publishing a new hint cannot race a
+ * planner-side clear, including when the two ranges are identical. */
+static void adoptRequest(BtrcStreamGroupRef group) {
+    uint64_t generation = atomic_load_explicit(&group->requestGeneration, memory_order_acquire);
+    if (generation == group->observedRequest || (generation & 1)) { return; }
+    long long from = atomic_load_explicit(&group->requestStart, memory_order_acquire);
+    long long to = atomic_load_explicit(&group->requestEnd, memory_order_acquire);
+    long long position = atomic_load_explicit(&group->requestPosition, memory_order_acquire);
+    if (generation != atomic_load_explicit(&group->requestGeneration, memory_order_acquire)) { return; }
+    group->observedRequest = generation;
+    group->hintStart = from;
+    group->hintEnd = to;
+    group->hintPosition = position;
+}
+
+static void retireRequest(BtrcStreamGroupRef group) {
+    long long from = group->hintStart, to = group->hintEnd;
+    if (from == to) { return; }
+    /* A backward seek can be requested while the callback is still beyond
+     * the target. Only a crossing since publication retires a missing page. */
+    long long previous = group->hintPosition;
+    long long position = atomic_load_explicit(&group->playhead, memory_order_acquire);
+    group->hintPosition = position;
+    if ((previous < to && position >= to) || (previous >= from && position < from) ||
+        rangeReady(group, from, to)) { group->hintEnd = from; }
+}
+
 static long long distanceTo(const StreamSpan *span, BtrcStreamGroupRef group, long long index) {
     long long first = index * group->cache->frames;
     /* Forward interpolation touches a block from the preceding sample. */
@@ -254,6 +300,8 @@ static long long distanceTo(const StreamSpan *span, BtrcStreamGroupRef group, lo
     long long distance = span->start + offset - group->position;
     return group->speed < 0 ? -distance : distance;
 }
+
+enum { STREAM_SEEK_HINT = 3 };
 
 typedef struct StreamPass {
     int limit;
@@ -316,7 +364,8 @@ static void visit(StreamPass *pass, BtrcStreamGroupRef group, long long from, lo
         int visited = 0;
         for (;;) {
             if (pass->mark && visited++ >= group->cache->budget) { break; }
-            long long due = from == group->position && to - from == 1 ? 0 : deadline(group, distanceTo(span, group, index));
+            int immediate = pin == STREAM_SEEK_HINT || (from == group->position && to - from == 1);
+            long long due = immediate ? 0 : deadline(group, distanceTo(span, group, index));
             if (!want(pass, group, span->source, index, due, pin)) { break; }
             if (index == (reverse ? lo : hi)) { break; }
             index += reverse ? -1 : 1;
@@ -434,8 +483,11 @@ int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
      * block, and so on through the entire ring. */
     for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
         if (g->closed) { continue; }
+        adoptRequest(g);
         btrcStreamAdoptSpans(g);
         snapshot(g);
+        retireRequest(g);
+        visit(&mark, g, g->hintStart, g->hintEnd, STREAM_SEEK_HINT);
         visit(&mark, g, g->start, g->end, 0);
         visit(&mark, g, g->prefetchStart, g->prefetchEnd, 2);
         visit(&mark, g, g->pinnedStart, g->pinnedEnd, 2);
@@ -448,6 +500,7 @@ int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
     }
     for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
         if (g->closed) { continue; }
+        visit(&pass, g, g->hintStart, g->hintEnd, STREAM_SEEK_HINT);
         visit(&pass, g, g->prefetchStart, g->prefetchEnd, 2);
         visit(&pass, g, g->pinnedStart, g->pinnedEnd, 2);
         for (int i = 0; i < g->cueCount; i++) { visit(&pass, g, g->cues[i], g->cues[i] + 1, 2); }

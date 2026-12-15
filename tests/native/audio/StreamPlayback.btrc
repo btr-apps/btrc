@@ -23,6 +23,7 @@ class EditOnWorker implements INativeWorkerBody {
 		if (!group.canBeginSpans() || !group.tryBeginSpans() || group.canBeginSpans() || group.tryBeginSpans()) { return 1; }
 		if (!group.tryAddClipWindow(self._source, 0LL, 16LL, 0LL, 16LL, 1.0)) { return 2; }
 		if (!group.tryCommitSpans() || group.canBeginSpans() || group.tryBeginSpans()) { return 3; }
+		if (!group.requestPrefetch(0LL, 16LL) || group.requestPrefetch(16LL, 0LL)) { return 4; }
 		return 0;
 	}
 }
@@ -35,7 +36,7 @@ int testPreparedEdits() {
 	owner.gate.lock();
 	var group = StreamingGroup(owner, options);
 	var worker = NativeWorker();
-	// No coordinator pass can run, and a blocking edit would deadlock.
+	// No coordinator pass can run, and a blocking edit or seek would deadlock.
 	bool ok = worker.start(EditOnWorker(group, source)) == NATIVE_WORKER_STARTED && worker.join() && !worker.workerFailed();
 	owner.gate.unlock();
 	if (!ok || !group.prefetch(0LL, 16LL, 3000)) { return 60; }
@@ -53,7 +54,7 @@ int testPreparedEdits() {
 	reader.close();
 	group.close();
 	source.close();
-	if (group.commitSpans()) { return 66; }
+	if (group.commitSpans() || group.requestPrefetch(0LL, 16LL)) { return 66; }
 	owner.close();
 	return 0;
 }

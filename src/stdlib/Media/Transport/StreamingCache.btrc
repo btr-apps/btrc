@@ -1041,6 +1041,13 @@ class StreamingGroup {
 	/// Releases the loop reservation without blocking on the planner.
 	public void unpin() { self.pin(0LL, 0LL); }
 
+	/// Requests [start, end) for an interactive seek without waiting or moving
+	/// the playback cursor. The latest accepted request replaces the earlier
+	/// one. The planner releases it once ready or played past. An empty range
+	/// cancels it. Keep the group open during publication. Returns false for
+	/// an invalid range, a closed group or a concurrent publisher.
+	public bool requestPrefetch(long long start, long long end) { return btrcStreamRequestPrefetch(self.native(), start, end) != 0; }
+
 	/// Waits on a control thread for all spans in a timeline interval.
 	public bool prefetch(long long start, long long end, int timeoutMs) {
 		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMs);

@@ -42,6 +42,9 @@ int btrcStreamAddSpan(BtrcStreamGroupRef group, BtrcStreamSourceRef source, long
 int btrcStreamCommitSpans(BtrcStreamGroupRef group);
 int btrcStreamPin(BtrcStreamGroupRef group, long long from, long long to);
 int btrcStreamCue(BtrcStreamGroupRef group, long long songFrame);
+/* Publish a replaceable seek hint without taking the planner gate. Keep
+ * the group live during publication. An empty range withdraws the hint. */
+int btrcStreamRequestPrefetch(BtrcStreamGroupRef group, long long from, long long to);
 int btrcStreamPrefetch(BtrcStreamGroupRef group, long long from, long long to);
 BtrcStreamReaderRef btrcStreamReaderOpen(BtrcStreamGroupRef group, BtrcStreamSourceRef source);
 void btrcStreamReaderClose(BtrcStreamReaderRef reader);
