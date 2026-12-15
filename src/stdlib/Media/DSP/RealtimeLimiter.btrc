@@ -73,6 +73,21 @@ struct RealtimeLimiterState {
 /// Limits a linked studio bus with true-peak detection and lookahead,
 /// or individual pedal channels with no added delay.
 class RealtimeLimiter {
+	class EffectPreset studioPreset() { return EffectPreset("studio.limiter", [RealtimeLimiter.studioControl(0), RealtimeLimiter.studioControl(1), RealtimeLimiter.studioControl(2)]); }
+
+	class EffectPreset pedalPreset() { return EffectPreset("pedal.limiter", [RealtimeLimiter.pedalControl(0), RealtimeLimiter.pedalControl(1)]); }
+
+	/// The studio limiter has lookahead. The pedal follower acts immediately.
+	class struct RealtimeLimiterParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false) {
+		preset.requireModel("studio.limiter");
+		return RealtimeLimiter.studio(sampleRate, preset.getParameter("ceiling_db"), preset.getParameter("release_ms"), preset.getParameter("input_gain_db"), fast);
+	}
+
+	class struct PedalLimiterParams pedalFromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel("pedal.limiter");
+		return RealtimeLimiter.pedal(sampleRate, preset.integer("ceiling_permille"), preset.integer("release_ms"));
+	}
+
 	/// Studio parameters in preset and automation order.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("ceiling_db", "Ceiling", "dB", -6.0f, 0.0f, -0.3f, 12.0f); }

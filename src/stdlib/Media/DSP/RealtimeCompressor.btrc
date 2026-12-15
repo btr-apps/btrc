@@ -90,6 +90,30 @@ struct RealtimeCompressorState {
 /// Compresses a linked studio bus or independent pedal channels. Prepare
 /// the coefficients off the audio thread and keep the state between blocks.
 class RealtimeCompressor {
+	class EffectPreset studioPreset(bool fast = false) {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 9; i++) { controls.push(RealtimeCompressor.studioControl(i, fast)); }
+		return EffectPreset("studio.compressor", controls);
+	}
+
+	class EffectPreset pedalPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 5; i++) { controls.push(RealtimeCompressor.pedalControl(i)); }
+		return EffectPreset("pedal.compressor", controls);
+	}
+
+	/// Linked detection and the studio sidechain filter use a different
+	/// state layout from the pedal's independent channel followers.
+	class struct RealtimeCompressorParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false) {
+		preset.requireModel("studio.compressor");
+		return RealtimeCompressor.studio(sampleRate, preset.getParameter("threshold_db"), preset.getParameter("ratio"), preset.getParameter("attack_ms"), preset.getParameter("release_ms"), preset.getParameter("makeup_db"), preset.getParameter("knee_db"), preset.getParameter("mix"), preset.integer("mode"), preset.getParameter("sc_hpf_hz"), fast);
+	}
+
+	class struct PedalCompressorParams pedalFromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel("pedal.compressor");
+		return RealtimeCompressor.pedal(sampleRate, preset.integer("threshold_permille"), preset.integer("ratio_milli"), preset.integer("makeup_permille"), preset.integer("attack_ms"), preset.integer("release_ms"));
+	}
+
 	/// Studio preset and automation order. The live model steps ratio and knee
 	/// at the edit frame. Both models smooth the makeup in linear gain.
 	class EffectControl studioControl(int index, bool fast = false) {

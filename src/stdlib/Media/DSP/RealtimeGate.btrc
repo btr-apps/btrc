@@ -53,6 +53,23 @@ struct RealtimeGateState {
 /// The gate opens at the high threshold and closes only after the signal
 /// has stayed below the lower threshold for the entire hold interval.
 class RealtimeGate {
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 6; i++) { controls.push(RealtimeGate.studioControl(i)); }
+		return EffectPreset("studio.gate", controls);
+	}
+
+	class EffectPreset pedalPreset() { return EffectPreset("pedal.gate", [RealtimeGate.pedalControl(0), RealtimeGate.pedalControl(1), RealtimeGate.pedalControl(2)]); }
+
+	/// Pedal thresholds are linear. Studio thresholds and hysteresis are in dB.
+	class struct RealtimeGateParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false) {
+		if (preset.model() == "pedal.gate") {
+			return RealtimeGate.pedal(sampleRate, preset.integer("threshold_permille"), preset.integer("attack_ms"), preset.integer("release_ms"));
+		}
+		preset.requireModel("studio.gate");
+		return RealtimeGate.studio(sampleRate, preset.getParameter("threshold_db"), preset.getParameter("hysteresis_db"), preset.getParameter("attack_ms"), preset.getParameter("hold_ms"), preset.getParameter("release_ms"), preset.getParameter("range_db"), fast);
+	}
+
 	/// Controls in studio preset order. The floor glides in linear gain.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("threshold_db", "Threshold", "dB", -80.0f, 0.0f, -40.0f, 12.0f); }
@@ -81,6 +98,15 @@ class RealtimeGate {
 		p.gainRelease = EffectControls.smoothingPole(sampleRate, releaseMs);
 		p.smoothingPole = fast ? p.detectorRelease : EffectControls.smoothingPole(sampleRate, 12.0f);
 		return p;
+	}
+
+	/// A linear detector threshold and integer detector times. Zero selects
+	/// the minimum time of one millisecond.
+	class EffectControl pedalControl(int index) {
+		if (index == 0) { return EffectControl("threshold_permille", "Threshold", "‰", 0.0f, 1000.0f, 30.0f, 0.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("attack_ms", "Attack", "ms", 0.0f, 5000.0f, 2.0f, 0.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("release_ms", "Release", "ms", 0.0f, 5000.0f, 80.0f, 0.0f, false, 1.0f); }
+		throw "Invalid pedal gate control";
 	}
 
 	/// Linear peak gate. The lower threshold is half the upper threshold,

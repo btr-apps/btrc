@@ -139,6 +139,29 @@ struct RealtimeDriveState {
 
 /// Stereo processor with independent memories and frame-synchronous controls.
 class RealtimeDrive {
+	/// The amp and pedal use different model numbers and gain scales.
+	class EffectPreset ampPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 6; i++) { controls.push(RealtimeDrive.ampControl(i)); }
+		return EffectPreset("studio.drive", controls);
+	}
+
+	class EffectPreset pedalPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 5; i++) { controls.push(RealtimeDrive.pedalControl(i)); }
+		return EffectPreset("pedal.drive", controls);
+	}
+
+	/// Prepare the selected model off the render thread. Fast math affects
+	/// the studio amp only. The pedal can disable oversampling.
+	class struct RealtimeDriveParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false, bool oversample = true) {
+		if (preset.model() == "pedal.drive") {
+			return RealtimeDrive.pedal(sampleRate, preset.integer("drive_permille"), preset.integer("tone_permille"), preset.integer("level_permille"), preset.integer("model"), preset.integer("mix_permille"), oversample);
+		}
+		preset.requireModel("studio.drive");
+		return RealtimeDrive.ampParams(sampleRate, preset.integer("model"), preset.getParameter("drive"), preset.getParameter("tone"), preset.integer("cab_select"), preset.getParameter("output_db"), preset.getParameter("mix"), fast);
+	}
+
 	/// Amp controls in their persistent index order.
 	class EffectControl ampControl(int index) {
 		if (index == 0) { return EffectControl("model", "Model", "0:OD 1:Fuzz 2:Tube 3:Clean 4:Crunch 5:HiGain 6:Bass", 0.0f, 6.0f, 4.0f, 0.0f, false, 1.0f); }
@@ -148,6 +171,24 @@ class RealtimeDrive {
 		if (index == 4) { return EffectControl("output_db", "Output", "dB", -24.0f, 12.0f, -2.0f, 12.0f); }
 		if (index == 5) { return EffectControl("mix", "Mix", "%", 0.0f, 1.0f, 1.0f, 12.0f); }
 		throw "drive control index out of range";
+	}
+
+	/// The pedal's drive and tone travel twice the range of its wet control.
+	class EffectControl pedalControl(int index) {
+		if (index == 0) { return EffectControl("drive_permille", "Drive", "‰", 0.0f, 2000.0f, 200.0f, 12.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("tone_permille", "Tone", "‰", 0.0f, 2000.0f, 500.0f, 12.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("level_permille", "Level", "‰", 0.0f, 2000.0f, 1000.0f, 12.0f, false, 1.0f); }
+		if (index == 3) { return EffectControl("model", "Model", "0:Overdrive 1:Clean 2:Tube 3:Lead 4:Bass", 0.0f, 4.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 4) { return EffectControl("mix_permille", "Mix", "‰", 0.0f, 1000.0f, 1000.0f, 12.0f, false, 1.0f); }
+		throw "Invalid pedal drive control";
+	}
+
+	/// Convert authored pedal units before preparing the filter coefficients.
+	/// A full drive sweep covers linear gains of 1 through 19.
+	class struct RealtimeDriveParams pedal(int sampleRate, int drivePermille = 200, int tonePermille = 500, int levelPermille = 1000, int model = 0, int mixPermille = 1000, bool oversample = true) {
+		if (sampleRate < 8000 || sampleRate > 768000 || drivePermille < 0 || drivePermille > 2000 || tonePermille < 0 || tonePermille > 2000 || levelPermille < 0 || levelPermille > 2000 || mixPermille < 0 || mixPermille > 1000) { throw "Invalid pedal drive settings"; }
+		float drive = 1.0f + (float)drivePermille / 2000.0f * 18.0f;
+		return RealtimeDrive.guitarParams(sampleRate, model, drive, (float)tonePermille / 2000.0f, (float)levelPermille * 0.001f, (float)mixPermille / 1000.0f, oversample);
 	}
 
 	@realtime

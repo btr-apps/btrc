@@ -48,13 +48,20 @@ class EffectControl {
 		self.step = step;
 	}
 
+	/// Keep fractional automation between discrete choices until render time.
+	public float clamped(float value) {
+		if (!Math.isFinite(value)) { return self.defaultValue; }
+		return value < self.minimum ? self.minimum : (value > self.maximum ? self.maximum : value);
+	}
+
 	/// Clamps and snaps a value in preset units. Invalid numbers restore the default.
 	public float bounded(float value) {
 		if (!Math.isFinite(value)) { return self.defaultValue; }
 		if (value <= self.minimum) { return self.minimum; }
 		if (value >= self.maximum) { return self.maximum; }
 		if (self.step <= 0.0f) { return value; }
-		float snapped = self.minimum + floorf((value - self.minimum) / self.step + 0.5f) * self.step;
+		// Adding 0.5 first can round the float just below a half step up.
+		float snapped = self.minimum + roundf((value - self.minimum) / self.step) * self.step;
 		return snapped > self.maximum ? self.maximum : snapped;
 	}
 
@@ -72,6 +79,152 @@ class EffectControl {
 		if (position >= 1.0f) { return self.maximum; }
 		if (self.logarithmic) { return self.bounded(self.minimum * Math.pow(self.maximum / self.minimum, position)); }
 		return self.bounded(self.minimum + position * (self.maximum - self.minimum));
+	}
+
+	/// A detached descriptor for a control editor.
+	public EffectControl copy() { return EffectControl(self.id, self.name, self.unit, self.minimum, self.maximum, self.defaultValue, self.smoothingMs, self.logarithmic, self.step); }
+}
+
+/// One model's editor and preset values, owned by the control thread.
+/// Persist model() with values(). Control order affects the editor only.
+/// Build the processor's numeric parameters before publishing a snapshot.
+class EffectPreset {
+	private string _model;
+	private Vector<EffectControl> _controls;
+	private Map<string, int> _indices;
+	private Vector<float> _values;
+
+	public EffectPreset(string model, Vector<EffectControl> controls) {
+		if (model == null || model.isEmpty() || controls == null || controls.isEmpty()) { throw "Missing effect model or controls"; }
+		self._model = model;
+		self._controls = [];
+		self._indices = {};
+		self._values = [];
+		for control in controls {
+			if (control == null || self._indices.has(control.id)) { throw "Missing or duplicate effect control"; }
+			self._indices.put(control.id, self._controls.length);
+			self._controls.push(control.copy());
+			self._values.push(control.defaultValue);
+		}
+	}
+
+	public string model() { return self._model; }
+
+	public void requireModel(string model) {
+		if (model != self._model) { throw f"Expected {model}, got {self._model}"; }
+	}
+
+	public int controlCount() { return self._controls.length; }
+
+	public EffectControl controlAt(int index) { return self._controls.get(index).copy(); }
+
+	/// Stable keys identify automation targets even when preset order changes.
+	public int indexOf(string id) { return self._indices.getOrDefault(id, -1); }
+
+	private int requireIndex(string id) {
+		int index = self.indexOf(id);
+		if (index < 0) { throw f"Unknown control {id} for {self._model}"; }
+		return index;
+	}
+
+	/// Set a saved or automated value without rounding discrete choices.
+	public void setParameter(string id, float value) {
+		int index = self.requireIndex(id);
+		self._values.set(index, self._controls.get(index).clamped(value));
+	}
+
+	/// Set a normalized knob position, snapping to any discrete step.
+	public void setPosition(string id, float position) {
+		int index = self.requireIndex(id);
+		self._values.set(index, self._controls.get(index).mapped(position));
+	}
+
+	/// Stored value, including any fractional position between choices.
+	public float getParameter(string id) { return self._values.get(self.requireIndex(id)); }
+
+	/// Value to pass to the effect's parameter preparation function.
+	public float rendered(string id) {
+		int index = self.requireIndex(id);
+		return self._controls.get(index).bounded(self._values.get(index));
+	}
+
+	/// Integer preset units or a numbered choice, rounded only for rendering.
+	public int integer(string id) { return Math.round(self.rendered(id)); }
+
+	/// Return an independent snapshot for session storage or undo.
+	public Map<string, float> values() {
+		Map<string, float> saved = {};
+		for id, index in self._indices { saved.put(id, self._values.get(index)); }
+		return saved;
+	}
+
+	/// A sparse preset restores omitted controls to their defaults. Reject
+	/// incompatible models and unknown keys before changing any value.
+	public void recall(string model, Map<string, float> saved) {
+		self.requireModel(model);
+		if (saved == null) { throw "Missing effect preset values"; }
+		for id, value in saved { self.requireIndex(id); }
+		for id, index in self._indices {
+			var control = self._controls.get(index);
+			self._values.set(index, control.clamped(saved.getOrDefault(id, control.defaultValue)));
+		}
+	}
+}
+
+/// A run of frames with no edits inside it. Apply snapshot before the first
+/// frame when nonnegative, then carry cursor into the next call.
+struct EffectSlice {
+	int frames;
+	int snapshot;
+	int cursor;
+};
+
+/// The host publishes a sorted frame span beside its precomputed parameter
+/// snapshots. Keep both alive and unchanged until the callback releases them.
+/// Each snapshot contains every control, so the last edit at a frame wins.
+class EffectAutomation {
+	/// Validate the parallel arrays once, before publication.
+	class bool valid(Span<long long> starts, int snapshots) {
+		if (!starts.isValid() || snapshots < 0 || starts.length() != (size_t)snapshots) { return false; }
+		long long previous = 0LL;
+		for (int i = 0; i < snapshots; i++) {
+			long long frame = 0LL;
+			if (!starts.tryGet((size_t)i, &frame) || frame < previous) { return false; }
+			previous = frame;
+		}
+		return true;
+	}
+
+	// The cursor usually points to the next edit or the one due now.
+	// Search only on seeks or when edits share the same frame.
+	@realtime
+	private class int firstAfter(Span<long long> starts, int cursor, long long start) {
+		long long frame = 0LL;
+		if (!starts.tryGet((size_t)cursor, &frame) || frame > start) { return cursor; }
+		cursor++;
+		if (!starts.tryGet((size_t)cursor, &frame) || frame > start) { return cursor; }
+		int end = (int)starts.length();
+		while (cursor < end) {
+			int mid = cursor + (end - cursor) / 2;
+			starts.tryGet((size_t)mid, &frame);
+			if (frame <= start) { cursor = mid + 1; }
+			else { end = mid; }
+		}
+		return cursor;
+	}
+
+	/// Start with cursor zero on a new timeline or seek. Pass the number
+	/// of frames still available. A zero-length block consumes no edits.
+	@realtime
+	class struct EffectSlice next(Span<long long> starts, int cursor, long long start, int frames) {
+		struct EffectSlice result = {0, -1, cursor};
+		if (!starts.isValid() || starts.length() > (size_t)2147483647 || cursor < 0 || (size_t)cursor > starts.length() || start < 0LL || frames <= 0) { return result; }
+		result.cursor = EffectAutomation.firstAfter(starts, cursor, start);
+		if (result.cursor > cursor) { result.snapshot = result.cursor - 1; }
+		result.frames = frames;
+		long long frame = 0LL;
+		if (starts.tryGet((size_t)result.cursor, &frame) && frame - start < (long long)frames) { result.frames = (int)(frame - start); }
+		return result;
 	}
 }
 

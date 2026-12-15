@@ -71,6 +71,33 @@ struct RealtimeModulationState {
 
 /// Stereo modulation with sample-accurate edits. Feed silence to render the feedback tail.
 class RealtimeModulation {
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 5; i++) { controls.push(RealtimeModulation.studioControl(i)); }
+		return EffectPreset("studio.modulation", controls);
+	}
+
+	class EffectPreset pedalChorusPreset() { return EffectPreset("pedal.chorus", [RealtimeModulation.pedalChorusControl(0), RealtimeModulation.pedalChorusControl(1), RealtimeModulation.pedalChorusControl(2)]); }
+
+	class EffectPreset pedalFlangerPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 4; i++) { controls.push(RealtimeModulation.pedalFlangerControl(i)); }
+		return EffectPreset("pedal.flanger", controls);
+	}
+
+	/// Preserve the pedal sweep shape and units when loading a pedal voice
+	/// into another host. The studio tap limit applies only to studio voices.
+	class struct RealtimeModulationParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false, int maxDelayFrames = 0) {
+		if (preset.model() == "pedal.chorus") {
+			return RealtimeModulation.pedalChorus(sampleRate, preset.integer("rate_millihz"), preset.integer("depth_permille"), preset.integer("mix_permille"));
+		}
+		if (preset.model() == "pedal.flanger") {
+			return RealtimeModulation.pedalFlanger(sampleRate, preset.integer("rate_millihz"), preset.integer("depth_permille"), preset.integer("feedback_permille"), preset.integer("mix_permille"));
+		}
+		preset.requireModel("studio.modulation");
+		return RealtimeModulation.studio(sampleRate, preset.integer("mode"), preset.getParameter("rate_hz"), preset.getParameter("depth"), preset.getParameter("feedback"), preset.getParameter("mix"), fast, maxDelayFrames);
+	}
+
 	/// Studio modulation controls in preset order. Mode 1 selects the flanger.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("mode", "Mode", "0:Chorus 1:Flanger 2:Phaser", 0.0f, 2.0f, 0.0f, 0.0f, false, 1.0f); }
@@ -137,6 +164,16 @@ class RealtimeModulation {
 		p.phaseStep = (float)rateMilliHz * 0.004f / (float)sampleRate;
 		p.smoothingPole = EffectControls.smoothingPole(sampleRate, 12.0f);
 		return p;
+	}
+
+	/// Flanger edits take effect at the selected sample. Its feedback and
+	/// mix defaults differ from the pedal chorus.
+	class EffectControl pedalFlangerControl(int index) {
+		if (index == 0) { return RealtimeModulation.pedalChorusControl(0); }
+		if (index == 1) { return EffectControl("depth_permille", "Depth", "‰", 0.0f, 1000.0f, 200.0f, 0.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("feedback_permille", "Feedback", "‰", 0.0f, 1000.0f, 400.0f, 0.0f, false, 1.0f); }
+		if (index == 3) { return EffectControl("mix_permille", "Mix", "‰", 0.0f, 1000.0f, 500.0f, 0.0f, false, 1.0f); }
+		throw "Invalid pedal flanger control";
 	}
 
 	/// Prepare an opposing sweep with a rounded 1 ms base plus one frame

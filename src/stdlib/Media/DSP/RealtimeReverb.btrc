@@ -69,6 +69,26 @@ struct RealtimeReverbState {
 
 /// Realtime operations use only the caller's state and preallocated sample pool.
 class RealtimeReverb {
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 6; i++) { controls.push(RealtimeReverb.studioControl(i)); }
+		return EffectPreset("studio.reverb", controls);
+	}
+
+	class EffectPreset pedalPreset() { return EffectPreset("pedal.reverb", [RealtimeReverb.pedalControl(0), RealtimeReverb.pedalControl(1), RealtimeReverb.pedalControl(2)]); }
+
+	/// A studio convolution choice belongs to the host's impulse renderer.
+	/// Its saved number 3 would otherwise select the compact ambience tank.
+	class struct RealtimeReverbPlan fromPreset(int sampleRate, EffectPreset preset, int maxDiffuser = 0, int maxDelay = 0, int maxPreDelay = 0) {
+		if (preset.model() == "pedal.reverb") {
+			return RealtimeReverb.pedal(sampleRate, preset.integer("room_permille"), preset.integer("damping_permille"), preset.integer("mix_permille"));
+		}
+		preset.requireModel("studio.reverb");
+		int mode = preset.integer("mode");
+		if (mode == 3) { throw "Convolution requires an impulse renderer"; }
+		return RealtimeReverb.studio(sampleRate, (RealtimeReverbModel)mode, preset.getParameter("decay_s"), preset.getParameter("pre_delay_ms"), preset.getParameter("damping"), preset.getParameter("mix"), maxDiffuser, maxDelay, maxPreDelay);
+	}
+
 	/// Six studio controls in saved parameter order. Hosts that offer convolution
 	/// supply the impulse response for mode 3 and interpret its preset index.
 	class EffectControl studioControl(int index) {
@@ -144,6 +164,20 @@ class RealtimeReverb {
 		if (index == 1) { return EffectControl("damping", "Damping", "%", 0.0f, 1.0f, 0.5f, 0.0f); }
 		if (index == 2) { return EffectControl("mix", "Mix", "%", 0.0f, 1.0f, 0.0f, 0.0f); }
 		throw "Invalid ambience reverb control";
+	}
+
+	/// Integer controls for the compact pedal tank.
+	class EffectControl pedalControl(int index) {
+		if (index == 0) { return EffectControl("room_permille", "Room", "‰", 0.0f, 1000.0f, 300.0f, 0.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("damping_permille", "Damping", "‰", 0.0f, 1000.0f, 500.0f, 0.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("mix_permille", "Mix", "‰", 0.0f, 1000.0f, 0.0f, 0.0f, false, 1.0f); }
+		throw "Invalid pedal reverb control";
+	}
+
+	/// Prepare the compact tank directly from a pedal preset.
+	class struct RealtimeReverbPlan pedal(int sampleRate, int roomPermille = 300, int dampingPermille = 500, int mixPermille = 0) {
+		if (roomPermille < 0 || roomPermille > 1000 || dampingPermille < 0 || dampingPermille > 1000 || mixPermille < 0 || mixPermille > 1000) { throw "Invalid pedal reverb settings"; }
+		return RealtimeReverb.ambience(sampleRate, (float)roomPermille / 1000.0f, (float)dampingPermille / 1000.0f, (float)mixPermille / 1000.0f);
 	}
 
 	/// Prepare compact stereo ambience. The two pairs of allpasses cross-feed

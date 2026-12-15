@@ -48,6 +48,33 @@ struct RealtimeEqState {
 
 /// Studio and pedal controls, coefficient preparation and audio kernels.
 class RealtimeEq {
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 26; i++) { controls.push(RealtimeEq.studioControl(i)); }
+		return EffectPreset("studio.eq", controls);
+	}
+
+	class EffectPreset pedalPreset() { return EffectPreset("pedal.eq", [RealtimeEq.pedalControl(0), RealtimeEq.pedalControl(1), RealtimeEq.pedalControl(2)]); }
+
+	/// Prepare the single pedal crossover or one studio band in signal
+	/// order. Saved control order predates the eight-band studio chain.
+	class struct RealtimeEqParams fromPreset(int sampleRate, EffectPreset preset, int band = 0, bool fast = false) {
+		if (preset.model() == "pedal.eq") {
+			if (band != 0) { throw "Pedal EQ uses one crossover"; }
+			return RealtimeEq.pedal(sampleRate, preset.integer("low_gain_millidecibels"), preset.integer("mid_gain_millidecibels"), preset.integer("high_gain_millidecibels"));
+		}
+		preset.requireModel("studio.eq");
+		if (band == 0) { return RealtimeEq.studio(sampleRate, DSP_SVF_HIGHPASS, preset.getParameter("hpf_freq"), enabled=preset.integer("hpf_enabled") == 1, fast=fast); }
+		if (band == 1) { return RealtimeEq.studio(sampleRate, DSP_SVF_LOW_SHELF, preset.getParameter("low_freq"), 0.70710678f, preset.getParameter("low_gain_db"), preset.integer("low_enabled") == 1, fast); }
+		if (band >= 2 && band <= 5) {
+			string prefix = band == 3 ? "mid" : f"bell{band - 1}";
+			return RealtimeEq.studio(sampleRate, DSP_SVF_PEAK, preset.getParameter(f"{prefix}_freq"), preset.getParameter(f"{prefix}_q"), preset.getParameter(f"{prefix}_gain_db"), preset.integer(f"{prefix}_enabled") == 1, fast);
+		}
+		if (band == 6) { return RealtimeEq.studio(sampleRate, DSP_SVF_HIGH_SHELF, preset.getParameter("high_freq"), 0.70710678f, preset.getParameter("high_gain_db"), preset.integer("high_enabled") == 1, fast); }
+		if (band == 7) { return RealtimeEq.studio(sampleRate, DSP_SVF_LOWPASS, preset.getParameter("lpf_freq"), enabled=preset.integer("lpf_enabled") == 1, fast=fast); }
+		throw "Invalid studio EQ band index";
+	}
+
 	/// Preset order is independent of the order in which bands process audio.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("low_freq", "Low Shelf Freq", "Hz", 30.0f, 500.0f, 120.0f, 12.0f); }
