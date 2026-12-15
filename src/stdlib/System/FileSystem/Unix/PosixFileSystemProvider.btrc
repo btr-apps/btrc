@@ -11,6 +11,9 @@ import Library.System.Platform;
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#if !defined(BTRC_PLATFORM_WEB)
+#include <sys/statvfs.h>
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -2200,6 +2203,26 @@ class FileSystemHostProvider {
 		if (source == null || destination == null) { return -1; }
 		return rename(source, destination);
 	}
+
+#if defined(BTRC_PLATFORM_WEB)
+	class int hardLinkPath(string existing, string created) { return -1; }
+
+	class long long freeBytes(string path) { return -1LL; }
+#else
+	class int hardLinkPath(string existing, string created) { return btrcUnixHardLink(existing, created); }
+
+	class long long freeBytes(string path) {
+		struct statvfs info;
+		if (statvfs(path, &info) != 0) { return -1LL; }
+		unsigned long long count = (unsigned long long)info.f_bavail;
+		unsigned long long unit = (unsigned long long)info.f_frsize;
+		if (unit == 0) { unit = (unsigned long long)info.f_bsize; }
+		if (unit == 0 || count > (unsigned long long)9223372036854775807LL / unit) { return -1LL; }
+		return (long long)(count * unit);
+	}
+#endif
+
+	class int removeDirectoryPath(string path) { return rmdir(path); }
 
 	class int removeFilePath(string path) {
 		if (path == null || path.isEmpty()) { return -1; }

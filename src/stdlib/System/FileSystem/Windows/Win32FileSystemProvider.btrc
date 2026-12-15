@@ -1850,6 +1850,21 @@ class FileSystemHostProvider {
 
 	class int renamePath(string source, string destination) { return __btrc_win_fs_rename_path(source, destination); }
 
+	class int hardLinkPath(string existing, string created) { return btrcWinHardLink(existing, created); }
+
+	class long long freeBytes(string path) { return btrcWinFreeBytes(path); }
+
+	class int removeDirectoryPath(string path) {
+		/* Check and delete the same handle, without following a junction or
+		 * traversing any children. The kernel checks emptiness at deletion. */
+		NativeDirOpen opened = FileSystemHostProvider.openDirectoryForPurpose(path, WIN_PURPOSE_REMOVE);
+		if (!opened.ok()) { return -1; }
+		NativeDirectoryState state = opened.state();
+		int status = __btrc_win_fs_delete(state.handle, 0);
+		FileSystemCloseResult closed = FileSystemHostProvider.closeDirectory(state, path);
+		return status == 0 && closed.ok() ? 0 : -1;
+	}
+
 	class int removeFilePath(string path) { return __btrc_win_fs_unlink_path(path); }
 
 	class bool removeIfExistsPath(string path, bool isMissing) {

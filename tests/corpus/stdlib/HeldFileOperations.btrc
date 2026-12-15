@@ -151,6 +151,48 @@ void checkBorrowed(string directory, string path, string name) {
 }
 #endif
 
+void checkPathOperations(string root) {
+	string directory = PathTools.join(root, "éspace");
+	string linkPath = PathTools.join(root, "alias");
+	string file = PathTools.join(directory, "file");
+	Expect.intEq(FileSystem.freeBytes(""), -1LL);
+	Expect.intEq(FileSystem.freeBytes(directory), -1LL);
+	Expect.intEq(FileSystem.mkdir(directory, 0o700), 0);
+	Expect.isTrue(FileSystem.freeBytes(directory) >= 0LL);
+	Expect.isTrue(FileSystem.writeText(file, "one"));
+	Expect.isTrue(FileSystem.freeBytes(file) >= 0LL);
+	Expect.intEq(FileSystem.hardLink(file, linkPath), 0);
+	var held = FileHandle.openExact(file).value();
+	Expect.isTrue(held.openedSnapshot().sameObject(FileSystem.inspectExact(linkPath).value()));
+	Expect.intEq(held.storage().value().linkCount(), 2LL);
+	string other = PathTools.join(root, "other");
+	Expect.isTrue(FileSystem.writeText(other, "two"));
+	Expect.intEq(FileSystem.hardLink(other, linkPath), -1);
+	Expect.strEq(FileSystem.readText(linkPath), "one");
+	Expect.strEq(FileSystem.readText(other), "two");
+	Expect.intEq(FileSystem.removeDirectory(file), -1);
+	Expect.intEq(FileSystem.removeDirectory(directory), -1);
+	Expect.strEq(FileSystem.readText(file), "one");
+	Expect.intEq(FileSystem.removeFile(linkPath), 0);
+	Expect.intEq(held.storage().value().linkCount(), 1LL);
+	held.close();
+	Expect.intEq(FileSystem.removeFile(file), 0);
+	int linked = FileSystem.symlink(directory, linkPath);
+#if !defined(_WIN32)
+	Expect.intEq(linked, 0);
+#endif
+	if (linked == 0) {
+		Expect.intEq(FileSystem.removeDirectory(linkPath), -1);
+		Expect.intEq(FileSystem.removeDirectory(linkPath + "/"), -1);
+		Expect.isTrue(FileSystem.isSymlink(linkPath));
+		Expect.isTrue(FileSystem.isDir(directory));
+		Expect.intEq(FileSystem.removeFile(linkPath), 0);
+	}
+	Expect.intEq(FileSystem.removeDirectory(directory + "/."), -1);
+	Expect.intEq(FileSystem.removeDirectory(directory + "/"), 0);
+	Expect.intEq(FileSystem.removeDirectory(directory), -1);
+}
+
 int main() {
 	int before = FileSystem.ownedHandleInventory().openCount();
 	string root = FileSystem.tempDir("held-");
@@ -168,11 +210,14 @@ int main() {
 	Expect.isTrue(shared != null && shared.kind() == FS_UNSUPPORTED);
 #endif
 #if defined(BTRC_PLATFORM_WEB)
+	Expect.intEq(FileSystem.freeBytes(root), -1LL);
+	Expect.intEq(FileSystem.hardLink(source, path), -1);
 	Expect.isTrue(input.attribute(name).error().kind() == FS_UNSUPPORTED);
 	Expect.isTrue(input.seekHole(0LL).error().kind() == FS_UNSUPPORTED);
 	if (opened.ok()) { opened.value().close(); }
 	else { Expect.isTrue(opened.error().kind() == FS_UNSUPPORTED); }
 #else
+	checkPathOperations(root);
 	FileHandle file = opened.value();
 #if !defined(_WIN32)
 	int reader = open(path, O_RDONLY);

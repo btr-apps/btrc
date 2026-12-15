@@ -72,6 +72,24 @@ read-only-borrows = ["btrcHeldWinOpen.path", "btrcHeldWinGet.name", "btrcHeldWin
 os = ["windows"]
 
 [[native.bindings]]
+module = "Unix.PosixFileSystemProvider"
+header = "Unix/PathOperations.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcUnixHardLink"]
+read-only-borrows = ["btrcUnixHardLink.existing", "btrcUnixHardLink.created"]
+os = ["android", "ios", "linux", "macos"]
+
+[[native.bindings]]
+module = "Windows.Win32FileSystemProvider"
+header = "Windows/PathOperations.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcWinHardLink", "btrcWinFreeBytes"]
+read-only-borrows = ["btrcWinHardLink.existing", "btrcWinHardLink.created", "btrcWinFreeBytes.path"]
+os = ["windows"]
+
+[[native.bindings]]
 module = "MappedFile"
 header = "MappedFileNative.h"
 language = "c"
