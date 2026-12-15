@@ -375,6 +375,59 @@ class CompileTargetPlan {
 	}
 }
 
+/// Resolve the local app SDK once per invocation, for the main executable and its helpers.
+/// A Nix development shell exports its own SDK even on a Mac with Xcode installed.
+class MacAppSDK {
+	private bool resolved = false;
+	private string developer = "";
+	private string sdk = "";
+	private string linker = "";
+
+	private class string query(string tool, Vector<string> args) {
+		if (!FileSystem.isFile(tool)) { return ""; }
+		var result = Process.run(tool, args, unsetEnvironment=["DEVELOPER_DIR", "SDKROOT"], timeoutMilliseconds=5000);
+		return result.ok() ? result.out.trim() : "";
+	}
+
+	private void discover(Toolchain tools) {
+		self.resolved = true;
+		// Keep hermetic builds, CI and explicitly configured SDKs or drivers intact.
+		if (Environment.get("IN_NIX_SHELL", "") != "impure" || !Environment.get("CI", "").isEmpty()) { return; }
+		if (tools.cc != "clang" || tools.cxx != "clang++") { return; }
+		string inherited = Environment.get("DEVELOPER_DIR", "");
+		string suffix = "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
+		if (!inherited.startsWith("/nix/store/") || Environment.get("SDKROOT", "") != f"{inherited}{suffix}") { return; }
+		string sysroot = Environment.get("BTRC_NATIVE_SYSROOT", "");
+		if (!sysroot.isEmpty() && sysroot != f"{inherited}{suffix}") { return; }
+
+		// xcode-select does not offer to install command line tools. Only invoke
+		// xcrun if the selected developer tree has the SDK layout cc-wrapper uses.
+		self.developer = MacAppSDK.query("/usr/bin/xcode-select", ["-p"]);
+		if (self.developer.isEmpty() || !FileSystem.isDir(f"{self.developer}{suffix}")) { return; }
+		self.sdk = MacAppSDK.query("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"]);
+		if (self.sdk.isEmpty() || !FileSystem.isFile(PathTools.join(self.sdk, "SDKSettings.json"))) { return; }
+		string ld = MacAppSDK.query("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"]);
+		if (FileSystem.isFile(ld)) { self.linker = ld; }
+	}
+
+	/// Keep Nix's dependency and deployment flags. Its clang wrapper injects its own
+	/// libc++ headers, so suppress clang's second set in the SDK. Use the matching
+	/// Apple linker to read the SDK's text-based stubs.
+	public void configure(Toolchain tools, CompileTargetPlan plan) {
+		if (!self.resolved) { self.discover(tools); }
+		if (self.linker.isEmpty()) { return; }
+		string cxx = Environment.get("NIX_CXXSTDLIB_COMPILE", "");
+		for command in [plan.compileCmd, plan.linkCmd] {
+			command.setEnv("DEVELOPER_DIR", self.developer);
+			command.setEnv("SDKROOT", self.sdk);
+			command.setEnv("BTRC_NATIVE_SYSROOT", self.sdk);
+			command.setEnv("NIX_CXXSTDLIB_COMPILE", f"{cxx} -nostdinc++".trim());
+		}
+		plan.linkCmd.args.push("--link-flag");
+		plan.linkCmd.args.push(f"--ld-path={self.linker}");
+	}
+}
+
 /// Planned execution of one test case (either compiled from a glob or running a bin).
 class TestRunPlan {
 	public string suiteName;
@@ -409,6 +462,7 @@ class BuildPlanner {
 	public Toolchain toolchain;
 	public BuildLayout layout;
 	private Vector<string>? hotDirs;
+	private MacAppSDK macAppSDK = MacAppSDK();
 
 	public BuildPlanner(WorkspaceManifest manifest, Toolchain toolchain) {
 		self.manifest = manifest;
@@ -588,6 +642,16 @@ class BuildPlanner {
 		}
 	}
 
+	private bool belongsToBundle(BinTarget bin) {
+		var declared = self.manifest.bundle;
+		if (declared != null) { return declared.bin == bin.name || declared.helpers.contains(bin.name); }
+		if (bin.hasBundleMetadata()) { return true; }
+		for app in self.manifest.bins {
+			if (app.hasBundleMetadata() && app.bundleHelpers.contains(bin.name)) { return true; }
+		}
+		return false;
+	}
+
 	/// Builds a `CompileTargetPlan` for a declared `[bin.<name>]` target.
 	public CompileTargetPlan planBinary(BinTarget bin, BuildOptions opts, int innerJobs) {
 		Vector<string> sanitizers = opts.sanitize ? ["address", "undefined"] : [];
@@ -597,7 +661,11 @@ class BuildPlanner {
 		string genSubdir = PathTools.join(self.layout.generatedDir, binName);
 		string outBin = PathTools.join(self.layout.binDir, target.startsWith("windows") ? f"{binName}.exe" : binName);
 		bool moduleUnits = opts.forceModuleUnits || bin.useModuleUnits(self.manifest.defaults);
-		return self.buildCompilePlan(bin.name, bin.entry, genSubdir, binName, outBin, moduleUnits, releaseMode, target, innerJobs, sanitizers);
+		var plan = self.buildCompilePlan(bin.name, bin.entry, genSubdir, binName, outBin, moduleUnits, releaseMode, target, innerJobs, sanitizers);
+		if (Platform.isMacOS() && !opts.sanitize && target == BuildPlanner.hostTarget() && self.belongsToBundle(bin)) {
+			self.macAppSDK.configure(self.toolchain, plan);
+		}
+		return plan;
 	}
 
 	/// Builds a `CompileTargetPlan` for a declared `[lib.<name>]` target.

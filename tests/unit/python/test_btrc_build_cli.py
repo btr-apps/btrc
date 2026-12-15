@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import os
 import platform
+import shlex
 import shutil
 import stat
 import subprocess
@@ -470,6 +471,51 @@ class TestManifestParsingAndDiagnostics:
         bad_flag = _run_cli(btrc_build_bin, ["build", "--not-a-flag"], cwd=ws)
         assert bad_flag.returncode == 2
         assert "unknown option" in bad_flag.stderr
+
+    def test_app_sdk_follows_only_local_mac_bundles(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        ws = _create_sample_workspace(tmp_path / "ws")
+        developer = "/nix/store/test-apple-sdk"
+        layout = "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+        shell = {
+            "IN_NIX_SHELL": "impure",
+            "CI": "",
+            "CC": "clang",
+            "CXX": "clang++",
+            "DEVELOPER_DIR": developer,
+            "SDKROOT": developer + layout,
+            "BTRC_NATIVE_SYSROOT": "",
+        }
+
+        def plan(*args: str, **overrides: str) -> str:
+            result = _run_cli(btrc_build_bin, ["build", "--dry-run", *args], cwd=ws, extra_env=shell | overrides)
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+
+        assert "--ld-path=" not in plan("cli-alpha")
+        assert "--ld-path=" not in plan("cli-beta", "--target", "linux-x86_64")
+        assert "--ld-path=" not in plan("cli-beta", "--sanitize")
+        for key in ("IN_NIX_SHELL", "CI", "CC", "SDKROOT", "BTRC_NATIVE_SYSROOT"):
+            assert "--ld-path=" not in plan("cli-beta", **{key: "pinned"})
+        if sys.platform != "darwin":
+            assert "--ld-path=" not in plan("cli-beta")
+            return
+
+        env = {k: v for k, v in os.environ.items() if k not in {"DEVELOPER_DIR", "SDKROOT"}}
+        selected = subprocess.run(
+            ["/usr/bin/xcode-select", "-p"], env=env, capture_output=True, text=True, timeout=TOOL_TIMEOUT
+        )
+        if selected.returncode or not Path(selected.stdout.strip() + layout).is_dir():
+            assert "--ld-path=" not in plan("cli-beta")
+            return
+        sdk = subprocess.check_output(
+            ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"], env=env, text=True, timeout=TOOL_TIMEOUT
+        ).strip()
+        legacy = plan("cli-beta")
+        assert shlex.split(legacy).count(f"BTRC_NATIVE_SYSROOT={sdk}") == 2
+        assert "--ld-path=" in legacy and "-nostdinc++" in legacy
+        with (ws / "btrc.toml").open("a", encoding="utf-8") as manifest:
+            manifest.write('\n[bundle]\nbin = "cli-beta"\nid = "dev.sample.beta"\nhelpers = ["cli-alpha"]\n')
+        assert shlex.split(plan("cli-alpha", "cli-beta")).count(f"BTRC_NATIVE_SYSROOT={sdk}") == 4
 
     def test_dry_run_plans_flags_sanitizers_and_leaves_disk_clean(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         ws = _create_sample_workspace(tmp_path / "ws")
