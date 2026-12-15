@@ -132,19 +132,23 @@ def test_prebuilt_cross_group_body_reuse_preserves_live_template_demand(
     log, reused = build("consumer", "second", "shared")
     assert "prebuilt-stdlib=1" in log, log
     assert any("UTF8_width(" in unit for unit in reused[0].values())
-    provider = next(unit for unit in reused[0].values() if "UTF8_previousWord(" in unit)
-    assert "Strings_split(" in provider
+    # The allocation contracts on Strings require live body checks. Only
+    # methods reached by UIText are present until the app adds direct calls.
+    assert not any("UTF8_previousWord(" in unit or "Strings_split(" in unit for unit in reused[0].values())
     _, clean = build("clean", "second", "fresh")
     assert reused == clean
 
-    # A new direct call to the provider leaves its full body set and summary
-    # intact. Strings.split still contributes its demand for Vector<string>.
-    extra = ' + UTF8.previousWord("word", 4, 4)'
+    extra = ' + UTF8.previousWord("word", 4, 4) + Strings.split("abc", ",").length - 1'
     log, extended = build("extended", "third", "shared", extra)
-    assert "prebuilt-stdlib=1" in log, log
-    assert provider in extended[0].values()
+    assert "prebuilt-stdlib-miss=dependency" in log, log
+    provider = next(unit for unit in extended[0].values() if "UTF8_previousWord(" in unit)
+    assert "Strings_split(" in provider
     _, clean = build("clean-extended", "third", "fresh-extended", extra)
     assert extended == clean
+
+    log, refreshed = build("refreshed", "fourth", "shared", extra)
+    assert "prebuilt-stdlib=1" in log, log
+    assert provider in refreshed[0].values()
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
@@ -356,34 +360,20 @@ def test_prebuilt_group_bodies_are_absent_and_corrupt_payloads_miss(
         assert emitted(fallback) == emitted(clean)
 
 
-def test_prebuilt_concrete_parameters_require_direct_current_owners(compiler, request, tmp_path, monkeypatch):
-    """Only the direct reader can elide bodies, and only against today's value declaration."""
+def _prebuilt_project(compiler, request, tmp_path, monkeypatch, exports):
     library = tmp_path / "src" / "stdlib"
     library.mkdir(parents=True)
     if compiler != "python":
         compiler_environment(library)
         monkeypatch.setattr(test_modular_headers, "ROOT", tmp_path)
     (library / "btrc.toml").write_text(
-        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = ["Value", "Reader", "Relay"]\n'
-    )
-    owner = library / "Value.btrc"
-    owner.write_text(
-        "class Slot<T> { public T value; }\n"
-        "class Value { public int number; public Value(int n) { self.number = n; } }\n"
-    )
-    (library / "Reader.btrc").write_text(
-        "import Library.Value;\nclass Reader { class int read(Value item) { return item.number; } }\n"
-    )
-    (library / "Relay.btrc").write_text(
-        "import Library.Reader;\nclass Relay { class int forward(Value item) { return Reader.read(item); } }\n"
+        f'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = {json.dumps(exports)}\n'
     )
     shared = RecordingCache()
 
-    def build(app, fresh=False):
+    def build(app, source, *, fresh=False):
         entry = tmp_path / f"{app}.btrc"
-        entry.write_text(
-            "import Library.Relay;\nimport Library.Value;\nint main() { return Relay.forward(Value(1)) - 1; }\n"
-        )
+        entry.write_text(source)
         if compiler == "python":
             options = CompilerOptions(
                 include_stdlib=False, module_units=True, units_prefix=str(tmp_path / "app"), profile=True
@@ -399,18 +389,63 @@ def test_prebuilt_concrete_parameters_require_direct_current_owners(compiler, re
             compiler, request, tmp_path, entry.name, tmp_path / f"{app}-{store}", tmp_path / store, ["--no-stdlib"]
         )
         assert proc.returncode == 0, proc.stderr
-        return proc.stderr, (units, headers, primary)
+        return proc.stderr, (tuple(units), tuple(units.values()), headers, primary)
 
-    build("Seed")
-    profile, reused = build("Client")
+    return library, build
+
+
+def test_prebuilt_concrete_parameters_require_direct_current_owners(compiler, request, tmp_path, monkeypatch):
+    """A changed owner invalidates the direct reader. A transitive reader stays live."""
+    library, build = _prebuilt_project(compiler, request, tmp_path, monkeypatch, ["Value", "Reader", "Relay"])
+    owner = library / "Value.btrc"
+    owner.write_text(
+        "class Slot<T> { public T value; }\n"
+        "class Value { public int number; public Value(int n) { self.number = n; } }\n"
+    )
+    (library / "Reader.btrc").write_text(
+        "import Library.Value;\nclass Reader { class int read(Value item) { return item.number; } }\n"
+    )
+    (library / "Relay.btrc").write_text(
+        "import Library.Reader;\nclass Relay { class int forward(Value item) { return Reader.read(item); } }\n"
+    )
+    app = "import Library.Relay;\nimport Library.Value;\nint main() { return Relay.forward(Value(1)) - 1; }\n"
+    build("Seed", app)
+    profile, reused = build("Client", app)
     # Value shares a group with a template. Relay sees Value only transitively.
     assert "prebuilt-stdlib=1" in profile, profile
-    assert reused == build("Client", fresh=True)[1]
+    assert reused == build("Client", app, fresh=True)[1]
 
     owner.write_text(owner.read_text().replace("public int number;", "public int prefix; public int number;"))
-    profile, changed = build("Changed")
+    profile, changed = build("Changed", app)
     assert "prebuilt-stdlib=" not in profile, profile
-    assert changed == build("Changed", fresh=True)[1]
+    assert changed == build("Changed", app, fresh=True)[1]
+
+
+def test_full_provider_keeps_generic_demand_for_new_consumers(compiler, request, tmp_path, monkeypatch):
+    library, build = _prebuilt_project(compiler, request, tmp_path, monkeypatch, ["Cell", "Provider", "Reader"])
+    (library / "Cell.btrc").write_text("class Cell<T> { public T item; public Cell(T item) { self.item = item; } }\n")
+    (library / "Provider.btrc").write_text(
+        "import Library.Cell;\nclass Provider {\n"
+        "    class int answer() { return 1; }\n"
+        "    class Cell<int> box() { return new Cell<int>(1); }\n"
+        "}\n"
+    )
+    (library / "Reader.btrc").write_text(
+        "import Library.Provider;\nclass Reader { class int read() { return Provider.answer(); } }\n"
+    )
+    app = "import Library.Reader;\nimport Library.Provider;\nint main() { return Reader.read() - 1; }\n"
+    build("Seed", app)
+    profile, reused = build("Client", app)
+    assert "prebuilt-stdlib=1" in profile, profile
+    provider = next(unit for unit in reused[1] if "Provider_box(" in unit)
+    assert "Provider_answer(" in provider
+    assert reused == build("Client", app, fresh=True)[1]
+
+    extended = app.replace(" - 1;", " - Provider.box().item;")
+    profile, changed = build("Extended", extended)
+    assert "prebuilt-stdlib=1" in profile, profile
+    assert provider in changed[1]
+    assert changed == build("Extended", extended, fresh=True)[1]
 
 
 def test_prebuilt_shards_survive_body_elision(compiler, request, tmp_path, monkeypatch):
