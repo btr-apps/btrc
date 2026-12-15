@@ -1080,6 +1080,42 @@ class PrebuiltStdlib:
         return bool(decls)
 
     @staticmethod
+    def _plain_class(decl: ClassDecl) -> bool:
+        return not (
+            decl.generic_params
+            or decl.generic_value_params
+            or decl.parent
+            or decl.interfaces
+            or decl.is_aspect
+            or decl.decorators
+            or decl.is_ui
+            or decl.dsp_mode
+            or decl.is_abstract
+        )
+
+    def _direct_classes(self, group: str, required: set[str]) -> bool:
+        """Resolve foreign types only after all live and restored declarations are present."""
+        if not required:
+            return True
+        found: set[str] = set()
+        for dep in self.scan.reached[group]:
+            for decl in self._by_group.get(dep, ()):
+                name = decl.alias if isinstance(decl, TypedefDecl) else getattr(decl, "name", "")
+                if name not in required:
+                    continue
+                if (
+                    name in found
+                    or dep not in self.scan.outgoing[group]
+                    or dep not in self.candidates
+                    or not isinstance(decl, ClassDecl)
+                    or not self._plain_class(decl)
+                    or decl.must_close
+                ):
+                    return False
+                found.add(name)
+        return found == required
+
+    @staticmethod
     def _owns_bodies(decls: Sequence[Any]) -> bool:
         """Only a group with no template definitions can own all of its bodies.
 
@@ -1091,17 +1127,7 @@ class PrebuiltStdlib:
             if isinstance(decl, (ast.ImportDecl, EnumDecl, StructDecl)):
                 continue
             if isinstance(decl, ClassDecl):
-                if (
-                    decl.generic_params
-                    or decl.generic_value_params
-                    or decl.parent
-                    or decl.interfaces
-                    or decl.is_aspect
-                    or decl.decorators
-                    or decl.is_ui
-                    or decl.dsp_mode
-                    or decl.is_abstract
-                ):
+                if not PrebuiltStdlib._plain_class(decl):
                     return False
                 members = decl.members
             elif isinstance(decl, FunctionDecl):
@@ -1130,7 +1156,7 @@ class PrebuiltStdlib:
         return has_body and not ModularCompiler.declarations_need_foreign_bodies(decls)
 
     @staticmethod
-    def _elidable(decls: Sequence[Any]) -> bool:
+    def _elidable(decls: Sequence[Any], required_classes: set[str]) -> bool:
         # No app-dependent dispatch, synthesized bodies, foreign body reads
         # or implicit generic demands may be hidden behind an elided body.
         pending = []
@@ -1165,35 +1191,28 @@ class PrebuiltStdlib:
                     return False
                 continue
             elif isinstance(node, TypeExpr):
-                if (
-                    node.pointer_depth
-                    or node.is_array
-                    or node.generic_args
-                    or (
-                        node.base not in local_types
-                        and node.base
-                        not in {
-                            "void",
-                            "string",
-                            "bool",
-                            "char",
-                            "unsigned char",
-                            "signed char",
-                            "size_t",
-                            "short",
-                            "int",
-                            "uint",
-                            "long",
-                            "long long",
-                            "unsigned int",
-                            "unsigned long",
-                            "unsigned long long",
-                            "float",
-                            "double",
-                        }
-                    )
-                ):
+                if node.pointer_depth or node.is_array or node.generic_args:
                     return False
+                if node.base not in local_types and node.base not in {
+                    "void",
+                    "string",
+                    "bool",
+                    "char",
+                    "unsigned char",
+                    "signed char",
+                    "size_t",
+                    "short",
+                    "int",
+                    "uint",
+                    "long",
+                    "long long",
+                    "unsigned int",
+                    "unsigned long",
+                    "unsigned long long",
+                    "float",
+                    "double",
+                }:
+                    required_classes.add(node.base)
             elif isinstance(node, ast.VarDeclStmt):
                 if node.type is None or node.is_state or node.is_weak:
                     return False
@@ -1296,7 +1315,8 @@ class PrebuiltStdlib:
                     StdlibReachability.mentioned_names(list(own), names)
                 self._mentions[group] = tuple(sorted(names))
             mentions = self._mentions[group]
-            if self._elidable(own):
+            required_classes: set[str] = set()
+            if self._elidable(own, required_classes) and self._direct_classes(group, required_classes):
                 for dep in linked:
                     if dep not in templates:
                         templates[dep] = self._template_names(by_group.get(dep, ()))
@@ -1455,7 +1475,8 @@ class PrebuiltStdlib:
                     shards > len(markers)
                     or len(summaries) != len(markers)
                     or not self._owns_bodies(decls)
-                    or not self._elidable(decls)
+                    # select() checks imported classes against the resolved graph.
+                    or not self._elidable(decls, set())
                 ):
                     continue
             except ValueError, OSError, RecursionError, OverflowError:

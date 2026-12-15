@@ -1162,6 +1162,26 @@ class PrebuiltStdlib {
 		return decls.length > 0;
 	}
 
+	private class bool plainClass(Node decl) {
+		return !(decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.isAbstract);
+	}
+
+	/* Resolve foreign types only after all live and restored declarations are present. */
+	private bool directClasses(string group, Map<string, bool> required) {
+		if (required.length == 0) { return true; }
+		Map<string, bool> found = {};
+		for dep in self.scan.reached.get(group).keys() {
+			if (!self.byGroup.has(dep)) { continue; }
+			for decl in self.byGroup.get(dep) {
+				string name = decl.kind == NK_TYPEDEF_DECL ? decl.alias : decl.name;
+				if (!required.has(name)) { continue; }
+				if (found.has(name) || !self.scan.outgoing.get(group).has(dep) || !self.candidates.has(dep) || decl.kind != NK_CLASS_DECL || !PrebuiltStdlib.plainClass(decl) || decl.mustClose) { return false; }
+				found.put(name, true);
+			}
+		}
+		return found.length == required.length;
+	}
+
 	/* Groups that define templates can acquire instance fragments in a
 	 * later app. Concrete users of imported templates can own all their
 	 * bodies, but those bodies still need live analysis. */
@@ -1170,7 +1190,7 @@ class PrebuiltStdlib {
 		for decl in decls {
 			if (decl.kind == NK_IMPORT_DECL || decl.kind == NK_ENUM_DECL || decl.kind == NK_STRUCT_DECL) { continue; }
 			if (decl.kind == NK_CLASS_DECL) {
-				if (decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.isAbstract) { return false; }
+				if (!PrebuiltStdlib.plainClass(decl)) { return false; }
 			} else if (decl.kind != NK_FUNCTION_DECL) { return false; }
 			Vector<Node> members = decl.kind == NK_CLASS_DECL ? decl.members() : [decl];
 			for member in members {
@@ -1185,7 +1205,7 @@ class PrebuiltStdlib {
 
 	/* A complete owner must not hide dispatch, synthesized bodies or
 	 * implicit generic demands behind an elided body. */
-	private class bool elidable(Vector<Node> decls) {
+	private class bool elidable(Vector<Node> decls, Map<string, bool> requiredClasses) {
 		Vector<Node> pending = [];
 		Map<string, bool> localTypes = {};
 		for decl in decls {
@@ -1220,7 +1240,7 @@ class PrebuiltStdlib {
 			} else if (k == NK_TYPE_EXPR) {
 				if (node.pointerDepth > 0 || node.isArray || node.genericArgs().length > 0) { return false; }
 				string base = node.base;
-				if (!localTypes.has(base) && base != "string" && base != "void" && base != "bool" && base != "char" && base != "unsigned char" && base != "signed char" && base != "size_t" && base != "short" && base != "int" && base != "uint" && base != "long" && base != "long long" && base != "unsigned int" && base != "unsigned long" && base != "unsigned long long" && base != "float" && base != "double") { return false; }
+				if (!localTypes.has(base) && base != "string" && base != "void" && base != "bool" && base != "char" && base != "unsigned char" && base != "signed char" && base != "size_t" && base != "short" && base != "int" && base != "uint" && base != "long" && base != "long long" && base != "unsigned int" && base != "unsigned long" && base != "unsigned long long" && base != "float" && base != "double") { requiredClasses.put(base, true); }
 			} else if (k == NK_VAR_DECL_STMT) {
 				if (node.type == null || node.isState || node.isWeak) { return false; }
 			} else if (k != NK_PARAM && k != NK_FIELD_DECL && k != NK_ENUM_VALUE && k != NK_SELF_EXPR && k != NK_STRING_LITERAL && k != NK_NULL_LITERAL && k != NK_THROW_STMT && k != NK_INDEX_EXPR && k != NK_BLOCK && k != NK_RETURN_STMT && k != NK_IF_STMT && k != NK_ELSE_BLOCK && k != NK_ELSE_IF && k != NK_WHILE_STMT && k != NK_DO_WHILE_STMT && k != NK_C_FOR_STMT && k != NK_FOR_INIT_VAR && k != NK_FOR_INIT_EXPR && k != NK_BREAK_STMT && k != NK_CONTINUE_STMT && k != NK_EXPR_STMT && k != NK_INT_LITERAL && k != NK_FLOAT_LITERAL && k != NK_BOOL_LITERAL && k != NK_CHAR_LITERAL && k != NK_IDENTIFIER && k != NK_BINARY_EXPR && k != NK_UNARY_EXPR && k != NK_CALL_EXPR && k != NK_FIELD_ACCESS_EXPR && k != NK_CAST_EXPR && k != NK_SIZEOF_EXPR && k != NK_SIZEOF_EXPR_OP && k != NK_TERNARY_EXPR && k != NK_ASSIGN_EXPR) {
@@ -1287,7 +1307,8 @@ class PrebuiltStdlib {
 				self.mentions.put(group, sorted);
 			}
 			Vector<string> mentioned = self.mentions.get(group);
-			if (PrebuiltStdlib.elidable(own)) {
+			Map<string, bool> requiredClasses = {};
+			if (PrebuiltStdlib.elidable(own, requiredClasses) && self.directClasses(group, requiredClasses)) {
 				for dep in linked {
 					if (!templates.has(dep)) { templates.put(dep, self.templateNames(dep)); }
 					for name in mentioned { if (templates.get(dep).has(name)) { valid = false; break; } }
@@ -1375,7 +1396,9 @@ class PrebuiltStdlib {
 		Vector<Node> decls = InterfaceIndex(data, self.scan.lineNumbers.merged(group)).decodeAll(markers);
 		Bytes summaries = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btrsKind(), "group:" + group, record.btrsDigest, ModuleUnitInterfaces.maxSnapshotBytes());
 		Vector<CallableSummary> rows = SummaryFile.read(summaries);
-		if (shardCount > markers.length || rows.length != markers.length || !PrebuiltStdlib.ownsBodies(decls) || !PrebuiltStdlib.elidable(decls)) { return; }
+		/* select() checks imported classes against the resolved graph. */
+		Map<string, bool> requiredClasses = {};
+		if (shardCount > markers.length || rows.length != markers.length || !PrebuiltStdlib.ownsBodies(decls) || !PrebuiltStdlib.elidable(decls, requiredClasses)) { return; }
 		self.records.put(group, record);
 		self.analysisKeys.put(group, key);
 		self.mentions.put(group, mentioned);

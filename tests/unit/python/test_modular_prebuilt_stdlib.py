@@ -356,6 +356,63 @@ def test_prebuilt_group_bodies_are_absent_and_corrupt_payloads_miss(
         assert emitted(fallback) == emitted(clean)
 
 
+def test_prebuilt_concrete_parameters_require_direct_current_owners(compiler, request, tmp_path, monkeypatch):
+    """Only the direct reader can elide bodies, and only against today's value declaration."""
+    library = tmp_path / "src" / "stdlib"
+    library.mkdir(parents=True)
+    if compiler != "python":
+        compiler_environment(library)
+        monkeypatch.setattr(test_modular_headers, "ROOT", tmp_path)
+    (library / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = ["Value", "Reader", "Relay"]\n'
+    )
+    owner = library / "Value.btrc"
+    owner.write_text(
+        "class Slot<T> { public T value; }\n"
+        "class Value { public int number; public Value(int n) { self.number = n; } }\n"
+    )
+    (library / "Reader.btrc").write_text(
+        "import Library.Value;\nclass Reader { class int read(Value item) { return item.number; } }\n"
+    )
+    (library / "Relay.btrc").write_text(
+        "import Library.Reader;\nclass Relay { class int forward(Value item) { return Reader.read(item); } }\n"
+    )
+    shared = RecordingCache()
+
+    def build(app, fresh=False):
+        entry = tmp_path / f"{app}.btrc"
+        entry.write_text(
+            "import Library.Relay;\nimport Library.Value;\nint main() { return Relay.forward(Value(1)) - 1; }\n"
+        )
+        if compiler == "python":
+            options = CompilerOptions(
+                include_stdlib=False, module_units=True, units_prefix=str(tmp_path / "app"), profile=True
+            )
+            pipeline = CompilationPipeline(frontend=stage.FrontendStage(StdlibRepository(directory=str(library))))
+            result = Compiler(pipeline, RecordingCache() if fresh else shared).compile(
+                entry.read_text(), str(entry), options
+            )
+            assert result.successful, (result.failure, result.diagnostics)
+            return "\n".join(result.profile), (result.c_unit_names, result.c_units, result.c_headers, result.c_source)
+        store = f"fresh-{app}" if fresh else "shared"
+        proc, units, headers, primary = _run_compile(
+            compiler, request, tmp_path, entry.name, tmp_path / f"{app}-{store}", tmp_path / store, ["--no-stdlib"]
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, (units, headers, primary)
+
+    build("Seed")
+    profile, reused = build("Client")
+    # Value shares a group with a template. Relay sees Value only transitively.
+    assert "prebuilt-stdlib=1" in profile, profile
+    assert reused == build("Client", fresh=True)[1]
+
+    owner.write_text(owner.read_text().replace("public int number;", "public int prefix; public int number;"))
+    profile, changed = build("Changed")
+    assert "prebuilt-stdlib=" not in profile, profile
+    assert changed == build("Changed", fresh=True)[1]
+
+
 def test_prebuilt_shards_survive_body_elision(compiler, request, tmp_path, monkeypatch):
     """A fresh client must restore the splits chosen from the original method bodies."""
     library = tmp_path / "src" / "stdlib"
