@@ -9233,6 +9233,16 @@ doc = "Sequence number used to order delivered snapshots."
 
 [[members]]
 type = "ControlMetrics"
+name = "fit"
+doc = "Reserve a control's full measured size, including button titles and the selected value and arrow of a native pop-up. Measure after setting its contents and font. Pass a cached measurement when laying out repeatedly."
+
+[[members]]
+type = "ControlMetrics"
+name = "growth"
+doc = "Extra space needed for a compact control. Offset its origin by half this amount to keep its center fixed."
+
+[[members]]
+type = "ControlMetrics"
 name = "minimumHitTarget"
 doc = "Minimum interactive hit-target size in logical points for the current compilation target."
 
@@ -9240,6 +9250,16 @@ doc = "Minimum interactive hit-target size in logical points for the current com
 type = "ControlMetrics"
 name = "minimumHitTargetForPlatform"
 doc = "Minimum interactive hit-target size in logical points for the named platform (`\"macOS\"`, `\"Linux\"`, `\"Windows\"`, `\"iOS\"`, `\"Android\"`, or `\"Web\"`)."
+
+[[members]]
+type = "ControlMetrics"
+name = "symbolWidth"
+doc = "Width of a symbol-only action in a compact row. AppKit's suggested push button width includes optional horizontal padding. Other toolkits need their native decoration to fit within the slot."
+
+[[members]]
+type = "ControlMetrics"
+name = "target"
+doc = "Compact visual edge in logical points. Linux widgets need their full toolkit minimum. Touch and hybrid layouts also reserve the viewport's hit target. A desktop pointer layout can place small symbols inside a larger hit area."
 
 [[members]]
 type = "CoverageSummary"

@@ -2618,6 +2618,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("ControlMetrics", (
         BuiltinMemberSpec("minimumHitTarget", "double", "method", (), "Minimum interactive hit-target size in logical points for the current compilation target."),
         BuiltinMemberSpec("minimumHitTargetForPlatform", "double", "method", (("string", "osName"),), "Minimum interactive hit-target size in logical points for the named platform (`\"macOS\"`, `\"Linux\"`, `\"Windows\"`, `\"iOS\"`, `\"Android\"`, or `\"Web\"`)."),
+        BuiltinMemberSpec("target", "double", "method", (("double", "preferred"), ("ViewportMetrics?", "viewport"),), "Compact visual edge in logical points. Linux widgets need their full toolkit minimum. Touch and hybrid layouts also reserve the viewport's hit target. A desktop pointer layout can place small symbols inside a larger hit area."),
+        BuiltinMemberSpec("growth", "double", "method", (("double", "preferred"), ("ViewportMetrics?", "viewport"),), "Extra space needed for a compact control. Offset its origin by half this amount to keep its center fixed."),
+        BuiltinMemberSpec("fit", "double", "method", (("double", "preferred"), ("double", "measured"), ("ViewportMetrics?", "viewport"),), "Reserve a control's full measured size, including button titles and the selected value and arrow of a native pop-up. Measure after setting its contents and font. Pass a cached measurement when laying out repeatedly."),
+        BuiltinMemberSpec("symbolWidth", "double", "method", (("double", "preferred"), ("double", "measured"), ("ViewportMetrics?", "viewport"),), "Width of a symbol-only action in a compact row. AppKit's suggested push button width includes optional horizontal padding. Other toolkits need their native decoration to fit within the slot."),
     )),
     ("WebView", (
         BuiltinMemberSpec("create", "IWebView", "method", (), "Creates an embedded web view using the target's configured provider."),
