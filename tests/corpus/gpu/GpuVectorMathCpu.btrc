@@ -177,7 +177,10 @@ void functions() {
 	Int2 ia = abs(Int2(-3, 4));
 	print(f"int vector: {ia.x} {ia.y}");
 	print(f"tests: {isNan(0.0f)} {isInf(1.0f)}");
-	// A hosted C declaration still wins for scalar arguments.
+	// Scalar distances retain subpixel precision, even after a vector operation.
+	var offset = abs(-a.x + b.z);
+	var distanceFromEdge = abs(length(a) - 3.25f);
+	print(f"scalar abs: {offset} {distanceFromEdge} {abs(4294967295u)} {abs(-7)}");
 	double hosted = sqrt(2.0);
 	print(f"hosted: {hosted > 1.41}");
 }

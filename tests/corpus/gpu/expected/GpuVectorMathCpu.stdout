@@ -67,5 +67,6 @@ scalars: 1.000000 2.500000 1.000000 0.500000
 integers: 2 9 8 2147483648 -1
 int vector: 3 4
 tests: false false
+scalar abs: 0.500000 0.250000 4294967295 7
 hosted: true
 PASS
