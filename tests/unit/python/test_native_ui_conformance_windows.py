@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.native import BinaryImports, DependencyAudit, NativeBindingPackage
 from tests.unit.python import test_native_ui_shell_windows as shell
 from tests.unit.python.native_ui_shell_fixtures import transpile
@@ -271,7 +272,18 @@ def test_windows_shared_frame_builds(tmp_path, request, monkeypatch, frontend, t
     generated, plan = tmp_path / "Viewer.c", tmp_path / "Viewer.json"
     result = transpile(source / "Main.btrc", generated, plan, frontend, request, shell.TARGETS[target][0])
     assert result.returncode == 0, result.stderr
-    executable = shell.link(plan, generated, tmp_path / f"frame-view-{frontend}.exe", [])
+
+    def observe_present(command, **kwargs):
+        # Instrument this source in both the linked toolkit and the WinUI module.
+        if "-c" in command and Path(command[command.index("-c") + 1]).name == "Win32SharedFrame.c":
+            command = list(command)
+            index = command.index("-c")
+            command[index:index] = ["-include", str(source / "PresentProbe.h")]
+        return subprocess.run(command, **kwargs)
+
+    executable = tmp_path / f"frame-view-{frontend}.exe"
+    NativePlanBuilder(runner=observe_present).build(plan_path=plan, generated_c=generated, output=executable)
+    assert b"dxgi %u %u " in executable.read_bytes()
     assert DependencyAudit().binary_problems(executable, shell.TARGETS[target][0]) == []
     sender = tmp_path / "frame-producer.exe"
     subprocess.run(
@@ -289,7 +301,6 @@ def test_windows_shared_frame_builds(tmp_path, request, monkeypatch, frontend, t
             "-ldxguid",
             "-ld3d11",
             "-ldxgi",
-            "-lgdi32",
             "-lole32",
             "-o",
             str(sender),
@@ -299,8 +310,10 @@ def test_windows_shared_frame_builds(tmp_path, request, monkeypatch, frontend, t
     )
     directory = published(target)
     if directory:
+        # Keep this instrumented module separate from the conformance suite's DLL.
+        directory = directory / f"shared-frame-{frontend}"
         directory.mkdir(parents=True, exist_ok=True)
-        for path in (executable, sender):
+        for path in (executable, sender, tmp_path / "btrc-toolkit-winui.dll"):
             shutil.copy2(path, directory / path.name)
 
 
@@ -313,10 +326,10 @@ def test_windows_shared_frame_case(tmp_path, frontend, target):
 
     directory = published(target)
     assert directory, "BTRC_WIN32_EVIDENCE_DIR must contain the cross-built viewer and producer"
-    directory = directory.resolve()
+    directory = directory.resolve() / f"shared-frame-{frontend}"
     exercise_viewer(
         tmp_path,
-        os.environ,
+        {**os.environ, "BTRC_GUI_BACKGROUND": "1"},
         directory / f"frame-view-{frontend}.exe",
         [directory / "frame-producer.exe"],
         "1",
