@@ -73,6 +73,7 @@ class ConcurrencyLowerer {
 			Node? captureType = varTypes.get(captureName);
 			if (self.managedValues.isManaged(self.cTypes.resolveBodyType(captureType, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0))) {
 				string adapter = "__btrc_spawn_capture_release_" + Strings.fromInt(spawnId) + "_" + captureName;
+				self.context.localDefinitions.put(adapter, true);
 				module.functions.push(self.spawnCaptureReleaseAdapter(adapter, envName, captureName, captureType));
 				adapters.push(adapter);
 			}
@@ -80,6 +81,7 @@ class ConcurrencyLowerer {
 		}
 
 		string name = "__btrc_spawn_env_dispose_" + Strings.fromInt(spawnId);
+		self.context.localDefinitions.put(name, true);
 		IRFunction definition = IRFunction();
 		definition.name = name;
 		definition.returnType = "void";

@@ -183,6 +183,8 @@ class LoweringSession:
     fragment_kind: str = ""
     fragment_symbol: str = ""
     definition_owners: dict[str, str] = field(default_factory=dict)
+    # Counter-named helpers remain local even when emitted inside a declaration.
+    local_definitions: set[str] = field(default_factory=set)
     unit_facts: ModuleLoweringFacts | None = None
     # Name index over the append-only `module.function_decls` prefix it covers.
     _declaration_index: dict[str, list[IRFunctionDecl]] = field(default_factory=dict)
