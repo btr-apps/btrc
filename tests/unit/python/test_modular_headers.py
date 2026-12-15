@@ -32,6 +32,7 @@ from src.runtime.link_plan.native_plan import NativePlanBuilder, _ObjectCache, _
 from tests.harness.module_records import RecordingCache
 from tests.harness.native import NativeBindingPackage
 from tests.harness.toolchains import configured_c_compiler
+from tests.unit.python.native_import_fixtures import apple_environment
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
@@ -209,6 +210,74 @@ def _write_heavy_multishard_file(path: Path, import_line: str, call_expr: str, b
     methods.append(f"\tpublic int runAll(int x) {{ return {call_expr} + self.work0(x) + self.work9(x); }}")
     body = f"{import_line}\nclass HeavyController {{\n" + "\n".join(methods) + "\n}\n"
     path.write_text(body, encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires the Objective-C Foundation SDK")
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_native_binding_consumers_share_adapters_and_forward_opaque_parameters(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Sibling imports use one wrapper owner, and each public prototype declares its opaque tag."""
+    NativeBindingPackage.require_reader()
+    src = tmp_path / "src"
+    src.mkdir()
+    (tmp_path / "Widget.h").write_text(
+        "#pragma once\n#import <Foundation/Foundation.h>\n"
+        "@interface NativeWidget : NSObject\n- (long)baseValue;\n@end\n"
+    )
+    manifest = 'manifest-version = 1\n[package]\nname = "nativeHeaders"\n'
+    for module in ("Left", "Right"):
+        manifest += (
+            f'[[native.bindings]]\nmodule = "{module}"\nheader = "Widget.h"\nlanguage = "objective-c"\n'
+            'standard = "c11"\nos = ["macos"]\nsymbols = ["+[NativeWidget new]", "-[NativeWidget baseValue]"]\n'
+        )
+        (src / f"{module}.btrc").write_text(
+            f"long read{module}() {{\n"
+            "    var widget = NativeWidget.new(); if (widget == null) { return 0L; }\n"
+            "    long value = widget.baseValue(); release widget; return value;\n"
+            "}\n"
+        )
+    (tmp_path / "btrc.toml").write_text(manifest)
+    (src / "Consumer.btrc").write_text(
+        'import "./Left.btrc";\nlong inspect(NativeWidget widget) { return widget.baseValue(); }\n'
+    )
+    (src / "Main.btrc").write_text(
+        'import "./Consumer.btrc";\nimport "./Right.btrc";\nint main() { return (int)(readLeft() + readRight()); }\n'
+    )
+
+    out = tmp_path / "cold"
+    proc, units, headers, _ = _run_compile(
+        frontend, request, src, "Main.btrc", out, tmp_path / "cache", ["--no-stdlib"]
+    )
+    assert proc.returncode == 0, proc.stderr
+    consumer = next(name for name in headers if name.startswith("unit-Consumer-"))
+    assert "typedef struct __btrc_native_NativeWidget __btrc_native_NativeWidget;" in headers[consumer]
+    wrappers = [name for name, text in headers.items() if "void __btrc_objc_NativeWidget_release(" in text]
+    assert len(wrappers) == 1
+    for module in ("Left", "Right"):
+        text = next(c for name, c in units.items() if f".unit-{module}-" in name)
+        assert f'#include "{wrappers[0]}"' in text
+    checked = subprocess.run(
+        [
+            "/usr/bin/clang",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic-errors",
+            "-fsyntax-only",
+            "-x",
+            "c",
+            str(out / consumer),
+            str(out / "program.c"),
+            *(str(out / name) for name in units),
+        ],
+        env=apple_environment(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert checked.returncode == 0, checked.stderr
 
 
 def test_member_selectors_do_not_hide_a_separate_function_reference() -> None:
