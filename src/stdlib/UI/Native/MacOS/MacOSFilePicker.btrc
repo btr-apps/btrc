@@ -51,41 +51,16 @@ class MacOSAsyncFilePicker implements ICallbackRegistration, IApplicationWork {
 			self.schedulePoll(0.016);
 			return;
 		}
+		var handler = self._handler;
+		self._handler = null;
 		Vector<string>? paths = null;
-		string failure = "";
 		try {
-			if (state == 1) {
-				int count = btrcMacFilePickerAsyncPathCount(self._session);
-				Vector<string> collected = [];
-				for (int index = 0; index < count; index++) {
-					string path = Strings.copy((char*)btrcMacFilePickerAsyncPathAt(self._session, index));
-					if (path.isEmpty()) {
-						failure = "file picker selected an empty path";
-						break;
-					}
-					collected.push(path);
-				}
-				if (failure.isEmpty()) {
-					if (collected.isEmpty()) { failure = "file picker selected no path"; }
-					else { paths = collected; }
-				}
-			} else if (state == 2) {
-				paths = null;
-			} else if (state == 4) {
-				string detail = Strings.copy((char*)btrcMacFilePickerAsyncError(self._session));
-				failure = detail.isEmpty() ? "file picker is unavailable" : detail;
-			} else {
-				string detail = Strings.copy((char*)btrcMacFilePickerAsyncError(self._session));
-				failure = detail.isEmpty() ? "file picker failed" : detail;
-			}
+			paths = MacOSFilePicker.readResult(btrcMacFilePickerAsyncResult(self._session));
 		} finally {
 			btrcMacFilePickerAsyncRelease(self._session);
 			self._session = null;
 			self._open = false;
 		}
-		var handler = self._handler;
-		self._handler = null;
-		if (!failure.isEmpty()) { throw failure; }
 		if (handler != null) { self.notifyHandler(handler, paths); }
 	}
 
@@ -127,61 +102,48 @@ class MacOSFilePicker implements IFilePicker {
 	@AllowUIBlocking
 	private BtrcMacFilePickerResult* runModalPicker(FilePickerRequest request, string prompt, string filters) { return btrcMacFilePickerRun((int)request.mode, request.title, prompt, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, filters, request.canCreateDirectories, self._maximumPathBytes); }
 
-	public Vector<string>? chooseFile(FilePickerRequest request) {
+	private string prompt(FilePickerRequest request) {
 		if (request == null || !request.isValid() || self._prompt == null || self._prompt.isEmpty() || self._maximumPathBytes <= 0) {
 			throw "invalid file picker request or configuration";
 		}
-		if (!NSThread.isMainThread()) {
-			throw "file picker must run on the main thread";
+		if (!NSThread.isMainThread()) { throw "file picker must run on the main thread"; }
+		return request.isSave() && self._prompt == "Choose" ? "Save" : self._prompt;
+	}
+
+	class Vector<string>? readResult(BtrcMacFilePickerResult* result) {
+		if (result == null) { throw "file picker could not allocate result"; }
+		int state = btrcMacFilePickerState(result);
+		if (state == 2) { return null; }
+		if (state != 1) {
+			string detail = Strings.copy((char*)btrcMacFilePickerError(result));
+			if (!detail.isEmpty()) { throw detail; }
+			throw state == 4 ? "file picker is unavailable" : "file picker failed";
 		}
-		string prompt = request.isSave() && self._prompt == "Choose" ? "Save" : self._prompt;
-		string filters = request.encodedFilters();
-		BtrcMacFilePickerResult* result = self.runModalPicker(request, prompt, filters);
-		if (result == null) {
-			throw "file picker could not allocate result";
+		int count = btrcMacFilePickerPathCount(result);
+		if (count <= 0) { throw "file picker selected no path"; }
+		Vector<string> paths = [];
+		for (int index = 0; index < count; index++) {
+			string path = Strings.copy((char*)btrcMacFilePickerPathAt(result, index));
+			if (path.isEmpty()) { throw "file picker selected an empty path"; }
+			paths.push(path);
 		}
-		try {
-			int state = btrcMacFilePickerState(result);
-			if (state == 1) {
-				int count = btrcMacFilePickerPathCount(result);
-				Vector<string> paths = [];
-				for (int index = 0; index < count; index++) {
-					string path = Strings.copy((char*)btrcMacFilePickerPathAt(result, index));
-					if (path.isEmpty()) {
-						throw "file picker selected an empty path";
-					}
-					paths.push(path);
-				}
-				if (paths.isEmpty()) {
-					throw "file picker selected no path";
-				}
-				return paths;
-			} else if (state == 2) {
-				return null;
-			} else if (state == 4) {
-				string detail = Strings.copy((char*)btrcMacFilePickerError(result));
-				throw detail.isEmpty() ? "file picker is unavailable" : detail;
-			} else {
-				string detail = Strings.copy((char*)btrcMacFilePickerError(result));
-				throw detail.isEmpty() ? "file picker failed" : detail;
-			}
-		} finally {
-			btrcMacFilePickerRelease(result);
-		}
+		return paths;
+	}
+
+	public Vector<string>? chooseFile(FilePickerRequest request) {
+		string prompt = self.prompt(request);
+		var result = self.runModalPicker(request, prompt, request.encodedFilters());
+		try { return MacOSFilePicker.readResult(result); } finally { btrcMacFilePickerRelease(result); }
 	}
 
 	public ICallbackRegistration chooseFileAsync(FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) {
-		if (request == null || !request.isValid() || self._prompt == null || self._prompt.isEmpty() || self._maximumPathBytes <= 0) {
-			throw "invalid file picker request or configuration";
-		}
+		string prompt = self.prompt(request);
 		if (handler == null) { throw "file picker requires a completion handler"; }
 		if (owner == null) { throw "file picker requires a callback scope"; }
-		if (!NSThread.isMainThread()) { throw "file picker must run on the main thread"; }
 		owner.requireExecutor();
 		if (!owner.isOpen()) { throw "file picker callback scope is closing"; }
 		var boundApplication = self._application;
 		IApplication application = boundApplication != null ? boundApplication : GUIApplicationSlot.require();
-		string prompt = request.isSave() && self._prompt == "Choose" ? "Save" : self._prompt;
 		string filters = request.encodedFilters();
 		var session = btrcMacFilePickerStartAsync((int)request.mode, request.title, prompt, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, filters, request.canCreateDirectories, self._maximumPathBytes);
 		if (session == null) { throw "file picker could not allocate async session"; }

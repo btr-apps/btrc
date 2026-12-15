@@ -14,6 +14,7 @@
  * (the safe area), and is a whole number of points each way. */
 #import "UIKitShimPrivate.h"
 #include "../Shim/ShimInjectUtil.h"
+#include "../Shim/FolderDialogAdapter.h"
 
 #import <CoreText/CoreText.h>
 #import <GameController/GameController.h>
@@ -37,14 +38,6 @@ static const CFTimeInterval BTRC_UIKIT_LOCK_GRANT_SECONDS = 1.0;
 /* How long after the system takes a lock away the shim waits to see whether
  * the scene stopped being the active one, which is the reason it reports. */
 static const CFTimeInterval BTRC_UIKIT_LOCK_REASON_SECONDS = 0.1;
-
-struct BtrcShimFolderDialog {
-	pthread_mutex_t lock;
-	int state;
-	char* path;
-	id delegate;
-	UIViewController* picker;
-};
 
 struct BtrcShimFileDialog {
 	pthread_mutex_t lock;
@@ -2312,130 +2305,6 @@ void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 /* Directory and file pickers use UIDocumentPickerViewController. Folders are
  * opened with UTTypeFolder and security-scoped access is retained for the
  * lifetime of the process so callers can read the chosen folder by path. */
-@interface BtrcUIKitFolderPickerDelegate : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate> {
-@public
-	BtrcShimFolderDialog* dialog;
-}
-@end
-
-@implementation BtrcUIKitFolderPickerDelegate
-- (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
-	(void)controller;
-	BtrcShimFolderDialog* target = self->dialog;
-	if (target == NULL) { return; }
-	pthread_mutex_lock(&target->lock);
-	NSURL* url = [urls firstObject];
-	if (url == nil) {
-		target->state = 3;
-		btrcUIKitFail("iOS folder picker returned no folder");
-	} else {
-		btrcUIKitAcquireSecurityScope(url);
-		const char* utf8 = [[url path] UTF8String];
-		if (utf8 == NULL || utf8[0] == '\0') {
-			target->state = 3;
-			btrcUIKitFail("iOS folder picker returned an invalid path");
-		} else {
-			free(target->path);
-			target->path = strdup(utf8);
-			target->state = target->path != NULL ? 1 : 3;
-			if (target->state != 1) { btrcUIKitFail("out of memory copying picked folder"); }
-		}
-	}
-	pthread_mutex_unlock(&target->lock);
-	btrcShimPushWake();
-}
-
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
-	(void)controller;
-	BtrcShimFolderDialog* target = self->dialog;
-	if (target == NULL) { return; }
-	pthread_mutex_lock(&target->lock);
-	if (target->state == 0) { target->state = 2; }
-	pthread_mutex_unlock(&target->lock);
-	btrcShimPushWake();
-}
-
-- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
-	(void)presentationController;
-	BtrcShimFolderDialog* target = self->dialog;
-	if (target == NULL) { return; }
-	pthread_mutex_lock(&target->lock);
-	if (target->state == 0) { target->state = 2; }
-	pthread_mutex_unlock(&target->lock);
-	btrcShimPushWake();
-}
-@end
-
-BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* handle, const char* initialDirectory, const char* title) {
-	(void)title;
-	BtrcShimFolderDialog* dialog = calloc(1, sizeof *dialog);
-	if (dialog == NULL) { return NULL; }
-	pthread_mutex_init(&dialog->lock, NULL);
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	NSString* initialPath = (initialDirectory != NULL && initialDirectory[0] != '\0') ? btrcUIKitString(initialDirectory) : nil;
-	BtrcUIKitFolderPickerDelegate* delegate = [[BtrcUIKitFolderPickerDelegate alloc] init];
-	delegate->dialog = dialog;
-	dialog->delegate = delegate;
-	btrcUIKitOnMain(^{
-		BtrcUIKitWindow* host = (window != nil && [btrcUIKitShown containsObject:window]) ? window : btrcUIKitTop();
-		if (host == nil) {
-			pthread_mutex_lock(&dialog->lock);
-			dialog->state = 3;
-			btrcUIKitFail("no active iOS window to present the folder picker");
-			pthread_mutex_unlock(&dialog->lock);
-			return;
-		}
-		UIViewController* presenter = btrcUIKitPresenter(host);
-		while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
-		UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
-		picker.allowsMultipleSelection = NO;
-		if (initialPath != nil && initialPath.length > 0u) {
-			picker.directoryURL = [NSURL fileURLWithPath:initialPath];
-		}
-		picker.delegate = delegate;
-		picker.presentationController.delegate = delegate;
-		dialog->picker = picker;
-		btrcUIKitLockYield();
-		[presenter presentViewController:picker animated:YES completion:nil];
-	});
-	[initialPath release];
-	return dialog;
-}
-
-int btrcShimFolderDialogState(BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL) { return 3; }
-	pthread_mutex_lock(&dialog->lock);
-	int state = dialog->state;
-	pthread_mutex_unlock(&dialog->lock);
-	return state;
-}
-
-const char* btrcShimFolderDialogPath(const BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL || dialog->path == NULL) { return ""; }
-	return dialog->path;
-}
-
-void btrcShimFolderDialogRelease(BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL) { return; }
-	BtrcUIKitFolderPickerDelegate* delegate = (BtrcUIKitFolderPickerDelegate*)dialog->delegate;
-	UIViewController* picker = dialog->picker;
-	if (delegate != nil || picker != nil) {
-		btrcUIKitOnMain(^{
-			if (delegate != nil) { delegate->dialog = NULL; }
-			if (picker != nil) {
-				if (picker.presentingViewController != nil && !picker.beingDismissed) {
-					[picker dismissViewControllerAnimated:YES completion:nil];
-				}
-				[picker release];
-			}
-		});
-		[delegate release];
-	}
-	free(dialog->path);
-	pthread_mutex_destroy(&dialog->lock);
-	free(dialog);
-}
-
 @interface BtrcUIKitFilePickerDelegate : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate> {
 @public
 	BtrcShimFileDialog* dialog;

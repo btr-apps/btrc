@@ -27,14 +27,8 @@ module = "Main"
 implementation = "Fonts.NoCases"
 os = ["windows", "android", "ios"]
 
-# The modal cases need a probe that can answer a modal from beside the program.
-[[package.providers]]
-module = "Modal"
-implementation = "Modals.ShimCases"
-os = ["linux", "windows", "android", "macos", "ios"]
-
 [[native.bindings]]
-module = "Modals.ShimCases"
+module = "Modal"
 header = "probes/shim/ModalProbe.h"
 language = "c"
 standard = "c11"
@@ -45,7 +39,7 @@ os = ["linux", "windows", "android", "macos", "ios"]
 path = "probes/shim/ModalProbe.c"
 language = "c"
 standard = "c11"
-modules = ["Modals.ShimCases"]
+modules = ["Modal"]
 os = ["linux", "windows", "android", "ios"]
 
 [[native.bindings]]
@@ -155,14 +149,14 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "AppKit"
-modules = ["Probe", "Modals.ShimCases"]
+modules = ["Probe", "Modal"]
 os = ["macos"]
 
 [[native.sources]]
 path = "probes/macos/AppKitModalProbe.m"
 language = "objective-c"
 standard = "c11"
-modules = ["Modals.ShimCases"]
+modules = ["Modal"]
 os = ["macos"]
 
 [[native.sources]]

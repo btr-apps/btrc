@@ -4,6 +4,7 @@
  * answered, as the shim's contract says; a file dialog is a transaction BTRC
  * polls. */
 #include "Gtk.h"
+#include "../../Shim/FolderDialogAdapter.h"
 
 typedef struct Answer {
 	bool done;
@@ -88,10 +89,6 @@ struct BtrcShimFileDialog {
 	int owners;
 	int mode;
 	GPtrArray* paths;
-};
-
-struct BtrcShimFolderDialog {
-	BtrcShimFileDialog* dialog;
 };
 
 enum { OPEN_FILE = 1, OPEN_FILES, OPEN_DIRECTORY, OPEN_DIRECTORIES, OPEN_FILES_AND_DIRECTORIES, SAVE_FILE };
@@ -214,25 +211,4 @@ const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index
 
 void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
 	if (dialog != NULL) { releaseDialog(dialog); }
-}
-
-BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title) {
-	BtrcShimFolderDialog* folder = calloc(1, sizeof *folder);
-	if (folder == NULL) { return NULL; }
-	folder->dialog = btrcShimFileDialogOpen(window, OPEN_DIRECTORY, title, initialDirectory, "", "", true);
-	if (folder->dialog == NULL) {
-		free(folder);
-		return NULL;
-	}
-	return folder;
-}
-
-int btrcShimFolderDialogState(BtrcShimFolderDialog* folder) { return folder == NULL ? 3 : btrcShimFileDialogState(folder->dialog); }
-
-const char* btrcShimFolderDialogPath(const BtrcShimFolderDialog* folder) { return folder == NULL ? "" : btrcShimFileDialogPathAt(folder->dialog, 0); }
-
-void btrcShimFolderDialogRelease(BtrcShimFolderDialog* folder) {
-	if (folder == NULL) { return; }
-	btrcShimFileDialogRelease(folder->dialog);
-	free(folder);
 }

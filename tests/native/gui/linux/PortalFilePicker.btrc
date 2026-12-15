@@ -1,14 +1,18 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.System.Platform;
+import Library.UI.Native.DirectorySelection;
+import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
 import Library.UI.Native.Linux.PortalFilePicker;
 import Library.UI.Native.Shim.DialogPump;
-import Library.System.Platform;
 
-class TestPortalFileHost implements IShimDialogPump {
+class TestPortalHost implements IShimDialogPump {
 	private string _mode;
 	private long long _started;
 	public int pumps = 0;
 
-	public TestPortalFileHost(string mode) { self._mode = mode; self._started = MonotonicClock.milliseconds(); }
+	public TestPortalHost(string mode) { self._mode = mode; self._started = MonotonicClock.milliseconds(); }
 
 	public bool isDispatching() { return self._mode == "dispatch"; }
 
@@ -17,29 +21,32 @@ class TestPortalFileHost implements IShimDialogPump {
 	public void pumpOnce(int timeoutMilliseconds) { self.pumps++; Timer.sleepMillis(timeoutMilliseconds); }
 }
 
+FilePickerRequest fileRequest(string mode, string initial) {
+	Vector<FilePickerFilter> diskFilters = [FilePickerFilter("Disk images", ["raw", "qcow2"])];
+	if (mode == "open-files") { return FilePickerRequest.openFiles(mode, initial, diskFilters); }
+	if (mode == "open-dir" || mode == "old-dir") { return FilePickerRequest.openDirectory(mode, initial, true); }
+	if (mode == "open-dirs") { return FilePickerRequest.openDirectories(mode, initial, true); }
+	if (mode == "mixed") { return FilePickerRequest.openFilesAndDirectories(mode, initial, diskFilters, true); }
+	if (mode == "save-file" || mode == "save-v2") { return FilePickerRequest.saveFile(mode, "snapshot.qcow2", initial, diskFilters, true); }
+	if (mode == "invalid") { return FilePickerRequest.openFile(""); }
+	return FilePickerRequest.openFile(mode, initial, diskFilters);
+}
+
 int main() {
 	string mode = Environment.get("BTRC_PORTAL_TEST", "open-file");
-	TestPortalFileHost host = TestPortalFileHost(mode);
+	TestPortalHost host = TestPortalHost(mode);
 	IFilePicker picker = PortalFilePicker(Environment.get("BTRC_PORTAL_PARENT", "wayland:parent"), host);
 	string initial = Environment.get("BTRC_PORTAL_INITIAL", "input folder");
-	Vector<FilePickerFilter> diskFilters = [FilePickerFilter("Disk images", ["raw", "qcow2"])];
-	FilePickerRequest request = FilePickerRequest.openFile(mode, initial, diskFilters);
-	if (mode == "open-files") {
-		request = FilePickerRequest.openFiles(mode, initial, diskFilters);
-	} else if (mode == "open-dir" || mode == "old-dir") {
-		request = FilePickerRequest.openDirectory(mode, initial, true);
-	} else if (mode == "open-dirs") {
-		request = FilePickerRequest.openDirectories(mode, initial, true);
-	} else if (mode == "mixed") {
-		request = FilePickerRequest.openFilesAndDirectories(mode, initial, diskFilters, true);
-	} else if (mode == "save-file" || mode == "save-v2") {
-		request = FilePickerRequest.saveFile(mode, "snapshot.qcow2", initial, diskFilters, true);
-	} else if (mode == "invalid") {
-		request = FilePickerRequest.openFile("");
-	}
 	try {
-		Vector<string>? chosen = picker.chooseFile(request);
-		if (chosen != null) { printf("1 %s\n", chosen.join("|")); }
+		string? selected = null;
+		if (Environment.get("BTRC_PORTAL_API", "file") == "directory") {
+			var request = DirectoryPickerRequest(mode == "invalid" ? "" : mode, initial);
+			selected = DirectorySelection.path(picker.chooseFile(DirectorySelection.open(request)));
+		} else {
+			Vector<string>? chosen = picker.chooseFile(fileRequest(mode, initial));
+			if (chosen != null) { selected = chosen.join("|"); }
+		}
+		if (selected != null) { printf("1 %s\n", selected); }
 		else { printf("2\n"); }
 	} catch (string error) { printf("exception %s\n", error); }
 	printf("pumps %d\n", host.pumps);

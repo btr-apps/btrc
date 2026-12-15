@@ -7,6 +7,7 @@
 #include "../Shim/ShimBuiltinNames.h"
 #include "Win32ShimPrivate.h"
 #include "../Shim/ShimInjectUtil.h"
+#include "../Shim/FolderDialogAdapter.h"
 #include "../Shim/ShimAccessibility.h"
 
 #include <math.h>
@@ -170,15 +171,6 @@ static double btrcWinQueryMonitorEdrHeadroom(HMONITOR target) {
 #include <windowsx.h>
 
 enum { BTRC_WIN_QUEUE = 16384 };
-
-struct BtrcShimFolderDialog {
-	volatile LONG refCount;
-	volatile LONG state;
-	volatile LONG cancelled;
-	char* title;
-	char* initialDirectory;
-	char* path;
-};
 
 struct BtrcShimFileDialog {
 	volatile LONG refCount;
@@ -2108,92 +2100,6 @@ static char* btrcWinDup(const char* text) {
 	char* copy = malloc(len);
 	if (copy != NULL) { memcpy(copy, text, len); }
 	return copy;
-}
-
-static void btrcWinFolderDialogDrop(BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL) { return; }
-	if (InterlockedDecrement(&dialog->refCount) > 0) { return; }
-	free(dialog->title);
-	free(dialog->initialDirectory);
-	free(dialog->path);
-	free(dialog);
-}
-
-static DWORD WINAPI btrcWinFolderDialogThread(LPVOID param) {
-	BtrcShimFolderDialog* dialog = (BtrcShimFolderDialog*)param;
-	LONG finalState = 3;
-	HRESULT initialized = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-	IFileOpenDialog* picker = NULL;
-	if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void**)&picker))) {
-		DWORD options = 0u;
-		picker->lpVtbl->GetOptions(picker, &options);
-		picker->lpVtbl->SetOptions(picker, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-		wchar_t* heading = btrcWinWide(dialog->title);
-		if (heading != NULL && heading[0] != L'\0') { picker->lpVtbl->SetTitle(picker, heading); }
-		free(heading);
-		wchar_t* start = btrcWinWide(dialog->initialDirectory);
-		IShellItem* folder = NULL;
-		if (start != NULL && start[0] != L'\0' && SUCCEEDED(SHCreateItemFromParsingName(start, NULL, &IID_IShellItem, (void**)&folder))) {
-			picker->lpVtbl->SetFolder(picker, folder);
-			folder->lpVtbl->Release(folder);
-		}
-		free(start);
-		HRESULT shown = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-		if (InterlockedCompareExchange(&dialog->cancelled, 0, 0) == 0) {
-			shown = picker->lpVtbl->Show(picker, NULL);
-		}
-		if (InterlockedCompareExchange(&dialog->cancelled, 0, 0) != 0) {
-			finalState = 2;
-		} else if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-			finalState = 2;
-		} else if (SUCCEEDED(shown)) {
-			IShellItem* chosen = NULL;
-			wchar_t* path = NULL;
-			if (SUCCEEDED(picker->lpVtbl->GetResult(picker, &chosen)) && SUCCEEDED(chosen->lpVtbl->GetDisplayName(chosen, SIGDN_FILESYSPATH, &path))) {
-				dialog->path = btrcWinNarrow(path);
-				finalState = dialog->path != NULL ? 1 : 3;
-				CoTaskMemFree(path);
-			}
-			if (chosen != NULL) { chosen->lpVtbl->Release(chosen); }
-		}
-		picker->lpVtbl->Release(picker);
-	}
-	if (SUCCEEDED(initialized)) { CoUninitialize(); }
-	InterlockedExchange(&dialog->state, finalState);
-	btrcShimPushWake();
-	btrcWinFolderDialogDrop(dialog);
-	return 0;
-}
-
-/* The shell's folder picker runs on a dedicated STA thread so both sync and async
- * callers keep the UI loop responsive and wake immediately on completion. */
-BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title) {
-	(void)window;
-	BtrcShimFolderDialog* dialog = calloc(1, sizeof *dialog);
-	if (dialog == NULL) { return NULL; }
-	dialog->refCount = 2;
-	dialog->state = 0;
-	dialog->title = btrcWinDup(title);
-	dialog->initialDirectory = btrcWinDup(initialDirectory);
-	HANDLE thread = CreateThread(NULL, 0, btrcWinFolderDialogThread, dialog, 0, NULL);
-	if (thread == NULL) {
-		dialog->refCount = 1;
-		dialog->state = 3;
-		btrcWinFail("cannot start folder dialog thread");
-		return dialog;
-	}
-	CloseHandle(thread);
-	return dialog;
-}
-
-int btrcShimFolderDialogState(BtrcShimFolderDialog* dialog) { return dialog == NULL ? 3 : (int)InterlockedCompareExchange(&dialog->state, 0, 0); }
-
-const char* btrcShimFolderDialogPath(const BtrcShimFolderDialog* dialog) { return dialog == NULL || dialog->path == NULL ? "" : dialog->path; }
-
-void btrcShimFolderDialogRelease(BtrcShimFolderDialog* dialog) {
-	if (dialog == NULL) { return; }
-	InterlockedExchange(&dialog->cancelled, 1);
-	btrcWinFolderDialogDrop(dialog);
 }
 
 static bool btrcWinFileDialogAppend(BtrcShimFileDialog* dialog, IShellItem* item) {

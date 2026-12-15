@@ -38,10 +38,8 @@ BtrcMacFilePickerSession* btrcMacFilePickerStartAsync(
 	int maximumPathBytes
 );
 int btrcMacFilePickerAsyncState(const BtrcMacFilePickerSession* session);
-int btrcMacFilePickerAsyncPathCount(const BtrcMacFilePickerSession* session);
-const char* btrcMacFilePickerAsyncPathAt(const BtrcMacFilePickerSession* session, int index);
-const char* btrcMacFilePickerAsyncError(const BtrcMacFilePickerSession* session);
-void btrcMacFilePickerAsyncCancel(BtrcMacFilePickerSession* session);
+/* Borrowed until the caller releases the session. */
+BtrcMacFilePickerResult* btrcMacFilePickerAsyncResult(const BtrcMacFilePickerSession* session);
 void btrcMacFilePickerAsyncRelease(BtrcMacFilePickerSession* session);
 
 #endif
