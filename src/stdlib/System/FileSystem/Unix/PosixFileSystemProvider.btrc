@@ -560,6 +560,8 @@ class FileSystemHostProvider {
 
 	class FileSystemError? cloneFile(int descriptor, string path, int source) { return FileSystemError.unsupported("clone file", path); }
 
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemError.unsupported("acquire shared file lease", ""); }
+
 	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire) { return FileSystemError.unsupported("lock file", path); }
 
 #else
@@ -649,16 +651,25 @@ class FileSystemHostProvider {
 		return FileSystemHostProvider.errorFromNative("clone file", path, code);
 	}
 
+	private class FileSystemError? changeLock(int descriptor, int flags, string operation, string path) {
+		if (descriptor < 0) { return FileSystemError.invalid(operation, path); }
+		int result = -1;
+		do { result = __btrc_posix_flock(descriptor, flags); } while (result != 0 && errno == EINTR);
+		if (result == 0) { return null; }
+		int code = errno;
+		if (code == EBADF) { return FileSystemError(FS_INVALID_ARGUMENT, operation, path, code, "invalid file descriptor"); }
+		if (code == EWOULDBLOCK) { return FileSystemError(FS_RESOURCE_EXHAUSTED, operation, path, code, "file lease is already held"); }
+		return FileSystemHostProvider.errorFromNative(operation, path, code);
+	}
+
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemHostProvider.changeLock(descriptor, (int)LOCK_SH | (int)LOCK_NB, "acquire shared file lease", ""); }
+
 	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire) {
 		if (acquire && state.leaseHeld) { return FileSystemError(FS_RESOURCE_EXHAUSTED, "lock file", path, EAGAIN, "file lock already held"); }
 		if (!acquire && !state.leaseHeld) { return FileSystemError.invalid("unlock file", path); }
 		int flags = acquire ? (int)LOCK_EX | (int)LOCK_NB : (int)LOCK_UN;
-		int result = -1;
-		do { result = __btrc_posix_flock(state.descriptor, flags); } while (result != 0 && errno == EINTR);
-		if (result != 0) {
-			int code = errno;
-			return FileSystemHostProvider.errorFromNative(acquire ? "lock file" : "unlock file", path, code);
-		}
+		FileSystemError? failure = FileSystemHostProvider.changeLock(state.descriptor, flags, acquire ? "lock file" : "unlock file", path);
+		if (failure != null) { return failure; }
 		state.leaseHeld = acquire;
 		return null;
 	}

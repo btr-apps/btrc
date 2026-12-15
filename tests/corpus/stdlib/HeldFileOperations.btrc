@@ -48,6 +48,35 @@ void checkLease(FileHandle file, FileHandle competitor) {
 }
 
 #if !defined(_WIN32) && !defined(BTRC_PLATFORM_WEB)
+void checkSharedLease(int reader, string original, FileHandle file, FileHandle replacement) {
+	FileSystemError? invalid = UnixFileDescriptors.trySharedLease(-1);
+	Expect.isTrue(invalid != null && invalid.kind() == FS_INVALID_ARGUMENT);
+	/* The first reader predates the rename. A separate open through the
+	 * new name of the same inode shares its lease. */
+	int second = open(original, O_RDONLY);
+	Expect.isTrue(second >= 0);
+	Expect.isTrue(UnixFileDescriptors.trySharedLease(reader) == null);
+	Expect.isTrue(UnixFileDescriptors.trySharedLease(second) == null);
+	Expect.isTrue(replacement.tryExclusiveLease() == null);
+	FileSystemError? busy = file.tryExclusiveLease();
+	Expect.isTrue(busy != null && busy.kind() == FS_RESOURCE_EXHAUSTED);
+	Expect.intEq(close(reader), 0);
+	busy = file.tryExclusiveLease();
+	Expect.isTrue(busy != null && busy.kind() == FS_RESOURCE_EXHAUSTED);
+	Expect.intEq(close(second), 0);
+	FileSystemError? closed = UnixFileDescriptors.trySharedLease(second);
+	Expect.isTrue(closed != null && closed.kind() == FS_INVALID_ARGUMENT);
+	Expect.isTrue(file.tryExclusiveLease() == null);
+	int blocked = open(original, O_RDONLY);
+	Expect.isTrue(blocked >= 0);
+	busy = UnixFileDescriptors.trySharedLease(blocked);
+	Expect.isTrue(busy != null && busy.kind() == FS_RESOURCE_EXHAUSTED);
+	Expect.isTrue(file.releaseExclusiveLease() == null);
+	Expect.isTrue(UnixFileDescriptors.trySharedLease(blocked) == null);
+	Expect.intEq(close(blocked), 0);
+	Expect.isTrue(replacement.releaseExclusiveLease() == null);
+}
+
 void checkBorrowed(string directory, string path, string name) {
 	int parent = open(directory, O_RDONLY);
 	Expect.isTrue(parent >= 0);
@@ -84,12 +113,16 @@ int main() {
 	FileHandleOpen opened = FileHandle.openExact(path, true);
 	string name = "user.btrc.test";
 #if defined(_WIN32) || defined(BTRC_PLATFORM_WEB)
+	FileSystemError? shared = UnixFileDescriptors.trySharedLease(-1);
+	Expect.isTrue(shared != null && shared.kind() == FS_UNSUPPORTED);
 	Expect.isTrue(input.attribute(name).error().kind() == FS_UNSUPPORTED);
 	Expect.isTrue(input.seekHole(0LL).error().kind() == FS_UNSUPPORTED);
 	if (opened.ok()) { opened.value().close(); }
 	else { Expect.isTrue(opened.error().kind() == FS_UNSUPPORTED); }
 #else
 	FileHandle file = opened.value();
+	int reader = open(path, O_RDONLY);
+	Expect.isTrue(reader >= 0);
 	string original = PathTools.join(root, "original");
 	Expect.intEq(FileSystem.rename(path, original), 0);
 	Expect.isTrue(FileSystem.writeText(path, "replacement"));
@@ -97,6 +130,7 @@ int main() {
 	FileHandle second = FileHandle.openExact(original).value();
 	checkAttributes(file, replacement, name);
 	checkBorrowed(root, source, name);
+	checkSharedLease(reader, original, file, replacement);
 	checkLease(file, second);
 	second.close();
 	Expect.isTrue(file.seekHole(-1LL).error().kind() == FS_INVALID_ARGUMENT);

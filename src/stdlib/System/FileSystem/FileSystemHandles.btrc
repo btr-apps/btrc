@@ -793,6 +793,15 @@ class FileHandle {
 /// report `FS_UNSUPPORTED`. Applications that own a `FileHandle` can use its
 /// methods directly.
 class UnixFileDescriptors {
+	/// Tries a shared advisory lease without waiting. Other readers can hold
+	/// the same lease. An exclusive lease on a separate open conflicts.
+	/// The caller keeps ownership. Closing the last descriptor for this open
+	/// file description releases the lease, even after a rename.
+	///
+	/// @returns null on success, FS_RESOURCE_EXHAUSTED when busy, or the error
+	/// @see FileHandle.tryExclusiveLease
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemHostProvider.trySharedLease(descriptor); }
+
 	/// Reads a binary attribute from a held file or directory.
 	/// @see FileHandle.attribute
 	class FileReadResult attribute(int descriptor, string name, int maximumBytes = 2147483646) { return FileSystemHostProvider.readAttribute(descriptor, "", name, maximumBytes); }
