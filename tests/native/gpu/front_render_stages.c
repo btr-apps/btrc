@@ -4,6 +4,7 @@
 
 static unsigned geometryCompiles;
 static unsigned meshDraws;
+static unsigned indirectDraws;
 static uint64_t selected[2];
 
 static BtrcGpuPipeline* compile_stages(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor,
@@ -32,6 +33,21 @@ static bool draw_mesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const Btrc
         CHECK(front_word(extended->uniforms, 0u) == 13u);
     }
     meshDraws++;
+    return true;
+}
+
+static bool draw_mesh_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments,
+    BtrcGpuBuffer* records, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error) {
+    (void)error;
+    CHECK(batch != NULL && pipeline != NULL && records != NULL);
+    CHECK(arguments->shaders[0]->stage == BTRC_GPU_STAGE_MESH);
+    CHECK(offset == 4u && drawCount == 2u && stride == 16u);
+    if (arguments->reserved != 0u) {
+        const BtrcGpuRenderStageArguments* extended = (const BtrcGpuRenderStageArguments*)(const void*)arguments;
+        CHECK(extended->extra->stage == BTRC_GPU_STAGE_OBJECT);
+        CHECK(front_word(extended->uniforms, 0u) == 13u);
+    }
+    indirectDraws++;
     return true;
 }
 
@@ -90,13 +106,15 @@ int main(void) {
 
     BtrcGpuRenderStageDriver driver = {
         .base = *btrc_gpu_fake_driver(), .size = sizeof driver, .version = BTRC_GPU_RENDER_STAGES_API,
-        .create = compile_stages, .draw_mesh = draw_mesh,
+        .create = compile_stages, .draw_mesh = draw_mesh, .draw_mesh_indirect = draw_mesh_indirect,
     };
     const BtrcGpuDriver* drivers[] = {&driver.base};
     btrc_gpu_override_backends(drivers, 1u);
-    btrc_gpu_fake_set_features(BTRC_GPU_FEATURE_RENDER | BTRC_GPU_FEATURE_GEOMETRY | BTRC_GPU_FEATURE_MESH);
+    const uint32_t originalSize = (uint32_t)offsetof(BtrcGpuRenderStageDriver, draw_mesh_indirect);
+    const uint32_t features = BTRC_GPU_FEATURE_RENDER | BTRC_GPU_FEATURE_GEOMETRY | BTRC_GPU_FEATURE_MESH | BTRC_GPU_FEATURE_INDIRECT;
+    btrc_gpu_fake_set_features(features | BTRC_GPU_FEATURE_MESH_INDIRECT);
     device = front_open_device();
-    driver.size--;
+    driver.size = originalSize - 1u;
     REJECTED_AS(BTRC_GPU_UNSUPPORTED, CREATE, "extension");
     driver.size++;
     REJECTED(CREATE, "threadgroup");
@@ -113,6 +131,28 @@ int main(void) {
     BtrcGpuArguments args = front_arguments(&mesh, &pixel, NULL, NULL, NULL, 0u);
     REJECTED(btrc_gpu_batch_draw(batch, meshOnly, &args, 3u, 1u, 0u, 0u, &error_), "mesh draws");
     ACCEPTED(btrc_gpu_batch_draw_mesh(batch, meshOnly, &args, 2u, 3u, 4u, &error_));
+    BtrcGpuBuffer* records = front_new_buffer(device, 32u, BTRC_GPU_BUFFER_INDIRECT, BTRC_GPU_STORAGE_DEVICE);
+    BtrcGpuBuffer* plain = front_new_buffer(device, 32u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_DEVICE);
+#define INDIRECT(buffer, at, count, step) btrc_gpu_batch_draw_mesh_indirect(batch, meshOnly, &args, buffer, at, count, step, &error_)
+    /* The original table size permits direct mesh draws but has no indirect entry. */
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, INDIRECT(records, 4u, 2u, 16u), "indirect mesh");
+    driver.size = sizeof driver - 1u;
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, INDIRECT(records, 4u, 2u, 16u), "indirect mesh");
+    driver.size = sizeof driver;
+    driver.draw_mesh_indirect = NULL;
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, INDIRECT(records, 4u, 2u, 16u), "indirect mesh");
+    driver.draw_mesh_indirect = draw_mesh_indirect;
+    REJECTED(INDIRECT(NULL, 4u, 2u, 16u), "indirect usage");
+    REJECTED(INDIRECT(plain, 4u, 2u, 16u), "indirect usage");
+    REJECTED(INDIRECT(records, 4u, 0u, 16u), "do not fit");
+    REJECTED(INDIRECT(records, 2u, 2u, 16u), "do not fit");
+    REJECTED(INDIRECT(records, 4u, 1u, 8u), "do not fit");
+    REJECTED(INDIRECT(records, 4u, 2u, 13u), "do not fit");
+    REJECTED(INDIRECT(records, 8u, 2u, 16u), "do not fit");
+    REJECTED(INDIRECT(records, UINT64_MAX - 3u, 2u, 16u), "do not fit");
+    REJECTED(INDIRECT(records, 4u, UINT32_MAX, UINT32_MAX - 3u), "do not fit");
+    CHECK(indirectDraws == 0u);
+    ACCEPTED(INDIRECT(records, 4u, 2u, 16u));
     stages.object = &object;
     BtrcGpuPipeline* withObject = NULL;
     ACCEPTED((withObject = CREATE) != NULL);
@@ -122,6 +162,30 @@ int main(void) {
     const BtrcGpuArguments* packed = btrc_gpu_render_stage_arguments(&extended);
     ACCEPTED(btrc_gpu_batch_draw_mesh(batch, withObject, packed, 2u, 3u, 4u, &error_));
     CHECK(meshDraws == 2u);
+    REJECTED(btrc_gpu_batch_draw_mesh_indirect(batch, withObject, &args, records, 4u, 2u, 16u, &error_), "sized");
+    ACCEPTED(btrc_gpu_batch_draw_mesh_indirect(batch, withObject, packed, records, 4u, 2u, 16u, &error_));
+    CHECK(indirectDraws == 2u);
+
+    /* An older device must not gain the feature from a new driver table. */
+    btrc_gpu_fake_set_features(features);
+    BtrcGpuDevice* older = front_open_device();
+    BtrcGpuBuffer* foreign = front_new_buffer(older, 32u, BTRC_GPU_BUFFER_INDIRECT, BTRC_GPU_STORAGE_DEVICE);
+    REJECTED(INDIRECT(foreign, 4u, 2u, 16u), "this GPU device");
+    BtrcGpuTexture* otherColor = front_new_texture(older, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM,
+        4u, 4u, 1u, BTRC_GPU_TEXTURE_RENDER_TARGET);
+    pass.colors[0].texture = otherColor;
+    BtrcGpuBatch* otherBatch = front_new_batch(older);
+    ACCEPTED(btrc_gpu_batch_render_begin(otherBatch, &pass, &error_));
+    BtrcGpuPipeline* otherPipeline = NULL;
+    ACCEPTED((otherPipeline = btrc_gpu_render_pipeline_create_stages(older, &state, &stages, &error_)) != NULL);
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED,
+        btrc_gpu_batch_draw_mesh_indirect(otherBatch, otherPipeline, packed, foreign, 4u, 2u, 16u, &error_), "indirect mesh");
+    btrc_gpu_batch_render_end(otherBatch);
+    btrc_gpu_batch_discard(otherBatch);
+    btrc_gpu_pipeline_destroy(otherPipeline);
+    btrc_gpu_texture_destroy(otherColor);
+    btrc_gpu_buffer_destroy(foreign);
+    btrc_gpu_device_close(older);
 
     state.vertex = &vertex;
     stages.mesh = NULL;
@@ -134,6 +198,7 @@ int main(void) {
     geometry.interfaceHash--;
     BtrcGpuPipeline* withGeometry = NULL;
     ACCEPTED((withGeometry = CREATE) != NULL);
+    REJECTED(btrc_gpu_batch_draw_mesh_indirect(batch, withGeometry, packed, records, 4u, 2u, 16u, &error_), "mesh draws");
     extended.base.shaders[0] = &vertex;
 #define DRAW btrc_gpu_batch_draw(batch, withGeometry, packed, 3u, 1u, 0u, 0u, &error_)
     REJECTED(DRAW, "extra stage");
@@ -152,7 +217,11 @@ int main(void) {
     ACCEPTED(DRAW);
     CHECK(geometryCompiles == 2u && selected[0] == 7u && selected[1] == 9u);
     btrc_gpu_batch_render_end(batch);
+    REJECTED(INDIRECT(records, 4u, 2u, 16u), "outside a render pass");
+    CHECK(indirectDraws == 2u);
     CHECK(front_run_batch(batch));
+    btrc_gpu_buffer_destroy(records);
+    btrc_gpu_buffer_destroy(plain);
     btrc_gpu_pipeline_destroy(withGeometry);
     btrc_gpu_pipeline_destroy(withObject);
     btrc_gpu_pipeline_destroy(meshOnly);

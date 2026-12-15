@@ -78,6 +78,8 @@ extern "C" {
 /* Additive, independently sized render stages. The ABI 5 descriptor,
  * argument pack and driver table retain their original layouts. */
 #define BTRC_GPU_RENDER_STAGES_API 1u
+/* The optional indirect callback extends the version 1 table by size. */
+#define BTRC_GPU_MESH_INDIRECT_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 32u
@@ -158,7 +160,8 @@ typedef enum BtrcGpuFeature {
     BTRC_GPU_FEATURE_INDIRECT = 1u << 10,         /* indirect draws and dispatches */
     BTRC_GPU_FEATURE_SHARED_TEXTURE = 1u << 11,   /* externally shareable textures (IOSurface / DMA-BUF) */
     BTRC_GPU_FEATURE_GEOMETRY = 1u << 12,        /* vertex -> geometry -> rasterization */
-    BTRC_GPU_FEATURE_MESH = 1u << 13             /* optional object -> mesh -> rasterization */
+    BTRC_GPU_FEATURE_MESH = 1u << 13,            /* optional object -> mesh -> rasterization */
+    BTRC_GPU_FEATURE_MESH_INDIRECT = 1u << 14    /* GPU-buffer grid dimensions for mesh draws */
 } BtrcGpuFeature;
 
 typedef enum BtrcGpuStage {
@@ -1186,6 +1189,8 @@ typedef struct BtrcGpuRenderStageDriver {
     uint32_t size;
     BtrcGpuPipeline* (*create)(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error);
     bool (*draw_mesh)(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error);
+    /* Present when size covers this member and MESH_INDIRECT is advertised. */
+    bool (*draw_mesh_indirect)(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error);
 } BtrcGpuRenderStageDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1339,6 +1344,12 @@ void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer,
 bool btrc_gpu_batch_draw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance, BtrcGpuError* error);
 /* Grid dimensions count object threadgroups when present, else mesh threadgroups. */
 bool btrc_gpu_batch_draw_mesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error);
+/* Each record is three uint32_t grid dimensions x, y, z in the same units
+ * as draw_mesh. The GPU reads the records at execution time. The caller must
+ * produce dimensions within device limits. Use a BUFFER_INDIRECT buffer,
+ * a 4-byte aligned offset, positive drawCount and a multiple-of-4 stride
+ * of at least 12 bytes, including for a single record. */
+bool btrc_gpu_batch_draw_mesh_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error);
 bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, BtrcGpuError* error);
 bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error);
 bool btrc_gpu_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error);

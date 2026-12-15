@@ -23,7 +23,8 @@ enum GPUFeature {
 	GPU_FEATURE_INDIRECT,
 	GPU_FEATURE_SHARED_TEXTURE,
 	GPU_FEATURE_GEOMETRY,
-	GPU_FEATURE_MESH
+	GPU_FEATURE_MESH,
+	GPU_FEATURE_MESH_INDIRECT
 };
 
 /// Kept with all six values so existing switches compile. A device is READY

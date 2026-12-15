@@ -94,7 +94,7 @@
 /* ------------------------------------------------------------------ */
 
 #define FRONT_MAX_RESOURCES (3u * BTRC_GPU_MAX_BINDING_SLOTS)
-#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_MESH << 1) - 1u))
+#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_MESH_INDIRECT << 1) - 1u))
 #define FRONT_BUFFER_USAGE_MASK ((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))
 #define FRONT_TEXTURE_USAGE_MASK ((uint32_t)((BTRC_GPU_TEXTURE_COPY_DESTINATION << 1) - 1u))
 
@@ -580,6 +580,7 @@ static const char* front_feature_name(uint32_t feature) {
     case BTRC_GPU_FEATURE_SHARED_TEXTURE: return "SHARED_TEXTURE";
     case BTRC_GPU_FEATURE_GEOMETRY: return "GEOMETRY";
     case BTRC_GPU_FEATURE_MESH: return "MESH";
+    case BTRC_GPU_FEATURE_MESH_INDIRECT: return "MESH_INDIRECT";
     default: return "an unknown feature";
     }
 }
@@ -2519,7 +2520,7 @@ static BtrcGpuPipeline* front_create_render(BtrcGpuDevice* handle, const BtrcGpu
             return NULL;
         }
         stageDriver = (const BtrcGpuRenderStageDriver*)(const void*)device->driver;
-        if (stageDriver->version != BTRC_GPU_RENDER_STAGES_API || stageDriver->size < sizeof *stageDriver
+        if (stageDriver->version != BTRC_GPU_RENDER_STAGES_API || stageDriver->size < offsetof(BtrcGpuRenderStageDriver, draw_mesh_indirect)
             || stageDriver->create == NULL || (mesh && stageDriver->draw_mesh == NULL)) {
             front_fail(error, BTRC_GPU_UNSUPPORTED, "the GPU driver lacks a compatible render stages extension");
             return NULL;
@@ -3659,13 +3660,8 @@ bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* handle, BtrcGpuPipeline* pipeline
     return drawn;
 }
 
-bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirectHandle, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error) {
-    FrontBatch* batch = front_batch(handle);
-    FrontPipeline* pipeline = front_pipeline(pipelineHandle);
-    FrontBuffer* indirect = front_buffer(indirectHandle);
-    uint32_t record = indexed ? 20u : 16u;
-    FrontCall call;
-    if (!front_prepare_draw(batch, pipeline, arguments, indexed, false, &call, error)) { return false; }
+static bool front_indirect_draw_records(FrontBatch* batch, FrontBuffer* indirect, uint64_t offset, uint32_t drawCount,
+    uint32_t stride, uint32_t record, BtrcGpuError* error) {
     if ((batch->device->info.features & BTRC_GPU_FEATURE_INDIRECT) == 0u) {
         return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no indirect draws", front_backend_name(batch->device->driver->backend), batch->device->info.name);
     }
@@ -3675,6 +3671,36 @@ bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelin
     if (drawCount == 0u || stride < record || (stride % 4u) != 0u || (offset % 4u) != 0u || !front_range_fits(offset, (uint64_t)(drawCount - 1u) * stride + record, indirect->size)) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%u indirect draws of %u bytes, %u apart, at byte %llu do not fit a buffer of %llu bytes", (unsigned)drawCount, (unsigned)record, (unsigned)stride, (unsigned long long)offset, (unsigned long long)indirect->size);
     }
+    return true;
+}
+
+bool btrc_gpu_batch_draw_mesh_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirectHandle, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontPipeline* pipeline = front_pipeline(pipelineHandle);
+    FrontBuffer* indirect = front_buffer(indirectHandle);
+    FrontCall call;
+    if (!front_prepare_draw(batch, pipeline, arguments, false, true, &call, error)) { return false; }
+    const BtrcGpuRenderStageDriver* driver = pipeline->stageDriver;
+    if ((batch->device->info.features & BTRC_GPU_FEATURE_MESH_INDIRECT) == 0u
+        || driver->size < offsetof(BtrcGpuRenderStageDriver, draw_mesh_indirect) + sizeof driver->draw_mesh_indirect
+        || driver->draw_mesh_indirect == NULL) {
+        return front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s device '%.60s' has no indirect mesh draws", front_backend_name(batch->device->driver->backend), batch->device->info.name);
+    }
+    if (!front_indirect_draw_records(batch, indirect, offset, drawCount, stride, 12u, error)) { return false; }
+    BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
+    bool drawn = variant != NULL && driver->draw_mesh_indirect(batch->backend, variant, &call.forwarded.base, indirect->backend, offset, drawCount, stride, error);
+    if (drawn) { front_batch_note_call_writes(batch, &call); }
+    return drawn;
+}
+
+bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirectHandle, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontPipeline* pipeline = front_pipeline(pipelineHandle);
+    FrontBuffer* indirect = front_buffer(indirectHandle);
+    uint32_t record = indexed ? 20u : 16u;
+    FrontCall call;
+    if (!front_prepare_draw(batch, pipeline, arguments, indexed, false, &call, error)) { return false; }
+    if (!front_indirect_draw_records(batch, indirect, offset, drawCount, stride, record, error)) { return false; }
     BtrcGpuPipeline* variant = front_render_variant(pipeline, &call.forwarded, error);
     bool drawn = variant != NULL && batch->device->driver->batch_draw_indirect(batch->backend, variant, &call.forwarded.base, indirect->backend, offset, drawCount, stride, indexed, error);
     if (drawn) { front_batch_note_call_writes(batch, &call); }

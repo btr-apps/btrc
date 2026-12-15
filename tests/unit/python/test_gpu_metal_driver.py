@@ -89,7 +89,7 @@ def test_mesh_pipeline_pixels_through_the_front(metal_build, tmp_path):
         ]
     )
     assert built.returncode == 0, built.stderr
-    for arguments in ([], ["object"]):
+    for arguments in ([], ["object"], ["indirect"], ["object", "indirect"]):
         ran = metal_build.run_tool([str(executable), *arguments])
         assert ran.returncode == 0 and "PASS render-stages" in ran.stdout, ran.stdout + ran.stderr
 

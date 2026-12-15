@@ -1,4 +1,4 @@
-/* One direct, offscreen draw through the public ABI. A point becomes a
+/* Offscreen draws through the public ABI. A point becomes a
  * full-screen triangle in the geometry shader. Metal emits the triangle
  * from one mesh group. The stage under test reads the color uniform. */
 #include "btrc_gpu_backend_access.h"
@@ -29,13 +29,52 @@ static const char source[] =
     "  p = tint; grid.set_threadgroups_per_grid(uint3(1));\n"
     "}\n"
     "[[mesh]] void receive(Triangle outMesh, const object_data float4& p [[payload]]) { emitTriangle(outMesh, p); }\n"
-    "fragment float4 paint(V in [[stage_in]]) { return in.color; }\n";
+    "fragment float4 paint(V in [[stage_in]]) { return in.color; }\n"
+    /* A private buffer holds two indexed draws, their index data and two
+     * padded mesh grids. Both dispatches and the draw share one GPU batch. */
+    "kernel void writeIndexed(device uint* r [[buffer(0)]]) {\n"
+    "  for (uint i = 0; i < 8; ++i) r[i] = 0;\n"
+    "  for (uint i = 0; i < 2; ++i) {\n"
+    "    uint at = 8 + 5*i;\n"
+    "    r[at] = 6 - 3*i; r[at + 1] = i + 1; r[at + 2] = i + 1;\n"
+    "    r[at + 3] = as_type<uint>(-4); r[at + 4] = 7 + i;\n"
+    "  }\n"
+    "  for (uint i = 0; i < 8; ++i) r[18 + i] = i + 3;\n"
+    "}\n"
+    "kernel void convertIndexed(device uint* r [[buffer(0)]]) {\n"
+    "  for (uint i = 0; i < 2; ++i) {\n"
+    "    uint at = 8 + 5*i, grid = 1 + 4*i;\n"
+    "    int first = int(r[18 + r[at + 2]]) + as_type<int>(r[at + 3]);\n"
+    "    r[grid] = r[at] / 3; r[grid + 1] = r[at + 1];\n"
+    "    r[grid + 2] = uint(first + 7 == int(r[at + 4]));\n"
+    "  }\n"
+    "}\n"
+    /* Grid (2,1,1) paints the lower triangle, grid (1,2,1) the upper.
+     * Their common origin emits nothing. Missing either leaves black pixels. */
+    "inline void tile(Triangle m, float4 tint, uint2 group) {\n"
+    "  if (all(group == uint2(0))) { m.set_primitive_count(0); return; }\n"
+    "  float corner = group.x == 1 ? -1.0f : 1.0f;\n"
+    "  m.set_vertex(0, V{float4(corner, corner, 0, 1), tint});\n"
+    "  m.set_vertex(1, V{float4(1, -1, 0, 1), tint});\n"
+    "  m.set_vertex(2, V{float4(-1, 1, 0, 1), tint});\n"
+    "  m.set_index(0, 0); m.set_index(1, 1); m.set_index(2, 2); m.set_primitive_count(1);\n"
+    "}\n"
+    "[[mesh]] void paintTile(Triangle m, constant float4& tint [[buffer(0)]], uint3 group [[threadgroup_position_in_grid]]) {\n"
+    "  tile(m, tint, group.xy);\n"
+    "}\n"
+    "struct Tile { float4 tint; uint2 group; };\n"
+    "[[object]] void launchTile(object_data Tile& p [[payload]], mesh_grid_properties grid,\n"
+    "                          constant float4& tint [[buffer(0)]], uint3 group [[threadgroup_position_in_grid]]) {\n"
+    "  p.tint = tint; p.group = group.xy; grid.set_threadgroups_per_grid(uint3(1));\n"
+    "}\n"
+    "[[mesh]] void receiveTile(Triangle m, const object_data Tile& p [[payload]]) { tile(m, p.tint, p.group); }\n";
 #endif
 
 int main(int argc, char** argv) {
     BtrcGpuError error = {0};
 #ifdef TEST_METAL_MESH
-    bool object = argc == 2 && strcmp(argv[1], "object") == 0;
+    bool object = argc >= 2 && strcmp(argv[1], "object") == 0;
+    bool indirect = argc >= 2 && strcmp(argv[argc - 1], "indirect") == 0;
     const BtrcGpuDriver* driver = btrc_gpu_metal_driver();
     const uint32_t feature = BTRC_GPU_FEATURE_MESH;
     BtrcGpuShaderPayload payload = {BTRC_GPU_PAYLOAD_MSL_SOURCE, 0u, source, sizeof source, "produce"};
@@ -81,20 +120,20 @@ int main(int argc, char** argv) {
     };
     BtrcGpuRenderStages stages = {.version = BTRC_GPU_RENDER_STAGES_API, .size = sizeof stages};
 #ifdef TEST_METAL_MESH
+    if (indirect) { produce.name = payload.entry = "paintTile"; }
     produce.stage = BTRC_GPU_STAGE_MESH;
     stages.mesh = &produce;
     state.topology = BTRC_GPU_TOPOLOGY_TRIANGLE_LIST;
     BtrcGpuRenderStageArguments args = {.base = {.shaders = {&produce, &pixel}, .uniforms = {tint, NULL}}};
     BtrcGpuShaderPayload launch = payload;
-    launch.entry = "launch";
+    launch.entry = indirect ? "launchTile" : "launch";
     BtrcGpuShaderDescriptor task = produce;
     if (object) {
-        task.name = "launch";
+        task.name = launch.entry;
         task.payloads = &launch;
         task.stage = BTRC_GPU_STAGE_OBJECT;
         stages.object = &task;
-        payload.entry = "receive";
-        produce.name = "receive";
+        produce.name = payload.entry = indirect ? "receiveTile" : "receive";
         produce.bindingCount = 0u;
         produce.bindings = NULL;
         produce.uniformSize = 0u;
@@ -137,13 +176,49 @@ int main(int argc, char** argv) {
         REQUIRE(result != NULL);
         BtrcGpuBatch* batch = btrc_gpu_batch_begin(device, &error);
         REQUIRE(batch != NULL);
+#ifdef TEST_METAL_MESH
+        BtrcGpuBuffer* records = NULL;
+        BtrcGpuBindingDescriptor storage = {
+            .kind = BTRC_GPU_BINDING_BUFFER, .name = "records", .access = BTRC_GPU_ACCESS_READ_WRITE,
+            .elementSize = 4u, .lengthOffset = BTRC_GPU_NO_LENGTH,
+        };
+        BtrcGpuShaderPayload write = payload, convert = payload;
+        write.entry = "writeIndexed";
+        convert.entry = "convertIndexed";
+        BtrcGpuShaderDescriptor writer = {
+            .abi = BTRC_GPU_DRIVER_ABI, .name = write.entry, .stage = BTRC_GPU_STAGE_COMPUTE,
+            .payloadCount = 1u, .payloads = &write, .bindingCount = 1u, .bindings = &storage,
+            .workgroupSize = {1u, 1u, 1u}, .dispatchShape = BTRC_GPU_DISPATCH_GROUPS,
+        };
+        BtrcGpuShaderDescriptor converter = writer;
+        converter.name = convert.entry;
+        converter.payloads = &convert;
+        if (indirect) {
+            REQUIRE((info.features & BTRC_GPU_FEATURE_MESH_INDIRECT) != 0u);
+            BtrcGpuBufferDescriptor desc = {
+                .size = 26u * sizeof(uint32_t), .usage = BTRC_GPU_BUFFER_STORAGE | BTRC_GPU_BUFFER_INDIRECT,
+                .storage = BTRC_GPU_STORAGE_DEVICE,
+            };
+            records = btrc_gpu_buffer_create(device, &desc, &error);
+            REQUIRE(records != NULL && btrc_gpu_buffer_contents(records) == NULL);
+            BtrcGpuBoundResource resource = {.stage = BTRC_GPU_STAGE_COMPUTE, .buffer = records};
+            BtrcGpuArguments compute = {.shaders = {&writer}, .resourceCount = 1u, .resources = &resource};
+            REQUIRE(btrc_gpu_batch_dispatch_groups(batch, &compute, 1u, 1u, 1u, &error));
+            compute.shaders[0] = &converter;
+            REQUIRE(btrc_gpu_batch_dispatch_groups(batch, &compute, 1u, 1u, 1u, &error));
+        }
+#endif
         BtrcGpuRenderPassDescriptor pass = {
             .colorCount = 1u, .colors = {{.texture = color, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP}},
         };
         REQUIRE(btrc_gpu_batch_render_begin(batch, &pass, &error));
 #ifdef TEST_METAL_MESH
         const BtrcGpuArguments* packed = object ? btrc_gpu_render_stage_arguments(&args) : &args.base;
-        REQUIRE(btrc_gpu_batch_draw_mesh(batch, pipeline, packed, 1u, 1u, 1u, &error));
+        if (indirect) {
+            REQUIRE(btrc_gpu_batch_draw_mesh_indirect(batch, pipeline, packed, records, 4u, 2u, 16u, &error));
+        } else {
+            REQUIRE(btrc_gpu_batch_draw_mesh(batch, pipeline, packed, 1u, 1u, 1u, &error));
+        }
 #else
         REQUIRE(btrc_gpu_batch_draw(batch, pipeline, btrc_gpu_render_stage_arguments(&args), 1u, 1u, 0u, 0u, &error));
 #endif
@@ -161,6 +236,9 @@ int main(int argc, char** argv) {
         }
         printf("INFO pixels=%d on %s\n", SIDE * SIDE, info.name);
         btrc_gpu_fence_destroy(fence);
+#ifdef TEST_METAL_MESH
+        if (records != NULL) { btrc_gpu_buffer_destroy(records); }
+#endif
         btrc_gpu_buffer_destroy(result);
         btrc_gpu_texture_destroy(color);
         btrc_gpu_pipeline_destroy(pipeline);

@@ -3573,6 +3573,7 @@ static const BtrcGpuRenderStageDriver bvk_driver = {
     .size = sizeof(BtrcGpuRenderStageDriver),
     .create = bvk_render_stages_create,
     .draw_mesh = NULL,
+    .draw_mesh_indirect = NULL,
     .base = {
         .abi = BTRC_GPU_DRIVER_ABI,
         .backend = BTRC_GPU_BACKEND_VULKAN,

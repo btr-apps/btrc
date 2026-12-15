@@ -722,7 +722,7 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 	if (@available(macOS 14.0, iOS 17.0, *)) { features |= BTRC_GPU_FEATURE_BFLOAT16; }
 	if (@available(macOS 13.0, iOS 16.0, *)) {
 		if ([device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7]) {
-			features |= BTRC_GPU_FEATURE_MESH;
+			features |= BTRC_GPU_FEATURE_MESH | BTRC_GPU_FEATURE_MESH_INDIRECT;
 		}
 	}
 	if (device.hasUnifiedMemory) { features |= BTRC_GPU_FEATURE_UNIFIED_MEMORY; }
@@ -2474,6 +2474,27 @@ static bool btrcMetalBatchDrawMesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipelin
 	return false;
 }
 
+static bool btrcMetalBatchDrawMeshIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments,
+	BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, BtrcGpuError* error) {
+	if (@available(macOS 13.0, iOS 16.0, *)) {
+		@autoreleasepool {
+			id<MTLRenderCommandEncoder> encoder = btrcMetalPrepareDraw(batch, pipeline, arguments);
+			id<MTLBuffer> records = BTRC_METAL(id<MTLBuffer>, indirect->buffer);
+			MTLSize objectSize = btrcMetalThreadgroupSize(pipeline->shaders[2]);
+			MTLSize meshSize = btrcMetalThreadgroupSize(pipeline->shaders[0]);
+			for (uint32_t i = 0u; i < drawCount; i++) {
+				[encoder drawMeshThreadgroupsWithIndirectBuffer:records
+					indirectBufferOffset:(NSUInteger)(offset + (uint64_t)i * stride)
+					threadsPerObjectThreadgroup:objectSize
+					threadsPerMeshThreadgroup:meshSize];
+			}
+			return true;
+		}
+	}
+	btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: indirect mesh draws require Metal 3");
+	return false;
+}
+
 static bool btrcMetalBatchDraw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t vertexCount,
 	uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance, BtrcGpuError* error) {
 	(void)error;
@@ -3217,6 +3238,7 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.size = sizeof(BtrcGpuRenderStageDriver),
 		.create = btrcMetalRenderStagesCreate,
 		.draw_mesh = btrcMetalBatchDrawMesh,
+		.draw_mesh_indirect = btrcMetalBatchDrawMeshIndirect,
 		.base = {
 			.abi = BTRC_GPU_DRIVER_ABI,
 			.backend = BTRC_GPU_BACKEND_METAL,

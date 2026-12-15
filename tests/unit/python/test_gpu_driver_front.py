@@ -217,7 +217,13 @@ def test_every_backend_driver_table_names_every_member(backend: str, relative: s
             r"static const BtrcGpuRenderStageDriver \w+ = \{(.*?)\.base = \{(.*?)\n\s*\},", source, re.DOTALL
         )
         assert wrapped is not None, f"{backend} lacks a versioned render stage driver"
-        assert set(re.findall(r"\.(\w+)\s*=", wrapped.group(1))) == {"version", "size", "create", "draw_mesh"}
+        assert set(re.findall(r"\.(\w+)\s*=", wrapped.group(1))) == {
+            "version",
+            "size",
+            "create",
+            "draw_mesh",
+            "draw_mesh_indirect",
+        }
         initializer = wrapped.group(2)
     else:
         match = re.search(r"static const BtrcGpuDriver \w+ = \{(.*?)\n\s*\};", source, re.DOTALL)
