@@ -1,0 +1,538 @@
+//! A stereo delay line borrowed from a voice pool, plus a plain feedback echo.
+//! Prepare parameters on the control thread. Bind disjoint left and right
+//! storage once. One audio thread may read several taps before each write.
+//! Split blocks at automation points. Feed silence to let the tail decay.
+
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+
+/// Borrowed ring and its live window. Keep both planes alive and exclusive
+/// until the last callback using the line has returned.
+struct StereoDelayLine {
+	/// First sample in the left plane.
+	float* left;
+	/// First sample in the right plane.
+	float* right;
+	/// Number of floats in each plane.
+	int capacity;
+	/// Next frame to write.
+	int cursor;
+	/// Frames written since reset, saturating at capacity.
+	int written;
+};
+
+/// Reads never advance the clock. Delay one is the most recent write.
+/// An unavailable tap returns silence, including during initial fill.
+class StereoDelayLines {
+	/// Attach two separate planes with equal capacity. No clearing is necessary.
+	/// Invalid storage leaves an existing binding intact.
+	@realtime
+	class bool bind(struct StereoDelayLine* line, float* left, float* right, int capacity) {
+		if (line == null || left == null || right == null || left == right || capacity < 2) { return false; }
+		line->left = left;
+		line->right = right;
+		line->capacity = capacity;
+		StereoDelayLines.reset(line);
+		return true;
+	}
+
+	/// Invalidate all history in constant time, including after a transport seek.
+	@realtime
+	class void reset(struct StereoDelayLine* line) {
+		if (line == null) { return; }
+		line->cursor = 0;
+		line->written = 0;
+	}
+
+	/// Append one frame to both planes. Nonfinite samples and magnitudes below 1e-20 become zero.
+	@realtime
+	class void write(struct StereoDelayLine* line, float left, float right) {
+		if (line == null || line->capacity < 2) { return; }
+		int pos = line->cursor;
+		line->left[pos] = dspSanitizeSample(left);
+		line->right[pos] = dspSanitizeSample(right);
+		line->cursor = pos + 1 == line->capacity ? 0 : pos + 1;
+		if (line->written < line->capacity) { line->written++; }
+	}
+
+	/// Read a stereo pair from one to capacity frames ago.
+	@realtime
+	class struct EffectStereoFrame read(struct StereoDelayLine* line, int frames) {
+		struct EffectStereoFrame result = {};
+		if (line == null || frames < 1 || frames > line->written) { return result; }
+		int pos = line->cursor - frames;
+		if (pos < 0) { pos += line->capacity; }
+		result.left = line->left[pos];
+		result.right = line->right[pos];
+		return result;
+	}
+
+	@realtime
+	private class float sample(struct StereoDelayLine* line, float* plane, int frames) {
+		if (frames < 1 || frames > line->written) { return 0.0f; }
+		int pos = line->cursor - frames;
+		return plane[pos < 0 ? pos + line->capacity : pos];
+	}
+
+	@realtime
+	private class float linearTap(struct StereoDelayLine* line, float* plane, float frames) {
+		if (!(frames >= 1.0f && frames < (float)line->capacity)) { return 0.0f; }
+		int age = (int)frames;
+		float near = StereoDelayLines.sample(line, plane, age);
+		float far = StereoDelayLines.sample(line, plane, age + 1);
+		return near + (frames - (float)age) * (far - near);
+	}
+
+	/// Independent linear reads in [1, capacity). Each interpolation point
+	/// outside the live window contributes zero.
+	@realtime
+	class struct EffectStereoFrame linear(struct StereoDelayLine* line, float leftFrames, float rightFrames) {
+		struct EffectStereoFrame result = {};
+		if (line == null) { return result; }
+		result.left = StereoDelayLines.linearTap(line, line->left, leftFrames);
+		result.right = StereoDelayLines.linearTap(line, line->right, rightFrames);
+		return result;
+	}
+
+	@realtime
+	private class float cubicTap(struct StereoDelayLine* line, float* plane, float frames) {
+		if (!(frames >= 2.0f && frames <= (float)(line->capacity - 2))) { return 0.0f; }
+		// Compute the fractional position in the forward direction, as in the
+		// studio delay. At a wrap the preceding sample is still one frame older.
+		float pos = (float)line->cursor - frames;
+		if (pos < 0.0f) { pos += (float)line->capacity; }
+		// A negative fraction smaller than half an ulp at the ring length
+		// rounds to the length on wrap. That is sample zero, not silence.
+		if (pos == (float)line->capacity) { pos = 0.0f; }
+		if (!(pos >= 0.0f && pos < (float)line->capacity)) { return 0.0f; }
+		int index = (int)pos;
+		int age = line->cursor - index;
+		if (age <= 0) { age += line->capacity; }
+		float y0 = age < line->capacity ? StereoDelayLines.sample(line, plane, age + 1) : 0.0f;
+		float y1 = StereoDelayLines.sample(line, plane, age);
+		float y2 = StereoDelayLines.sample(line, plane, age - 1);
+		float y3 = StereoDelayLines.sample(line, plane, age - 2);
+		float t = pos - (float)index;
+		// Preserve the operation order of the live four-point Catmull-Rom taps.
+		float t2 = t * t;
+		float t3 = t2 * t;
+		return 0.5f * ((2.0f * y1) + (-y0 + y2) * t + (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3) * t2 + (-y0 + 3.0f * y1 - 3.0f * y2 + y3) * t3);
+	}
+
+	/// Independent four-point Catmull-Rom reads in [2, capacity - 2].
+	/// Repeated calls can share one ring across multiple modulation voices.
+	@realtime
+	class struct EffectStereoFrame cubic(struct StereoDelayLine* line, float leftFrames, float rightFrames) {
+		struct EffectStereoFrame result = {};
+		if (line == null) { return result; }
+		result.left = StereoDelayLines.cubicTap(line, line->left, leftFrames);
+		result.right = StereoDelayLines.cubicTap(line, line->right, rightFrames);
+		return result;
+	}
+}
+
+/// Prepared plain echo settings in sample and linear amplitude units.
+struct RealtimeDelayParams {
+	/// Distance to the delayed signal, in whole frames.
+	int frames;
+	/// Fraction of each return sent back into the ring, in [0, 1).
+	float feedback;
+	/// Wet fraction in [0, 1].
+	float mix;
+	/// Feed the mono sum into the left side and alternate subsequent returns.
+	bool pingPong;
+};
+
+/// Plain mutable callback state. Delay storage is borrowed from the host.
+struct RealtimeDelayState {
+	/// Exclusive ring for this voice.
+	struct StereoDelayLine line;
+	/// The latest target settings.
+	struct RealtimeDelayParams params;
+	/// Moving tap position in frames.
+	struct EffectRamp time;
+	/// Feedback gain.
+	struct EffectRamp feedback;
+	/// Wet level.
+	struct EffectRamp mix;
+	/// Blend between stereo and crossed feedback.
+	struct EffectRamp cross;
+	/// Zero when fully bypassed.
+	struct EffectRamp active;
+	/// True only while a control or bypass transition needs sample updates.
+	bool moving;
+};
+
+/// Plain stereo or ping-pong feedback echo. Hosts that filter feedback or
+/// duck the return can use StereoDelayLines directly.
+class RealtimeDelay {
+	/// Convert a duration to the first whole sample at or after it. Zero
+	/// milliseconds selects one sample, avoiding instantaneous feedback.
+	class struct RealtimeDelayParams echo(int sampleRate, int milliseconds, float feedback, float mix, bool pingPong = false) {
+		if (sampleRate < 1 || milliseconds < 0) { throw "Invalid delay duration"; }
+		long long frames = ((long long)milliseconds * (long long)sampleRate + 999LL) / 1000LL;
+		if (frames >= 2147483647LL) { throw "Delay exceeds ring capacity"; }
+		struct RealtimeDelayParams params = {frames < 1LL ? 1 : (int)frames, feedback, mix, pingPong};
+		if (RealtimeDelay.requiredFrames(params) == 0) { throw "Invalid delay gains"; }
+		return params;
+	}
+
+	/// Minimum number of samples per channel, including interpolation margin.
+	/// Zero indicates invalid parameters. Reserve for the longest automated time.
+	@realtime
+	class int requiredFrames(struct RealtimeDelayParams params) {
+		if (params.frames < 1 || params.frames >= 2147483647) { return 0; }
+		if (!(params.feedback >= 0.0f && params.feedback < 1.0f && params.mix >= 0.0f && params.mix <= 1.0f)) { return 0; }
+		return params.frames + 1;
+	}
+
+	/// Start a fresh echo with the supplied sample storage. A failed bind
+	/// leaves the previous voice intact.
+	@realtime
+	class bool bind(struct RealtimeDelayState* s, float* left, float* right, int capacity, struct RealtimeDelayParams params) {
+		int need = RealtimeDelay.requiredFrames(params);
+		if (s == null || need == 0 || need > capacity || !StereoDelayLines.bind(&s->line, left, right, capacity)) { return false; }
+		s->params = params;
+		EffectControls.reset(&s->active, 1.0f);
+		RealtimeDelay.reset(s);
+		return true;
+	}
+
+	/// Discard the tail and settle control ramps at their targets.
+	@realtime
+	class void reset(struct RealtimeDelayState* s) {
+		if (s == null) { return; }
+		StereoDelayLines.reset(&s->line);
+		EffectControls.reset(&s->time, (float)s->params.frames);
+		EffectControls.reset(&s->feedback, s->params.feedback);
+		EffectControls.reset(&s->mix, s->params.mix);
+		EffectControls.reset(&s->cross, s->params.pingPong ? 1.0f : 0.0f);
+		EffectControls.reset(&s->active, s->active.target);
+		s->moving = false;
+	}
+
+	// Events can overlap or repeat. Reuse the ramps' actual deadlines rather
+	// than starting another clock from the requested transition length.
+	@realtime
+	private class void updateMotion(struct RealtimeDelayState* s) { s->moving = (s->active.remaining | s->time.remaining | s->feedback.remaining | s->mix.remaining | s->cross.remaining) != 0; }
+
+	/// Apply an event before the next sample. Positive ramp lengths glide
+	/// the tap with linear interpolation and move both channels together.
+	/// Excessive times or invalid gains leave the voice untouched.
+	@realtime
+	class bool setParams(struct RealtimeDelayState* s, struct RealtimeDelayParams params, int frames) {
+		int need = RealtimeDelay.requiredFrames(params);
+		if (s == null || need == 0 || need > s->line.capacity || frames < 0) { return false; }
+		s->params = params;
+		EffectControls.setTarget(&s->time, (float)params.frames, frames);
+		EffectControls.setTarget(&s->feedback, params.feedback, frames);
+		EffectControls.setTarget(&s->mix, params.mix, frames);
+		EffectControls.setTarget(&s->cross, params.pingPong ? 1.0f : 0.0f, frames);
+		RealtimeDelay.updateMotion(s);
+		return true;
+	}
+
+	/// Fade to exact dry and discard the hidden tail. To retain spillover,
+	/// process zero input instead of bypassing the voice.
+	@realtime
+	class void setBypassed(struct RealtimeDelayState* s, bool bypassed, int frames) {
+		if (s == null) { return; }
+		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
+		RealtimeDelay.updateMotion(s);
+		if (bypassed && s->active.value == 0.0f) { RealtimeDelay.reset(s); }
+	}
+
+	@realtime
+	private class struct EffectStereoFrame render(struct RealtimeDelayState* s, float left, float right, struct EffectStereoFrame wet, float fb, float mix, float cross) {
+		struct EffectStereoFrame result;
+		float sendL = left + wet.left * fb;
+		float sendR = right + wet.right * fb;
+		if (cross > 0.0f) {
+			sendL = sendL * (1.0f - cross) + ((left + right) * 0.5f + wet.right * fb) * cross;
+			sendR = sendR * (1.0f - cross) + wet.left * fb * cross;
+		}
+		StereoDelayLines.write(&s->line, clamp(sendL, -4.0f, 4.0f), clamp(sendR, -4.0f, 4.0f));
+		result.left = left * (1.0f - mix) + wet.left * mix;
+		result.right = right * (1.0f - mix) + wet.right * mix;
+		return result;
+	}
+
+	// Keep interpolation and the five ramp histories off the fixed-tap path.
+	@realtime
+	private class struct EffectStereoFrame transition(struct RealtimeDelayState* s, float left, float right) {
+		float active = EffectControls.next(&s->active);
+		if (active == 0.0f) {
+			if (s->line.written > 0) { RealtimeDelay.reset(s); }
+			struct EffectStereoFrame dry = {left, right};
+			return dry;
+		}
+		float time = EffectControls.next(&s->time);
+		struct EffectStereoFrame wet;
+		if (s->time.remaining > 0) { wet = StereoDelayLines.linear(&s->line, time, time); }
+		else { wet = StereoDelayLines.read(&s->line, s->params.frames); }
+		float fb = EffectControls.next(&s->feedback);
+		float cross = EffectControls.next(&s->cross);
+		float mix = EffectControls.next(&s->mix) * active;
+		RealtimeDelay.updateMotion(s);
+		return RealtimeDelay.render(s, left, right, wet, fb, mix, cross);
+	}
+
+	/// Process a stereo frame. The feedback storage is bounded to +/-4.
+	/// A fully bypassed voice returns the sanitized input unchanged.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct RealtimeDelayState* s, float left, float right) {
+		left = dspSanitizeSample(left);
+		right = dspSanitizeSample(right);
+		struct EffectStereoFrame result = {left, right};
+		if (s == null || s->line.capacity < 2) { return result; }
+		if (s->moving) { return RealtimeDelay.transition(s, left, right); }
+		if (s->active.value == 0.0f) { return result; }
+		struct EffectStereoFrame wet = StereoDelayLines.read(&s->line, s->params.frames);
+		return RealtimeDelay.render(s, left, right, wet, s->params.feedback, s->params.mix, s->params.pingPong ? 1.0f : 0.0f);
+	}
+
+	/// Process an in-place mono or stereo interleaved block. Invalid shapes
+	/// return false without advancing the state. Mono feeds both planes.
+	@realtime
+	class bool processBlock(struct RealtimeDelayState* s, Span<float> interleaved, int channels, int frames) {
+		if (s == null || s->line.capacity < 2 || (channels != 1 && channels != 2) || frames < 0) { return false; }
+		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		for (int i = 0; i < frames; i++) {
+			size_t offset = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			float right = 0.0f;
+			interleaved.tryGet(offset, &left);
+			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
+			struct EffectStereoFrame y = RealtimeDelay.processFrame(s, left, channels == 2 ? right : left);
+			interleaved.trySet(offset, y.left);
+			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+		}
+		return true;
+	}
+}
+
+/// Control-thread coefficients for a fractional stereo or ping-pong delay.
+/// Times are expressed in frames so the host can apply its own tempo map
+/// and storage limit before publishing an edit.
+struct StudioDelayParams {
+	/// Delay to the return, including the fractional part.
+	float frames;
+	/// Feedback gain in [0, 1).
+	float feedback;
+	/// High-cut and low-cut filter coefficients.
+	float lowPass;
+	float highPass;
+	/// Return ducking amount and envelope poles.
+	float ducking;
+	float attackPole;
+	float releasePole;
+	/// Wet fraction in [0, 1].
+	float mix;
+	/// Time and gain smoothing poles.
+	float glidePole;
+	float gainPole;
+	/// Feed mono into the left side and cross the filtered returns.
+	bool pingPong;
+	/// Round the wet and dry gains separately before summing, as in a
+	/// stereo bus that stages the two parts in independent float buffers.
+	bool separateMix;
+};
+
+/// Per-voice history. The host owns the two sample planes and this state.
+struct StudioDelayState {
+	/// Borrowed delay storage.
+	struct StereoDelayLine line;
+	/// Most recent control targets.
+	struct StudioDelayParams params;
+	/// Smoothed tap position, feedback, ducking and wet fraction.
+	float frames;
+	float feedback;
+	float ducking;
+	float mix;
+	/// Feedback filter histories and sidechain envelope.
+	float lowLeft;
+	float lowRight;
+	float highLeft;
+	float highRight;
+	float envelope;
+	/// Linear bypass transition independent of control smoothing.
+	struct EffectRamp active;
+};
+
+/// Cubic stereo delay with tape glide, band-limited feedback and ducking.
+/// Prepare once per control edit. Split at the event frame and call
+/// setParams before processing that frame. Silence renders the remaining tail.
+class StudioDelay {
+	/// Controls in stable preset order. The host resolves tempo divisions.
+	class EffectControl control(int index) {
+		if (index == 0) { return EffectControl("mode", "Mode", "0:Stereo 1:PingPong", 0.0f, 1.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("sync_division", "Sync", "0:Free 1:1/4 2:1/8 3:1/8D 4:1/16 5:1/4T", 0.0f, 5.0f, 2.0f, 30.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("delay_ms", "Time", "ms", 10.0f, 1500.0f, 375.0f, 30.0f); }
+		if (index == 3) { return EffectControl("feedback", "Feedback", "%", 0.0f, 0.92f, 0.42f, 12.0f); }
+		if (index == 4) { return EffectControl("high_cut_hz", "High Cut", "Hz", 1000.0f, 18000.0f, 6500.0f, 0.0f); }
+		if (index == 5) { return EffectControl("low_cut_hz", "Low Cut", "Hz", 40.0f, 1200.0f, 120.0f, 0.0f); }
+		if (index == 6) { return EffectControl("ducking", "Ducking", "%", 0.0f, 1.0f, 0.0f, 12.0f); }
+		if (index == 7) { return EffectControl("mix", "Mix", "%", 0.0f, 1.0f, 0.30f, 12.0f); }
+		throw "Invalid studio delay control";
+	}
+
+	/// Compute the four one-pole filters and two smoothing poles outside
+	/// the callback. A zero smoothing time selects immediate changes.
+	class struct StudioDelayParams prepare(int sampleRate, float frames, bool pingPong, float feedback, float highCutHz, float lowCutHz, float ducking, float mix, float glideSeconds = 0.030f, float gainSeconds = 0.012f, bool separateMix = false) {
+		if (sampleRate <= 0 || !Math.isFinite(frames) || frames < 2.0f) { throw "Invalid studio delay time"; }
+		if (!Math.isFinite(highCutHz) || !Math.isFinite(lowCutHz) || !Math.isFinite(glideSeconds) || !Math.isFinite(gainSeconds) || glideSeconds < 0.0f || gainSeconds < 0.0f) { throw "Invalid studio delay filters"; }
+		if (!(feedback >= 0.0f && feedback < 1.0f && ducking >= 0.0f && ducking <= 1.0f && mix >= 0.0f && mix <= 1.0f)) { throw "Invalid studio delay gains"; }
+		float sr = (float)sampleRate;
+		struct StudioDelayParams p = {};
+		p.frames = frames;
+		p.pingPong = pingPong;
+		p.separateMix = separateMix;
+		p.feedback = feedback;
+		p.lowPass = 1.0f - Math.exp(-Math.TAU() * Math.fclamp(highCutHz, 200.0f, sr * 0.45f) / sr);
+		p.highPass = 1.0f - Math.exp(-Math.TAU() * Math.fclamp(lowCutHz, 20.0f, sr * 0.25f) / sr);
+		p.ducking = ducking;
+		p.attackPole = Math.exp(-1.0f / (0.005f * sr));
+		p.releasePole = Math.exp(-1.0f / (0.120f * sr));
+		p.mix = mix;
+		p.glidePole = glideSeconds > 0.0f ? Math.exp(-1.0f / (glideSeconds * sr)) : 0.0f;
+		p.gainPole = gainSeconds > 0.0f ? Math.exp(-1.0f / (gainSeconds * sr)) : 0.0f;
+		return p;
+	}
+
+	@realtime
+	private class bool valid(struct StudioDelayParams p, int capacity) {
+		if (capacity < 4 || !(p.frames >= 2.0f && p.frames <= (float)(capacity - 2))) { return false; }
+		if (!(p.feedback >= 0.0f && p.feedback < 1.0f && p.ducking >= 0.0f && p.ducking <= 1.0f && p.mix >= 0.0f && p.mix <= 1.0f)) { return false; }
+		if (!(p.lowPass >= 0.0f && p.lowPass <= 1.0f && p.highPass >= 0.0f && p.highPass <= 1.0f)) { return false; }
+		if (!(p.attackPole >= 0.0f && p.attackPole <= 1.0f && p.releasePole >= 0.0f && p.releasePole <= 1.0f)) { return false; }
+		return p.glidePole >= 0.0f && p.glidePole < 1.0f && p.gainPole >= 0.0f && p.gainPole < 1.0f;
+	}
+
+	/// Supply two independent planes with room for the longest tap plus
+	/// two interpolation samples. Invalid storage leaves the old voice intact.
+	@realtime
+	class bool bind(struct StudioDelayState* s, float* left, float* right, int capacity, struct StudioDelayParams params) {
+		if (s == null || !StudioDelay.valid(params, capacity) || !StereoDelayLines.bind(&s->line, left, right, capacity)) { return false; }
+		s->params = params;
+		EffectControls.reset(&s->active, 1.0f);
+		StudioDelay.reset(s);
+		return true;
+	}
+
+	/// Discard the tail and both filters in constant time after a seek.
+	@realtime
+	class void reset(struct StudioDelayState* s) {
+		if (s == null) { return; }
+		StereoDelayLines.reset(&s->line);
+		s->frames = s->params.frames;
+		s->feedback = s->params.feedback;
+		s->ducking = s->params.ducking;
+		s->mix = s->params.mix;
+		s->lowLeft = 0.0f;
+		s->lowRight = 0.0f;
+		s->highLeft = 0.0f;
+		s->highRight = 0.0f;
+		s->envelope = 0.0f;
+		EffectControls.reset(&s->active, s->active.target);
+	}
+
+	/// Change the targets without discarding the ring or restarting a glide.
+	@realtime
+	class bool setParams(struct StudioDelayState* s, struct StudioDelayParams params) {
+		if (s == null || !StudioDelay.valid(params, s->line.capacity)) { return false; }
+		s->params = params;
+		if (s->line.written == 0) {
+			s->frames = params.frames;
+			s->feedback = params.feedback;
+			s->ducking = params.ducking;
+			s->mix = params.mix;
+		}
+		return true;
+	}
+
+	/// Ramp to dry or back into the return. Full bypass discards hidden audio.
+	@realtime
+	class void setBypassed(struct StudioDelayState* s, bool bypassed, int frames) {
+		if (s == null) { return; }
+		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
+		if (bypassed && s->active.value == 0.0f) { StudioDelay.reset(s); }
+	}
+
+	@realtime
+	private class float clean(float x) {
+		if (x != x || (x > -1.0e-20f && x < 1.0e-20f)) { return 0.0f; }
+		return x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x);
+	}
+
+	/// Render one sample pair. A negative detector level uses the stereo
+	/// input peak. Supply zero after the end of a shorter external sidechain.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct StudioDelayState* s, float left, float right, float detector = -1.0f) {
+		left = StudioDelay.clean(left);
+		right = StudioDelay.clean(right);
+		struct EffectStereoFrame result = {left, right};
+		if (s == null || s->line.capacity < 4) { return result; }
+		float active = EffectControls.next(&s->active);
+		if (active == 0.0f) {
+			if (s->line.written > 0) { StudioDelay.reset(s); }
+			return result;
+		}
+		struct StudioDelayParams* p = &s->params;
+		s->frames = EffectControls.smooth(s->frames, p->frames, p->glidePole);
+		s->feedback = EffectControls.smooth(s->feedback, p->feedback, p->gainPole);
+		s->ducking = EffectControls.smooth(s->ducking, p->ducking, p->gainPole);
+		s->mix = EffectControls.smooth(s->mix, p->mix, p->gainPole);
+		if (detector < 0.0f) {
+			float l = left < 0.0f ? -left : left;
+			float r = right < 0.0f ? -right : right;
+			detector = l > r ? l : r;
+		} else { detector = StudioDelay.clean(detector); }
+		float pole = detector > s->envelope ? p->attackPole : p->releasePole;
+		s->envelope = dspSanitizeSample(pole * s->envelope + (1.0f - pole) * detector);
+		float duckGain = 1.0f / (1.0f + s->ducking * s->envelope * 6.0f);
+		struct EffectStereoFrame tap = StereoDelayLines.cubic(&s->line, s->frames, s->frames);
+		s->lowLeft = dspSanitizeSample(s->lowLeft + p->lowPass * (tap.left - s->lowLeft));
+		s->lowRight = dspSanitizeSample(s->lowRight + p->lowPass * (tap.right - s->lowRight));
+		s->highLeft = dspSanitizeSample(s->highLeft + p->highPass * (s->lowLeft - s->highLeft));
+		s->highRight = dspSanitizeSample(s->highRight + p->highPass * (s->lowRight - s->highRight));
+		float filteredL = s->lowLeft - s->highLeft;
+		float filteredR = s->lowRight - s->highRight;
+		if (p->pingPong) {
+			StereoDelayLines.write(&s->line, StudioDelay.clean((left + right) * 0.5f + filteredR * s->feedback), StudioDelay.clean(filteredL * s->feedback));
+		} else {
+			StereoDelayLines.write(&s->line, StudioDelay.clean(left + filteredL * s->feedback), StudioDelay.clean(right + filteredR * s->feedback));
+		}
+		float mix = s->mix * active;
+		if (p->separateMix) {
+			float dryL = left * (1.0f - mix);
+			float dryR = right * (1.0f - mix);
+			float wetL = tap.left * duckGain * mix;
+			float wetR = tap.right * duckGain * mix;
+			result.left = StudioDelay.clean(dryL + wetL);
+			result.right = StudioDelay.clean(dryR + wetR);
+		} else {
+			result.left = StudioDelay.clean(left * (1.0f - mix) + tap.left * duckGain * mix);
+			result.right = StudioDelay.clean(right * (1.0f - mix) + tap.right * duckGain * mix);
+		}
+		return result;
+	}
+
+	/// Render interleaved audio in place. Mono feeds both channels and
+	/// returns the left output. Use processFrame for an external sidechain.
+	@realtime
+	class bool processBlock(struct StudioDelayState* s, Span<float> interleaved, int channels, int frames) {
+		if (s == null || s->line.capacity < 4 || (channels != 1 && channels != 2) || frames < 0) { return false; }
+		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		for (int i = 0; i < frames; i++) {
+			size_t offset = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			float right = 0.0f;
+			interleaved.tryGet(offset, &left);
+			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
+			struct EffectStereoFrame y = StudioDelay.processFrame(s, left, channels == 2 ? right : left);
+			interleaved.trySet(offset, y.left);
+			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+		}
+		return true;
+	}
+}
