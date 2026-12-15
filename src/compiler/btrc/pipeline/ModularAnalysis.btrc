@@ -2477,13 +2477,17 @@ class ModularCompiler {
 			self.hostedAbi.stampProgramSources(subProgram, resolved.stdlibLineCount, resolved.userLines, input.sourcePath, self.stdlib.directory());
 
 			Vector<FeNativeImportedDeclaration> closureNatives = [];
+			Map<string, bool> coalescedNames = {};
 			Vector<Node> fullDecls = [];
 			if (closureHasNatives) {
 				for imp in resolved.nativeDeclarations {
 					string owner = imp.module.isEmpty() ? "" : scan.groups.groupOfIdentity(paths.identity(imp.module));
 					if (owner.isEmpty() || reached.has(owner)) {
 						fullDecls.push(imp.declaration);
-						if (!imp.coalesced && !imp.generatedInput) { closureNatives.push(imp); }
+						if (imp.coalesced) {
+							Node decl = imp.declaration;
+							coalescedNames.put(decl.kind == NK_TYPEDEF_DECL ? decl.alias : decl.name, true);
+						}
 					}
 				}
 			}
@@ -2539,7 +2543,8 @@ class ModularCompiler {
 			}
 			if (!resolved.qualifiedNames.isEmpty() && !forceAlways) { return miss; }
 
-			/* Strip coalesced native decls before semantic analysis and classify stdlib nodes for reachability. */
+			/* Visibility uses the actual imports. Semantics needs their canonical
+			 * declarations even when a sibling owns the combined native adapter. */
 			Map<Node, bool> stdlibNativeNodes = {};
 			Map<Node, bool> stdlibNativeHeaders = {};
 			if (closureHasNatives) {
@@ -2547,7 +2552,10 @@ class ModularCompiler {
 				for imp in resolved.nativeDeclarations {
 					if (imp.coalesced) { continue; }
 					string owner = imp.module.isEmpty() ? "" : scan.groups.groupOfIdentity(paths.identity(imp.module));
-					if (owner.isEmpty() || reached.has(owner)) {
+					Node decl = imp.declaration;
+					string name = decl.kind == NK_TYPEDEF_DECL ? decl.alias : decl.name;
+					if (owner.isEmpty() || reached.has(owner) || (!imp.generatedInput && coalescedNames.has(name))) {
+						if (!imp.generatedInput) { closureNatives.push(imp); }
 						cleanDecls.push(imp.declaration);
 						if (self.hostedAbi.resolvedStdlibImport(imp.module, input.sourcePath, self.stdlib.directory())) {
 							stdlibNativeNodes.put(imp.declaration, true);
@@ -3326,6 +3334,9 @@ class ModularCompiler {
 				IRLowerer planner = self.scopedLowerer(ag, facts, subStdlibKeys, input, options, gpuPayloads, runtimeHelpers);
 				planner.configureModuleUnit("", scan.groupOfFile, true, 0, 1, "", "", true);
 				planner.prepareProgramFacts(ag.subProgram, facts);
+				/* Keep the owning adapters' signatures for guards and foreign entry
+				 * thunks, without publishing sidecars from this scope. */
+				if (ag.analyzed.nativeDeclarations.length > 0) { planner.lowerNativeSidecars(ag.subProgram, facts); }
 				keep planner;
 				ModularHeaderIndex index = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
 				headerIndexes.put(ag.subProgram, index);

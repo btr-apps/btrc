@@ -1498,9 +1498,12 @@ class ProgramInterface:
         for declaration in declarations:
             owner = owners.get(id(declaration))
             if owner:
-                shapes.setdefault(owner, []).append(
-                    f"{type(declaration).__name__}:{getattr(declaration, 'name', '')}\n"
-                )
+                shape = shapes.setdefault(owner, [])
+                shape.append(f"{type(declaration).__name__}:{getattr(declaration, 'name', '')}\n")
+                # Methods contributed by sibling bindings can change independently
+                # of the original owner and the class name.
+                if isinstance(declaration, ClassDecl):
+                    shape.append(self.digest((declaration,)) + "\n")
         native_keys = (
             {
                 owner: self.native_group_key(
@@ -3256,6 +3259,7 @@ class ModuleUnitCompiler:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
         cls._append_key_field(digest, "m4-headers-v7")
+        cls._append_key_field(digest, "m4-native-owners-v1")
         cls._append_key_field(digest, "m4-runtime-visitors-v1")
         cls._append_key_field(digest, "m5-module-roots-v1")
         cls._append_key_field(digest, "m5-stdlib-groups-v4")

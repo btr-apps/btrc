@@ -2675,6 +2675,7 @@ class ModularCompiler:
                         break
 
             closure_natives: list[Any] = []
+            coalesced_names: set[str] = set()
             if source.native_declarations:
                 for decl in source.native_declarations:
                     origin = getattr(decl, "source_file", None)
@@ -2687,6 +2688,8 @@ class ModularCompiler:
                         if isinstance(origin, (NativeHeaderSource, NativeGeneratedSource)):
                             origin.stdlib_owned = self.frontend._compiler_resolved_stdlib_import(source, str(origin))
                         closure_natives.append(decl)
+                        if isinstance(origin, NativeHeaderSource) and origin.coalesced:
+                            coalesced_names.add(decl.alias if isinstance(decl, TypedefDecl) else decl.name)
                         if (
                             own_has_realtime
                             and isinstance(origin, NativeHeaderSource)
@@ -2818,11 +2821,25 @@ class ModularCompiler:
                     early_cutoff_count,
                 )
 
-            sub_program.declarations = [
-                d
-                for d in sub_program.declarations
-                if not (isinstance(getattr(d, "source_file", None), NativeHeaderSource) and d.source_file.coalesced)
-            ]
+            # Visibility uses the actual imports. Semantics needs their canonical
+            # declarations even when a sibling owns the combined native adapter.
+            if coalesced_names:
+                visible = {id(decl) for decl in closure_natives}
+                selected = []
+                for decl in source.native_declarations:
+                    origin = getattr(decl, "source_file", None)
+                    if isinstance(origin, NativeHeaderSource):
+                        if origin.coalesced:
+                            continue
+                        name = decl.alias if isinstance(decl, TypedefDecl) else decl.name
+                        if id(decl) not in visible:
+                            if name not in coalesced_names:
+                                continue
+                            origin.stdlib_owned = self.frontend._compiler_resolved_stdlib_import(source, str(origin))
+                    elif id(decl) not in visible:
+                        continue
+                    selected.append(decl)
+                sub_program.declarations = selected + combined_source_decls
             own_is_stdlib = any(isinstance(getattr(d, "source_file", None), CompilerStdlibSource) for d in own_decls)
             prepared_own = {
                 member: self.prepare_group_interface(declarations, scan.line_numbers)
@@ -3557,6 +3574,12 @@ class ModularCompiler:
                 self._seed_cycles(planner.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set, inherited_visitors)
                 try:
                     planner.prepare_program_facts()
+                    # The adapter bodies live in the unchanged owner. Keep their
+                    # signatures for error guards and foreign entry thunks, as in
+                    # cold lowering, without publishing sidecars from this scope.
+                    if source.native_declarations:
+                        _, native_defs = planner.lower_native_sidecars()
+                        facts.error_definitions.update(native_defs)
                 except CodegenError:
                     return None
                 header_index = ModularHeaderIndex(

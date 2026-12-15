@@ -280,6 +280,60 @@ def test_native_binding_consumers_share_adapters_and_forward_opaque_parameters(
     assert checked.returncode == 0, checked.stderr
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires the Objective-C Foundation SDK")
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_shared_native_owner_follows_sibling_binding_and_body_edits(tmp_path, request, frontend):
+    """A coalesced import keeps its own visibility and the canonical owner's methods."""
+    NativeBindingPackage.require_reader()
+    src = tmp_path / "src"
+    src.mkdir()
+    (tmp_path / "Widget.h").write_text(
+        "#pragma once\n#import <Foundation/Foundation.h>\n"
+        "@interface NativeWidget : NSObject\n- (long)baseValue;\n- (long)extraValue;\n- (long)spareValue;\n@end\n"
+    )
+    (src / "Main.btrc").write_text(
+        'import "./Left.btrc";\nimport "./Right.btrc";\nint main() { return (int)(readLeft() + readRight()); }\n'
+    )
+
+    def build(name, *, extend=False, edit=False, cache="shared"):
+        manifest = 'manifest-version = 1\n[package]\nname = "nativeHeaders"\n'
+        for module in ("Left", "Right"):
+            right = module == "Right"
+            symbols = ["+[NativeWidget new]", "-[NativeWidget baseValue]"]
+            if right and extend:
+                symbols.extend(["-[NativeWidget extraValue]", "-[NativeWidget spareValue]"])
+            manifest += (
+                f'[[native.bindings]]\nmodule = "{module}"\nheader = "Widget.h"\nlanguage = "objective-c"\n'
+                f'standard = "c11"\nos = ["macos"]\nsymbols = {json.dumps(symbols)}\n'
+            )
+            method = "extraValue" if right and extend else "baseValue"
+            suffix = " + 1L" if right and edit else ""
+            (src / f"{module}.btrc").write_text(
+                f"long read{module}() {{\n"
+                "    var widget = NativeWidget.new(); if (widget == null) { return 0L; }\n"
+                f"    long value = widget.{method}(); release widget; return value{suffix};\n"
+                "}\n"
+            )
+        (tmp_path / "btrc.toml").write_text(manifest)
+        proc, units, headers, primary = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / name, tmp_path / cache, ["--no-stdlib"]
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, (units, headers, primary)
+
+    _, seed = build("seed")
+    assert all("NativeWidget_extraValue" not in unit for unit in seed[0].values())
+    _, extended = build("extended", extend=True)
+    assert extended == build("clean-extended", extend=True, cache="fresh")[1]
+    for method in ("extraValue", "spareValue"):
+        owners = [unit for unit, text in extended[0].items() if f"long NativeWidget_{method}(" in text]
+        assert len(owners) == 1 and ".unit-Left-" in owners[0]
+    log, edited = build("edited", extend=True, edit=True)
+    counts = _parse_modular(log)
+    assert counts and counts[:2] == (1, 2), log
+    assert edited == build("clean-edit", extend=True, edit=True, cache="clean")[1]
+
+
 def test_member_selectors_do_not_hide_a_separate_function_reference() -> None:
     """A function pointer initializer still requires the function's declaration."""
     members: set[str] = set()

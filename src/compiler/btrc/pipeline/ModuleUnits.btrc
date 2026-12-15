@@ -3091,6 +3091,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
 		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v7");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-native-owners-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m4-runtime-visitors-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-stdlib-groups-v4");
@@ -6800,6 +6801,9 @@ class ModuleUnitInterfaces {
 				string owner = self.nativeOwnerOfDecl.get(key);
 				if (!ownerDeclShapes.has(owner)) { ownerDeclShapes.put(owner, StringBuilder()); }
 				ownerDeclShapes.get(owner).append(Strings.fromInt((int)declaration.kind) + ":" + declaration.name + "\n");
+				/* Sibling bindings can change the merged methods without changing
+				 * this owner's own inputs or the name of the native class. */
+				if (declaration.kind == NK_CLASS_DECL) { ownerDeclShapes.get(owner).append(BtrccFastDigest.digest(renderer.render(declaration)) + "\n"); }
 			}
 		}
 		Map<string, string> ownerNativeCacheKeys = {};
