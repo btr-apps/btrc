@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection, wait
-from typing import NoReturn, Protocol
+from typing import NoReturn, Protocol, TypedDict
 
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.exports import ExportAnalyzer
@@ -466,6 +466,7 @@ class ModularGenUnitRow:
     text_digest: str
     kept: bool
     scoped_program_identity: str
+    shard_program_digest: str = ""
     has_raise: bool = False
     clauses_digest: str = ""
     releases_cyclable: bool = False
@@ -492,6 +493,14 @@ class ModularUnitSnapshot:
     kept_instances: tuple[str, ...] = ()
     helper_counts: dict[str, int] = field(default_factory=dict)
     group_shards: dict[str, int] = field(default_factory=dict)
+    shard_flags: tuple[str, str, str] = ("0", "0", "")
+    cycle_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    native_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    reach_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    interface_digests: dict[str, str] = field(default_factory=dict)
+    native_digests: dict[str, str] = field(default_factory=dict)
+    unowned_natives_digest: str = ""
+    others_digest: str = ""
     unstored_unit_texts: dict[str, str] = field(default_factory=dict)
     program_native_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     unit_rows: tuple[ModularGenUnitRow, ...] = ()
@@ -1560,14 +1569,32 @@ class ProgramInterface:
             result[name] = frozenset(reached)
         return result
 
+    @classmethod
+    def scoped_interface(
+        cls,
+        dependencies: Iterable[str],
+        interface_digests: Mapping[str, str],
+        native_digests: Mapping[str, str],
+        unowned_natives_digest: str,
+        others_digest: str,
+    ) -> str:
+        """Compose just the declarations visible to a group's import closure."""
+        selected = {}
+        natives = {}
+        if "<stdlib>" in interface_digests:
+            selected["<stdlib>"] = interface_digests["<stdlib>"]
+        for owner in dependencies:
+            name = "group:" + owner
+            if name in interface_digests:
+                selected[name] = interface_digests[name]
+            if owner in native_digests:
+                natives[owner] = native_digests[owner]
+        return cls.compose(selected, cls.compose_natives(natives, unowned_natives_digest), others_digest)
+
     def scoped_digest(self, dependencies: frozenset[str]) -> str:
-        selected = {
-            name: digest
-            for name, digest in self.group_digests.items()
-            if not name.startswith("group:") or name[6:] in dependencies
-        }
-        natives = {owner: digest for owner, digest in self.group_natives.items() if owner in dependencies}
-        return self.compose(selected, self.compose_natives(natives, self.unowned_natives_digest), self.others_digest)
+        return self.scoped_interface(
+            dependencies, self.group_digests, self.group_natives, self.unowned_natives_digest, self.others_digest
+        )
 
 
 class SharedDeclarations:
@@ -2929,11 +2956,16 @@ class ModularHeaderIndex:
         return final_text, uses_program_header
 
     @classmethod
+    def header_identity(cls, header_name: str, header_text: str) -> tuple[str, str]:
+        """Return a header's digest and cache key without publishing it."""
+        digest = hashlib.sha256(header_text.encode("utf-8", errors="surrogatepass")).hexdigest()
+        return digest, ProgramInterface.cache_key(cls.HEADER_BLOB_KIND, header_name, digest)
+
+    @classmethod
     def store_header_blob(
         cls, store: ModuleUnitStore, header_name: str, header_text: str, input_path: str | None
     ) -> tuple[str, str]:
-        digest = hashlib.sha256(header_text.encode("utf-8", errors="surrogatepass")).hexdigest()
-        key = ProgramInterface.cache_key(cls.HEADER_BLOB_KIND, header_name, digest)
+        digest, key = cls.header_identity(header_name, header_text)
         loaded = store.load_module_unit(key, input_path)
         if loaded is None or loaded[0] != cls.HEADER_BLOB_KIND or loaded[1] != header_text:
             store.store_module_unit(key, cls.HEADER_BLOB_KIND, header_text, input_path)
@@ -2960,6 +2992,27 @@ class ModularHeaderIndex:
                 return False
             out_texts[hname] = loaded[1]
         return True
+
+
+class _ShardFacts(TypedDict):
+    """Facts shared by unit keys, instance keys and the next incremental build."""
+
+    type_groups: dict[str, str]
+    cycles: dict[str, list[str]]
+    natives: dict[str, list[str]]
+    reach_by_group: dict[str, list[str]]
+    reach_by_template: dict[tuple[str, str], list[str]]
+    has_base: dict[str, bool]
+    shard_class_views: dict[tuple[str, int], list]
+    shard_method_views: dict[tuple[str, int], list]
+    class_callables_by_symbol: dict[str, list[str]]
+    class_fact_by_symbol: dict[str, str]
+    method_fact_by_symbol: dict[str, str]
+    weak_detach_by_base: dict[str, bool]
+    class_type_arg_rows: dict[str, list[str]]
+    method_type_arg_rows: dict[str, list[str]]
+    shard_program_digests: dict[tuple[str, int], str]
+    flags: tuple[str, str, str]
 
 
 class ModuleUnitCompiler:
@@ -3365,6 +3418,63 @@ class ModuleUnitCompiler:
                 cls._append_key_field(digest, value)
         return digest.hexdigest()
 
+    @staticmethod
+    def _scoped_cycles(dependencies: Iterable[str], cycle_rows: Mapping[str, Sequence[str]]) -> list[str]:
+        return sorted(row for group in dependencies for row in cycle_rows.get(group, ()))
+
+    @classmethod
+    def _shard_program_digest(
+        cls,
+        flags: tuple[str, str, str],
+        reach: Sequence[str],
+        cycles: Sequence[str],
+        natives: Sequence[str],
+        class_symbols: Sequence[str] = (),
+        method_symbols: Sequence[str] = (),
+        classes: Sequence[str] = (),
+        methods: Sequence[str] = (),
+        callables: Sequence[str] = (),
+        weak_detach: Sequence[str] = (),
+        type_args: Sequence[str] = (),
+    ) -> str:
+        digest = hashlib.sha256(b"btrc-module-shard-program-v1\n")
+        for value in flags:
+            cls._append_key_field(digest, value)
+        for section in (
+            class_symbols,
+            method_symbols,
+            classes,
+            methods,
+            callables,
+            weak_detach,
+            reach,
+            cycles,
+            natives,
+            type_args,
+        ):
+            cls._append_key_field(digest, str(len(section)))
+            for value in section:
+                cls._append_key_field(digest, value)
+        return digest.hexdigest()
+
+    @classmethod
+    def non_generic_shard_digest(
+        cls,
+        group: str,
+        dependencies: Iterable[str],
+        shard_flags: tuple[str, str, str],
+        reach_rows: Mapping[str, Sequence[str]],
+        cycle_rows: Mapping[str, Sequence[str]],
+        native_rows: Mapping[str, Sequence[str]],
+    ) -> str:
+        """Rebuild a shard's program digest when it owns no generic instances."""
+        return cls._shard_program_digest(
+            shard_flags,
+            reach_rows.get(group, ()),
+            cls._scoped_cycles(dependencies, cycle_rows),
+            native_rows.get(group, ()),
+        )
+
     @classmethod
     def _prepare_shard_facts(
         cls,
@@ -3377,7 +3487,7 @@ class ModuleUnitCompiler:
         visitors: set[str] | frozenset[str],
         archive_digest: str,
         group_shards: Mapping[str, int],
-    ) -> dict[str, object]:
+    ) -> _ShardFacts:
         """Compute per-shard and per-instance semantic facts and digests.
 
         Generic specializations are assigned to shards by deterministic hash
@@ -3544,7 +3654,7 @@ class ModuleUnitCompiler:
         for group in groups.names():
             shards = group_shards.get(group, 1)
             base_deps = dependencies.get(group, frozenset({group}))
-            cy_rows = sorted(value for dep in base_deps for value in cycles.get(dep, ()))
+            cy_rows = cls._scoped_cycles(base_deps, cycles)
             for shard in range(shards):
                 c_views = shard_class_views.get((group, shard), ())
                 m_views = shard_method_views.get((group, shard), ())
@@ -3594,25 +3704,19 @@ class ModuleUnitCompiler:
                 ca_rows.sort()
                 wd_rows = [f"{b}:{'1' if weak_detach_by_base.get(b, False) else '0'}" for b in sorted(wd_bases)]
                 ta_rows = sorted(ta_set)
-                digest = hashlib.sha256(b"btrc-module-shard-program-v1\n")
-                for value in flags:
-                    cls._append_key_field(digest, value)
-                for values in (
+                shard_program_digests[(group, shard)] = cls._shard_program_digest(
+                    flags,
+                    reach_by_group.get(group, ()),
+                    cy_rows,
+                    natives.get(group, ()),
                     cv_rows,
                     mv_rows,
                     cl_rows,
                     me_rows,
                     ca_rows,
                     wd_rows,
-                    reach_by_group.get(group, ()),
-                    cy_rows,
-                    natives.get(group, ()),
                     ta_rows,
-                ):
-                    cls._append_key_field(digest, str(len(values)))
-                    for value in values:
-                        cls._append_key_field(digest, value)
-                shard_program_digests[(group, shard)] = digest.hexdigest()
+                )
 
         return {
             "type_groups": type_groups,
@@ -3783,9 +3887,9 @@ class ModuleUnitCompiler:
         shard_facts = self._prepare_shard_facts(
             analyzed, facts, source, groups, dependencies, interfaces, visitors, archive_digest, group_shards
         )
-        shard_programs: dict[tuple[str, int], str] = shard_facts["shard_program_digests"]  # type: ignore[assignment]
-        shard_class_views: dict[tuple[str, int], list] = shard_facts["shard_class_views"]  # type: ignore[assignment]
-        shard_method_views: dict[tuple[str, int], list] = shard_facts["shard_method_views"]  # type: ignore[assignment]
+        shard_programs = shard_facts["shard_program_digests"]
+        shard_class_views = shard_facts["shard_class_views"]
+        shard_method_views = shard_facts["shard_method_views"]
         prologue_digest = header_index.prologue_digest()
         header_texts: dict[str, str] = {}
         states: list[_GroupState] = []
@@ -4273,6 +4377,7 @@ class ModuleUnitCompiler:
                         text_digest=hashlib.sha256(rec.text.encode("utf-8")).hexdigest(),
                         kept=rec.kept,
                         scoped_program_identity=state.scoped_identity,
+                        shard_program_digest=shard_programs[(state.base_group, state.shard_index)],
                         has_raise=rec.has_raise,
                         clauses_digest=self.clauses_digest(rec.effect_clauses),
                         releases_cyclable=rec.releases_cyclable,
@@ -4298,6 +4403,14 @@ class ModuleUnitCompiler:
                 kept_instances=tuple(sorted(all_kept_inst)),
                 helper_counts=helper_counts,
                 group_shards=dict(group_shards),
+                shard_flags=shard_facts["flags"],
+                cycle_rows={g: tuple(rows) for g, rows in shard_facts["cycles"].items()},
+                native_rows={g: tuple(rows) for g, rows in shard_facts["natives"].items()},
+                reach_rows={g: tuple(rows) for g, rows in shard_facts["reach_by_group"].items()},
+                interface_digests=interfaces.group_digests,
+                native_digests=interfaces.group_natives,
+                unowned_natives_digest=interfaces.unowned_natives_digest,
+                others_digest=interfaces.others_digest,
                 unstored_unit_texts=unstored_unit_texts,
                 program_native_headers=header_index.export_native_headers(),
                 unit_rows=tuple(unit_rows),
@@ -4457,7 +4570,7 @@ class ModuleUnitCompiler:
         self,
         shard: _GroupState,
         context: str,
-        shard_facts: Mapping[str, object],
+        shard_facts: _ShardFacts,
         dependencies: Mapping[str, frozenset[str]],
         interfaces: ProgramInterface,
         group_sources: Mapping[str, str],
@@ -4473,23 +4586,22 @@ class ModuleUnitCompiler:
         owner = shard.base_group
         owner_source = group_sources.get(owner, "")
         base_deps = dependencies.get(owner, frozenset({owner}))
-        type_groups: Mapping[str, str] = shard_facts["type_groups"]  # type: ignore[assignment]
-        cycles: Mapping[str, list[str]] = shard_facts["cycles"]  # type: ignore[assignment]
-        natives: Mapping[str, list[str]] = shard_facts["natives"]  # type: ignore[assignment]
-        reach_by_group: Mapping[str, list[str]] = shard_facts["reach_by_group"]  # type: ignore[assignment]
-        reach_by_template: Mapping[tuple[str, str], list[str]] = shard_facts["reach_by_template"]  # type: ignore[assignment]
-        has_base: Mapping[str, bool] = shard_facts["has_base"]  # type: ignore[assignment]
-        shard_class_views: Mapping[tuple[str, int], list] = shard_facts["shard_class_views"]  # type: ignore[assignment]
-        shard_method_views: Mapping[tuple[str, int], list] = shard_facts["shard_method_views"]  # type: ignore[assignment]
-        class_callables: Mapping[str, list[str]] = shard_facts["class_callables_by_symbol"]  # type: ignore[assignment]
-        class_facts: Mapping[str, str] = shard_facts["class_fact_by_symbol"]  # type: ignore[assignment]
-        method_facts: Mapping[str, str] = shard_facts["method_fact_by_symbol"]  # type: ignore[assignment]
-        weak_detach: Mapping[str, bool] = shard_facts["weak_detach_by_base"]  # type: ignore[assignment]
-        class_type_arg_rows: Mapping[str, list[str]] = shard_facts["class_type_arg_rows"]  # type: ignore[assignment]
-        method_type_arg_rows: Mapping[str, list[str]] = shard_facts["method_type_arg_rows"]  # type: ignore[assignment]
-        flags: tuple[str, str, str] = shard_facts["flags"]  # type: ignore[assignment]
+        type_groups = shard_facts["type_groups"]
+        natives = shard_facts["natives"]
+        reach_by_group = shard_facts["reach_by_group"]
+        reach_by_template = shard_facts["reach_by_template"]
+        has_base = shard_facts["has_base"]
+        shard_class_views = shard_facts["shard_class_views"]
+        shard_method_views = shard_facts["shard_method_views"]
+        class_callables = shard_facts["class_callables_by_symbol"]
+        class_facts = shard_facts["class_fact_by_symbol"]
+        method_facts = shard_facts["method_fact_by_symbol"]
+        weak_detach = shard_facts["weak_detach_by_base"]
+        class_type_arg_rows = shard_facts["class_type_arg_rows"]
+        method_type_arg_rows = shard_facts["method_type_arg_rows"]
+        flags = shard_facts["flags"]
         owner_scoped_interface = interfaces.scoped_digest(base_deps)
-        base_cycles = sorted(value for dep in base_deps for value in cycles.get(dep, ()))
+        base_cycles = self._scoped_cycles(base_deps, shard_facts["cycles"])
 
         fragments: list[_GroupState] = []
         if has_base.get(owner, False):
@@ -4601,7 +4713,7 @@ class ModuleUnitCompiler:
         self,
         entries: Iterable[_GroupState],
         context: str,
-        shard_facts: Mapping[str, object],
+        shard_facts: _ShardFacts,
         dependencies: Mapping[str, frozenset[str]],
         interfaces: ProgramInterface,
         group_sources: Mapping[str, str],

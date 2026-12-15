@@ -2045,16 +2045,22 @@ class ModularHeaderIndex {
 		return ModularUnitEmission(finalText, usesProgramHeader);
 	}
 
-	class ModuleHeaderRef storeHeaderBlob(IBtrccArtifactCache store, string headerName, string headerText, bool pure = false) {
+	/// Computes a header's identity without publishing the header to the cache.
+	class ModuleHeaderRef headerIdentity(string headerName, string headerText, bool pure = false) {
 		string digest = BtrccFastDigest.digest(headerText);
 		string key = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), headerName, digest);
-		BtrccModuleUnitPayload? existing = store.loadModuleUnitRecord(key);
-		if (existing == null || existing.record != ModularHeaderIndex.headerBlobKind() || existing.textDigest != digest) {
-			BtrccModuleUnitPayload payload = BtrccModuleUnitPayload(ModularHeaderIndex.headerBlobKind(), headerText);
-			payload.textDigest = digest;
-			store.storeModuleUnit(key, payload);
-		}
 		return ModuleHeaderRef(headerName, digest, key, pure);
+	}
+
+	class ModuleHeaderRef storeHeaderBlob(IBtrccArtifactCache store, string headerName, string headerText, bool pure = false) {
+		var identity = ModularHeaderIndex.headerIdentity(headerName, headerText, pure);
+		BtrccModuleUnitPayload? existing = store.loadModuleUnitRecord(identity.key);
+		if (existing == null || existing.record != ModularHeaderIndex.headerBlobKind() || existing.textDigest != identity.digest) {
+			BtrccModuleUnitPayload payload = BtrccModuleUnitPayload(ModularHeaderIndex.headerBlobKind(), headerText);
+			payload.textDigest = identity.digest;
+			store.storeModuleUnit(identity.key, payload);
+		}
+		return identity;
 	}
 
 	class bool loadCachedHeaders(ModuleUnitRecord record, IBtrccArtifactCache store, Map<string, string> heldHeaderOutputs, Map<string, string> outTexts, Map<string, string> outDigests, Map<string, string> outKeys, Map<string, bool> outDeferred) {
@@ -2330,6 +2336,7 @@ class ModularGenUnitRow {
 	public string textDigest;
 	public bool kept;
 	public string scopedProgramIdentity;
+	public string shardProgramDigest;
 	public bool hasRaise;
 	public string clausesDigest;
 	public bool releasesCyclable;
@@ -2342,7 +2349,7 @@ class ModularGenUnitRow {
 	public Vector<string> pkgHeaders = [];
 	public bool usesProgramHeader = false;
 
-	public ModularGenUnitRow(string stateName, string baseGroup, string unitName, string unitKey, string textDigest, bool kept, string scopedProgramIdentity) {
+	public ModularGenUnitRow(string stateName, string baseGroup, string unitName, string unitKey, string textDigest, bool kept, string scopedProgramIdentity, string shardProgramDigest = "") {
 		self.stateName = stateName;
 		self.baseGroup = baseGroup;
 		self.unitName = unitName;
@@ -2350,6 +2357,7 @@ class ModularGenUnitRow {
 		self.textDigest = textDigest;
 		self.kept = kept;
 		self.scopedProgramIdentity = scopedProgramIdentity;
+		self.shardProgramDigest = shardProgramDigest;
 		self.hasRaise = false;
 		self.clausesDigest = "";
 		self.releasesCyclable = false;
@@ -2369,6 +2377,14 @@ class ModularUnitSnapshot {
 	public Vector<string> keptInstances = [];
 	public Map<string, int> helperCounts = {};
 	public Map<string, int> groupShards = {};
+	public Vector<string> shardFlags = [];
+	public Map<string, Vector<string>> cycleRows = {};
+	public Map<string, Vector<string>> nativeRows = {};
+	public Map<string, Vector<string>> reachRows = {};
+	public Map<string, string> interfaceDigests = {};
+	public Map<string, string> nativeDigests = {};
+	public string unownedNativesDigest = "";
+	public string othersDigest = "";
 	public Map<string, string> unstoredUnitTexts = {};
 	public Map<string, Vector<string>> programNativeHeaders = {};
 	public Vector<ModularGenUnitRow> unitRows = [];
@@ -2624,6 +2640,10 @@ class ModuleUnitProgram {
 	 * computed it (per-group, cached); empty otherwise. */
 	public string interfaceDigest = "";
 	public Map<string, string> scopedInterfaces = {};
+	public Map<string, string> interfaceDigests = {};
+	public Map<string, string> nativeDigests = {};
+	public string unownedNativesDigest = "";
+	public string othersDigest = "";
 	public Map<string, string> interfaceHeaders = {};
 	public Map<string, Map<string, bool>> reachedGroups = {};
 	/* Source digests of groups already taken, by module-unit group name; a
@@ -2669,6 +2689,7 @@ class ShardFactTable {
 	public Map<string, Vector<string>> classTypeArgRows = {};
 	public Map<string, Vector<string>> methodTypeArgRows = {};
 	public Map<string, string> shardProgramDigests = {};
+	public Vector<string> flags = [];
 	public string realtimeFlag = "0";
 	public string stdlibFlag = "0";
 	public string archiveDigest = "";
@@ -3261,6 +3282,35 @@ class ModuleUnitCompiler {
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
+	private class Vector<string> scopedCycles(Map<string, bool> dependencies, Map<string, Vector<string>> cycleRows) {
+		Vector<string> rows = [];
+		for dep in dependencies.keys() {
+			if (cycleRows.has(dep)) { rows.extend(cycleRows.get(dep)); }
+		}
+		rows.sort();
+		return rows;
+	}
+
+	private class string shardProgramDigest(Vector<string> flags, Vector<string> reach, Vector<string> cycles, Vector<string> natives, Vector<string> classSymbols, Vector<string> methodSymbols, Vector<string> classes, Vector<string> methods, Vector<string> callables, Vector<string> weakDetach, Vector<string> typeArgs) {
+		var digest = StringBuilder();
+		digest.append("btrc-module-shard-program-v1\n");
+		for flag in flags { ModuleUnitCompiler.appendKeyField(digest, flag); }
+		for section in [classSymbols, methodSymbols, classes, methods, callables, weakDetach, reach, cycles, natives, typeArgs] {
+			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(section.length));
+			for value in section { ModuleUnitCompiler.appendKeyField(digest, value); }
+		}
+		return BtrccFastDigest.digest(digest.toString());
+	}
+
+	/// Rebuilds a shard's program digest when it owns no generic instances.
+	class string nonGenericShardDigest(string group, Map<string, bool> dependencies, Vector<string> shardFlags, Map<string, Vector<string>> reachRows, Map<string, Vector<string>> cycleRows, Map<string, Vector<string>> nativeRows) {
+		Vector<string> empty = [];
+		var reach = reachRows.has(group) ? reachRows.get(group) : empty;
+		var cycles = ModuleUnitCompiler.scopedCycles(dependencies, cycleRows);
+		var natives = nativeRows.has(group) ? nativeRows.get(group) : empty;
+		return ModuleUnitCompiler.shardProgramDigest(shardFlags, reach, cycles, natives, empty, empty, empty, empty, empty, empty, empty);
+	}
+
 	private ShardFactTable prepareShardFacts(Map<string, bool> visitors) {
 		ModuleUnitProgram input = self.input;
 		if (input.interfaceDigest.isEmpty()) { throw "module units require a pre-analysis interface snapshot"; }
@@ -3415,16 +3465,13 @@ class ModuleUnitCompiler {
 		StdlibArchivePartition? archive = input.stdlibArchive;
 		table.archiveDigest = archive != null ? archive.digest : "";
 
+		table.flags = [table.realtimeFlag, table.stdlibFlag, table.archiveDigest];
 		Vector<string> empty = [];
 		for group in self.groups.names() {
 			int shards = self.groupShards.has(group) ? self.groupShards.get(group) : 1;
 			Map<string, bool> baseDeps = {};
 			self.addGroupDeps(group, baseDeps);
-			Vector<string> cy = [];
-			for dep in baseDeps.keys() {
-				if (table.cycles.has(dep)) { cy.extend(table.cycles.get(dep)); }
-			}
-			cy.sort();
+			var cy = ModuleUnitCompiler.scopedCycles(baseDeps, table.cycles);
 			for (int shard = 0; shard < shards; shard++) {
 				string shardKey = group + "\t" + Strings.fromInt(shard);
 				Vector<string> cv = [];
@@ -3471,16 +3518,7 @@ class ModuleUnitCompiler {
 				ta.sort();
 				Vector<string> re = table.reachByGroup.has(group) ? table.reachByGroup.get(group) : empty;
 				Vector<string> na = table.natives.has(group) ? table.natives.get(group) : empty;
-				StringBuilder buf = StringBuilder();
-				buf.append("btrc-module-shard-program-v1\n");
-				ModuleUnitCompiler.appendKeyField(buf, table.realtimeFlag);
-				ModuleUnitCompiler.appendKeyField(buf, table.stdlibFlag);
-				ModuleUnitCompiler.appendKeyField(buf, table.archiveDigest);
-				for section in [cv, mv, cl, me, ca, wd, re, cy, na, ta] {
-					ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(section.length));
-					for item in section { ModuleUnitCompiler.appendKeyField(buf, item); }
-				}
-				table.shardProgramDigests.put(shardKey, BtrccFastDigest.digest(buf.toString()));
+				table.shardProgramDigests.put(shardKey, ModuleUnitCompiler.shardProgramDigest(table.flags, re, cy, na, cv, mv, cl, me, ca, wd, ta));
 			}
 		}
 		return table;
@@ -4093,9 +4131,7 @@ class ModuleUnitCompiler {
 		string ownerScopedInterface = self.input.scopedInterfaces.has(owner) ? self.input.scopedInterfaces.get(owner) : "";
 		Map<string, bool> baseDeps = {};
 		self.addGroupDeps(owner, baseDeps);
-		Vector<string> baseCycles = [];
-		for dep in baseDeps.keys() { if (table.cycles.has(dep)) { baseCycles.extend(table.cycles.get(dep)); } }
-		baseCycles.sort();
+		var baseCycles = ModuleUnitCompiler.scopedCycles(baseDeps, table.cycles);
 		Vector<string> empty = [];
 		Vector<ModuleUnitGroupState> fragments = [];
 
@@ -5077,6 +5113,14 @@ class ModuleUnitCompiler {
 		}
 		if (outStore != null && build.failure.isEmpty()) {
 			ModularUnitSnapshot snap = ModularUnitSnapshot();
+			snap.shardFlags = shardFacts.flags;
+			snap.cycleRows = shardFacts.cycles;
+			snap.nativeRows = shardFacts.natives;
+			snap.reachRows = shardFacts.reachByGroup;
+			snap.interfaceDigests = input.interfaceDigests;
+			snap.nativeDigests = input.nativeDigests;
+			snap.unownedNativesDigest = input.unownedNativesDigest;
+			snap.othersDigest = input.othersDigest;
 			for decl in rawProgramPreproc { snap.sharedPreprocessor.push(decl); }
 			for decl in baseUnitPreprocessor { snap.unitPreprocessor.push(decl); }
 			snap.programNativeHeaders = headerIndex.exportNativeHeaders();
@@ -5115,7 +5159,8 @@ class ModuleUnitCompiler {
 			for state in states {
 				ModuleUnitRecord? rec = state.record;
 				if (rec == null) { continue; }
-				ModularGenUnitRow row = ModularGenUnitRow(state.name, state.baseGroup, ModuleUnitCompiler.unitName(state.name), state.stored ? state.key : "", rec.textDigest, rec.kept, state.scopedIdentity);
+				string shardKey = state.baseGroup + "\t" + Strings.fromInt(state.shardIndex);
+				ModularGenUnitRow row = ModularGenUnitRow(state.name, state.baseGroup, ModuleUnitCompiler.unitName(state.name), state.stored ? state.key : "", rec.textDigest, rec.kept, state.scopedIdentity, shardFacts.shardProgramDigests.get(shardKey));
 				row.hasRaise = rec.hasRaise;
 				row.clausesDigest = ModuleUnitCompiler.clausesDigest(rec.effectClauses);
 				row.releasesCyclable = rec.releasesCyclable;
@@ -6178,12 +6223,7 @@ class ModuleUnitInterfaces {
 		}
 		Map<string, Vector<Node>> renderedDeclarations = {};
 		self.digest = self.programInterface(program, nativeIdentity, renderedDeclarations, summaryBuild, captureFiles);
-		Map<string, string> stdlibSelected = {};
-		for name in self.groupDigests.keys() {
-			if (!name.startsWith("group:")) { stdlibSelected.put(name, self.groupDigests.get(name)); }
-		}
-		Map<string, string> noNatives = {};
-		self.stdlibScopedDigest = ModuleUnitInterfaces.compose(stdlibSelected, ModuleUnitInterfaces.composeNatives(noNatives, self.unownedNativesDigest), self.othersDigest);
+		self.stdlibScopedDigest = ModuleUnitInterfaces.scopedInterface({}, self.groupDigests, self.groupNativeDigests, self.unownedNativesDigest, self.othersDigest);
 		Map<string, Map<string, bool>> outgoing = {};
 		for group in groups.names() { Map<string, bool> empty = {}; outgoing.put(group, empty); }
 		for file in resolved.dependencies.sourceIdentities() {
@@ -6204,15 +6244,7 @@ class ModuleUnitInterfaces {
 				}
 			}
 			self.reachedGroups.put(group, reached);
-			Map<string, string> selected = {};
-			for name in self.groupDigests.keys() {
-				if (!name.startsWith("group:") || reached.has(name.substring(6, name.length - 6))) { selected.put(name, self.groupDigests.get(name)); }
-			}
-			Map<string, string> selectedNatives = {};
-			for owner in reached.keys() {
-				if (self.groupNativeDigests.has(owner)) { selectedNatives.put(owner, self.groupNativeDigests.get(owner)); }
-			}
-			self.scopedDigests.put(group, ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(selectedNatives, self.unownedNativesDigest), self.othersDigest));
+			self.scopedDigests.put(group, ModuleUnitInterfaces.scopedInterface(reached, self.groupDigests, self.groupNativeDigests, self.unownedNativesDigest, self.othersDigest));
 		}
 		if (store != null && numbers != null) {
 			for group in renderedDeclarations.keys() {
@@ -6225,6 +6257,32 @@ class ModuleUnitInterfaces {
 			if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(f"group-interfaces-encoded:{self.pendingIndexes.length},reused:{self.interfaceHashes.length}"); }
 		}
 		if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(ModuleUnitInterfaces.closureSizes(self.reachedGroups, groups, resolved.dependencies.sourceIdentities())); }
+	}
+
+	/// Shares pre-analysis inputs with unit lowering and generation capture.
+	public void configureInput(ModuleUnitProgram input) {
+		input.interfaceDigest = self.digest;
+		input.scopedInterfaces = self.scopedDigests;
+		input.interfaceHeaders = self.groupHeaders;
+		input.reachedGroups = self.reachedGroups;
+		input.knownSourceDigests = self.groupSourceDigests;
+		input.interfaceDigests = self.groupDigests;
+		input.nativeDigests = self.groupNativeDigests;
+		input.unownedNativesDigest = self.unownedNativesDigest;
+		input.othersDigest = self.othersDigest;
+	}
+
+	/// Combines the declarations visible to a group's import closure.
+	class string scopedInterface(Map<string, bool> dependencies, Map<string, string> interfaceDigests, Map<string, string> nativeDigests, string unownedNativesDigest, string othersDigest) {
+		Map<string, string> selected = {};
+		Map<string, string> natives = {};
+		if (interfaceDigests.has("<stdlib>")) { selected.put("<stdlib>", interfaceDigests.get("<stdlib>")); }
+		for owner in dependencies.keys() {
+			string name = "group:" + owner;
+			if (interfaceDigests.has(name)) { selected.put(name, interfaceDigests.get(name)); }
+			if (nativeDigests.has(owner)) { natives.put(owner, nativeDigests.get(owner)); }
+		}
+		return ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(natives, unownedNativesDigest), othersDigest);
 	}
 
 	/* The timing note on dependency closures: per group, how many groups and
