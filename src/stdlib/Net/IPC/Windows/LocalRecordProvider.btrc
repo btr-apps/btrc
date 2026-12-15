@@ -2,6 +2,8 @@
 import Library.Core.Bytes;
 
 class LocalRecordProvider {
+	class bool prepareDirectory(string directory) { return false; }
+
 	class LocalRecordProvider? open(string path, bool listener, bool lengthPrefixed) { return null; }
 
 	public LocalRecordProvider? accept() { return null; }

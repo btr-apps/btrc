@@ -71,12 +71,16 @@ class LocalRecordProvider {
 		return self.verify();
 	}
 
+	private class bool validPath(string path) { return path.startsWith("/") && !path.endsWith("/") && path.indexOf("//") < 0 && path.indexOf("/../") < 0 && path.indexOf("/./") < 0 && !path.endsWith("/.") && !path.endsWith("/.."); }
+
+	class bool prepareDirectory(string directory) { return LocalRecordProvider.validPath(directory) && btrcIpcPrivateDirectory(directory) == 1; }
+
 	class LocalRecordProvider? open(string path, bool listener, bool lengthPrefixed) {
-		if (btrcIpcPathFits(path) == 0 || path.indexOf("//") >= 0 || path.indexOf("/../") >= 0 || path.indexOf("/./") >= 0 || path.endsWith("/.") || path.endsWith("/..")) { return null; }
+		if (!LocalRecordProvider.validPath(path) || btrcIpcPathFits(path) == 0) { return null; }
 		int slash = path.lastIndexOf("/");
 		if (slash <= 0) { return null; }
 		string parent = path.substring(0, slash);
-		if (listener && btrcIpcPrivateDirectory(parent) == 0) { return null; }
+		if (listener && !LocalRecordProvider.prepareDirectory(parent)) { return null; }
 		unsigned long long user = btrcIpcCurrentUser();
 		if (btrcIpcInspectPath(parent, 1, user, NULL, NULL, NULL) != 1) { return null; }
 		if (!listener && btrcIpcInspectPath(path, 0, user, NULL, NULL, NULL) != 1) { return null; }
