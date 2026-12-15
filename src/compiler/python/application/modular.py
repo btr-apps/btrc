@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
@@ -112,6 +112,10 @@ class ModularTextWriter:
         for item in values:
             self.write_str(item)
 
+    def append_rows(self, data: bytes, offsets: list[int], first: int, end: int) -> None:
+        """Append a contiguous run of complete, previously decoded rows."""
+        self._parts.append(data[offsets[first] : offsets[end]])
+
     def finish(self) -> str:
         return b"".join(self._parts).decode("utf-8", errors="surrogatepass")
 
@@ -123,6 +127,7 @@ class ModularTextReader:
         self._data = text.encode("utf-8", errors="surrogatepass")
         self._pos = 0
         self.ok = True
+        self.canonical = True
 
     def at_end(self) -> bool:
         return self.ok and self._pos == len(self._data)
@@ -138,10 +143,17 @@ class ModularTextReader:
         raw = self._data[self._pos : nl]
         self._pos = nl + 1
         try:
-            return int(raw.decode("ascii"))
+            return self._decimal(raw)
         except ValueError:
             self.ok = False
             return 0
+
+    def _decimal(self, raw: bytes) -> int:
+        # Keep the reader's existing acceptance rules. Only replay the narrow
+        # decimal spelling the writer would produce in both compilers.
+        if len(raw) > 9 or not raw.isdigit() or (len(raw) > 1 and raw[0] == 48):
+            self.canonical = False
+        return int(raw.decode("ascii"))
 
     def read_bool(self) -> bool:
         if not self.ok or self._pos + 2 > len(self._data) or self._data[self._pos + 1] != 10:
@@ -163,7 +175,7 @@ class ModularTextReader:
             self.ok = False
             return ""
         try:
-            length = int(self._data[self._pos : colon].decode("ascii"))
+            length = self._decimal(self._data[self._pos : colon])
         except ValueError:
             self.ok = False
             return ""
@@ -363,6 +375,16 @@ class ModularGenNativeUnitRow:
 
 
 @dataclass
+class _GenerationRows:
+    """Byte offsets in a fully decoded generation, only for replace-only updates."""
+
+    data: bytes
+    groups: list[int] = field(default_factory=list)
+    records: list[int] = field(default_factory=list)
+    units: list[int] = field(default_factory=list)
+
+
+@dataclass
 class ModularGenerationRecord:
     """Compact whole-program generation snapshot for M2 modular analysis and scoped incremental lowering."""
 
@@ -480,8 +502,44 @@ class ModularGenerationRecord:
     unowned_natives_digest: str = ""
     others_digest: str = ""
 
+    _previous: _GenerationRows | None = field(default=None, init=False, repr=False, compare=False)
+
     def to_text(self) -> str:
+        return self._encode(self.group_rows, self.group_records, self.unit_rows, None)
+
+    def next_text(
+        self, groups: list[ModularGenGroupRow], records: list[ModularGroupRecord], units: list[ModularGenUnitRow]
+    ) -> str:
+        """Serialize a scoped update. Keep prior rows immutable and replace every edited row."""
+        return self._encode(groups, records, units, self._previous)
+
+    def _encode(
+        self,
+        groups: list[ModularGenGroupRow],
+        records: list[ModularGroupRecord],
+        units: list[ModularGenUnitRow],
+        previous: _GenerationRows | None,
+    ) -> str:
         w = ModularTextWriter()
+
+        def changed[Row](current: list[Row], prior: list[Row], offsets: list[int]) -> Iterator[Row]:
+            # Scoped lowering never mutates prior rows. Every edit and
+            # reversion replaces the row, so only same-slot objects splice.
+            w.write_int(len(current))
+            if previous is None or current is prior or len(current) != len(prior) or len(offsets) != len(current) + 1:
+                yield from current
+                return
+            i = 0
+            while i < len(current):
+                start = i
+                while i < len(current) and current[i] is prior[i]:
+                    i += 1
+                if i > start:
+                    w.append_rows(previous.data, offsets, start, i)
+                else:
+                    yield current[i]
+                    i += 1
+
         w.write_str("btrc-modgen-v9")
         w.write_str(self.context)
         w.write_str(self.stdlib_source_digest)
@@ -494,8 +552,7 @@ class ModularGenerationRecord:
         w.write_bool(self.program_releases_cyclable)
         w.write_int(self.releases_cyclable_count)
         w.write_strings(self.group_order)
-        w.write_int(len(self.group_rows))
-        for row in self.group_rows:
+        for row in changed(groups, self.group_rows, previous.groups if previous else []):
             w.write_str(row.group)
             w.write_str(row.source_digest)
             w.write_str(row.native_digest)
@@ -505,11 +562,9 @@ class ModularGenerationRecord:
             w.write_str(row.interface_content_hash)
             w.write_str(row.header_hash)
             w.write_int(row.shards)
-        w.write_int(len(self.group_records))
-        for grec in self.group_records:
+        for grec in changed(records, self.group_records, previous.records if previous else []):
             grec.write_to(w)
-        w.write_int(len(self.unit_rows))
-        for row in self.unit_rows:
+        for row in changed(units, self.unit_rows, previous.units if previous else []):
             w.write_str(row.state_name)
             w.write_str(row.base_group)
             w.write_str(row.unit_name)
@@ -606,7 +661,7 @@ class ModularGenerationRecord:
         return w.finish()
 
     @classmethod
-    def from_text(cls, text: str) -> ModularGenerationRecord | None:
+    def from_text(cls, text: str, *, incremental: bool = False) -> ModularGenerationRecord | None:
         r = ModularTextReader(text)
         if r.read_str() != "btrc-modgen-v9" or not r.ok:
             return None
@@ -622,9 +677,12 @@ class ModularGenerationRecord:
         rec.program_releases_cyclable = r.read_bool()
         rec.releases_cyclable_count = r.read_int()
         rec.group_order = r.read_strings()
+        spans = _GenerationRows(r._data) if incremental else None
         gn = r.read_int()
         if not r.ok or gn < 0:
             return None
+        if spans is not None:
+            spans.groups.append(r._pos)
         for _ in range(gn):
             row = ModularGenGroupRow(
                 r.read_str(),
@@ -640,17 +698,25 @@ class ModularGenerationRecord:
             if not r.ok:
                 return None
             rec.group_rows.append(row)
+            if spans is not None:
+                spans.groups.append(r._pos)
         rn = r.read_int()
         if not r.ok or rn < 0:
             return None
+        if spans is not None:
+            spans.records.append(r._pos)
         for _ in range(rn):
             grec = ModularGroupRecord.read_from(r)
             if grec is None:
                 return None
             rec.group_records.append(grec)
+            if spans is not None:
+                spans.records.append(r._pos)
         un = r.read_int()
         if not r.ok or un < 0:
             return None
+        if spans is not None:
+            spans.units.append(r._pos)
         for _ in range(un):
             sn = r.read_str()
             bg = r.read_str()
@@ -703,6 +769,8 @@ class ModularGenerationRecord:
                     uses_program_header=uph,
                 )
             )
+            if spans is not None:
+                spans.units.append(r._pos)
         pp = cls._decode_preproc(r)
         if pp is None:
             return None
@@ -814,7 +882,11 @@ class ModularGenerationRecord:
                 digests[group] = digest
         rec.unowned_natives_digest = r.read_str()
         rec.others_digest = r.read_str()
-        return rec if r.at_end() else None
+        if not r.at_end():
+            return None
+        if r.canonical:
+            rec._previous = spans
+        return rec
 
 
 @dataclass
@@ -2236,7 +2308,13 @@ class ModularCompiler:
         cycles.type_may_cycle = seeded_type_may_cycle  # type: ignore[method-assign]
 
     def _load_latest_generation(
-        self, store: ModuleUnitStore, context: str, root_source_path: str, input_path: str | None
+        self,
+        store: ModuleUnitStore,
+        context: str,
+        root_source_path: str,
+        input_path: str | None,
+        *,
+        incremental: bool = False,
     ) -> ModularGenerationRecord | None:
         ptr_key = self.latest_pointer_key(context, root_source_path)
         gen_digest = ProgramInterface.cached_input(store, ptr_key, ModularGenerationRecord.LATEST_KIND, input_path)
@@ -2248,7 +2326,7 @@ class ModularCompiler:
             return None
         if ModularTextWriter.sha256_text(loaded[1]) != gen_digest:
             return None
-        gen = ModularGenerationRecord.from_text(loaded[1])
+        gen = ModularGenerationRecord.from_text(loaded[1], incremental=incremental)
         if gen is None or gen.context != context:
             return None
         return gen
@@ -2495,7 +2573,7 @@ class ModularCompiler:
         ):
             return miss
         force_always = bool(os.environ.get("BTRC_MODULAR_ANALYSIS_ALWAYS"))
-        prior_gen = self._load_latest_generation(store, context, source.root_source_path, input_path)
+        prior_gen = self._load_latest_generation(store, context, source.root_source_path, input_path, incremental=True)
         if prior_gen is None and not force_always:
             return miss
         if prior_gen is not None and prior_gen.qualified_names and not force_always:
@@ -4002,7 +4080,6 @@ class ModularCompiler:
             for h, delta in helper_deltas.items():
                 if delta != 0:
                     prior_gen.program_helper_counts[h] = prior_gen.program_helper_counts.get(h, 0) + delta
-            prior_gen.unit_rows = next_unit_rows
             next_group_rows: list[ModularGenGroupRow] = []
             next_group_records: list[ModularGroupRecord] = []
             for grow in prior_gen.group_rows:
@@ -4042,9 +4119,7 @@ class ModularCompiler:
                 else:
                     next_group_rows.append(grow)
                     next_group_records.append(prior_group_records[grow.group])
-            prior_gen.group_rows = next_group_rows
-            prior_gen.group_records = next_group_records
-            next_gen_text = prior_gen.to_text()
+            next_gen_text = prior_gen.next_text(next_group_rows, next_group_records, next_unit_rows)
             next_gen_digest = ModularTextWriter.sha256_text(next_gen_text)
             next_gen_key = ProgramInterface.cache_key(
                 ModularGenerationRecord.RECORD_KIND, source.root_source_path, next_gen_digest

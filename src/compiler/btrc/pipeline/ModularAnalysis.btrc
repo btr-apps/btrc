@@ -66,6 +66,19 @@ class ModularTextWriter {
 		for x in xs { self.writeStr(x); }
 	}
 
+	/* Copy a contiguous run of unchanged, fully decoded rows, returning
+	 * the first index the writer must encode. A shape change disables reuse. */
+	public int appendRows<T>(Vector<T> current, Vector<T> prior, int first, string data, Vector<int> offsets) {
+		if (current == prior || current.length != prior.length || offsets.length != current.length + 1) { return first; }
+		int end = first;
+		while (end < current.length && current.get(end) == prior.get(end)) { end++; }
+		if (end > first) {
+			int start = offsets.get(first);
+			self.buf.append(data.substring(start, offsets.get(end) - start));
+		}
+		return end;
+	}
+
 	public string finish() { return self.buf.toString(); }
 }
 
@@ -74,8 +87,12 @@ class ModularTextReader {
 	private string data;
 	private int pos = 0;
 	public bool ok = true;
+	/* Never replay leading zeroes, signed numbers or wide decimal fields. */
+	public bool canonical = true;
 
 	public ModularTextReader(string data) { self.data = data; }
+
+	public int position() { return self.pos; }
 
 	public bool atEnd() { return self.ok && self.pos == self.data.length; }
 
@@ -93,6 +110,7 @@ class ModularTextReader {
 			self.pos++;
 		}
 		if (self.pos == start || self.pos >= self.data.length || self.data[self.pos] != '\n') { self.ok = false; return 0; }
+		if (neg || self.pos - start > 9 || (self.pos - start > 1 && self.data[start] == '0')) { self.canonical = false; }
 		self.pos++;
 		return neg ? (int)(-acc) : (int)acc;
 	}
@@ -117,6 +135,7 @@ class ModularTextReader {
 			self.pos++;
 		}
 		if (self.pos == start || self.pos >= self.data.length || self.data[self.pos] != ':') { self.ok = false; return ""; }
+		if (self.pos - start > 9 || (self.pos - start > 1 && self.data[start] == '0')) { self.canonical = false; }
 		self.pos++;
 		int ilen = (int)len;
 		if (ilen < 0 || self.pos + ilen + 1 > self.data.length || self.data[self.pos + ilen] != '\n') { self.ok = false; return ""; }
@@ -336,6 +355,18 @@ class ModularGenNativeUnitRow {
 	}
 }
 
+/* Captured only when a compiler reads the previous generation for a
+ * replace-only update. Offsets delimit complete rows, never individual
+ * fields. The ordinary mutable record serializer never uses this data. */
+class ModularGenerationRows {
+	public string data;
+	public Vector<int> groups = [];
+	public Vector<int> records = [];
+	public Vector<int> units = [];
+
+	public ModularGenerationRows(string data) { self.data = data; }
+}
+
 /// Compact whole-program generation snapshot for M2 modular analysis and scoped incremental lowering.
 class ModularGenerationRecord {
 	public string context = "";
@@ -389,6 +420,8 @@ class ModularGenerationRecord {
 	public string unownedNativesDigest = "";
 	public string othersDigest = "";
 
+	private ModularGenerationRows? previous = null;
+
 	public ModularGenerationRecord() {}
 
 	class string recordKind() { return "modular-generation-v2"; }
@@ -398,7 +431,16 @@ class ModularGenerationRecord {
 	class string blobKind() { return "modular-text-blob-v1"; }
 
 	/// Serializes this generation record as fast length-prefixed flat text.
-	public string toText() {
+	public string toText() { return self.encode(self.groupRows, self.groupRecords, self.unitRows, null); }
+
+	/* Scoped lowering leaves the prior rows untouched and replaces every
+	 * edited row, including reversions. Only the very same objects at the
+	 * same ordinal may reuse their bytes. */
+	public string nextText(Vector<ModularGenGroupRow> groups, Vector<ModularGroupRecord> records, Vector<ModularGenUnitRow> units) {
+		return self.encode(groups, records, units, self.previous);
+	}
+
+	private string encode(Vector<ModularGenGroupRow> groups, Vector<ModularGroupRecord> records, Vector<ModularGenUnitRow> units, ModularGenerationRows? previous) {
 		ModularTextWriter w = ModularTextWriter();
 		w.writeStr("btrc-modgen-v9");
 		w.writeStr(self.context);
@@ -412,8 +454,13 @@ class ModularGenerationRecord {
 		w.writeBool(self.programReleasesCyclable);
 		w.writeInt(self.releasesCyclableCount);
 		w.writeStrings(self.groupOrder);
-		w.writeInt(self.groupRows.length);
-		for row in self.groupRows {
+		w.writeInt(groups.length);
+		for (int i = 0; i < groups.length; i++) {
+			if (previous != null) {
+				i = w.appendRows(groups, self.groupRows, i, previous.data, previous.groups);
+				if (i == groups.length) { break; }
+			}
+			var row = groups.get(i);
 			w.writeStr(row.group);
 			w.writeStr(row.sourceDigest);
 			w.writeStr(row.nativeDigest);
@@ -424,10 +471,21 @@ class ModularGenerationRecord {
 			w.writeStr(row.headerHash);
 			w.writeInt(row.shards);
 		}
-		w.writeInt(self.groupRecords.length);
-		for grec in self.groupRecords { grec.writeTo(w); }
-		w.writeInt(self.unitRows.length);
-		for row in self.unitRows {
+		w.writeInt(records.length);
+		for (int i = 0; i < records.length; i++) {
+			if (previous != null) {
+				i = w.appendRows(records, self.groupRecords, i, previous.data, previous.records);
+				if (i == records.length) { break; }
+			}
+			records.get(i).writeTo(w);
+		}
+		w.writeInt(units.length);
+		for (int i = 0; i < units.length; i++) {
+			if (previous != null) {
+				i = w.appendRows(units, self.unitRows, i, previous.data, previous.units);
+				if (i == units.length) { break; }
+			}
+			var row = units.get(i);
 			w.writeStr(row.stateName);
 			w.writeStr(row.baseGroup);
 			w.writeStr(row.unitName);
@@ -560,7 +618,7 @@ class ModularGenerationRecord {
 	}
 
 	/// Decodes a `ModularGenerationRecord` from flat text, or returns null when malformed.
-	class ModularGenerationRecord? fromText(string text) {
+	class ModularGenerationRecord? fromText(string text, bool incremental = false) {
 		ModularTextReader r = ModularTextReader(text);
 		if (r.readStr() != "btrc-modgen-v9" || !r.ok) { return null; }
 		ModularGenerationRecord rec = ModularGenerationRecord();
@@ -575,8 +633,10 @@ class ModularGenerationRecord {
 		rec.programReleasesCyclable = r.readBool();
 		rec.releasesCyclableCount = r.readInt();
 		r.readStrings(rec.groupOrder);
+		ModularGenerationRows? spans = incremental ? ModularGenerationRows(text) : null;
 		int gn = r.readInt();
 		if (!r.ok || gn < 0) { return null; }
+		if (spans != null) { spans.groups.push(r.position()); }
 		for (int i = 0; i < gn; i++) {
 			string g = r.readStr();
 			string sd = r.readStr();
@@ -589,16 +649,20 @@ class ModularGenerationRecord {
 			int sh = r.readInt();
 			if (!r.ok) { return null; }
 			rec.groupRows.push(ModularGenGroupRow(g, sd, nd, ak, bti, bts, ih, hh, sh));
+			if (spans != null) { spans.groups.push(r.position()); }
 		}
 		int rn = r.readInt();
 		if (!r.ok || rn < 0) { return null; }
+		if (spans != null) { spans.records.push(r.position()); }
 		for (int i = 0; i < rn; i++) {
 			ModularGroupRecord? grec = ModularGroupRecord.readFrom(r);
 			if (grec == null) { return null; }
 			rec.groupRecords.push(grec);
+			if (spans != null) { spans.records.push(r.position()); }
 		}
 		int un = r.readInt();
 		if (!r.ok || un < 0) { return null; }
+		if (spans != null) { spans.units.push(r.position()); }
 		for (int i = 0; i < un; i++) {
 			string sn = r.readStr();
 			string bg = r.readStr();
@@ -631,6 +695,7 @@ class ModularGenerationRecord {
 			row.usesProgramHeader = r.readBool();
 			if (!r.ok) { return null; }
 			rec.unitRows.push(row);
+			if (spans != null) { spans.units.push(r.position()); }
 		}
 		int pn = r.readInt();
 		if (!r.ok || pn < 0) { return null; }
@@ -759,7 +824,9 @@ class ModularGenerationRecord {
 		}
 		rec.unownedNativesDigest = r.readStr();
 		rec.othersDigest = r.readStr();
-		return r.atEnd() ? rec : null;
+		if (!r.atEnd()) { return null; }
+		if (r.canonical) { rec.previous = spans; }
+		return rec;
 	}
 }
 
@@ -2113,7 +2180,7 @@ class ModularCompiler {
 		for k in vkeys { outVisitors.push(k); }
 	}
 
-	private ModularGenerationRecord? loadLatestGeneration(IBtrccArtifactCache store, string context, string rootSourcePath) {
+	private ModularGenerationRecord? loadLatestGeneration(IBtrccArtifactCache store, string context, string rootSourcePath, bool incremental = false) {
 		string ptrKey = ModularCompiler.latestPointerKey(context, rootSourcePath);
 		string genDigest = ModuleUnitInterfaces.cachedInput(store, ptrKey, ModularGenerationRecord.latestKind());
 		if (genDigest.isEmpty()) { return null; }
@@ -2121,7 +2188,7 @@ class ModularCompiler {
 		var payload = store.loadModuleUnit(genKey);
 		if (payload == null || payload.record != ModularGenerationRecord.recordKind()) { return null; }
 		if (BtrccFastDigest.digest(payload.text) != genDigest) { return null; }
-		ModularGenerationRecord? gen = ModularGenerationRecord.fromText(payload.text);
+		ModularGenerationRecord? gen = ModularGenerationRecord.fromText(payload.text, incremental);
 		if (gen == null || gen.context != context) { return null; }
 		return gen;
 	}
@@ -2212,7 +2279,7 @@ class ModularCompiler {
 		bool forceAlways = !Environment.get("BTRC_MODULAR_ANALYSIS_ALWAYS", "").isEmpty();
 		FeSourcePathPolicy rootPaths = FeSourcePathPolicy();
 		string rootId = rootPaths.identity(resolved.rootSourcePath);
-		ModularGenerationRecord? priorGen = self.loadLatestGeneration(store, context, rootId);
+		ModularGenerationRecord? priorGen = self.loadLatestGeneration(store, context, rootId, true);
 		if (priorGen == null && !forceAlways) { return miss; }
 		if (priorGen != null && !priorGen.qualifiedNames.isEmpty() && !forceAlways) { return miss; }
 
@@ -3748,7 +3815,6 @@ class ModularCompiler {
 					priorGen.programHelperCounts.put(h, (priorGen.programHelperCounts.has(h) ? priorGen.programHelperCounts.get(h) : 0) + delta);
 				}
 			}
-			priorGen.unitRows = nextUnitRows;
 			Vector<ModularGenGroupRow> nextGroupRows = [];
 			Vector<ModularGroupRecord> nextGroupRecords = [];
 			for grow in priorGen.groupRows {
@@ -3766,9 +3832,7 @@ class ModularCompiler {
 					nextGroupRecords.push(priorGroupRecords.get(grow.group));
 				}
 			}
-			priorGen.groupRows = nextGroupRows;
-			priorGen.groupRecords = nextGroupRecords;
-			string nextGenText = priorGen.toText();
+			string nextGenText = priorGen.nextText(nextGroupRows, nextGroupRecords, nextUnitRows);
 			string nextGenDigest = BtrccFastDigest.digest(nextGenText);
 			string rootId = FeSourcePathPolicy().identity(resolved.rootSourcePath);
 			string nextGenKey = ModuleUnitInterfaces.cacheKey(ModularGenerationRecord.recordKind(), rootId, nextGenDigest);
