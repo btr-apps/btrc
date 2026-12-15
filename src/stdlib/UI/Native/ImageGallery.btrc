@@ -1016,6 +1016,9 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._itemToVisiblePosDirty = false;
 	}
 
+	/// Number of items in the current order, including those outside the viewport.
+	public int visibleItemCount() { return self._visibleOrder.length; }
+
 	/// Looks up a source item in the current sort or search result.
 	///
 	/// @param itemIndex the source index
