@@ -955,6 +955,8 @@ class ModularGroupScan {
 	public ModularGroupScan(FeResolvedSource resolved, Map<string, string> moduleNativeDigests) {
 		FeSourcePathPolicy paths = FeSourcePathPolicy();
 		self.groups = resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
+		/* The SCC walk already emits dependencies before importers. */
+		self.topoOrder = self.groups.names();
 		self.lineNumbers = GroupLineNumbers();
 		Map<string, StringBuilder> buffers = {};
 		Vector<string> fileOrder = [];
@@ -1006,7 +1008,7 @@ class ModularGroupScan {
 			prevSp.push(spanStart);
 			prevSp.push(resolved.userLines.length);
 		}
-		for grp in self.groups.names() {
+		for grp in self.topoOrder {
 			if (buffers.has(grp)) { self.sourceDigests.put(grp, BtrccFastDigest.digest(buffers.get(grp).toString())); }
 			else { self.sourceDigests.put(grp, BtrccFastDigest.digest("")); }
 			if (!self.filesByGroup.has(grp)) { Vector<string> emptyF = []; self.filesByGroup.put(grp, emptyF); }
@@ -1030,7 +1032,7 @@ class ModularGroupScan {
 			}
 			self.nativeDigests.put(owner, BtrccFastDigest.digest(nb.toString()));
 		}
-		for grp in self.groups.names() { Map<string, bool> empty = {}; self.outgoing.put(grp, empty); }
+		for grp in self.topoOrder { Map<string, bool> empty = {}; self.outgoing.put(grp, empty); }
 		Map<string, Vector<string>> edgeRowsByGroup = {};
 		for file in resolved.dependencies.sourceIdentities() {
 			string owner = self.groups.groupOfIdentity(file);
@@ -1042,24 +1044,46 @@ class ModularGroupScan {
 				edgeRowsByGroup.get(owner).push(file + "\t" + edge.target);
 			}
 		}
-		for grp in self.groups.names() {
+		for grp in self.topoOrder {
 			Vector<string> er = edgeRowsByGroup.has(grp) ? edgeRowsByGroup.get(grp) : [];
 			er.sort();
 			self.importEdgeDigests.put(grp, BtrccFastDigest.digest(Strings.join(er, "\n")));
+		}
+		self.indexReachability();
+	}
+
+	/* Each shared dependency used to allocate its outgoing keys for every
+	 * importer. Translate those edges once in table order, preserving the
+	 * exact stack walk and insertion order of each closure. */
+	private void indexReachability() {
+		Map<string, int> index = {};
+		Vector<int> seen = [];
+		for name in self.topoOrder {
+			index.put(name, seen.length);
+			seen.push(-1);
+		}
+		Vector<Vector<int>> edges = [];
+		for name in self.topoOrder {
+			Vector<int> row = [];
+			for target in self.outgoing.get(name) { row.push(index.get(target)); }
+			edges.push(row);
+		}
+		Vector<int> pending = [];
+		for (int root = 0; root < self.topoOrder.length; root++) {
+			string grp = self.topoOrder.get(root);
 			Map<string, bool> closed = {};
 			closed.put(grp, true);
-			Vector<string> pending = [grp];
+			seen.set(root, root);
+			pending.push(root);
 			while (pending.length > 0) {
-				for dep in self.outgoing.get(pending.pop()).keys() {
-					if (!closed.has(dep)) { closed.put(dep, true); pending.push(dep); }
+				for dep in edges.get(pending.pop()) {
+					if (seen.get(dep) == root) { continue; }
+					seen.set(dep, root);
+					closed.put(self.topoOrder.get(dep), true);
+					pending.push(dep);
 				}
 			}
 			self.reached.put(grp, closed);
-		}
-		/* Bottom-up topological order: dependencies before importers. */
-		Map<string, int> color = {};
-		for grp in self.groups.names() {
-			if (!color.has(grp)) { self.visitTopo(grp, color); }
 		}
 	}
 
@@ -1078,19 +1102,8 @@ class ModularGroupScan {
 
 	public bool reachesInvocation(string group, Map<string, bool> owners) {
 		if (owners.has("")) { return true; }
-		for dep in self.reached.get(group).keys() { if (owners.has(dep)) { return true; } }
+		for dep in self.reached.get(group) { if (owners.has(dep)) { return true; } }
 		return false;
-	}
-
-	private void visitTopo(string grp, Map<string, int> color) {
-		color.put(grp, 1);
-		Vector<string> deps = self.outgoing.get(grp).keys();
-		deps.sort();
-		for dep in deps {
-			if (!color.has(dep)) { self.visitTopo(dep, color); }
-		}
-		color.put(grp, 2);
-		self.topoOrder.push(grp);
 	}
 }
 
@@ -1170,7 +1183,7 @@ class PrebuiltStdlib {
 	private bool directClasses(string group, Map<string, bool> required) {
 		if (required.length == 0) { return true; }
 		Map<string, bool> found = {};
-		for dep in self.scan.reached.get(group).keys() {
+		for dep in self.scan.reached.get(group) {
 			if (!self.byGroup.has(dep)) { continue; }
 			for decl in self.byGroup.get(dep) {
 				string name = decl.kind == NK_TYPEDEF_DECL ? decl.alias : decl.name;
@@ -1292,7 +1305,7 @@ class PrebuiltStdlib {
 			if (self.requireReachability || !PrebuiltStdlib.ownsBodies(own)) { continue; }
 			Vector<string> linked = [];
 			bool valid = true;
-			for dep in self.scan.reached.get(group).keys() {
+			for dep in self.scan.reached.get(group) {
 				if (!self.stdlib.has(dep)) { valid = false; break; }
 				if (dep != group && !self.eligible.has(dep)) { linked.push(dep); }
 			}
@@ -1330,7 +1343,7 @@ class PrebuiltStdlib {
 		Map<string, bool> stale = {};
 		for group in self.scan.topoOrder {
 			if (!self.records.has(group)) { continue; }
-			for dep in self.scan.reached.get(group).keys() {
+			for dep in self.scan.reached.get(group) {
 				if (stale.has(dep)) { stale.put(group, true); break; }
 				if (actual.has(dep)) { continue; }
 				Vector<Node> items = self.byGroup.has(dep) ? self.byGroup.get(dep) : [];
@@ -1475,7 +1488,7 @@ class PrebuiltStdlib {
 					break;
 				}
 				if (!direct && !self.scan.reachesInvocation(owner, invocations)) { continue; }
-				for dep in self.scan.reached.get(owner).keys() { required.put(dep, true); }
+				for dep in self.scan.reached.get(owner) { required.put(dep, true); }
 			}
 		}
 		for group in self.declarations.keys() {
@@ -1718,7 +1731,7 @@ class ModularCompiler {
 	/// Keep named reads and references which callers can inherit through defaults, types or templates.
 	class void recordUses(ModularGroupRecord rec, Vector<Node> declarations, string header, ModularGroupScan scan, Map<string, ModularGroupRecord> records) {
 		Map<string, bool> candidates = {};
-		for dep in scan.reached.get(rec.group).keys() {
+		for dep in scan.reached.get(rec.group) {
 			if (dep == rec.group || !records.has(dep)) { continue; }
 			ModularGroupRecord provider = records.get(dep);
 			if (!provider.entryShape.isEmpty()) {
@@ -2276,7 +2289,7 @@ class ModularCompiler {
 			cursor++;
 			if (!deferred && sigChangedGroups.length > 0) {
 				bool depSigChanged = false;
-				for dep in scan.reached.get(grp).keys() {
+				for dep in scan.reached.get(grp) {
 					if (sigChangedGroups.has(dep)) { depSigChanged = true; break; }
 				}
 				if (depSigChanged) { work.push(grp); continue; }
@@ -2294,7 +2307,7 @@ class ModularCompiler {
 			/* Check whether any transitive dependency actually changed source (for early-cutoff accounting). */
 			bool depSourceChanged = false;
 			if (priorGroupRows.has(grp)) {
-				for dep in scan.reached.get(grp).keys() {
+				for dep in scan.reached.get(grp) {
 					if (dep == grp) { continue; }
 					if (!priorGroupRows.has(dep) || priorGroupRows.get(dep).sourceDigest != scan.sourceDigests.get(dep)) { depSourceChanged = true; break; }
 				}
@@ -2364,7 +2377,7 @@ class ModularCompiler {
 				}
 				owned.put(member, parsedOwn.declarations());
 				for d in parsedOwn.declarations() { ownDecls.push(d); }
-				for dep in scan.reached.get(member).keys() { reached.put(dep, true); }
+				for dep in scan.reached.get(member) { reached.put(dep, true); }
 				for fid in scan.filesByGroup.get(member) { activeFiles.put(fid, true); }
 			}
 			bool needsForeign = ModularCompiler.declarationsNeedForeignBodies(ownDecls);

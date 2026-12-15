@@ -114,6 +114,41 @@ def _write_dag(src_dir: Path) -> None:
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_shared_leaf_reuse_across_an_import_cycle(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Mid and Bridge form one group. Peer reaches the same leaf through a second branch."""
+    src = tmp_path / "src"
+    _write_dag(src)
+    (src / "Mid.btrc").write_text(
+        'import "./Bridge.btrc";\nint midValue() { return bridgeValue() + 5; }\n', encoding="utf-8"
+    )
+    (src / "Bridge.btrc").write_text(
+        'import "./Mid.btrc";\nimport "./Leaf.btrc";\nint bridgeValue() { return leafValue(); }\n', encoding="utf-8"
+    )
+    (src / "Peer.btrc").write_text(
+        'import "./Leaf.btrc";\nint peerValue() { return leafValue() * 2; }\n', encoding="utf-8"
+    )
+
+    def emit(label: str, store: str) -> tuple[str, dict[str, bytes]]:
+        out = tmp_path / label
+        result, _, _ = _run_compile(frontend, request, src, "Main.btrc", out, tmp_path / store, ["--no-stdlib"])
+        assert result.returncode == 0, result.stderr
+        return result.stderr, {p.name: p.read_bytes() for p in out.iterdir() if p.suffix in {".c", ".h"}}
+
+    _, before = emit("cold", "cache")
+    (src / "Leaf.btrc").write_text("int leafValue() { return 12; }\n", encoding="utf-8")
+    stderr, warm = emit("warm", "cache")
+    _, clean = emit("clean", "fresh")
+    counts = _parse_modular(stderr)
+    assert counts is not None, stderr
+    analyzed, reused, cutoff = counts
+    assert analyzed > 0 and reused == cutoff > 0, stderr
+    assert warm != before
+    assert warm == clean
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_leaf_and_nonleaf_body_edits_cut_off_and_match_clean(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
 ) -> None:
