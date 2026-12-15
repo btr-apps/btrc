@@ -42,8 +42,8 @@ class ResolutionFrame:
     absolute: str
     source_dir: str
     lines: list[str]
-    by_start: dict[int, SourceDirective]
-    covered: set[int]
+    directives: list[SourceDirective]
+    directive_cursor: int = 0
     cursor: int = 0
     pending: list[tuple[str, int, str]] = field(default_factory=list)
     pending_cursor: int = 0
@@ -57,20 +57,18 @@ class ResolutionFrame:
         self.pending_cursor += 1
         return dependency
 
-    def next_line(self) -> tuple[int, str] | None:
-        """Advance one source line, or report that this frame is finished."""
-
-        if self.cursor >= len(self.lines):
-            return None
-        line = self.lines[self.cursor]
-        self.cursor += 1
-        return self.cursor, line
-
-    def directive_at(self, line_number: int) -> SourceDirective | None:
-        return self.by_start.get(line_number)
-
-    def emits(self, line_number: int) -> bool:
-        return line_number not in self.covered
+    def emit_until_directive(self, output: list[tuple[str, str, int]]) -> SourceDirective | None:
+        """Emit one ordinary run with its original positions, then skip the owned lines."""
+        directive = None
+        stop = len(self.lines)
+        if self.directive_cursor < len(self.directives):
+            directive = self.directives[self.directive_cursor]
+            self.directive_cursor += 1
+            stop = directive.start - 1
+        for index in range(self.cursor, stop):
+            output.append((self.lines[index], self.absolute, index + 1))
+        self.cursor = directive.end if directive else stop
+        return directive
 
 
 class ImportResolver:
@@ -415,8 +413,7 @@ class ImportResolver:
             absolute=absolute,
             source_dir=os.path.dirname(absolute),
             lines=source.split("\n"),
-            by_start={directive.start: directive for directive in directives},
-            covered={line for directive in directives for line in range(directive.start, directive.end + 1)},
+            directives=directives,
             pending=[(path, 1, "import") for path in access.provider_for(absolute)],
         )
 
@@ -574,16 +571,11 @@ class ImportResolver:
                 if child is not None:
                     stack.append(child)
                 continue
-            advanced = frame.next_line()
-            if advanced is None:
+            directive = frame.emit_until_directive(output)
+            if directive is None:
                 stack.pop()
-                continue
-            line_number, line = advanced
-            directive = frame.directive_at(line_number)
-            if directive is not None:
-                self._splice_dependencies(frame, directive, line_number, packages, graph)
-            elif frame.emits(line_number):
-                output.append((line, frame.absolute, line_number))
+            else:
+                self._splice_dependencies(frame, directive, directive.start, packages, graph)
         return output
 
 
