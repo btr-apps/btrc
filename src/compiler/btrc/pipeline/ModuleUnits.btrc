@@ -259,6 +259,7 @@ class ModuleUnitRecord {
 	 * copied, with that group's source digest when it was lowered: an
 	 * inherited `__del__`, a `#line`, `__LINE__` or `__FILE__` position. None of them is in the program interface. */
 	public Map<string, string> consultedSources = {};
+	/* Public data defined by this application unit, retained at the final link. */
 	public Vector<string> declarationRoots = [];
 	public string declarationDigest = "";
 	/* The digest of the whole shared-declaration table the record was made
@@ -2363,6 +2364,7 @@ class ModuleUnitGroupState {
 
 /// Compact per-unit summary captured at the end of a module-unit compile for M2 incremental reuse.
 class ModularGenUnitRow {
+	public Vector<string> moduleRoots = [];
 	public string stateName;
 	public string baseGroup;
 	public string unitName;
@@ -2402,6 +2404,7 @@ class ModularGenUnitRow {
 
 /// Whole-program lowering snapshot exported by `ModuleUnitCompiler.compile()` for M2 generation persistence.
 class ModularUnitSnapshot {
+	public Vector<string> programModuleRoots = [];
 	public Vector<string> typeArgumentGroups = [];
 	public Vector<IRPreprocessorDecl> sharedPreprocessor = [];
 	public Vector<IRPreprocessorDecl> unitPreprocessor = [];
@@ -2439,6 +2442,8 @@ class ModularUnitSnapshot {
 /* The finished units of one module-unit compile and how they were made. */
 /// Holds the final emitted primary unit, secondary units, paths, and reuse diagnostics.
 class ModuleUnitBuild {
+	public bool prebuiltMiss = false;
+	public Vector<string> moduleRoots = [];
 	public string primary = "";
 	public Vector<string> units = [];
 	public Vector<string> unitNames = [];
@@ -2650,6 +2655,7 @@ class StdlibArchivePartition {
 /* The analyzed program and services each module-unit lowering consumes. */
 /// Bundles the analyzed program and services shared by module-unit lowering and workers.
 class ModuleUnitProgram {
+	public Map<string, bool> prebuiltGroups = {};
 	public Node program;
 	public Analyzed analyzed;
 	public DeclarationRegistry declarations;
@@ -2805,6 +2811,17 @@ class ModuleUnitCompiler {
 
 	public Map<string, string> groupSources = {};
 
+	/// Keeps externally visible app storage. Compiler-owned tables follow live references.
+	class Vector<string> moduleRoots(IRModule unit) {
+		Map<string, bool> roots = {};
+		for data in unit.globalDecls {
+			if (!data.isStatic && !data.isExtern && !data.name.startsWith("__btrc_")) { roots.put(data.name, true); }
+		}
+		Vector<string> names = roots.keys();
+		names.sort();
+		return names;
+	}
+
 	/* A stable output name for a group's unit: its file stem and path hash. */
 	/// Computes a stable `<stem>-<hash>` output unit name for compilation `group`.
 	class string unitName(string group) {
@@ -2895,6 +2912,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
 		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v2");
+		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
@@ -4349,6 +4367,7 @@ class ModuleUnitCompiler {
 		Vector<ModuleUnitGroupState> fragments = shard.fragments;
 		Vector<ModuleUnitGroupState> keptFrags = [];
 		Map<string, bool> allExportsMap = {};
+		Map<string, bool> allModuleRoots = {};
 		bool allHasRaise = false;
 		Map<string, ErrorClause> allClausesMap = {};
 		Map<string, bool> allReads = {};
@@ -4386,6 +4405,7 @@ class ModuleUnitCompiler {
 			}
 			if (rec.kept) {
 				keptFrags.push(frag);
+				for name in rec.declarationRoots { allModuleRoots.put(name, true); }
 				for h in rec.helpers { allHelpersMap.put(h, true); }
 			}
 		}
@@ -4394,6 +4414,8 @@ class ModuleUnitCompiler {
 		assembled.group = shard.name;
 		assembled.exports = allExportsMap.keys();
 		assembled.exports.sort();
+		assembled.declarationRoots = allModuleRoots.keys();
+		assembled.declarationRoots.sort();
 		assembled.hasRaise = allHasRaise;
 		Vector<string> clauseRows = allClausesMap.keys();
 		clauseRows.sort();
@@ -4731,6 +4753,16 @@ class ModuleUnitCompiler {
 			Vector<ModuleUnitGroupState> active = self.activeStates(states);
 			Vector<ModuleUnitGroupState> toLower = [];
 			for state in active { if (state.record == null && !state.stale) { toLower.push(state); } }
+			if (input.prebuiltGroups.length > 0) {
+				for state in toLower {
+					if (input.prebuiltGroups.has(state.baseGroup)) {
+						IWorkerPool? pool = self.workerPool;
+						if (pool != null) { pool.terminate(); self.workerPool = null; }
+						build.prebuiltMiss = true;
+						return build;
+					}
+				}
+			}
 			if (toLower.length > 0) { self.lowerGroups(self.pool(local, headerIndex, toLower.length), toLower, lowered); }
 			BtrccPhaseTimer.mark("u-lowered");
 			stale = [];
@@ -4944,7 +4976,7 @@ class ModuleUnitCompiler {
 			ModuleUnitRecord record = ModuleUnitRecord();
 			record.group = state.name;
 			Vector<string> hosted = [];
-			if (!header.get("kept").isBool() || !ModuleUnitRecord.stringsFrom(header.get("helpers"), record.helpers) || !header.get("dropped").isObject() || !ModuleUnitRecord.stringsFrom(header.get("hosted"), hosted)) {
+			if (!header.get("kept").isBool() || !ModuleUnitRecord.stringsFrom(header.get("helpers"), record.helpers) || !ModuleUnitRecord.stringsFrom(header.get("module-roots"), record.declarationRoots) || !header.get("dropped").isObject() || !ModuleUnitRecord.stringsFrom(header.get("hosted"), hosted)) {
 				fprintf(stderr, "internal compiler error: malformed finish reply for group '%s'\n", state.name);
 				exit(1);
 			}
@@ -5173,8 +5205,10 @@ class ModuleUnitCompiler {
 			headerDeferred.put(entry.headerName, false);
 			packageHeadersSnapshot.put(entry.headerName, entry.memberHeaders);
 		}
+		Vector<string> programModuleRoots = ModuleUnitCompiler.moduleRoots(programUnit);
 		if (outStore != null && build.failure.isEmpty()) {
 			ModularUnitSnapshot snap = ModularUnitSnapshot();
+			snap.programModuleRoots = programModuleRoots;
 			snap.shardFlags = shardFacts.flags;
 			snap.typeArgumentGroups = shardFacts.typeArgumentGroups;
 			snap.cycleRows = shardFacts.cycles;
@@ -5236,17 +5270,21 @@ class ModuleUnitCompiler {
 				for h in rec.headers { row.headers.push(h); }
 				for p in rec.pkgHeaders { row.pkgHeaders.push(p); }
 				row.usesProgramHeader = rec.usesProgramHeader;
+				row.moduleRoots = rec.declarationRoots;
 				snap.unitRows.push(row);
 				if (rec.kept && !state.stored) { snap.unstoredUnitTexts.put(state.name, rec.text); }
 			}
 			build.generationSnapshot = snap;
 		}
+		Map<string, bool> moduleRootSet = {};
+		for root in programModuleRoots { moduleRootSet.put(root, true); }
 		Map<string, bool> loweredGroups = {};
 		Vector<string> seenBaseGroups = [];
 		Map<string, bool> seenBaseMap = {};
 		for state in states {
 			ModuleUnitRecord? finishedRecord = state.record;
 			if (finishedRecord != null && finishedRecord.kept) {
+				for root in finishedRecord.declarationRoots { moduleRootSet.put(root, true); }
 				build.units.push(finishedRecord.text);
 				build.unitNames.push(ModuleUnitCompiler.unitName(state.name));
 				build.unitDigests.push(finishedRecord.textDigest);
@@ -5259,6 +5297,8 @@ class ModuleUnitCompiler {
 			}
 			if (lowered.has(state.name)) { loweredGroups.put(state.baseGroup, true); }
 		}
+		build.moduleRoots = moduleRootSet.keys();
+		build.moduleRoots.sort();
 		for baseGroup in seenBaseGroups {
 			if (loweredGroups.has(baseGroup)) { build.lowered.push(baseGroup); }
 			else { build.reused.push(baseGroup); }
@@ -5541,6 +5581,8 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		}
 		exports.sort();
 		string baseGroup = message.get("base").isString() ? message.get("base").asString() : group;
+		Vector<string> roots = [];
+		if (kept && !self.headerIndex.stdlibGroups.has(baseGroup)) { roots = ModuleUnitCompiler.moduleRoots(unit); }
 		string text = "";
 		bool usesProgramHeader = false;
 		if (isFragment) {
@@ -5608,6 +5650,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			rec.textDigest = textDigest;
 			rec.kept = kept;
 			rec.exports = exports;
+			rec.declarationRoots = roots;
 			ErrorUnitInputs errIn = self.errorInputsByGroup.get(group);
 			rec.hasRaise = errIn.hasRaise;
 			rec.effectClauses = errIn.clauses;
@@ -5649,6 +5692,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		header.set("kept", JSONValue.makeBool(kept));
 		header.set("stored", JSONValue.makeBool(storedInWorker));
 		header.set("helpers", ModuleUnitRecord.stringsJson(helpers));
+		header.set("module-roots", ModuleUnitRecord.stringsJson(roots));
 		JSONValue invalid = JSONValue.makeObject();
 		for name in dropped.keys() { invalid.set(name, JSONValue.makeString(dropped.get(name))); }
 		header.set("dropped", invalid);
