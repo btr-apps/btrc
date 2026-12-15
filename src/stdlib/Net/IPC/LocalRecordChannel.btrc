@@ -4,7 +4,7 @@
 //! Apple systems use a four-byte big-endian length followed by the UTF-8
 //! payload. Set lengthPrefixed on both ends to use this stream format on Linux.
 //!
-//! @platform windows unsupported Windows cannot verify a numeric Unix peer ID.
+//! @platform windows partial Portable callers can import the module. The Windows provider refuses to open endpoints.
 //! @platform web unsupported Browsers do not expose local sockets.
 import Library.Core.Bytes;
 import Library.Core.Text.Strings;
@@ -13,6 +13,8 @@ import Library.Core.Time.Timer;
 /// A listener or one connected peer. Use an endpoint from one event loop at
 /// a time. Sending, receiving and accepting never wait. A stream keeps at most
 /// one partial record in each direction.
+///
+/// @platform windows unsupported Windows sockets cannot verify a numeric Unix peer ID.
 class LocalRecordChannel {
 	private LocalRecordProvider socket;
 	private bool listener;
