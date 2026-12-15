@@ -633,6 +633,8 @@ class FileSystemHostProvider {
 
 	class FileSystemError? cloneFile(int descriptor, string path, int source) { return FileSystemError.unsupported("clone file", path); }
 
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemError.unsupported("acquire shared file lease", ""); }
+
 	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire) { return FileSystemError.unsupported("lock file", path); }
 
 	class FileSystemCloseResult closeFile(NativeFileState state, string path) {
