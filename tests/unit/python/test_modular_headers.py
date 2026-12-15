@@ -115,24 +115,16 @@ def test_gpu_uniform_layout_only_published_by_descriptor_owner(
     assert f"_Static_assert(sizeof({tag})" in owner
     assert "extern const BtrcGpuShaderDescriptor twice__gpu;" in owner
     assert any("Use" in name and tag in text for name, text in units.items())
-    checked = subprocess.run(
-        [
-            *configured_c_compiler(),
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
+    # The fixture's dispatch method is a stub, so this checks the packing code without a GPU device.
+    assert (
+        _compile_and_run(
+            out,
             "-pedantic-errors",
-            "-fsyntax-only",
             f"-I{ROOT / 'src/runtime/gpu'}",
             f"-I{ROOT / 'src/stdlib'}",
-            *map(str, sorted(out.glob("program*.c"))),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
+        )
+        == 0
     )
-    assert checked.returncode == 0, checked.stderr
 
 
 def _parse_modular(stderr: str) -> tuple[int, int, int] | None:
@@ -142,16 +134,17 @@ def _parse_modular(stderr: str) -> tuple[int, int, int] | None:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
-def _compile_and_run(out_dir: Path) -> int:
+def _compile_and_run(out_dir: Path, *extra_flags: str) -> int:
     c_files = [str(out_dir / "program.c"), *(str(p) for p in sorted(out_dir.glob("program.unit-*.c")))]
     exe = out_dir / "app"
     cc = subprocess.run(
         [
-            "/usr/bin/clang",
+            *configured_c_compiler(),
             "-std=c11",
             "-Wall",
             "-Wextra",
             "-Werror",
+            *extra_flags,
             "-I",
             str(out_dir),
             *c_files,
