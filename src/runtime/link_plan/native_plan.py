@@ -4385,7 +4385,11 @@ class _DarwinLinkReceipt:
                 Path(line.strip()) for line in (version.stdout + version.stderr).splitlines() if line.startswith("\t/")
             )
             side_inputs = []
-            ordinary = {str(p) for p in self.objects}
+            # Both command forms identify repeated paths by the first
+            # object slot, while the identity list keeps every occurrence.
+            object_indices: dict[str, int] = {}
+            for slot, path in enumerate(self.objects):
+                object_indices.setdefault(str(path), slot)
             index = 1
             no_value = {
                 "-demangle",
@@ -4402,7 +4406,7 @@ class _DarwinLinkReceipt:
             while index < len(expanded):
                 arg = expanded[index]
                 if (
-                    arg in ordinary
+                    arg in object_indices
                     or arg in no_value
                     or (
                         arg.startswith("-l")
@@ -4454,8 +4458,8 @@ class _DarwinLinkReceipt:
             def normalized(arguments: Sequence[str]) -> list[object]:
                 result = []
                 for value in arguments:
-                    if value in ordinary:
-                        result.append({"object": next(i for i, p in enumerate(self.objects) if str(p) == value)})
+                    if (slot := object_indices.get(value)) is not None:
+                        result.append({"object": slot})
                     elif value == self.command[-1]:
                         result.append({"output": str(self.output)})
                     else:
