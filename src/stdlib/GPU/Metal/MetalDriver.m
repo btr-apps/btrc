@@ -718,7 +718,7 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 	info->backend = BTRC_GPU_BACKEND_METAL;
 	uint32_t features = BTRC_GPU_FEATURE_FLOAT16 | BTRC_GPU_FEATURE_INT64 | BTRC_GPU_FEATURE_STORAGE_8BIT |
 		BTRC_GPU_FEATURE_STORAGE_16BIT | BTRC_GPU_FEATURE_FORMATLESS_STORAGE | BTRC_GPU_FEATURE_RENDER |
-		BTRC_GPU_FEATURE_HOST_NO_COPY | BTRC_GPU_FEATURE_INDIRECT;
+		BTRC_GPU_FEATURE_HOST_NO_COPY | BTRC_GPU_FEATURE_INDIRECT | BTRC_GPU_FEATURE_RENDER_PREPARATION;
 	if (@available(macOS 14.0, iOS 17.0, *)) {
 		features |= BTRC_GPU_FEATURE_BFLOAT16;
 		if ([device supportsFamily:MTLGPUFamilyApple6]) { features |= BTRC_GPU_FEATURE_TEXTURE_ATOMIC; }
@@ -1318,6 +1318,9 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 				pthread_mutex_lock(&device->archiveLock);
 				state = [metal newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&missError];
 				pthread_mutex_unlock(&device->archiveLock);
+				/* The slow path compiles without the shared archive. A second
+				 * worker may already be adding functions under archiveLock. */
+				desc.binaryArchives = @[];
 				if (state == nil) {
 					state = [metal newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionNone reflection:nil error:&failure];
 					if (state != nil) {
@@ -1620,6 +1623,9 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 				pthread_mutex_lock(&device->archiveLock);
 				state = [metal newRenderPipelineStateWithDescriptor:pipeline options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&missError];
 				pthread_mutex_unlock(&device->archiveLock);
+				/* The slow path compiles without the shared archive. A second
+				 * worker may already be adding functions under archiveLock. */
+				pipeline.binaryArchives = @[];
 				if (state == nil) {
 					state = [metal newRenderPipelineStateWithDescriptor:pipeline options:MTLPipelineOptionNone reflection:nil error:&failure];
 					if (state != nil) {

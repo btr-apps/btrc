@@ -23,6 +23,13 @@ RECORDING = NATIVE / "recording"
 STDLIB_GPU = ROOT / "src" / "stdlib" / "GPU"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the recording GPU driver waits on POSIX threads")
+@pytest.mark.parametrize("frontend", FRONTENDS)
+def test_render_preparation_retires_without_waiting_for_the_compiler(frontend: str, tmp_path: Path, request) -> None:
+    program = GpuLibraryProgram.create("RenderPreparation", tmp_path, fake=True)
+    assert program.run(frontend, request).strip() == "render preparation passed"
+
+
 def _run_with_cache(
     executable: Path,
     cache_dir: Path,

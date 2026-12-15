@@ -25,7 +25,8 @@ enum GPUFeature {
 	GPU_FEATURE_GEOMETRY,
 	GPU_FEATURE_MESH,
 	GPU_FEATURE_MESH_INDIRECT,
-	GPU_FEATURE_TEXTURE_ATOMIC
+	GPU_FEATURE_TEXTURE_ATOMIC,
+	GPU_FEATURE_RENDER_PREPARATION
 };
 
 /// Kept with all six values so existing switches compile. A device is READY
@@ -167,6 +168,9 @@ class GPUDevice {
 		self.requireReady();
 		return (self._features & (1u << (uint32_t)feature)) != 0u;
 	}
+
+	/// Whether render state can be compiled and retired on a scheduler worker.
+	public bool supportsRenderPreparation() { return self.backend() == GPU_BACKEND_METAL && self.supports(GPU_FEATURE_RENDER_PREPARATION); }
 
 	/// Returns the current device lifecycle state.
 	public GPUDeviceState state() { return self._state; }
