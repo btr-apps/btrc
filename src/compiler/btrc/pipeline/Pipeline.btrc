@@ -1084,7 +1084,7 @@ class CompilerPipeline {
 	}
 
 	/// Runs parsing, analysis, lowering, optimization, and emission on a resolved compilation.
-	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "") {
+	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true) {
 		var resolved = input.source;
 		FeNativeDeclarationImporter? natives = self.pendingNatives;
 		self.pendingNatives = null;
@@ -1134,6 +1134,14 @@ class CompilerPipeline {
 			resolved.nativeDeclarations = natives.complete();
 			resolved.nativeModuleDigests = natives.moduleNativeDigests();
 		}
+		PrebuiltStdlib? prebuilt = null;
+		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
+			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory());
+			if (allowPrebuilt && modular != null && store != null && resolved.nativeDeclarations.length == 0) {
+				prebuilt.load(store, modularContext);
+			}
+		}
+		bool reusedStdlib = prebuilt != null && prebuilt.loaded.length > 0;
 		IRModule? loweredModule = null;
 		RuntimeHelperCatalog? loweredHelpers = null;
 		string loweredWarnings = "";
@@ -1146,10 +1154,11 @@ class CompilerPipeline {
 			/* The AST retains its strings; parser inputs can leave scope before
 		 * analysis and lowering retain their larger graphs. */
 			{
-				Lexer lexer = Lexer(resolved.source, self.grammar);
+				Lexer lexer = Lexer(prebuilt != null ? prebuilt.remainingSource(resolved) : resolved.source, self.grammar);
 				Vector<Token> tokens = lexer.tokenize();
 				BtrccPhaseTimer.mark("lex");
 				if (lexer.failed) {
+					if (reusedStdlib) { return self.compileResolved(input, options, summaryIdentity, false); }
 					return self.failure(self.positionedDiagnostic(lexer.diagnostic));
 				}
 
@@ -1165,10 +1174,12 @@ class CompilerPipeline {
 				}
 				BtrccPhaseTimer.mark("parse");
 				if (parser.failed) {
+					if (reusedStdlib) { return self.compileResolved(input, options, summaryIdentity, false); }
 					return self.failure(self.positionedDiagnostic(parser.diagnostic));
 				}
 			}
 
+			if (prebuilt != null) { prebuilt.restore(program); }
 			self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory());
 			Vector<Node> sourceDeclarations = program.declarations();
 			Vector<Node> declarations = [];
@@ -1215,6 +1226,14 @@ class CompilerPipeline {
 			resolved.nativeDeclarations = nativeDeclarations;
 
 			BtrccPhaseTimer.mark("visibility");
+			Map<Node, bool>? independent = null;
+			if (prebuilt != null) {
+				bool selected = prebuilt.select(sourceDeclarations, resolved, self.hostedAbi);
+				if (reusedStdlib && (!selected || !resolved.qualifiedNames.isEmpty() || ModularCompiler.declarationsNeedForeignBodies(sourceDeclarations))) {
+					return self.compileResolved(input, options, summaryIdentity, false);
+				}
+				independent = prebuilt.independent;
+			}
 			GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
 			SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
 			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
@@ -1231,7 +1250,7 @@ class CompilerPipeline {
 			if (bodyPools != null && options.moduleJobs != 1) {
 				analyzer.configureParallelBodies(ParallelBodyRunner(bodyPools, options.moduleJobs, interfaces));
 			}
-			if (options.runDce && !options.stdlibStrict && !usesArchive) { analyzer.configureStdlibBodies(StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders)); }
+			if (options.runDce && !options.stdlibStrict && !usesArchive) { analyzer.configureStdlibBodies(StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders, independent)); }
 			analyzer.configureReportUiEscapes(options.reportUiEscapes);
 			Map<string, string> archiveBlockingEffects = {};
 			if (options.packageArchives.length > 0) {
@@ -1249,6 +1268,7 @@ class CompilerPipeline {
 			analyzer.configureSummaries(!options.summariesDir.isEmpty() || modular != null, hints);
 			analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 			analyzer.configureWarnNullable(options.warnNullable);
+			if (prebuilt != null && reusedStdlib) { prebuilt.configure(analyzer); }
 			Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
 			BtrccPhaseTimer.mark("analyze");
 			packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
@@ -1274,8 +1294,9 @@ class CompilerPipeline {
 						return self.failure("error: " + error);
 					}
 				}
-				StdlibClassification? stdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders) : null;
+				StdlibClassification? stdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders, independent) : null;
 				ModuleUnitProgram unitProgram = ModuleUnitProgram(program, analyzed, analyzer, self.hostedAbi, runtimeHelpers, resolved, sourcePath, stdlibKeys, packages.linkPlan.target.label());
+				if (prebuilt != null) { unitProgram.prebuiltGroups = prebuilt.loaded; }
 				unitProgram.nativeDefines = packages.linkPlan.preprocessorDefinitions();
 				unitProgram.gpuPayloads = gpuPayloads;
 				unitProgram.gpuMetallib = options.gpuMetallib;
@@ -1283,6 +1304,9 @@ class CompilerPipeline {
 				unitProgram.stdlibArchive = stdlibPartition;
 				if (interfaces != null) { interfaces.configureInput(unitProgram); }
 				ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
+				if (reusedStdlib && (build.prebuiltMiss || !build.failure.isEmpty())) {
+					return self.compileResolved(input, options, summaryIdentity, false);
+				}
 				if (!build.failure.isEmpty()) {
 					keep program;
 					keep resolved;
@@ -1332,8 +1356,9 @@ class CompilerPipeline {
 					}
 				}
 				if (modular != null && store != null && interfaces != null) {
-					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces);
+					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces, prebuilt);
 				}
+				if (prebuilt != null && reusedStdlib) { BtrccPhaseTimer.note(f"prebuilt-stdlib={prebuilt.loaded.length}"); }
 				BtrccPhaseTimer.print();
 				return moduleResult;
 			}

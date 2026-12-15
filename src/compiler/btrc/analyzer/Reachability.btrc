@@ -9,6 +9,7 @@ import ../generated/ast/Node.btrc;
  * whose reached classes emit adapters for all members. */
 class StdlibClassification {
 	public Map<Node, bool> btrcNodes = {};
+	public Map<Node, bool> prebuilt = {};
 	public Map<Node, bool> nativeNodes = {};
 	public Map<Node, bool> nativeHeaderNodes = {};
 
@@ -238,9 +239,11 @@ class StdlibReachability {
 	class string declarationKey(Node declaration) { return Strings.fromInt((int)declaration.kind) + ":" + declaration.name + ":" + Strings.fromInt(declaration.line) + ":" + Strings.fromInt(declaration.col); }
 
 	/* The compiler-owned stdlib declarations among a program's, classified for lookup. */
-	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null) {
+	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null, Map<Node, bool>? prebuilt = null) {
 		StdlibClassification classified = StdlibClassification();
+		if (prebuilt != null) { classified.prebuilt = prebuilt; }
 		for declaration in declarations {
+			if (classified.prebuilt.has(declaration)) { continue; }
 			if (hostedAbi.compilerStdlibNode(declaration)) { classified.btrcNodes.put(declaration, true); }
 		}
 		if (stdlibNativeNodes != null) { classified.nativeNodes = stdlibNativeNodes; }
@@ -267,6 +270,7 @@ class StdlibReachability {
 		while (index < declarations.length) {
 			Node declaration = declarations.get(index);
 			index = index + 1;
+			if (classified.prebuilt.has(declaration)) { continue; }
 			if (!self.isPrunableDeclaration(declaration)) {
 				worklist.push(declaration);
 				continue;

@@ -162,6 +162,8 @@ class FrontendStage:
         parse: bool = True,
         profile: dict[str, float] | None = None,
         parse_imports: Callable[[Parser], Program] | None = None,
+        prebuilt_source: str | None = None,
+        prebuilt_declarations: Iterable[object] = (),
     ) -> FrontendParseResult:
         """Lex and optionally parse a resolved source bundle."""
 
@@ -193,7 +195,7 @@ class FrontendStage:
             self._timed(profile, "parse", start)
         else:
             start = time.perf_counter()
-            lexer = Lexer(source.source, filename)
+            lexer = Lexer(source.source if prebuilt_source is None else prebuilt_source, filename)
             tokens = lexer.tokenize()
             self._timed(profile, "lex", start)
             if not parse:
@@ -202,6 +204,9 @@ class FrontendStage:
             start = time.perf_counter()
             parser = Parser(tokens, lexer.doc_comments)
             program = parse_imports(parser) if parse_imports is not None and not lexer.doc_comments else parser.parse()
+            if prebuilt_source is not None:
+                program.declarations.extend(prebuilt_declarations)
+                program.declarations.sort(key=lambda declaration: declaration.line)
             user_program = program if not source.stdlib_source else None
             self._stamp_declaration_files(program.declarations, source, "combined")
             if source.stdlib_source:
