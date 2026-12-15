@@ -26,6 +26,7 @@ from src.compiler.python.ir.nodes import (
 )
 from src.compiler.python.ir.optimization.optimizer import IROptimizer
 from tests.harness.toolchains import HOST_C_COMPILERS, requires_host_c_compiler
+from tests.unit.python.reference_pipeline import emit_c
 
 
 def _function(name: str, statements=None) -> IRFunctionDef:
@@ -57,6 +58,18 @@ def test_dead_function_and_internal_global_cycle_is_pruned() -> None:
 
     assert [function.name for function in module.function_defs] == ["main"]
     assert module.global_decls == []
+
+
+def test_parameter_array_bound_does_not_root_a_shadowed_global() -> None:
+    emitted = emit_c("""
+        const int WIDTH = 8;
+        int n(int WIDTH) {
+            int xs[WIDTH + 1];
+            return (int)(sizeof(xs) / sizeof(int));
+        }
+        int main() { return n(2) == 3 ? 0 : 1; }
+    """)
+    assert "static const int WIDTH" not in emitted
 
 
 def test_live_global_dependencies_are_closed_transitively() -> None:

@@ -153,7 +153,7 @@ class DeclarationLowerer {
 
 	private Vector<int> classShardLoads = [];
 
-	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsType(name)); }
+	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
 
 	private string compactPackDirective(string text) {
 		string compact = text.replace(" ", "");

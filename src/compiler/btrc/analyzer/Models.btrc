@@ -864,7 +864,10 @@ class Analyzed {
 		return names;
 	}
 
-	public bool lexicalBindingConflictsType(string name) {
+	/* A local that shares a global's C name would look like a reference
+	 * to that global to reachability, and could hide it in an initializer. */
+	public bool lexicalBindingConflictsDeclaration(string name) {
+		if (self.globalVarTypes.has(name)) { return true; }
 		if (self.isClass(name) || self.isGenericClass(name) || self.isEnum(name) || self.isRichEnum(name) || self.structTable.has(name) || self.typedefTable.has(name) || self.externalLexicalTypeNames.has(name)) {
 			return true;
 		}

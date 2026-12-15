@@ -97,7 +97,7 @@ class FunctionLowerer {
 		self.controlFlow = controlFlow;
 	}
 
-	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsType(name)); }
+	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
 
 	public void activateSourceLexicalParameters(Vector<Node> parameters) {
 		int index = 0;
@@ -503,7 +503,7 @@ class FunctionLowerer {
 			int lenIndex = 0;
 			while (lenIndex < arrayLengthCaptures.length) {
 				string capName = arrayLengthCaptures.get(lenIndex);
-				string fieldName = self.hostedAbi.lexicalBindingCName(capName, false);
+				string fieldName = self.lexicalBindingCName(capName);
 				self.context.arrayCapacities.put(capName, IRNode.fieldAccess(IRNode.variable("__env"), "__btrc_cap_len_" + fieldName, true));
 				lenIndex = lenIndex + 1;
 			}

@@ -849,8 +849,12 @@ class CallableSignatureLowerer:
         self._generic_parameter_names: frozenset[str] | None = None
 
     def source_binding_c_name(self, name: str) -> str:
-        """Return a C binding name that cannot collide with a source type."""
-        if name in HOSTED_ABI.macros or self._binding_conflicts_with_type(name):
+        """Keep a local distinct from file-scope names in the lowered IR and C."""
+        if (
+            name in self._analyzed.global_var_types
+            or name in HOSTED_ABI.macros
+            or self._binding_conflicts_with_type(name)
+        ):
             return f"__btrc_source_{name}"
         return name
 

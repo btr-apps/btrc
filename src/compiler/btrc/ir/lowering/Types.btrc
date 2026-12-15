@@ -282,7 +282,7 @@ class CTypeLowerer {
 		self.atomicTypeOrder = [];
 	}
 
-	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsType(name)); }
+	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
 
 	public Node resolveBodyType(Node? typeExpr, Map<string, Node> substitutions, bool resolvesSubstitutions) {
 		if (resolvesSubstitutions) {

@@ -98,7 +98,7 @@ class StatementLowerer implements ITryBodyLowering {
 		for frame in state.frames { self.exceptions.tryJumpStack.push(frame); }
 	}
 
-	public string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsType(name)); }
+	public string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
 
 	public IRNode lowerBlock(Node block, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		Vector<IRNode> declarations = [];
@@ -612,8 +612,10 @@ class StatementLowerer implements ITryBodyLowering {
 		if (node.kind == NK_VAR_DECL_STMT) {
 			/* The C name is taken before any operand is lowered, so a shadowing
 			 * local and the temporaries of its initializer number as in btrcpy. */
-			string declarationCName = self.context.reserveSourceCName(self.lexicalBindingCName(node.name));
 			bool externalDeclaration = node.type != null && node.type.isExtern && node.initializer == null;
+			/* A block extern redeclares the file-scope object. */
+			string declarationCName = externalDeclaration && self.analyzed.globalVarTypes.has(node.name)
+				? node.name : self.context.reserveSourceCName(self.lexicalBindingCName(node.name));
 			/* C array local: `int arr[] = {5,3,1}` / `int buf[N]`. The element
              * type is the base (NOT a pointer), the name carries the `[size]`/`[]`
              * suffix, and a list literal becomes a structured IR initializer
