@@ -2379,6 +2379,8 @@ class ModularCompiler {
 		Map<string, ModularGenUnitRow> updatedUnitRows = {};
 		Map<string, string> updatedUnitTexts = {};
 		Map<string, string> updatedHeaderTexts = {};
+		Map<string, BtrccModuleUnitPayload> pendingHeaders = {};
+		Map<string, BtrccModuleUnitPayload> pendingUnits = {};
 		Map<string, string> updatedHeaderDigests = {};
 		Map<string, string> updatedHeaderKeys = {};
 		Map<string, bool> updatedHeaderDeferred = {};
@@ -2632,7 +2634,10 @@ class ModularCompiler {
 			ModularExtractedHeader? extHdr = su.extHdr;
 			if (!su.ownHdr.isEmpty() && extHdr != null) {
 				headerText = su.headerIndex.emitHeader(extHdr.module, su.ownHdr, su.depHdrs, extHdr.exported);
-				ModuleHeaderRef storedH = ModularHeaderIndex.storeHeaderBlob(store, su.ownHdr, headerText, su.headerPure);
+				ModuleHeaderRef storedH = ModularHeaderIndex.headerIdentity(su.ownHdr, headerText, su.headerPure);
+				var headerPayload = BtrccModuleUnitPayload(ModularHeaderIndex.headerBlobKind(), headerText);
+				headerPayload.textDigest = storedH.digest;
+				pendingHeaders.put(storedH.key, headerPayload);
 				recHeaders.push(storedH);
 				updatedHeaderTexts.put(su.ownHdr, headerText);
 				updatedHeaderDigests.put(su.ownHdr, storedH.digest);
@@ -2724,7 +2729,7 @@ class ModularCompiler {
 			if (!recText.isEmpty()) {
 				BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recText, text, su.ag.header, linkPlanFragment);
 				storedPayload.textDigest = textDigest;
-				store.storeModuleUnit(unitKey, storedPayload);
+				pendingUnits.put(unitKey, storedPayload);
 			}
 
 			ModularGenUnitRow newRow = ModularGenUnitRow(su.stateName, grp, su.errorGroup, recText.isEmpty() ? "" : unitKey, textDigest, kept, effectiveScopedId);
@@ -2865,6 +2870,9 @@ class ModularCompiler {
 
 		/* Publish updated ModularGenerationRecord + pointer. */
 		if (analyzedGroups.length > 0 || revertedGroups.length > 0) {
+			/* Do not expose speculative units to the fallback compiler. */
+			for key in pendingHeaders.keys() { store.storeModuleUnit(key, pendingHeaders.get(key)); }
+			for key in pendingUnits.keys() { store.storeModuleUnit(key, pendingUnits.get(key)); }
 			priorGen.releasesCyclableCount = nextReleasesCount;
 			priorGen.programErrorAtoms = nextProgramErrorAtoms;
 			priorGen.programLexicalTypeNames = nextLexicalList;
