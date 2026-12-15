@@ -1,10 +1,13 @@
-# Include the entry point, exported and bound modules, their relative imports
-# and package metadata. A typed native import needs both its C header and the
+# Include the entry point, exported modules, providers, native bindings and
+# their relative imports. A typed native import needs both its C header and the
 # description in btrc.headers when the build has no native header reader.
 { lib }: root: entry:
 let
   manifest = builtins.fromTOML (builtins.readFile (root + "/btrc.toml"));
-  named = (manifest.package.exports or [ ]) ++ map (binding: binding.module) (manifest.native.bindings or [ ]);
+  # The compiler selects a provider for the target after source filtering.
+  named = (manifest.package.exports or [ ])
+    ++ map (provider: provider.implementation) (manifest.package.providers or [ ])
+    ++ map (binding: binding.module) (manifest.native.bindings or [ ]);
   module = name: root + "/${lib.replaceStrings [ "." ] [ "/" ] name}.btrc";
   imported = file: lib.concatMap (line:
     let found = builtins.match "import (\\.[^ ;]+\\.btrc).*" line;

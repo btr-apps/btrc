@@ -1097,6 +1097,9 @@
         # lib.buildPackage and lib.sources: a program whose manifest names a
         # pkg-config dependency is built from the files it imports, and runs.
         build-package = let
+          # Keep both private Canvas providers, but omit the unrelated package docs.
+          kit = ./tests/unit/docgen/fixtures/site/Shapes/Kit;
+          kitFiles = lib.fileset.toList (self.lib.sources { inherit lib; } kit "Kit.btrc");
           program = self.lib.buildPackage pkgs {
             name = "btrc-build-package-check";
             src = lib.fileset.toSource {
@@ -1106,7 +1109,10 @@
             programs.checksum = "Main.btrc";
             buildInputs = [ pkgs.zlib ];
           };
-        in pkgs.runCommand "btrc-build-package-check" { passthru = { inherit program; }; } ''
+        in assert builtins.elem (kit + "/Apple/CanvasProvider.btrc") kitFiles;
+          assert builtins.elem (kit + "/Linux/CanvasProvider.btrc") kitFiles;
+          assert !(builtins.elem (kit + "/Package.btrc") kitFiles);
+          pkgs.runCommand "btrc-build-package-check" { passthru = { inherit program; }; } ''
           test "$(${program}/bin/checksum)" = "PASS: zlib through pkg-config"
           mkdir -p "$out"
         '';
