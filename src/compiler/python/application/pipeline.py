@@ -1272,6 +1272,18 @@ class CompilationPipeline:
         )
         modular: ModularCompiler | None = None
         modular_context = ""
+        # Auxiliary executables are selected from retained runtime helpers
+        # before the linker drops unused functions. Keep the source closure
+        # for those targets, while still accepting complete syntax records.
+        require_reachability = (
+            module_units_active
+            and options.dce
+            and not options.stdlib_strict
+            and any(
+                item.auxiliary is not None and item.selected_for(source.native_plan.target)
+                for item in source.native_plan.declarations
+            )
+        )
         # A miss for --emit-summaries must validate and publish the group
         # indexes and generation receipt. An incremental C hit only restores
         # the payloads, so use the summary cache's own group reuse below.
@@ -1302,6 +1314,7 @@ class CompilationPipeline:
                 source.native_plan.preprocessor_definitions(),
                 source.dsp_only_roots,
                 "",
+                require_reachability=require_reachability,
             )
             attempt = modular.try_incremental(
                 module_store,
@@ -1325,7 +1338,7 @@ class CompilationPipeline:
             and not options.debug
             and options.summaries_dir is None
         ):
-            prebuilt = PrebuiltStdlib(source, self.frontend)
+            prebuilt = PrebuiltStdlib(source, self.frontend, require_reachability=require_reachability)
             if modular is not None and module_store is not None:
                 started = time.perf_counter()
                 prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt)

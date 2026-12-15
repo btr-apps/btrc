@@ -811,6 +811,19 @@ class ModularPreparedInterface:
     btri_digest: str
 
 
+@dataclass(frozen=True)
+class ModularPreparedSummary:
+    """One owner's verified summary, reused when publishing the generation."""
+
+    btrs: bytes
+    digest: str
+
+    @classmethod
+    def prepare(cls, declarations: Sequence[Any], analyzed: AnalyzedProgram) -> ModularPreparedSummary:
+        data = SummaryFile.write(ModularCompiler.summaries_for_declarations(declarations, analyzed))
+        return cls(data, ModularTextWriter.sha256_bytes(data))
+
+
 @dataclass
 class ModularAnalyzedGroup:
     group: str
@@ -1002,8 +1015,9 @@ class PrebuiltStdlib:
     KIND = "stdlib-prebuilt-v2"
     INTERFACE_KIND = "stdlib-complete-interface-v1"
 
-    def __init__(self, source: ResolvedSource, frontend: FrontendStage):
+    def __init__(self, source: ResolvedSource, frontend: FrontendStage, *, require_reachability: bool = False):
         self.scan = scan = ModularGroupScan(source)
+        self._require_reachability = require_reachability
         self.stdlib = {
             group
             for group, files in scan.files_by_group.items()
@@ -1014,6 +1028,7 @@ class PrebuiltStdlib:
         self._analysis_keys: dict[str, str] = {}
         self._mentions: dict[str, tuple[str, ...]] = {}
         self._by_group: dict[str, list[Any]] = {}
+        self.verified_summaries: dict[str, ModularPreparedSummary] = {}
         self.eligible: set[str] = set()
         self.records: dict[str, ModularGroupRecord] = {}
         self.interfaces: dict[str, list[Any]] = {}
@@ -1045,14 +1060,15 @@ class PrebuiltStdlib:
         return bool(decls)
 
     @staticmethod
-    def _ordinary(decls: Sequence[Any]) -> bool:
-        # No app-dependent dispatch, synthesized bodies, foreign body reads
-        # or implicit generic demands may be hidden behind an elided body.
-        pending = []
-        local_types = {decl.name for decl in decls if isinstance(decl, (ClassDecl, EnumDecl))}
+    def _owns_bodies(decls: Sequence[Any]) -> bool:
+        """Only a group with no template definitions can own all of its bodies.
+
+        Concrete uses of imported templates still need live analysis. A mixed
+        owner can have new instance fragments in a later importing app.
+        """
         has_body = False
         for decl in decls:
-            if isinstance(decl, ast.ImportDecl):
+            if isinstance(decl, (ast.ImportDecl, EnumDecl, StructDecl)):
                 continue
             if isinstance(decl, ClassDecl):
                 if (
@@ -1064,55 +1080,66 @@ class PrebuiltStdlib:
                     or decl.decorators
                     or decl.is_ui
                     or decl.dsp_mode
-                    or decl.must_close
                     or decl.is_abstract
                 ):
                     return False
+                members = decl.members
+            elif isinstance(decl, FunctionDecl):
+                members = (decl,)
+            else:
+                return False
+            for member in members:
+                if isinstance(member, ast.FieldDecl):
+                    continue
+                if isinstance(member, MethodDecl) and (
+                    member.generic_params or member.generic_value_params or member.is_abstract or member.is_override
+                ):
+                    return False
+                if (
+                    not isinstance(member, (FunctionDecl, MethodDecl))
+                    or member.body is None
+                    or member.gpu
+                    or member.dsp_mode
+                    or member.decorators
+                    or member.is_realtime
+                    or member.is_ui
+                    or member.name in ("main", "btrc_main", "__del__")
+                ):
+                    return False
+                has_body = True
+        return has_body and not ModularCompiler.declarations_need_foreign_bodies(decls)
+
+    @staticmethod
+    def _elidable(decls: Sequence[Any]) -> bool:
+        # No app-dependent dispatch, synthesized bodies, foreign body reads
+        # or implicit generic demands may be hidden behind an elided body.
+        pending = []
+        local_types = {decl.name for decl in decls if isinstance(decl, (ClassDecl, EnumDecl))}
+        for decl in decls:
+            if isinstance(decl, ast.ImportDecl):
+                continue
+            if isinstance(decl, ClassDecl):
+                if decl.must_close:
+                    return False
                 for member in decl.members:
-                    if isinstance(member, ast.FieldDecl):
-                        if (
-                            member.is_weak
-                            or member.is_state
-                            or member.is_private_static
-                            or member.access == "class"
-                            or member.decorators
-                        ):
-                            return False
-                        pending.append(member)
-                        continue
-                    if (
-                        not isinstance(member, MethodDecl)
-                        or member.generic_params
-                        or member.generic_value_params
-                        or member.is_abstract
-                        or member.is_override
+                    if isinstance(member, ast.FieldDecl) and (
+                        member.is_weak
+                        or member.is_state
+                        or member.is_private_static
+                        or member.access == "class"
+                        or member.decorators
                     ):
                         return False
                     pending.append(member)
-                    has_body = True
             elif isinstance(decl, FunctionDecl):
                 pending.append(decl)
-                has_body = True
             elif isinstance(decl, EnumDecl) and not decl.decorators:
                 pending.extend(decl.values)
             else:
                 return False
-        if not has_body or ModularCompiler.declarations_need_foreign_bodies(decls):
-            return False
         while pending:
             node = pending.pop()
-            if isinstance(node, (FunctionDecl, MethodDecl)):
-                if (
-                    node.body is None
-                    or node.gpu
-                    or node.dsp_mode
-                    or node.decorators
-                    or node.is_realtime
-                    or node.is_ui
-                    or node.name in ("main", "btrc_main", "__del__")
-                ):
-                    return False
-            elif isinstance(node, ast.SizeofType):
+            if isinstance(node, ast.SizeofType):
                 # sizeof(local) is syntactically ambiguous until name resolution.
                 if node.type.generic_args or node.type.is_array or node.type.pointer_depth:
                     return False
@@ -1153,6 +1180,8 @@ class PrebuiltStdlib:
             elif not isinstance(
                 node,
                 (
+                    FunctionDecl,
+                    MethodDecl,
                     ast.Param,
                     ast.FieldDecl,
                     ast.EnumValue,
@@ -1238,7 +1267,7 @@ class PrebuiltStdlib:
             own = by_group.get(group, ())
             if group not in self.interfaces and group in prepared and self._complete(own):
                 self.pending_interfaces[group] = prepared[group].btri
-            if not self.scan.reached[group] <= self.stdlib or not self._ordinary(own):
+            if self._require_reachability or not self.scan.reached[group] <= self.stdlib or not self._owns_bodies(own):
                 continue
             linked = self.scan.reached[group] - {group} - self.eligible
             if group not in self.records:
@@ -1247,12 +1276,14 @@ class PrebuiltStdlib:
                     StdlibReachability.mentioned_names(list(own), names)
                 self._mentions[group] = tuple(sorted(names))
             mentions = self._mentions[group]
-            for dep in linked:
-                if dep not in templates:
-                    templates[dep] = self._template_names(by_group.get(dep, ()))
-            if any(not templates[dep].isdisjoint(mentions) for dep in linked):
-                continue
-            self.eligible.add(group)
+            if self._elidable(own):
+                for dep in linked:
+                    if dep not in templates:
+                        templates[dep] = self._template_names(by_group.get(dep, ()))
+                if all(templates[dep].isdisjoint(mentions) for dep in linked):
+                    self.eligible.add(group)
+            # Emit every ordinary owner in full even when it must be analyzed
+            # live. Its importers cannot change the set of methods it supplies.
             for index, decl in enumerate(own):
                 decl.source_file = PrebuiltStdlibSource(decl.source_file)
                 if index == 0:
@@ -1266,10 +1297,11 @@ class PrebuiltStdlib:
             for dep in self.scan.reached[group] - actual.keys():
                 if dep not in prepared:
                     return False
-                rows = ModularCompiler.summaries_for_declarations(self._by_group.get(dep, ()), analyzed)
+                summary = ModularPreparedSummary.prepare(self._by_group.get(dep, ()), analyzed)
+                self.verified_summaries[dep] = summary
                 actual[dep] = ModularGroupRecord(
                     interface_content_hash=prepared[dep].interface_content_hash,
-                    btrs_digest=ModularTextWriter.sha256_bytes(SummaryFile.write(rows)),
+                    btrs_digest=summary.digest,
                     native_digest=self.scan.native_digests.get(dep, ""),
                 )
             key = ModularCompiler.group_analysis_key(self._context, group, self.scan, actual, False, "")
@@ -1310,7 +1342,7 @@ class PrebuiltStdlib:
         for group in scan.topo_order:
             # Bind the entire conditioned source graph before opening a body
             # receipt. Semantic facts are checked separately after analysis.
-            if group in self.stdlib:
+            if not self._require_reachability and group in self.stdlib:
                 deps = sorted(scan.outgoing[group] - {group})
                 if all(dep in self._inputs for dep in deps):
                     self._inputs[group] = ProgramInterface.cache_key(
@@ -1374,7 +1406,12 @@ class PrebuiltStdlib:
                         input_path,
                     )
                 )
-                if not markers or len(summaries) != len(markers) or not self._ordinary(decls):
+                if (
+                    not markers
+                    or len(summaries) != len(markers)
+                    or not self._owns_bodies(decls)
+                    or not self._elidable(decls)
+                ):
                     continue
             except ValueError, OSError, RecursionError, OverflowError:
                 continue
@@ -1529,6 +1566,8 @@ class ModularCompiler:
         native_defines: Sequence[tuple[str, str]],
         dsp_only_roots: Sequence[tuple[str, str]],
         stdlib_archive_digest: str = "",
+        *,
+        require_reachability: bool = False,
     ) -> str:
         h = hashlib.sha256(b"btrc-modular-context-v1\n")
         base_ctx = ModuleUnitCompiler._cache_context(options, target, native_defines, stdlib_archive_digest)
@@ -1546,6 +1585,8 @@ class ModularCompiler:
         for k in dsp_keys:
             ModuleUnitCompiler._append_key_field(h, k)
             ModuleUnitCompiler._append_key_field(h, dsp_map[k])
+        if require_reachability:
+            ModuleUnitCompiler._append_key_field(h, "stdlib-source-reachability")
         return h.hexdigest()
 
     @staticmethod
@@ -1724,6 +1765,7 @@ class ModularCompiler:
         source: ResolvedSource,
         line_numbers: GroupLineNumbers,
         prepared: ModularPreparedInterface | None = None,
+        summary: ModularPreparedSummary | None = None,
     ) -> tuple[ModularGroupRecord, str, bytes, bytes]:
         rec = ModularGroupRecord(group=group, source_digest=source_digest, native_digest=native_digest)
         if prepared is None:
@@ -1733,9 +1775,10 @@ class ModularCompiler:
         rec.interface_content_hash = prepared.interface_content_hash
         btri = prepared.btri
         rec.btri_digest = prepared.btri_digest
-        sum_entries = cls.summaries_for_declarations(declarations, analyzed)
-        btrs = SummaryFile.write(sum_entries)
-        rec.btrs_digest = ModularTextWriter.sha256_bytes(btrs)
+        if summary is None:
+            summary = ModularPreparedSummary.prepare(declarations, analyzed)
+        btrs = summary.btrs
+        rec.btrs_digest = summary.digest
         rec.needs_foreign_bodies = cls.declarations_need_foreign_bodies(declarations)
         rec.has_realtime_safe = False
         unreached = analyzed.unreached_stdlib_bodies
@@ -2072,6 +2115,7 @@ class ModularCompiler:
                 source,
                 scan.line_numbers,
                 prepared=prepared_interfaces.get(grp) if prepared_interfaces is not None else None,
+                summary=prebuilt.verified_summaries.get(grp) if prebuilt is not None else None,
             )
             if not rec.needs_foreign_bodies and rec.has_realtime_safe:
                 if "" in groups_with_native_invoc or any(dep in groups_with_native_invoc for dep in scan.reached[grp]):

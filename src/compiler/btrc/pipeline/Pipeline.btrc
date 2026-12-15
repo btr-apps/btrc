@@ -1127,11 +1127,19 @@ class CompilerPipeline {
 		IBtrccArtifactCache? store = self.moduleUnitStore;
 		ModularCompiler? modular = null;
 		string modularContext = "";
+		/* Auxiliary selection sees retained runtime helpers before the linker
+		 * drops unused functions. Keep source reachability on those targets. */
+		bool requireReachability = false;
+		if (moduleUnitsActive && options.runDce && !options.stdlibStrict) {
+			for item in packages.linkPlan.declarations {
+				if (item.auxiliary != null && item.selectedFor(packages.linkPlan.target)) { requireReachability = true; break; }
+			}
+		}
 		/* After a summary cache miss, reuse the group indexes below and
 		 * publish the generation receipt. Incremental C hits lack that receipt. */
 		if (moduleUnitsActive && options.summariesDir.isEmpty() && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
 			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler);
-			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "");
+			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "", requireReachability);
 			ModularCompileAttempt attempt = modular.tryIncremental(store, modularContext, input, options, natives, null, gpuPayloads);
 			if (attempt.handled && attempt.result != null) {
 				return attempt.result;
@@ -1143,7 +1151,7 @@ class CompilerPipeline {
 		}
 		PrebuiltStdlib? prebuilt = null;
 		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
-			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory());
+			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), requireReachability);
 			if (modular != null && store != null) {
 				prebuilt.prepare(store, modularContext, allowPrebuilt);
 			}

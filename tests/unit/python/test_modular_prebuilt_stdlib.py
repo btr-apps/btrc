@@ -7,12 +7,16 @@ import pytest
 
 from src.compiler.python.analyzer.analyzer import SemanticAnalyzer
 from src.compiler.python.application.compiler import Compiler
-from src.compiler.python.application.modular import ModularGroupRecord, PrebuiltStdlib
+from src.compiler.python.application.modular import ModularCompiler, ModularGroupRecord, PrebuiltStdlib
+from src.compiler.python.application.pipeline import CompilationPipeline
 from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.frontend import stage
+from src.compiler.python.frontend.sources import StdlibRepository
 from src.compiler.python.lexer.lexer import Lexer
 from tests.harness.module_records import RecordingCache
 from tests.harness.native import NativeBindingPackage
+from tests.unit.python import test_modular_headers
+from tests.unit.python.test_auxiliary_executables import compiler_environment
 from tests.unit.python.test_modular_headers import _run_compile
 
 
@@ -104,7 +108,7 @@ def test_prebuilt_instance_methods_and_template_interfaces_with_effect_checks(
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
-def test_prebuilt_cross_group_names_preserve_dependencies_and_reject_stale_summaries(
+def test_prebuilt_cross_group_body_reuse_preserves_live_template_demand(
     frontend: str, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
     def build(name: str, app: str, cache: str, extra: str = ""):
@@ -125,21 +129,99 @@ def test_prebuilt_cross_group_names_preserve_dependencies_and_reject_stale_summa
     log, reused = build("consumer", "second", "shared")
     assert "prebuilt-stdlib=1" in log, log
     assert any("UTF8_width(" in unit for unit in reused[0].values())
-    assert not any("UTF8_previousWord(" in unit for unit in reused[0].values())
+    provider = next(unit for unit in reused[0].values() if "UTF8_previousWord(" in unit)
+    assert "Strings_split(" in provider
     _, clean = build("clean", "second", "fresh")
     assert reused == clean
 
-    # The imports and stdlib sources match. This app reaches another method
-    # in UTF8's group, changing the summary that UIText was checked against.
+    # A new direct call to the provider leaves its full body set and summary
+    # intact. Strings.split still contributes its demand for Vector<string>.
     extra = ' + UTF8.previousWord("word", 4, 4)'
-    log, fallback = build("stale", "third", "shared", extra)
-    assert "prebuilt-stdlib-miss=dependency" in log, log
-    assert "prebuilt-stdlib=" not in log, log
-    assert any("UTF8_previousWord(" in unit for unit in fallback[0].values())
-    _, clean = build("clean-stale", "third", "fresh-stale", extra)
-    assert fallback == clean
-    log, _ = build("refreshed", "fourth", "shared", extra)
+    log, extended = build("extended", "third", "shared", extra)
     assert "prebuilt-stdlib=1" in log, log
+    assert provider in extended[0].values()
+    _, clean = build("clean-extended", "third", "fresh-extended", extra)
+    assert extended == clean
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_mixed_owner_rechecks_one_summary_and_rejects_stale_dependents(
+    frontend: str, request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = tmp_path / "src" / "stdlib"
+    library.mkdir(parents=True)
+    if frontend == "btrcc":
+        compiler_environment(library)
+        monkeypatch.setattr(test_modular_headers, "ROOT", tmp_path)
+    (library / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = ["Left", "Right", "Mixed"]\n'
+    )
+    mixed = library / "Mixed.btrc"
+    mixed.write_text(
+        "class Cell<T> { public T item; public Cell(T item) { self.item = item; } }\n"
+        "class Provider { class int answer() { return 1; } class int extra() { return 2; } }\n"
+    )
+    for name in ("Left", "Right"):
+        (library / f"{name}.btrc").write_text(
+            f"import Library.Mixed;\nclass {name} {{ class int read() {{ return Provider.answer(); }} }}\n"
+        )
+    options = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(tmp_path / "app"), profile=True)
+    shared = RecordingCache()
+
+    def build(app: str, cache: RecordingCache, extra: str = ""):
+        entry = tmp_path / f"{app}.btrc"
+        entry.write_text(
+            "import Library.Left;\nimport Library.Right;\nimport Library.Mixed;\n"
+            f"int main() {{ return Left.read() + Right.read() - 2{extra}; }}\n"
+        )
+        if frontend == "btrcc":
+            store = "shared" if cache is shared else f"clean-{app}"
+            proc, units, headers, primary = _run_compile(
+                frontend, request, tmp_path, entry.name, tmp_path / f"{app}-{store}", tmp_path / store, ["--no-stdlib"]
+            )
+            assert proc.returncode == 0, proc.stderr
+            return proc.stderr, (primary, tuple(units.values()), headers, tuple(units))
+        pipeline = CompilationPipeline(frontend=stage.FrontendStage(StdlibRepository(directory=str(library))))
+        result = Compiler(pipeline, cache).compile(entry.read_text(), str(entry), options)
+        assert result.successful, (result.failure, result.diagnostics)
+        return "\n".join(result.profile), (result.c_source, result.c_units, result.c_headers, result.native_plan)
+
+    build("Seed", shared)
+    summaries = ModularCompiler.summaries_for_declarations
+    providers = []
+
+    def count_summaries(declarations, analyzed):
+        if any(getattr(decl, "name", None) == "Provider" for decl in declarations):
+            providers.append("Provider")
+        return summaries(declarations, analyzed)
+
+    with monkeypatch.context() as checks:
+        checks.setattr(ModularCompiler, "summaries_for_declarations", staticmethod(count_summaries))
+        profile, result = build("Reused", shared)
+    assert "prebuilt-stdlib=2" in profile
+    if frontend == "python":
+        assert providers == ["Provider"]
+    assert not any("Provider_extra(" in unit for unit in result[1])
+
+    # Mixed owns a template. Its ordinary class still follows demand, and
+    # either importer must discard a receipt checked against the old summary.
+    extra = " + Provider.extra() - 2"
+    profile, fallback = build("Extended", shared, extra)
+    assert "prebuilt-stdlib-miss=dependency" in profile
+    assert "prebuilt-stdlib=" not in profile
+    assert any("Provider_extra(" in unit for unit in fallback[1])
+    _, clean = build("Extended", RecordingCache(), extra)
+    assert fallback == clean
+    profile, _ = build("Refreshed", shared, extra)
+    assert "prebuilt-stdlib=2" in profile
+
+    # Even a body-only edit of a transitive input rejects the receipt before
+    # entering analysis. The updated source must produce the clean bytes.
+    mixed.write_text(mixed.read_text().replace("return 1;", "return 3;"))
+    profile, changed = build("Changed", shared, extra)
+    assert "prebuilt-stdlib" not in profile
+    _, clean = build("Changed", RecordingCache(), extra)
+    assert changed == clean
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

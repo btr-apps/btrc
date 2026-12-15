@@ -761,6 +761,19 @@ class ModularInterfaceSummary {
 	}
 }
 
+/// One owner's interface and summary, reused when publishing the generation.
+class ModularPreparedSummary {
+	public ModularInterfaceSummary iface;
+	public Bytes btrs;
+	public string digest;
+
+	public ModularPreparedSummary(Vector<Node> declarations, Analyzed analyzed) {
+		self.iface = ModularCompiler.computeGroupInterface(declarations);
+		self.btrs = SummaryFile.write(ModularCompiler.summariesForDeclarations(declarations, analyzed));
+		self.digest = BtrccFastDigest.digestBytes(self.btrs);
+	}
+}
+
 /// Persisted record, header, BTRI bytes, and BTRS bytes produced for one analyzed group.
 class ModularBuiltGroup {
 	public ModularGroupRecord record;
@@ -1072,10 +1085,12 @@ class PrebuiltStdlib {
 	public Map<string, bool> loaded = {};
 	public Map<Node, Vector<string>> independent = {};
 	private Map<string, bool> stdlib = {};
+	private bool requireReachability;
 	private Map<string, string> inputs = {};
 	private Map<string, string> analysisKeys = {};
 	private Map<string, Vector<string>> mentions = {};
 	private Map<string, Vector<Node>> byGroup = {};
+	public Map<string, ModularPreparedSummary> verifiedSummaries = {};
 	private Map<string, bool> candidates = {};
 	private Map<string, bool> eligible = {};
 	public Map<string, Vector<Node>> completeInterfaces = {};
@@ -1090,7 +1105,8 @@ class PrebuiltStdlib {
 	private Map<string, bool> diverges = {};
 	private Map<string, Vector<int>> borrow = {};
 
-	public PrebuiltStdlib(FeResolvedSource resolved, HostedAbiRepository hostedAbi, string root, string directory) {
+	public PrebuiltStdlib(FeResolvedSource resolved, HostedAbiRepository hostedAbi, string root, string directory, bool requireReachability = false) {
+		self.requireReachability = requireReachability;
 		self.scan = ModularGroupScan(resolved, resolved.nativeModuleDigests);
 		for group in self.scan.topoOrder {
 			Vector<string> files = self.scan.filesByGroup.get(group);
@@ -1127,30 +1143,43 @@ class PrebuiltStdlib {
 		return decls.length > 0;
 	}
 
-	/* A closed group must have no dispatch, synthesized bodies, reads of
-	 * foreign bodies or implicit generic demands hidden by body elision. */
-	private class bool ordinary(Vector<Node> decls) {
+	/* Groups that define templates can acquire instance fragments in a
+	 * later app. Concrete users of imported templates can own all their
+	 * bodies, but those bodies still need live analysis. */
+	private class bool ownsBodies(Vector<Node> decls) {
+		bool hasBody = false;
+		for decl in decls {
+			if (decl.kind == NK_IMPORT_DECL || decl.kind == NK_ENUM_DECL || decl.kind == NK_STRUCT_DECL) { continue; }
+			if (decl.kind == NK_CLASS_DECL) {
+				if (decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.isAbstract) { return false; }
+			} else if (decl.kind != NK_FUNCTION_DECL) { return false; }
+			Vector<Node> members = decl.kind == NK_CLASS_DECL ? decl.members() : [decl];
+			for member in members {
+				if (member.kind == NK_FIELD_DECL) { continue; }
+				if (member.kind == NK_METHOD_DECL && (member.genericParams().length > 0 || member.genericValueParams().length > 0 || member.isAbstract || member.isOverride)) { return false; }
+				if ((member.kind != NK_METHOD_DECL && member.kind != NK_FUNCTION_DECL) || member.bodyNode == null || member.gpu != null || !member.dspMode.isEmpty() || member.decorators().length > 0 || member.isRealtime || member.isUi || member.name == "main" || member.name == "btrc_main" || member.name == "__del__") { return false; }
+				hasBody = true;
+			}
+		}
+		return hasBody && !ModularCompiler.declarationsNeedForeignBodies(decls);
+	}
+
+	/* A complete owner must not hide dispatch, synthesized bodies or
+	 * implicit generic demands behind an elided body. */
+	private class bool elidable(Vector<Node> decls) {
 		Vector<Node> pending = [];
 		Map<string, bool> localTypes = {};
-		bool hasBody = false;
 		for decl in decls {
 			if (decl.kind == NK_IMPORT_DECL) { continue; }
 			if (decl.kind == NK_CLASS_DECL) {
-				if (decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.mustClose || decl.isAbstract) { return false; }
+				if (decl.mustClose) { return false; }
 				localTypes.put(decl.name, true);
 				for member in decl.members() {
-					if (member.kind == NK_FIELD_DECL) {
-						if (member.isWeak || member.isState || member.isPrivateStatic || member.access == "class" || member.decorators().length > 0) { return false; }
-						pending.push(member);
-						continue;
-					}
-					if (member.kind != NK_METHOD_DECL || member.genericParams().length > 0 || member.genericValueParams().length > 0 || member.isAbstract || member.isOverride) { return false; }
+					if (member.kind == NK_FIELD_DECL && (member.isWeak || member.isState || member.isPrivateStatic || member.access == "class" || member.decorators().length > 0)) { return false; }
 					pending.push(member);
-					hasBody = true;
 				}
 			} else if (decl.kind == NK_FUNCTION_DECL) {
 				pending.push(decl);
-				hasBody = true;
 			} else if (decl.kind == NK_ENUM_DECL && decl.decorators().length == 0) {
 				localTypes.put(decl.name, true);
 				for item in decl.values() { pending.push(item); }
@@ -1158,13 +1187,14 @@ class PrebuiltStdlib {
 				return false;
 			}
 		}
-		if (!hasBody || ModularCompiler.declarationsNeedForeignBodies(decls)) { return false; }
 		while (pending.length > 0) {
 			Node node = pending.pop();
 			int k = node.kind;
 			if (k == NK_FUNCTION_DECL || k == NK_METHOD_DECL) {
-				if (node.bodyNode == null || node.gpu != null || !node.dspMode.isEmpty() || node.decorators().length > 0 || node.isRealtime || node.isUi || node.name == "main" || node.name == "btrc_main" || node.name == "__del__") { return false; }
-			} else if (k == NK_SIZEOF_TYPE) {
+				AstStructure.children(node, pending);
+				continue;
+			}
+			if (k == NK_SIZEOF_TYPE) {
 				/* sizeof(local) is syntactically ambiguous until name resolution. */
 				if (node.type.genericArgs().length > 0 || node.type.isArray || node.type.pointerDepth > 0) { return false; }
 				continue;
@@ -1220,7 +1250,7 @@ class PrebuiltStdlib {
 				/* Preserve syntax before analysis rewrites templates in place. */
 				self.pendingInterfaces.put(group, InterfaceFile.write(own, ModuleUnitInterfaceSummary(), self.scan.lineNumbers, true));
 			}
-			if (!PrebuiltStdlib.ordinary(own)) { continue; }
+			if (self.requireReachability || !PrebuiltStdlib.ownsBodies(own)) { continue; }
 			Vector<string> linked = [];
 			bool valid = true;
 			for dep in self.scan.reached.get(group).keys() {
@@ -1238,13 +1268,15 @@ class PrebuiltStdlib {
 				self.mentions.put(group, sorted);
 			}
 			Vector<string> mentioned = self.mentions.get(group);
-			for dep in linked {
-				if (!templates.has(dep)) { templates.put(dep, self.templateNames(dep)); }
-				for name in mentioned { if (templates.get(dep).has(name)) { valid = false; break; } }
-				if (!valid) { break; }
+			if (PrebuiltStdlib.elidable(own)) {
+				for dep in linked {
+					if (!templates.has(dep)) { templates.put(dep, self.templateNames(dep)); }
+					for name in mentioned { if (templates.get(dep).has(name)) { valid = false; break; } }
+					if (!valid) { break; }
+				}
+				if (valid) { self.eligible.put(group, true); }
 			}
-			if (!valid) { continue; }
-			self.eligible.put(group, true);
+			/* A live owner still supplies the same methods to every importer. */
 			for (int i = 0; i < own.length; i++) { self.independent.put(own.get(i), i == 0 ? mentioned : []); }
 		}
 		for group in self.loaded.keys() { if (!self.eligible.has(group)) { return false; } }
@@ -1259,9 +1291,11 @@ class PrebuiltStdlib {
 			for dep in self.scan.reached.get(group).keys() {
 				if (actual.has(dep)) { continue; }
 				Vector<Node> items = self.byGroup.has(dep) ? self.byGroup.get(dep) : [];
+				ModularPreparedSummary summary = ModularPreparedSummary(items, analyzed);
+				self.verifiedSummaries.put(dep, summary);
 				ModularGroupRecord fresh = ModularGroupRecord();
-				fresh.interfaceContentHash = ModularCompiler.computeGroupInterface(items).modularHash;
-				fresh.btrsDigest = BtrccFastDigest.digestBytes(SummaryFile.write(ModularCompiler.summariesForDeclarations(items, analyzed)));
+				fresh.interfaceContentHash = summary.iface.modularHash;
+				fresh.btrsDigest = summary.digest;
 				if (self.scan.nativeDigests.has(dep)) { fresh.nativeDigest = self.scan.nativeDigests.get(dep); }
 				actual.put(dep, fresh);
 			}
@@ -1306,7 +1340,7 @@ class PrebuiltStdlib {
 		Vector<Node> decls = InterfaceIndex(data, self.scan.lineNumbers.merged(group)).decodeAll(markers);
 		Bytes summaries = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btrsKind(), "group:" + group, record.btrsDigest, ModuleUnitInterfaces.maxSnapshotBytes());
 		Vector<CallableSummary> rows = SummaryFile.read(summaries);
-		if (markers.length == 0 || rows.length != markers.length || !PrebuiltStdlib.ordinary(decls)) { return; }
+		if (markers.length == 0 || rows.length != markers.length || !PrebuiltStdlib.ownsBodies(decls) || !PrebuiltStdlib.elidable(decls)) { return; }
 		self.records.put(group, record);
 		self.analysisKeys.put(group, key);
 		self.mentions.put(group, mentioned);
@@ -1335,7 +1369,7 @@ class PrebuiltStdlib {
 		for group in self.scan.topoOrder {
 			/* Bind the conditioned source graph before opening the receipt.
 			 * Verify semantic facts separately once analysis finishes. */
-			if (self.stdlib.has(group)) {
+			if (!self.requireReachability && self.stdlib.has(group)) {
 				Vector<string> deps = self.scan.outgoing.get(group).keys();
 				deps.sort();
 				bool valid = true;
@@ -1446,7 +1480,7 @@ class ModularCompiler {
 	public bool completedNatives() { return self.nativesCompleted; }
 
 	/// Computes the versioned M2 context digest binding all options that shape analysis and emission.
-	class string contextDigest(BtrccOptions options, string target, Map<string, string> nativeDefines, Map<string, string> dspOnlyRoots, string stdlibArchiveDigest) {
+	class string contextDigest(BtrccOptions options, string target, Map<string, string> nativeDefines, Map<string, string> dspOnlyRoots, string stdlibArchiveDigest, bool requireReachability = false) {
 		StringBuilder sb = StringBuilder();
 		sb.append("btrc-modular-context-v1\n");
 		ModuleUnitCompiler.appendKeyField(sb, ModuleUnitCompiler.cacheContext(options, target, nativeDefines, stdlibArchiveDigest));
@@ -1460,6 +1494,7 @@ class ModularCompiler {
 			ModuleUnitCompiler.appendKeyField(sb, k);
 			ModuleUnitCompiler.appendKeyField(sb, dspOnlyRoots.get(k));
 		}
+		if (requireReachability) { ModuleUnitCompiler.appendKeyField(sb, "stdlib-source-reachability"); }
 		return BtrccFastDigest.digest(sb.toString());
 	}
 
@@ -1566,19 +1601,19 @@ class ModularCompiler {
 		return entries;
 	}
 
-	class ModularBuiltGroup buildGroupRecord(string group, string sourceDigest, string nativeDigest, Vector<Node> declarations, Analyzed analyzed, FeResolvedSource resolved, FeSourcePathPolicy paths, GroupLineNumbers lineNumbers) {
+	class ModularBuiltGroup buildGroupRecord(string group, string sourceDigest, string nativeDigest, Vector<Node> declarations, Analyzed analyzed, FeResolvedSource resolved, FeSourcePathPolicy paths, GroupLineNumbers lineNumbers, ModularPreparedSummary? prepared = null) {
 		ModularGroupRecord rec = ModularGroupRecord();
 		rec.group = group;
 		rec.sourceDigest = sourceDigest;
 		rec.nativeDigest = nativeDigest;
-		ModularInterfaceSummary iface = ModularCompiler.computeGroupInterface(declarations);
+		ModularPreparedSummary summary = prepared != null ? prepared : ModularPreparedSummary(declarations, analyzed);
+		ModularInterfaceSummary iface = summary.iface;
 		rec.headerHash = iface.headerHash;
 		rec.interfaceContentHash = iface.modularHash;
 		Bytes btri = InterfaceFile.write(declarations, ModuleUnitInterfaceSummary(), lineNumbers, true);
 		rec.btriDigest = BtrccFastDigest.digestBytes(btri);
-		Vector<CallableSummary> sumEntries = ModularCompiler.summariesForDeclarations(declarations, analyzed);
-		Bytes btrs = SummaryFile.write(sumEntries);
-		rec.btrsDigest = BtrccFastDigest.digestBytes(btrs);
+		Bytes btrs = summary.btrs;
+		rec.btrsDigest = summary.digest;
 		rec.needsForeignBodies = ModularCompiler.declarationsNeedForeignBodies(declarations);
 		rec.hasRealtimeSafe = false;
 		FeDeclarationSymbolExtractor extractor = FeDeclarationSymbolExtractor();
@@ -1708,7 +1743,8 @@ class ModularCompiler {
 			}
 			string srcDigest = scan.sourceDigests.get(grp);
 			string natDigest = scan.nativeDigests.has(grp) ? scan.nativeDigests.get(grp) : "";
-			ModularBuiltGroup built = ModularCompiler.buildGroupRecord(grp, srcDigest, natDigest, declsByGroup.get(grp), analyzed, resolved, paths, scan.lineNumbers);
+			ModularPreparedSummary? summary = prebuilt != null && prebuilt.verifiedSummaries.has(grp) ? prebuilt.verifiedSummaries.get(grp) : null;
+			ModularBuiltGroup built = ModularCompiler.buildGroupRecord(grp, srcDigest, natDigest, declsByGroup.get(grp), analyzed, resolved, paths, scan.lineNumbers, summary);
 			ModularGroupRecord rec = built.record;
 			if (!rec.needsForeignBodies && rec.hasRealtimeSafe && scan.reachesInvocation(grp, groupsWithNativeInvoc)) { rec.needsForeignBodies = true; }
 			builtRecords.put(grp, rec);
