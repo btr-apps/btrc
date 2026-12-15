@@ -2853,6 +2853,8 @@ class FeFrontendResolver {
 			if (conditioned.failure != null) { continue; }
 			Map<string, bool> defined = self.cachedDefinedTypeNames(conditioned.text, path);
 			for name in defined.keys() { userNames.put(name, true); }
+			/* A selected provider is an implicit import, as in openFrame. */
+			for implementation in self.importPolicy.providersFor(path) { pendingPaths.push(implementation); }
 			string dir = self.sourcePaths.directoryName(path);
 			for directive in self.cachedDirectives(conditioned.text, path) {
 				if (directive.kind == "btrc_include") {

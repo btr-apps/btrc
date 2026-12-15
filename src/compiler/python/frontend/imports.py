@@ -238,6 +238,7 @@ class ImportResolver:
         source_path: str,
         packages: ResolvedPackages,
         conditionals: SourceConditionals,
+        access: PackageImportPolicy,
         *,
         use_cache: bool = True,
     ) -> tuple[tuple[str, ...], set[str]]:
@@ -263,6 +264,8 @@ class ImportResolver:
                     continue
             conditioned = conditionals.condition(raw, path).text
             user_names.update(self.stdlib.defined_names(conditioned))
+            # A selected provider is an implicit import, as in _open_frame.
+            pending.extend((implementation, None) for implementation in access.provider_for(path))
             for directive in self._directives.scan(
                 conditioned, cache_input=path if (use_cache and explicit_text is None) else None
             ):
@@ -329,12 +332,12 @@ class ImportResolver:
         prelude_paths = self.stdlib.prelude_files()
         if not prelude_paths:
             return []
+        access = PackageImportPolicy(packages.native_plan.target)
         user_files, user_names = self._collect_user_files_and_names(
-            source, source_path, packages, conditionals, use_cache=use_cache
+            source, source_path, packages, conditionals, access, use_cache=use_cache
         )
         if not user_files:
             return []
-        access = PackageImportPolicy(packages.native_plan.target)
         traced: list[tuple[str, str, int]] = []
         for prelude_path in prelude_paths:
             if self._prelude_closure_shadowed(prelude_path, packages, included, user_names, access, conditionals):
