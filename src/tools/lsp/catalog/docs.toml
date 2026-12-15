@@ -42948,6 +42948,11 @@ doc = "Releases the underlying FFT and arena resources; call only after realtime
 
 [[members]]
 type = "StreamingVocalTuner"
+name = "hopSize"
+doc = "Interval between successive pitch estimates in audio frames."
+
+[[members]]
+type = "StreamingVocalTuner"
 name = "latencySamples"
 doc = "Fixed causal plugin delay compensation (PDC) latency in samples."
 
@@ -42955,6 +42960,11 @@ doc = "Fixed causal plugin delay compensation (PDC) latency in samples."
 type = "StreamingVocalTuner"
 name = "params"
 doc = "Returns the current parameter snapshot."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "prepareSampleRate"
+doc = "Reuses the existing storage at a new rate. Changing rate clears the audio history."
 
 [[members]]
 type = "StreamingVocalTuner"
@@ -43048,8 +43058,38 @@ doc = "Returns fixed-semitone pitch-shift parameters with full formant preservat
 
 [[members]]
 type = "StreamingVocalTuners"
+name = "hopSize"
+doc = "Returns the interval between successive pitch estimates in audio frames."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "latencyForRate"
+doc = "Returns the tuner delay in frames for compensation before the audio graph starts."
+
+[[members]]
+type = "StreamingVocalTuners"
 name = "latencySamples"
 doc = "Returns the fixed causal PDC latency in samples."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "nearestScaleMidi"
+doc = "Finds the nearest enabled MIDI note. Equidistant notes resolve downward."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "prepareSampleRate"
+doc = "Changes the sample rate without reallocating the FFT plans or audio rings. Call between blocks on the processing thread, or while the stream is stopped. A rate change clears the audio history and preserves the tuning controls."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "processFrame"
+doc = "Processes one stereo frame. Both channels share one pitch and phase estimate."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "processInterleaved"
+doc = "Processes complete left/right pairs in place. A trailing unpaired sample stays untouched."
 
 [[members]]
 type = "StreamingVocalTuners"

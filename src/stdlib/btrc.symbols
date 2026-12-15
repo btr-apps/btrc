@@ -1,4 +1,4 @@
-btrc-symbols 1 275dad4a-8538903-524
+btrc-symbols 1 653e73bc-8541647-524
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -3102,6 +3102,7 @@ StreamingSamplePosition	Media/Transport/StreamingCache.btrc
 StreamingSource	Media/Transport/StreamingCache.btrc
 StreamingStem	Media/Transport/StreamingClip.btrc
 StreamingStemView	Media/Transport/StreamingClip.btrc
+StreamingVocalFrame	Media/DSP/StreamingVocalTuner.btrc
 StreamingVocalScalePreset	Media/DSP/StreamingVocalTuner.btrc
 StreamingVocalTuner	Media/DSP/StreamingVocalTuner.btrc
 StreamingVocalTunerMode	Media/DSP/StreamingVocalTuner.btrc
