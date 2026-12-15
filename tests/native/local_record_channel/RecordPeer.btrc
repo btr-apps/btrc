@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
 		if (!client.send("body")) { return 27; }
 	}
 	string record = client.receiveWithin(3000);
-	if (record != Strings.repeat("é", 32768) || !client.send(record)) { return 28; }
+	if (record != Strings.repeat("é", 32768) || !client.send(record) || !client.flushWithin(3000)) { return 28; }
 	if (client.receiveWithin(3000) != "next") { return 29; }
 	return client.flush() ? 0 : 30;
 }

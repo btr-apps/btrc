@@ -126,7 +126,7 @@ static inline int btrcIpcPrivateDirectory(const char *path) {
     if (fd < 0) { return 0; }
     struct stat st;
     int ok = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid()
-        && ((st.st_mode & 07777) == 0700 || fchmod(fd, 0700) == 0);
+        && (st.st_mode & 0022) == 0 && ((st.st_mode & 07777) == 0700 || fchmod(fd, 0700) == 0);
     close(fd);
     return ok;
 }
