@@ -264,6 +264,23 @@ int compareBatch() {
 	return 0;
 }
 
+// Seed one nonzero branch while the delay taps still read silence. These
+// operands distinguish rounded products from fused multiply-adds at both sums.
+int ambienceFeedback() {
+	struct RealtimeReverbPlan plan = RealtimeReverb.ambience(48000, 1.0f, 0.5f, 1.0f);
+	plan.damping = 0.8f;
+	plan.gain[0] = 0.9f;
+	var owner = RealtimeReverbProcessor(plan);
+	struct RealtimeReverbState* s = owner.view();
+	s->low[0] = 0.4f;
+	RealtimeReverb.processFrame(s, 0.25f, 0.25f);
+	// low = 0.4 + round(0.8 * -0.4). The two allpasses inject 0.048828125.
+	if (floatBitsToUint(s->low[0]) != 0x3DA3D708u) { return 1; }
+	int first = plan.diffuser[0] + plan.diffuser[1] + plan.diffuser[2] + plan.diffuser[3];
+	if (floatBitsToUint(s->memory[first]) != 0x3D982230u) { return 2; }
+	return 0;
+}
+
 int main() {
 	if (RealtimeReverb.studioControl(0).maximum != 3.0f || RealtimeReverb.studioControl(4).id != "ir_preset") { return 1; }
 	if (RealtimeReverb.studioControl(5).defaultValue != 0.3f) { return 2; }
@@ -274,7 +291,9 @@ int main() {
 	struct RealtimeReverbPlan bounded = RealtimeReverb.studio(768000, REVERB_HALL, 2.2f, 14.0f, 0.35f, 1.0f, hall.diffuser[6], (int)hall.delay[7], hall.preDelay);
 	if (bounded.preDelay != hall.preDelay || bounded.diffuser[6] != hall.diffuser[6] || bounded.delay[7] != hall.delay[7]) { return 5; }
 	if (RealtimeReverb.requiredSamples(bounded) == 0 || !(bounded.gain[7] > hall.gain[7])) { return 6; }
-	int rc = exercise(hall, 2);
+	int rc = ambienceFeedback();
+	if (rc != 0) { return 6 + rc; }
+	rc = exercise(hall, 2);
 	if (rc != 0) { return 10 + rc; }
 	rc = exercise(plate, 1);
 	if (rc != 0) { return 20 + rc; }

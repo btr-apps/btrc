@@ -379,7 +379,8 @@ class RealtimeReverb {
 			int length = s->plan.line[i];
 			float delay = s->plan.delay[i] + s->plan.depth * phase[i];
 			wet[i] = RealtimeReverb.tap(s->memory + base, length, s->cursor[i], s->written, delay, REVERB_AMBIENCE);
-			s->low[i] = dspSanitizeSample(s->low[i] + s->plan.damping * (wet[i] - s->low[i]));
+			float correction = s->plan.damping * (wet[i] - s->low[i]);
+			s->low[i] = dspSanitizeSample(s->low[i] + correction);
 			base += length;
 		}
 		RealtimeEffectMath.butterfly8(s->low, h);
@@ -387,7 +388,10 @@ class RealtimeReverb {
 			int cursor = s->cursor[i];
 			int length = s->plan.line[i];
 			float input = ((i & 1) == 0 ? l : r) * 0.5f;
-			float value = dspSanitizeSample(input + h[i] * (DSP_INV_SQRT8 * s->plan.gain[i]));
+			// Round the matrix return before summing the new excitation. A fused
+			// multiply-add changes each pass through the feedback loop.
+			float feedback = h[i] * (DSP_INV_SQRT8 * s->plan.gain[i]);
+			float value = dspSanitizeSample(input + feedback);
 			s->memory[lineBase + cursor] = clamp(value, -4.0f, 4.0f);
 			s->cursor[i] = cursor + 1 == length ? 0 : cursor + 1;
 			lineBase += length;
