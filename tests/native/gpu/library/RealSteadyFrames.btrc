@@ -25,7 +25,18 @@ void frame(GPUSurfaceRenderer surface, UIGPURenderer renderer, UIRenderCommandBu
 	}
 	commands.image(BoundingBoxes.of(120.0f, 4.0f, 32.0f, 32.0f), image, white);
 	texture.uploadImage(pixels);
-	if (surface.beginFrame(0.0, 0.0, 0.0, 1.0) != GPU_SURFACE_FRAME_READY) { throw surface.error(); }
+	/* An offscreen renderer can still have every frame slot in flight.
+	 * Retry only acquisition, never the upload or command recording. */
+	var state = surface.beginFrame(0.0, 0.0, 0.0, 1.0);
+	if (state == GPU_SURFACE_FRAME_RETRY) {
+		var deadline = MonotonicClock.deadlineAfter(10000LL);
+		while (state == GPU_SURFACE_FRAME_RETRY && MonotonicClock.before(deadline)) {
+			state = surface.beginFrame(0.0, 0.0, 0.0, 1.0);
+		}
+		if (state == GPU_SURFACE_FRAME_RETRY) { throw "Timed out waiting for a free GPU frame slot"; }
+	}
+	if (state == GPU_SURFACE_FRAME_EMPTY) { throw "The offscreen render target is empty"; }
+	if (state != GPU_SURFACE_FRAME_READY) { throw surface.error(); }
 	renderer.render(commands, surface, 1.0f);
 	if (!surface.present()) { throw surface.error(); }
 }
