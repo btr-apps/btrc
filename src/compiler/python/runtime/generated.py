@@ -213,17 +213,19 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_string_registry',
         c_source=(
             '#define __BTRC_STRING_SHARD_COUNT 256\n#define __BTRC_STRING_INLINE_BUCKE'
-            'TS 8\n\ntypedef struct __btrc_string_entry {\n    char* value;\n    size_t r'
-            'eferences;\n    /* Byte length, cached by the first length query of a lon'
-            'g string (0 =\n     * not yet measured). Strings are immutable once publi'
-            'shed, so the cache\n     * never goes stale; it turns every substring, le'
-            'ngth and index query on\n     * a large text from a strlen of the whole t'
-            'ext into a table lookup. */\n    size_t length;\n    struct __btrc_string_'
-            'entry* next;\n} __btrc_string_entry;\n\ntypedef struct __btrc_string_shard '
-            '{\n    __btrc_string_entry** buckets;\n    size_t bucket_count;\n    __btrc'
-            '_string_entry* inline_buckets[__BTRC_STRING_INLINE_BUCKETS];\n} __btrc_st'
-            'ring_shard;\n\nstatic __btrc_string_shard __btrc_string_shards[__BTRC_STRI'
-            'NG_SHARD_COUNT];'
+            'TS 8\n\ntypedef struct __btrc_string_entry {\n    char* value; /* External '
+            'buffer, or NULL when the bytes follow the entry. */\n    size_t reference'
+            's;\n    /* Byte length, cached by the first length query of a long string'
+            ' (0 =\n     * not yet measured). Strings are immutable once published, so'
+            ' the cache\n     * never goes stale; it turns every substring, length and'
+            ' index query on\n     * a large text from a strlen of the whole text into'
+            ' a table lookup. */\n    size_t length;\n    struct __btrc_string_entry* n'
+            'ext;\n} __btrc_string_entry;\n\n#define __BTRC_STRING_DATA(e) ((e)->value ?'
+            ' (e)->value : (char*)((e) + 1))\n\ntypedef struct __btrc_string_shard {\n  '
+            '  __btrc_string_entry** buckets;\n    size_t bucket_count;\n    __btrc_str'
+            'ing_entry* inline_buckets[__BTRC_STRING_INLINE_BUCKETS];\n} __btrc_string'
+            '_shard;\n\nstatic __btrc_string_shard __btrc_string_shards[__BTRC_STRING_S'
+            'HARD_COUNT];'
         ),
         depends_on=(),
         required_headers=(),
@@ -233,16 +235,18 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         realtime_effect='unknown',
         batch_c_source=(
             '#define __BTRC_STRING_SHARD_COUNT 256\n#define __BTRC_STRING_INLINE_BUCKE'
-            'TS 8\n\ntypedef struct __btrc_string_entry {\n    char* value;\n    size_t r'
-            'eferences;\n    /* Byte length, cached by the first length query of a lon'
-            'g string (0 =\n     * not yet measured). Strings are immutable once publi'
-            'shed, so the cache\n     * never goes stale; it turns every substring, le'
-            'ngth and index query on\n     * a large text from a strlen of the whole t'
-            'ext into a table lookup. */\n    size_t length;\n    struct __btrc_string_'
-            'entry* next;\n} __btrc_string_entry;\n\ntypedef struct __btrc_string_shard '
-            '{\n    __btrc_string_entry** buckets;\n    size_t bucket_count;\n    __btrc'
-            '_string_entry* inline_buckets[__BTRC_STRING_INLINE_BUCKETS];\n} __btrc_st'
-            'ring_shard;\n'
+            'TS 8\n\ntypedef struct __btrc_string_entry {\n    char* value; /* External '
+            'buffer, or NULL when the bytes follow the entry. */\n    size_t reference'
+            's;\n    /* Byte length, cached by the first length query of a long string'
+            ' (0 =\n     * not yet measured). Strings are immutable once published, so'
+            ' the cache\n     * never goes stale; it turns every substring, length and'
+            ' index query on\n     * a large text from a strlen of the whole text into'
+            ' a table lookup. */\n    size_t length;\n    struct __btrc_string_entry* n'
+            'ext;\n} __btrc_string_entry;\n\n#define __BTRC_STRING_DATA(e) ((e)->value ?'
+            ' (e)->value : (char*)((e) + 1))\n\ntypedef struct __btrc_string_shard {\n  '
+            '  __btrc_string_entry** buckets;\n    size_t bucket_count;\n    __btrc_str'
+            'ing_entry* inline_buckets[__BTRC_STRING_INLINE_BUCKETS];\n} __btrc_string'
+            '_shard;\n'
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -382,7 +386,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '  __btrc_string_entry** buckets = shard->buckets ? shard->buckets : shar'
             'd->inline_buckets;\n    size_t index = __btrc_string_hash(value, bucket_c'
             'ount);\n    __btrc_string_entry** slot = &buckets[index];\n    while (*slo'
-            't && (*slot)->value != value) slot = &(*slot)->next;\n    return slot;\n}'
+            't && __BTRC_STRING_DATA(*slot) != value) slot = &(*slot)->next;\n    retu'
+            'rn slot;\n}'
         ),
         depends_on=('__btrc_string_registry', '__btrc_string_registry_hash'),
         required_headers=(),
@@ -451,13 +456,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '(capacity, sizeof(__btrc_string_entry*));\n    for (size_t index = 0; ind'
             'ex < old_capacity; index++) {\n        __btrc_string_entry* entry = old_b'
             'uckets[index];\n        while (entry) {\n            __btrc_string_entry* '
-            'next = entry->next;\n            size_t target = __btrc_string_hash(entry'
-            '->value, capacity);\n            entry->next = buckets[target];\n         '
-            '   buckets[target] = entry;\n            entry = next;\n        }\n    }\n  '
-            '  if (old_buckets == shard->inline_buckets) {\n        memset(shard->inli'
-            'ne_buckets, 0, sizeof(shard->inline_buckets));\n    } else {\n        free'
-            '(old_buckets);\n    }\n    shard->buckets = buckets;\n    shard->bucket_cou'
-            'nt = capacity;\n}'
+            'next = entry->next;\n            size_t target = __btrc_string_hash(__BTR'
+            'C_STRING_DATA(entry), capacity);\n            entry->next = buckets[targe'
+            't];\n            buckets[target] = entry;\n            entry = next;\n     '
+            '   }\n    }\n    if (old_buckets == shard->inline_buckets) {\n        memse'
+            't(shard->inline_buckets, 0, sizeof(shard->inline_buckets));\n    } else {'
+            '\n        free(old_buckets);\n    }\n    shard->buckets = buckets;\n    shar'
+            'd->bucket_count = capacity;\n}'
         ),
         depends_on=('__btrc_string_registry', '__btrc_string_registry_hash', '__btrc_safe_calloc'),
         required_headers=(),
@@ -546,36 +551,39 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string_ownership',
         name='__btrc_string_adopt',
         c_source=(
-            'static inline char* __btrc_string_adopt(char* value) {\n    if (!value) r'
-            'eturn NULL;\n    __btrc_string_entry* candidate = (__btrc_string_entry*)\n'
-            '        __btrc_safe_realloc(NULL, sizeof(__btrc_string_entry));\n    cand'
+            'static inline char* __btrc_register_string(char* value, size_t storage) '
+            '{\n    __btrc_string_entry* candidate = (__btrc_string_entry*)\n        __'
+            'btrc_safe_realloc(NULL, sizeof(__btrc_string_entry) + storage);\n    cand'
             'idate->value = value;\n    candidate->references = 1;\n    candidate->leng'
-            'th = 0;\n    candidate->next = NULL;\n\n    size_t shard_index = __btrc_str'
-            'ing_shard_index(value);\n    __btrc_string_shard* shard = &__btrc_string_'
-            'shards[shard_index];\n    __btrc_string_shard_acquire(shard_index);\n    _'
-            '_btrc_string_entry** slot = __btrc_string_slot(value);\n    if (*slot) {\n'
-            '        __btrc_string_shard_release(shard_index);\n        free(candidate'
-            ');\n        return value;\n    }\n    size_t bucket_count = shard->buckets '
-            '? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;\n    size_t count ='
-            ' __BTRC_STR_LOAD(\n        &__btrc_string_shard_locks[shard_index].count,'
-            ' memory_order_relaxed);\n    if (count >= bucket_count - bucket_count / 4'
-            ') {\n        if (bucket_count > SIZE_MAX / 2) {\n            __btrc_string'
-            '_shard_release(shard_index);\n            fprintf(stderr, "btrc: string r'
-            'egistry overflow\\n");\n            exit(1);\n        }\n        __btrc_stri'
-            'ng_shard_resize(shard_index, bucket_count * 2);\n        slot = __btrc_st'
-            'ring_slot(value);\n    }\n    candidate->next = *slot;\n    *slot = candida'
-            'te;\n    uintptr_t addr = (uintptr_t)(const void*)value;\n    uintptr_t in'
-            'v = ~addr;\n    uintptr_t cur_max = atomic_load_explicit(&__btrc_string_a'
-            'ddr_bounds[0], memory_order_relaxed);\n    while (addr > cur_max && !atom'
-            'ic_compare_exchange_weak_explicit(\n            &__btrc_string_addr_bound'
-            's[0], &cur_max, addr,\n            memory_order_release, memory_order_rel'
-            'axed)) {}\n    uintptr_t cur_inv = atomic_load_explicit(&__btrc_string_ad'
-            'dr_bounds[1], memory_order_relaxed);\n    while (inv > cur_inv && !atomic'
-            '_compare_exchange_weak_explicit(\n            &__btrc_string_addr_bounds['
-            '1], &cur_inv, inv,\n            memory_order_release, memory_order_relaxe'
-            'd)) {}\n    __BTRC_STR_STORE(\n        &__btrc_string_shard_locks[shard_in'
-            'dex].count, count + 1, memory_order_release);\n    __btrc_string_shard_re'
-            'lease(shard_index);\n    return value;\n}'
+            'th = 0;\n    if (storage) {\n        value = __BTRC_STRING_DATA(candidate)'
+            ";\n        value[storage - 1] = '\\0';\n    }\n\n    size_t shard_index = __b"
+            'trc_string_shard_index(value);\n    __btrc_string_shard* shard = &__btrc_'
+            'string_shards[shard_index];\n    __btrc_string_shard_acquire(shard_index)'
+            ';\n    __btrc_string_entry** slot = __btrc_string_slot(value);\n    if (!s'
+            'torage && *slot) {\n        __btrc_string_shard_release(shard_index);\n   '
+            '     free(candidate);\n        return value;\n    }\n    size_t bucket_coun'
+            't = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;'
+            '\n    size_t count = __BTRC_STR_LOAD(\n        &__btrc_string_shard_locks['
+            'shard_index].count, memory_order_relaxed);\n    if (count >= bucket_count'
+            ' - bucket_count / 4) {\n        if (bucket_count > SIZE_MAX / 2) {\n      '
+            '      __btrc_string_shard_release(shard_index);\n            fprintf(stde'
+            'rr, "btrc: string registry overflow\\n");\n            exit(1);\n        }\n'
+            '        __btrc_string_shard_resize(shard_index, bucket_count * 2);\n     '
+            '   slot = __btrc_string_slot(value);\n    }\n    candidate->next = *slot;\n'
+            '    *slot = candidate;\n    uintptr_t addr = (uintptr_t)(const void*)valu'
+            'e;\n    uintptr_t inv = ~addr;\n    uintptr_t cur_max = atomic_load_explic'
+            'it(&__btrc_string_addr_bounds[0], memory_order_relaxed);\n    while (addr'
+            ' > cur_max && !atomic_compare_exchange_weak_explicit(\n            &__btr'
+            'c_string_addr_bounds[0], &cur_max, addr,\n            memory_order_releas'
+            'e, memory_order_relaxed)) {}\n    uintptr_t cur_inv = atomic_load_explici'
+            't(&__btrc_string_addr_bounds[1], memory_order_relaxed);\n    while (inv >'
+            ' cur_inv && !atomic_compare_exchange_weak_explicit(\n            &__btrc_'
+            'string_addr_bounds[1], &cur_inv, inv,\n            memory_order_release, '
+            'memory_order_relaxed)) {}\n    __BTRC_STR_STORE(\n        &__btrc_string_s'
+            'hard_locks[shard_index].count, count + 1, memory_order_release);\n    __b'
+            'trc_string_shard_release(shard_index);\n    return value;\n}\nstatic inline'
+            ' char* __btrc_string_adopt(char* value) {\n    return value ? __btrc_regi'
+            'ster_string(value, 0) : NULL;\n}'
         ),
         depends_on=('__btrc_string_registry_resize', '__btrc_string_registry_slot', '__btrc_string_registry_lock', '__btrc_string_registry_count', '__btrc_safe_realloc'),
         required_headers=(),
@@ -593,30 +601,33 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'len);\n}'
         ),
         single_threaded_c_source=(
-            'static inline char* __btrc_string_adopt(char* value) {\n    if (!value) r'
-            'eturn NULL;\n    __btrc_string_entry* candidate = (__btrc_string_entry*)\n'
-            '        __btrc_safe_realloc(NULL, sizeof(__btrc_string_entry));\n    cand'
+            'static inline char* __btrc_register_string(char* value, size_t storage) '
+            '{\n    __btrc_string_entry* candidate = (__btrc_string_entry*)\n        __'
+            'btrc_safe_realloc(NULL, sizeof(__btrc_string_entry) + storage);\n    cand'
             'idate->value = value;\n    candidate->references = 1;\n    candidate->leng'
-            'th = 0;\n    candidate->next = NULL;\n\n    size_t shard_index = __btrc_str'
-            'ing_shard_index(value);\n    __btrc_string_shard* shard = &__btrc_string_'
-            'shards[shard_index];\n    __btrc_string_shard_acquire(shard_index);\n    _'
-            '_btrc_string_entry** slot = __btrc_string_slot(value);\n    if (*slot) {\n'
-            '        __btrc_string_shard_release(shard_index);\n        free(candidate'
-            ');\n        return value;\n    }\n    size_t bucket_count = shard->buckets '
-            '? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;\n    size_t count ='
-            ' __BTRC_STR_LOAD(\n        &__btrc_string_shard_locks[shard_index].count,'
-            ' memory_order_relaxed);\n    if (count >= bucket_count - bucket_count / 4'
-            ') {\n        if (bucket_count > SIZE_MAX / 2) {\n            __btrc_string'
-            '_shard_release(shard_index);\n            fprintf(stderr, "btrc: string r'
-            'egistry overflow\\n");\n            exit(1);\n        }\n        __btrc_stri'
-            'ng_shard_resize(shard_index, bucket_count * 2);\n        slot = __btrc_st'
-            'ring_slot(value);\n    }\n    candidate->next = *slot;\n    *slot = candida'
-            'te;\n    uintptr_t addr = (uintptr_t)(const void*)value;\n    uintptr_t in'
-            'v = ~addr;\n    if (addr > __btrc_string_addr_bounds[0]) __btrc_string_ad'
-            'dr_bounds[0] = addr;\n    if (inv > __btrc_string_addr_bounds[1]) __btrc_'
-            'string_addr_bounds[1] = inv;\n    __BTRC_STR_STORE(\n        &__btrc_strin'
-            'g_shard_locks[shard_index].count, count + 1, memory_order_release);\n    '
-            '__btrc_string_shard_release(shard_index);\n    return value;\n}'
+            'th = 0;\n    if (storage) {\n        value = __BTRC_STRING_DATA(candidate)'
+            ";\n        value[storage - 1] = '\\0';\n    }\n\n    size_t shard_index = __b"
+            'trc_string_shard_index(value);\n    __btrc_string_shard* shard = &__btrc_'
+            'string_shards[shard_index];\n    __btrc_string_shard_acquire(shard_index)'
+            ';\n    __btrc_string_entry** slot = __btrc_string_slot(value);\n    if (!s'
+            'torage && *slot) {\n        __btrc_string_shard_release(shard_index);\n   '
+            '     free(candidate);\n        return value;\n    }\n    size_t bucket_coun'
+            't = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;'
+            '\n    size_t count = __BTRC_STR_LOAD(\n        &__btrc_string_shard_locks['
+            'shard_index].count, memory_order_relaxed);\n    if (count >= bucket_count'
+            ' - bucket_count / 4) {\n        if (bucket_count > SIZE_MAX / 2) {\n      '
+            '      __btrc_string_shard_release(shard_index);\n            fprintf(stde'
+            'rr, "btrc: string registry overflow\\n");\n            exit(1);\n        }\n'
+            '        __btrc_string_shard_resize(shard_index, bucket_count * 2);\n     '
+            '   slot = __btrc_string_slot(value);\n    }\n    candidate->next = *slot;\n'
+            '    *slot = candidate;\n    uintptr_t addr = (uintptr_t)(const void*)valu'
+            'e;\n    uintptr_t inv = ~addr;\n    if (addr > __btrc_string_addr_bounds[0'
+            ']) __btrc_string_addr_bounds[0] = addr;\n    if (inv > __btrc_string_addr'
+            '_bounds[1]) __btrc_string_addr_bounds[1] = inv;\n    __BTRC_STR_STORE(\n  '
+            '      &__btrc_string_shard_locks[shard_index].count, count + 1, memory_o'
+            'rder_release);\n    __btrc_string_shard_release(shard_index);\n    return '
+            'value;\n}\nstatic inline char* __btrc_string_adopt(char* value) {\n    retu'
+            'rn value ? __btrc_register_string(value, 0) : NULL;\n}'
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -678,8 +689,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'etired_buckets = shard->buckets;\n            shard->buckets = NULL;\n    '
             '        shard->bucket_count = 0;\n            memset(shard->inline_bucket'
             's, 0, sizeof(shard->inline_buckets));\n        }\n    }\n    __btrc_string_'
-            'shard_release(shard_index);\n    if (removed) {\n        free(removed->val'
-            'ue);\n        free(removed);\n    }\n    free(retired_buckets);\n}'
+            'shard_release(shard_index);\n    if (removed) {\n        if (removed->valu'
+            'e) free(removed->value);\n        free(removed);\n    }\n    free(retired_b'
+            'uckets);\n}'
         ),
         depends_on=('__btrc_string_registry_slot', '__btrc_string_registry_lock', '__btrc_string_registry_count'),
         required_headers=(),
@@ -811,18 +823,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             'static inline char* __btrc_string_alloc(int length) {\n    if (length < 0'
             ') {\n        fprintf(stderr, "btrc: negative string allocation\\n"); exit('
-            '1);\n    }\n    char* result = (char*)__btrc_safe_realloc(\n        NULL, ('
-            "size_t)length + 1);\n    result[length] = '\\0';\n    char* adopted = __btr"
-            'c_string_adopt(result);\n    if (!adopted) {\n        fprintf(stderr, "btr'
-            'c: string allocation adoption failed\\n"); exit(1);\n    }\n    /* Generate'
-            'd code indexes strings behind length checks the C compiler\n     * cannot'
-            ' see. Once this helper is inlined, GCC 16 follows the path where\n     * '
-            'the string is empty to the one-byte allocation above and reports the\n   '
-            '  * index as past it (-Warray-bounds), which -Werror makes a failed buil'
-            "d.\n     * Returning through a volatile slot hides the allocation's size;"
-            ' an\n     * integer round trip does not, since GCC folds it back to the p'
-            "ointer.\n     * The fast runtime's slab strings carry no size GCC can see"
-            '. */\n    char* volatile unsized = adopted;\n    return unsized;\n}'
+            '1);\n    }\n    /* A single block holds both the registry entry and the by'
+            'tes. Keep\n     * the volatile handoff so GCC 16 cannot misdiagnose index'
+            'ing a\n     * variable-length result as indexing an empty string. */\n    '
+            '(void)__btrc_string_adopt;\n    char* volatile unsized = __btrc_register_'
+            'string(NULL, (size_t)length + 1);\n    return unsized;\n}'
         ),
         depends_on=('__btrc_safe_realloc', '__btrc_string_adopt'),
         required_headers=(),
@@ -966,23 +971,24 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_replace',
         c_source=(
             'static inline char* __btrc_replace(const char* s, const char* old, const'
-            ' char* rep) {\n    if (!s) return __btrc_string_alloc(0);\n    if (!old ||'
-            ' !old[0]) return __btrc_strdup(s);\n    if (!rep) rep = "";\n    int slen '
-            '= __btrc_string_length(s);\n    int oldlen = __btrc_string_length(old);\n '
-            '   int replen = __btrc_string_length(rep);\n    int matches = 0;\n    cons'
-            't char* scan = s;\n    while ((scan = strstr(scan, old)) != NULL) { match'
-            'es++; scan += oldlen; }\n    long long total = (long long)slen\n        + '
-            '(long long)matches * ((long long)replen - (long long)oldlen);\n    if (to'
-            'tal < 0 || total > INT_MAX) {\n        fprintf(stderr, "btrc: string repl'
-            'ace overflow\\n"); exit(1);\n    }\n    char* result = __btrc_string_alloc('
-            '(int)total);\n    const char* input = s;\n    char* output = result;\n    c'
-            'onst char* found;\n    while ((found = strstr(input, old)) != NULL) {\n   '
-            '     size_t prefix = (size_t)(found - input);\n        memcpy(output, inp'
-            'ut, prefix); output += prefix;\n        memcpy(output, rep, (size_t)reple'
-            'n); output += replen;\n        input = found + oldlen;\n    }\n    memcpy(o'
-            'utput, input, strlen(input));\n    return result;\n}'
+            ' char* rep) {\n    if (!s) return __btrc_string_alloc(0);\n    int slen = '
+            '__btrc_string_length(s);\n    if (!old || !old[0]) {\n        char* copy ='
+            ' __btrc_string_alloc(slen);\n        memcpy(copy, s, (size_t)slen);\n     '
+            '   return copy;\n    }\n    if (!rep) rep = "";\n    int oldlen = __btrc_st'
+            'ring_length(old);\n    int replen = __btrc_string_length(rep);\n    int ma'
+            'tches = 0;\n    const char* scan = s;\n    while ((scan = strstr(scan, old'
+            ')) != NULL) { matches++; scan += oldlen; }\n    long long total = (long l'
+            'ong)slen\n        + (long long)matches * ((long long)replen - (long long)'
+            'oldlen);\n    if (total < 0 || total > INT_MAX) {\n        fprintf(stderr,'
+            ' "btrc: string replace overflow\\n"); exit(1);\n    }\n    char* result = _'
+            '_btrc_string_alloc((int)total);\n    const char* input = s;\n    char* out'
+            'put = result;\n    const char* found;\n    while ((found = strstr(input, o'
+            'ld)) != NULL) {\n        size_t prefix = (size_t)(found - input);\n       '
+            ' memcpy(output, input, prefix); output += prefix;\n        memcpy(output,'
+            ' rep, (size_t)replen); output += replen;\n        input = found + oldlen;'
+            '\n    }\n    memcpy(output, input, strlen(input));\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_strdup'),
+        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1061,15 +1067,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_removePrefix',
         c_source=(
             'static inline char* __btrc_removePrefix(const char* s, const char* prefi'
-            'x) {\n    if (!s) return __btrc_string_alloc(0);\n    if (!prefix) return '
-            '__btrc_strdup(s);\n    int slen = __btrc_string_length(s);\n    int plen ='
-            ' __btrc_string_length(prefix);\n    if (plen <= slen && memcmp(s, prefix,'
-            ' (size_t)plen) == 0) {\n        int length = slen - plen;\n        char* r'
-            'esult = __btrc_string_alloc(length);\n        memcpy(result, s + plen, (s'
-            'ize_t)length);\n        return result;\n    }\n    return __btrc_strdup(s);'
-            '\n}'
+            'x) {\n    if (!s) return __btrc_string_alloc(0);\n    int slen = __btrc_st'
+            'ring_length(s);\n    int plen = __btrc_string_length(prefix);\n    if (!pr'
+            'efix || plen > slen || memcmp(s, prefix, (size_t)plen) != 0) plen = 0;\n '
+            '   int length = slen - plen;\n    char* result = __btrc_string_alloc(leng'
+            'th);\n    memcpy(result, s + plen, (size_t)length);\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_strdup'),
+        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1081,15 +1085,14 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_removeSuffix',
         c_source=(
             'static inline char* __btrc_removeSuffix(const char* s, const char* suffi'
-            'x) {\n    if (!s) return __btrc_string_alloc(0);\n    if (!suffix) return '
-            '__btrc_strdup(s);\n    int slen = __btrc_string_length(s);\n    int suflen'
-            ' = __btrc_string_length(suffix);\n    if (suflen <= slen\n            && m'
-            'emcmp(s + slen - suflen, suffix, (size_t)suflen) == 0) {\n        int len'
-            'gth = slen - suflen;\n        char* result = __btrc_string_alloc(length);'
-            '\n        memcpy(result, s, (size_t)length);\n        return result;\n    }'
-            '\n    return __btrc_strdup(s);\n}'
+            'x) {\n    if (!s) return __btrc_string_alloc(0);\n    int slen = __btrc_st'
+            'ring_length(s);\n    int suflen = __btrc_string_length(suffix);\n    if (!'
+            'suffix || suflen > slen\n            || memcmp(s + (slen - suflen), suffi'
+            'x, (size_t)suflen) != 0) suflen = 0;\n    int length = slen - suflen;\n   '
+            ' char* result = __btrc_string_alloc(length);\n    memcpy(result, s, (size'
+            '_t)length);\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_strdup'),
+        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -4880,8 +4883,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'f (need_drain) __btrc_arc_bias_poll_drain(tls);\n#endif\n    if (tls->arc_'
             'deferred_head) __btrc_arc_drain_deferred(0);\n    return 0;\n}\nstatic inli'
             'ne __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release(\n        void* object, '
-            'const __btrc_arc_type* type) {\n    if (!object) return 0;\n    __btrc_arc'
-            '_header* header = __btrc_arc_header_of(object);\n#ifdef __BTRC_ARC_BIASED'
+            'const __btrc_arc_type* type) {\n    if (!object) return 0;\n#ifdef __BTRC_'
+            'ARC_BIASED\n    __btrc_arc_header* header = __btrc_arc_header_of(object);'
             '\n    __btrc_tls_record* tls = &__btrc_tls;\n    unsigned int tag = tls->a'
             'rc_bias_tag;\n    unsigned int bo = __BTRC_AL(&header->bias_owner, memory'
             '_order_relaxed);\n    if (__BTRC_ARC_LIKELY(bo == tag && (tag & 1u) != 0u'
@@ -5344,8 +5347,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'object);\n    __btrc_arc_obj_unlock(object);\n    __btrc_arc_mutator_leave'
             '(stripe);\n    return 0;\n}\nstatic inline __BTRC_ARC_BIAS_UNUSED int __btr'
             'c_arc_retain_checked(void* object, int recoverable) {\n    if (!object) r'
-            'eturn 0;\n    __btrc_arc_header* header = __btrc_arc_header_of(object);\n#'
-            'ifdef __BTRC_ARC_BIASED\n    if (__BTRC_ARC_LIKELY(!recoverable)) {\n     '
+            'eturn 0;\n#ifdef __BTRC_ARC_BIASED\n    __btrc_arc_header* header = __btrc'
+            '_arc_header_of(object);\n    if (__BTRC_ARC_LIKELY(!recoverable)) {\n     '
             '   unsigned int tag = __btrc_tls.arc_bias_tag;\n        unsigned int bo ='
             ' __BTRC_AL(&header->bias_owner, memory_order_relaxed);\n        if (__BTR'
             'C_ARC_LIKELY(bo == tag && (tag & 1u) != 0u)) {\n            unsigned shor'
@@ -6137,8 +6140,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '\n#endif\n    if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);\n  '
             '  return 0;\n}\nstatic inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_releas'
             'e_acyclic(\n        void* object, const __btrc_arc_type* type) {\n    if ('
-            '!object) return 0;\n    __btrc_arc_header* header = __btrc_arc_header_of('
-            'object);\n#ifdef __BTRC_ARC_BIASED\n    __btrc_tls_record* tls = &__btrc_t'
+            '!object) return 0;\n#ifdef __BTRC_ARC_BIASED\n    __btrc_arc_header* heade'
+            'r = __btrc_arc_header_of(object);\n    __btrc_tls_record* tls = &__btrc_t'
             'ls;\n    unsigned int tag = tls->arc_bias_tag;\n    unsigned int bo = __BT'
             'RC_AL(&header->bias_owner, memory_order_relaxed);\n    if (__BTRC_ARC_LIK'
             'ELY(bo == tag && (tag & 1u) != 0u)) {\n        unsigned short b = __BTRC_'
@@ -17869,7 +17872,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'int __btrc_win_bg_start(const char *executable, char **argv, int argc, c'
             'onst char *cwd,\n    char **env_overrides, int env_count, char **env_unse'
             'ts, int unset_count,\n    int stdout_mode, int stderr_mode, int stdin_mod'
-            'e, int *error_code_out);'
+            'e, const char *stdout_path,\n        const char *stderr_path, const char '
+            '*stdin_path, long long stdin_offset, int *error_code_out);'
         ),
         depends_on=(),
         required_headers=(),

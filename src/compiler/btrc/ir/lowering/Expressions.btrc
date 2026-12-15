@@ -1186,6 +1186,20 @@ class ExpressionLowerer {
 		return slot;
 	}
 
+	/* A const object name is not a C11 integer constant expression. Use
+	 * analyzed values only, preserving literals and unevaluated C bounds. */
+	public IRNode lowerArrayBound(Node bound, Map<string, Node> varTypes, CallableFlowState callableFlow, bool isStatic = false) {
+		if (bound.kind != NK_INT_LITERAL) {
+			string key = AstIdentity.key(bound);
+			if (self.analyzed.arrayBoundValues.has(key)) {
+				long long value = self.analyzed.arrayBoundValues.get(key);
+				return IRNode.literal(f"{value}");
+			}
+		}
+		if (isStatic) { return self.lowerStaticInitializer(bound, null, varTypes, callableFlow); }
+		return self.lowerExpr(bound, varTypes, callableFlow);
+	}
+
 	public IRNode lowerExpr(Node node, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		self.context.diagnosticLine = node.line;
 		if (node == null) { return IRNode.literal("0"); }
@@ -1295,7 +1309,9 @@ class ExpressionLowerer {
 				if (self.context.sourceLexicalBindings.has(node.name) ? self.context.weakLocalBindings.has(node.name) : self.analyzed.weakGlobals.has(node.name)) {
 					return self.lowerWeakSlotLoad(IRNode.variable(cName), self.resolvedExpressionType(node, varTypes));
 				}
-				Node bindingType = varTypes.get(node.name);
+				/* A typedef can hide the outer array. Record its storage before
+				 * the receiver decays to a pointer in a subscript assignment. */
+				Node? bindingType = SemanticTypeSystem.resolveOuterTypedefType(varTypes.get(node.name), self.analyzed.typedefTable);
 				return IRNode.recordArrayValue(IRNode.variable(cName), bindingType != null && bindingType.isArray);
 			}
 			if (self.analyzed.weakGlobals.has(node.name)) {
@@ -1842,6 +1858,16 @@ class ExpressionLowerer {
 		return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
 	}
 
+	private bool integerZeroLiteral(IRNode value) {
+		IRNode literal = value;
+		while (literal.kind == IRK_UNARYOP && (literal.op == "+" || literal.op == "-")) {
+			literal = ((IRUnaryPayload)literal.payload).operand;
+		}
+		if (literal.kind != IRK_LITERAL || !literal.text.startsWith("0")) { return false; }
+		IntegerLiteralInfo info = IntegerLiteral(literal.text).details();
+		return info.valid && info.magnitude == 0ULL;
+	}
+
 	public IRNode lowerNumericValues(string op, IRNode left, IRNode right, Node leftType, Node rightType) {
 		IRNode loweredLeft = left;
 		IRNode loweredRight = right;
@@ -1867,6 +1893,10 @@ class ExpressionLowerer {
 		if (NumericSemantics.operandsNeedCast(leftType, rightType, self.analyzed)) {
 			loweredLeft = IRNode.cast(resultC, loweredLeft);
 			loweredRight = IRNode.cast(resultC, loweredRight);
+		} else if (op == "/" && NumericSemantics.isFloating(leftType) && !NumericSemantics.isFloating(rightType) && self.integerZeroLiteral(right)) {
+			// GCC warns about integer literal zero before promoting the divisor.
+			// Cast the whole operand so integer -0 stays positive after conversion.
+			loweredRight = IRNode.cast(resultC, right);
 		}
 		return IRNode.binary(loweredLeft, op, loweredRight);
 	}
@@ -2567,7 +2597,7 @@ class ExpressionLowerer {
 		if (!binding.isArray) { return IRNode.sizeofType(self.cTypes.lower(shape)); }
 		IRNode? extent = null;
 		if (binding.arraySize != null) {
-			extent = self.lowerExpr(binding.arraySize, varTypes, callableFlow);
+			extent = self.lowerArrayBound(binding.arraySize, varTypes, callableFlow);
 		} else if (self.analyzed.globalInitializers.has(name)) {
 			Node initializer = self.analyzed.globalInitializers.get(name);
 			if (initializer.kind == NK_BRACE_INITIALIZER || initializer.kind == NK_LIST_LITERAL) {
@@ -3323,10 +3353,22 @@ class ExpressionLowerer {
 		return self.calls.materializeArguments(plan, evaluated);
 	}
 
+	/* Preserve a receiver's concrete layout even when C only spells
+	 * the field names, as in owner->items->len. */
+	private void requireInstanceLayout(Node? receiver) {
+		if (!self.context.modularHeaders || receiver == null) { return; }
+		if (receiver.genericArgs().length > 0 && self.analyzed.isGenericClass(receiver.base)) {
+			self.context.activeModule().requiredInstanceLayouts.put(TypeIdentity.mangleGenericType(receiver.base, receiver.genericArgs()), true);
+		} else if (receiver.genericArgs().length == 0 && (self.analyzed.isClass(receiver.base) || self.analyzed.isInterface(receiver.base))) {
+			self.context.activeModule().requiredInstanceLayouts.put(receiver.base, true);
+		}
+	}
+
 	/* `Span(values)` over a named Array<T>: its slots and length, read without a retain. */
 	private IRNode? lowerArraySpan(Node node, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		Node? sourceType = self.resolvedExpressionType(node.args().get(0), varTypes);
 		if (sourceType == null || sourceType.base != "Array") { return null; }
+		self.requireInstanceLayout(sourceType);
 		Node spanType = self.operandPlanner.requireType(self.resolvedExpressionType(node, varTypes), node);
 		IRNode owner = self.lowerExpr(node.args().get(0), varTypes, callableFlow);
 		IRNode length = IRNode.fieldAccess(self.lowerExpr(node.args().get(0), varTypes, callableFlow), "len", true);
@@ -3348,7 +3390,7 @@ class ExpressionLowerer {
 			} else {
 				/* The element count comes from the constant bound: the sequenced
 				 * operand may be a decayed pointer, which sizeof cannot measure. */
-				extent = IRNode.cast("size_t", self.lowerExpr(arraySize, varTypes, callableFlow));
+				extent = IRNode.cast("size_t", self.lowerArrayBound(arraySize, varTypes, callableFlow));
 			}
 		} else {
 			extent = args.get(1);
@@ -3551,6 +3593,7 @@ class ExpressionLowerer {
 						la.push(args.get(0));
 						return IRNode.call("__btrc_string_length", la);
 					}
+					self.requireInstanceLayout(SemanticTypeSystem.resolveTypedefType(at, self.analyzed.typedefTable));
 					return IRNode.fieldAccess(args.get(0), "len", true);
 				}
 			}
@@ -3875,6 +3918,7 @@ class ExpressionLowerer {
 		if (gpuMember != null) { return gpuMember; }
 		Node? resolvedOt = self.cTypes.resolveBodyType(ot, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0);
 		resolvedOt = SemanticTypeSystem.resolveTypedefType(resolvedOt, self.analyzed.typedefTable);
+		self.requireInstanceLayout(resolvedOt);
 		if (resolvedOt != null && self.managedValues.isString(resolvedOt) && node.field == "length") {
 			self.context.referenceHelper("__btrc_string_length");
 			if (node.optional) {
@@ -4296,6 +4340,9 @@ class ExpressionLowerer {
 		IRNode right = self.lowerStaticInitializer(node.right, null, varTypes, callableFlow);
 		Node? leftType = self.resolvedExpressionType(node.left, varTypes);
 		Node? rightType = self.resolvedExpressionType(node.right, varTypes);
+		if (node.op == "/" && leftType != null && rightType != null && NumericSemantics.isFloating(leftType) && NumericSemantics.isType(rightType, self.analyzed)) {
+			return self.lowerNumericValues(node.op, left, right, leftType, rightType);
+		}
 		if (leftType != null && rightType != null && NumericSemantics.isType(leftType, self.analyzed) && NumericSemantics.isType(rightType, self.analyzed) && NumericSemantics.operandsNeedCast(leftType, rightType, self.analyzed)) {
 			Node? resultType = NumericSemantics.resultType(leftType, rightType, self.analyzed);
 			if (resultType != null) {

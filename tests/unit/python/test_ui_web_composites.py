@@ -101,6 +101,66 @@ class Page:
         self.click_at(*self.center(element))
 
 
+def verify_button_roles(tools: DevTools) -> None:
+    """Inspect the real controls, including inline toggles outside the window toolbar."""
+
+    def appearance(name: str) -> dict:
+        return json.loads(
+            tools.evaluate(
+                """(name => {
+                    const button = [...document.querySelectorAll("button[data-btrc-id]")]
+                        .find(b => (b.getAttribute("aria-label") || b.textContent) === name);
+                    const s = getComputedStyle(button);
+                    const r = button.getBoundingClientRect();
+                    const ctx = document.createElement("canvas").getContext("2d");
+                    function luminance(color) {
+                        ctx.fillStyle = color;
+                        ctx.fillRect(0, 0, 1, 1);
+                        const rgb = [...ctx.getImageData(0, 0, 1, 1).data].map(n => n / 255)
+                            .map(n => n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4));
+                        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                    }
+                    const fg = luminance(s.color), bg = luminance(s.backgroundColor);
+                    return JSON.stringify({
+                        fill: s.backgroundColor, ink: s.color, size: [r.width, r.height],
+                        contrast: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05),
+                        outline: s.outlineStyle, pressed: button.getAttribute("aria-pressed")
+                    });
+                })("""
+                + json.dumps(name)
+                + ")"
+            )
+        )
+
+    def toggle(name: str, pressed: bool) -> None:
+        button = f"""document.querySelector('button[aria-label="{name}"]')"""
+        tools.evaluate(f"{button}.click()")
+        tools.wait_for(f"""{button}.getAttribute("aria-pressed") === "{str(pressed).lower()}" """)
+
+    for theme in ("light", "dark"):
+        tools.send("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": theme}]})
+        primary, remove = appearance("Details"), appearance("Remove")
+        assert primary["pressed"] is None and remove["pressed"] is None
+        assert primary["fill"] != remove["fill"] and min(primary["contrast"], remove["contrast"]) >= 4.5
+        for name, expected in (("Cycle", primary), ("Record", remove)):
+            idle = appearance(name)
+            assert idle["pressed"] == "false"
+            toggle(name, True)
+            active = appearance(name)
+            assert idle["size"] == active["size"] and idle["fill"] != active["fill"]
+            assert active["fill"] == expected["fill"] and active["contrast"] >= 4.5
+            if name == "Record":
+                assert idle["ink"] != active["ink"] and idle["contrast"] >= 4.5
+            toggle(name, False)
+            assert appearance(name) == idle
+
+    tools.send("Emulation.setEmulatedMedia", {"features": [{"name": "forced-colors", "value": "active"}]})
+    toggle("Record", True)
+    assert appearance("Record")["outline"] != "none"
+    toggle("Record", False)
+    tools.send("Emulation.setEmulatedMedia", {"features": []})
+
+
 def drive(tools: DevTools, url: str) -> None:
     page = Page(tools)
     tools.attach()
@@ -142,6 +202,7 @@ def drive(tools: DevTools, url: str) -> None:
     assert len(tree.named("button", "Close Photos")) == 1
     assert len(tree.named("button", "New tab")) == 1
     assert len(tree.named("button", "Details")) == 1 and len(tree.named("button", "Remove")) == 1
+    verify_button_roles(tools)
     grid = json.loads(
         tools.evaluate(
             "JSON.stringify({rows: document.querySelector('[role=grid]').getAttribute('aria-rowcount'),"

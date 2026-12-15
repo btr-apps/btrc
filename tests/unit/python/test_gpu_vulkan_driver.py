@@ -16,12 +16,14 @@ from __future__ import annotations
 import os
 import platform
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.harness.gpu import NO_VULKAN, PROBES, ProbeResult, ShaderHeader, VulkanProbe, VulkanRuntime
 from tests.harness.skips import HOSTED_RUNNERS
+from tests.harness.toolchains import TOOL_TIMEOUT
 from tests.unit.python.gpu_spirv_fixtures import fixtures
 from tests.unit.python.gpu_vulkan_kernels import kernels
 
@@ -142,6 +144,19 @@ def test_the_device_reports_its_limits(device: dict[str, str]) -> None:
 @pytest.mark.parametrize("case", CASES)
 def test_driver_case(probe: VulkanProbe, validated: dict[str, str], case: str) -> None:
     _passes(probe, validated, case)
+
+
+def test_geometry_pipeline_pixels_through_the_front(tmp_path, validated):
+    binary = tmp_path / "geometry.spv"
+    target = ["--target-env", "vulkan1.1"]
+    subprocess.run(["spirv-as", *target, PROBES / "Geometry.spvasm", "-o", binary], check=True, timeout=TOOL_TIMEOUT)
+    subprocess.run(["spirv-val", *target, binary], check=True, timeout=TOOL_TIMEOUT)
+    probe = VulkanProbe.build(PROBES.parent / "RenderStages.c", ShaderHeader(), tmp_path)
+    evidence = _passes(probe, validated, "render-stages", str(binary))
+    assert len(evidence) == 1
+    lavapipe = validated.get("BTRC_LAVAPIPE_ICD")
+    if lavapipe and lavapipe == validated.get("VK_DRIVER_FILES"):
+        assert evidence[0].startswith("pixels="), evidence
 
 
 @pytest.mark.parametrize("form", RENDER_FORMS)

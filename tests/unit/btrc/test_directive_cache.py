@@ -57,6 +57,7 @@ def directive_driver(request, selfhost_driver, immutable_btrcc, tmp_path_factory
     [
         ("import ./Helper.btrc;\nint main() { return 0; }\n", "warm", "import:1:1:./Helper.btrc\n"),
         ("import Library.{\n Math, Vector\n};\n", "warm", "import:1:3:Library.{Math,Vector}\n"),
+        ("import ./X.btrc;\n\nimport ./X.btrc;\n", "warm", "import:1:1:./X.btrc\nimport:3:3:./X.btrc\n"),
         ('#include "Helper.btrc"\n#include <stdio.h>\n', "warm", "btrc_include:1:1:Helper.btrc\n"),
         ('// import ./Missing.btrc;\nstring text = "import ./Missing.btrc;";\n', "warm", ""),
         ("", "warm", ""),
@@ -86,6 +87,21 @@ def test_cached_fragments(directive_driver, tmp_path, source, mode, expected):
     assert result.stderr == ""
     ending = "uncached lexical failure\n" if mode == "malformed" else f"loads=2 stores={1 if mode == 'warm' else 2}\n"
     assert result.stdout == expected + ending
+
+
+def test_repeated_fragments_own_their_positions_and_vocabulary(directive_driver, tmp_path):
+    program = tmp_path / "Input.btrc"
+    command = [str(directive_driver), str(ROOT / "src/language/grammar.ebnf"), str(program)]
+    source = 'import Library.{\n Math, Vector\n};\n#include "Helper.btrc"\n'
+    for suffix in ("", "//" + " padding" * 100):
+        program.write_text(source + suffix)
+        result = subprocess.run([*command, "shift"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "shift:import:2:4:Library.{Math,Vector}\nshift:btrc_include:5:5:Helper.btrc\n"
+
+    result = subprocess.run([*command, "grammar-invalid"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert "invalid import specification at line 1" in result.stderr
 
 
 def test_conditioned_text_keys_the_cache(directive_driver, tmp_path):

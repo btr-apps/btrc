@@ -1,0 +1,195 @@
+//! Share desktop OpenGL objects with a scheduler worker on macOS or Linux.
+//!
+//! Open with the render context current. Submit a shader build or texture upload
+//! and poll once per frame. Ownership passes back only after the worker releases
+//! the context and its fence signals. For capture, reserve pixels once at open.
+//! The render thread issues a pixel pack operation. A worker copies and consumes
+//! the pixels after its fence signals. No worker thread belongs to this object.
+//!
+//! One context holds one outstanding operation. Use a fixed pool if work must
+//! overlap. All owner calls run on the render thread. Close before destroying the
+//! render context or its scheduler.
+
+import Library.GPU.GPUFrameReader;
+import Library.GPU.Worker.SharedGL;
+import Library.System.Concurrency.TaskScheduler;
+
+/// State of the last operation on a shared context.
+enum GPUWorkerStatus {
+	/// No request yet.
+	GPU_WORKER_IDLE,
+	/// The readback, scheduler task or publication fence is outstanding.
+	GPU_WORKER_PENDING,
+	/// Its result and any uploaded objects can now be used.
+	GPU_WORKER_READY,
+	/// Cancellation or a context generation change discarded the result.
+	GPU_WORKER_DISCARDED,
+	/// Binding, worker code, transfer or synchronization failed.
+	GPU_WORKER_FAILED,
+	/// The context has been closed.
+	GPU_WORKER_CLOSED
+};
+
+/// A serial worker slot sharing textures, programs and buffers with the caller's
+/// desktop GL context. Framebuffers and vertex arrays stay context-local.
+class GPUWorkerContext {
+	private TaskScheduler scheduler;
+	private SharedGL dispatch;
+	private int client = -1;
+	private unsigned long long generation;
+	private GPUWorkerStatus status = GPU_WORKER_IDLE;
+	private bool cancelled = false;
+	private bool retired = false;
+	private bool reading = false;
+	private bool awaitingWorker = false;
+	private bool awaitingFence = false;
+	private TaskPriority readPriority = TASK_VISIBLE;
+	private double readScore = 0.0;
+	private int code = 0;
+
+	private GPUWorkerContext(TaskScheduler scheduler, SharedGL dispatch, unsigned long long generation) {
+		self.scheduler = scheduler;
+		self.dispatch = dispatch;
+		self.generation = generation;
+		self.client = scheduler.addClient(dispatch);
+	}
+
+	/// Opens a surfaceless sibling of the current CGL, desktop EGL or direct GLX context.
+	///
+	/// @param scheduler the application's prioritized scheduler
+	/// @param generation identifies the render context for its entire lifetime
+	/// @param maximumPixels reserve this many RGBA8 pixels on the device and host, or zero for uploads alone
+	/// @returns null when the context cannot share, the driver lacks sync support or allocation fails
+	/// @throws when the requested capacity is invalid or scheduler registration fails
+	class GPUWorkerContext? shareCurrent(TaskScheduler scheduler, unsigned long long generation, int maximumPixels = 0) {
+		if (maximumPixels < 0 || maximumPixels > 2147483646 / 4) { throw "GPU worker pixel capacity out of range"; }
+		var dispatch = SharedGL.open(maximumPixels * 4);
+		if (dispatch == null) { return null; }
+		return GPUWorkerContext(scheduler, dispatch, generation);
+	}
+
+	/// The handler's return code, valid only after poll reports GPU_WORKER_READY.
+	public int result { get { return self.code; } }
+
+	private bool accepts(unsigned long long generation) { return !self.retired && self.client >= 0 && !self.scheduler.isClosed && self.generation == generation && self.status != GPU_WORKER_PENDING && self.dispatch.current(); }
+
+	/// Runs a job with the shared GL context current. The job must leave it current.
+	///
+	/// @param generation current render context generation
+	/// @param handler callback for the worker, which owns its scratch state until poll finishes
+	/// @param subject the job key
+	/// @param argument an additional number for the job
+	/// @param priority scheduler class
+	/// @param score order within the class, lower first
+	/// @returns false for a busy slot, stale context or scheduler backpressure
+	public bool submit(unsigned long long generation, ITaskHandler handler, long long subject, int argument, TaskPriority priority = TASK_VISIBLE, double score = 0.0) {
+		if (!self.accepts(generation)) { return false; }
+		self.dispatch.job = handler;
+		if (self.scheduler.submit(self.client, priority, score, subject, argument) < 0) {
+			self.dispatch.reset();
+			return false;
+		}
+		self.cancelled = false;
+		self.awaitingWorker = true;
+		self.status = GPU_WORKER_PENDING;
+		return true;
+	}
+
+	/// Issues an asynchronous RGBA8 read into the reserved pixel pack buffer.
+	///
+	/// @param generation current render context generation
+	/// @param framebuffer the caller's GL read framebuffer name, or zero for the default
+	/// @param source GL color attachment or default buffer selector
+	/// @param width width in pixels
+	/// @param height height in pixels
+	/// @param frame identifier carried through to the reader
+	/// @param reader processes the completed, bottom-row-first image off the render thread
+	/// @param priority scheduler class
+	/// @param score order within the class, lower first
+	/// @returns false for a busy slot, stale context, unsupported source or out-of-range size
+	public bool readback(unsigned long long generation, uint framebuffer, uint source, int width, int height, unsigned long long frame, IGPUFrameReader reader, TaskPriority priority = TASK_VISIBLE, double score = 0.0) {
+		if (!self.accepts(generation) || !self.dispatch.issue(framebuffer, source, width, height)) { return false; }
+		self.dispatch.reader = reader;
+		self.dispatch.frame = frame;
+		self.readPriority = priority;
+		self.readScore = score;
+		self.cancelled = false;
+		self.reading = true;
+		self.awaitingFence = true;
+		self.status = GPU_WORKER_PENDING;
+		return true;
+	}
+
+	/// Drops pending work. Keep polling until the slot retires before reusing the job's resources.
+	public void cancel() {
+		if (self.status != GPU_WORKER_PENDING || self.cancelled) { return; }
+		self.cancelled = true;
+		if (self.awaitingWorker) { self.scheduler.cancel(self.client); }
+	}
+
+	private GPUWorkerStatus finish(GPUWorkerStatus status) {
+		self.dispatch.reset();
+		self.reading = false;
+		self.awaitingFence = false;
+		self.awaitingWorker = false;
+		self.status = self.cancelled ? GPU_WORKER_DISCARDED : status;
+		return self.status;
+	}
+
+	/// Advances the operation without waiting for the CPU task or GPU.
+	///
+	/// @param generation current render context generation. A change cancels stale work.
+	/// @returns the current state, stable after completion until the next submission
+	public GPUWorkerStatus poll(unsigned long long generation) {
+		if (self.status == GPU_WORKER_CLOSED) { return self.status; }
+		if (self.generation != generation) {
+			self.retired = true;
+			if (self.status != GPU_WORKER_PENDING) {
+				self.status = GPU_WORKER_DISCARDED;
+				return self.status;
+			}
+			self.cancel();
+		}
+		if (self.status != GPU_WORKER_PENDING) { return self.status; }
+		if (self.scheduler.isClosed) {
+			self.close();
+			return self.status;
+		}
+		if (self.awaitingWorker) {
+			self.scheduler.pump();
+			TaskCompletion done = self.scheduler.poll(self.client);
+			if (done.task < 0) { return self.status; }
+			self.awaitingWorker = false;
+			if (!done.ran || !self.dispatch.published) { return self.finish(GPU_WORKER_FAILED); }
+			self.code = done.result;
+			self.awaitingFence = true;
+		}
+		if (self.awaitingFence) {
+			if (!self.retired && !self.dispatch.current()) { return self.status; }
+			int fence = self.dispatch.poll();
+			if (fence == 0) { return self.status; }
+			if (fence < 0 || self.cancelled) { return self.finish(GPU_WORKER_FAILED); }
+			self.awaitingFence = false;
+		}
+		if (self.reading) {
+			if (self.cancelled) { return self.finish(GPU_WORKER_DISCARDED); }
+			if (self.scheduler.submit(self.client, self.readPriority, self.readScore, 0LL, 0, TASK_IO) >= 0) {
+				self.reading = false;
+				self.awaitingWorker = true;
+			}
+			return self.status;
+		}
+		return self.finish(self.dispatch.succeeded ? GPU_WORKER_READY : GPU_WORKER_FAILED);
+	}
+
+	/// Cancels and drains the slot at teardown. May wait for a running callback.
+	public void close() {
+		if (self.client < 0) { return; }
+		self.scheduler.removeClient(self.client);
+		self.client = -1;
+		self.dispatch.close();
+		self.status = GPU_WORKER_CLOSED;
+	}
+
+	public void __del__() { self.close(); }
+}

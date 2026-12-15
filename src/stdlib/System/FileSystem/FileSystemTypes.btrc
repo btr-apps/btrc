@@ -258,6 +258,68 @@ enum FileReadKind {
 	FS_READ_FAILED = 2
 };
 
+/// Storage and timestamps read from a held file or directory.
+class FileStorage {
+	private long long _bytes;
+	private long long _links;
+	private long long _modified;
+	private long long _accessed;
+
+	/// Records allocated bytes, hard link count and Unix timestamps.
+	public FileStorage(long long bytes, long long links, long long modified, long long accessed) {
+		self._bytes = bytes;
+		self._links = links;
+		self._modified = modified;
+		self._accessed = accessed;
+	}
+
+	/// Bytes allocated on the volume, including partially filled blocks.
+	public long long allocatedBytes() { return self._bytes; }
+
+	/// Number of hard links to the object.
+	public long long linkCount() { return self._links; }
+
+	/// Last write in milliseconds since the Unix epoch.
+	public long long modifiedMilliseconds() { return self._modified; }
+
+	/// Last access in seconds since the Unix epoch.
+	public long long accessedSeconds() { return self._accessed; }
+}
+
+/// Storage metadata or the reason the file system could not supply it.
+class FileStorageResult {
+	private FileStorage? _value;
+	private FileSystemError? _error;
+
+	private FileStorageResult(FileStorage? value, FileSystemError? error) {
+		self._value = value;
+		self._error = error;
+	}
+
+	/// Wraps a successful query.
+	class FileStorageResult Ok(FileStorage value) { return FileStorageResult(value, null); }
+
+	/// Wraps a failed query.
+	class FileStorageResult Err(FileSystemError error) { return FileStorageResult(null, error); }
+
+	/// Whether the query succeeded.
+	public bool ok() { return self._error == null; }
+
+	/// The metadata. Throws when the query failed.
+	public FileStorage value() {
+		var value = self._value;
+		if (value == null) { throw "file storage query failed"; }
+		return value;
+	}
+
+	/// The error. Throws when the query succeeded.
+	public FileSystemError error() {
+		var error = self._error;
+		if (error == null) { throw "file storage query succeeded"; }
+		return error;
+	}
+}
+
 /// One bounded read: some bytes, the end of the file, or a failure.
 ///
 /// A read returns at most the bytes asked for, and possibly fewer.
@@ -306,7 +368,7 @@ class FileReadResult {
 
 	/// The bytes read.
 	///
-	/// @returns the bytes, never empty for a data result
+	/// @returns the bytes, possibly empty for an extended attribute
 	/// @throws "file read has no data" for an end or failed result
 	public Bytes bytes() {
 		Bytes? b = self._bytes;
@@ -321,6 +383,46 @@ class FileReadResult {
 	public FileSystemError error() {
 		FileSystemError? e = self._error;
 		if (e == null) { throw "file read has no error"; }
+		return e;
+	}
+}
+
+/// The location of the next data or hole in a held file.
+///
+/// @see FileHandle.seekData
+/// @see FileHandle.seekHole
+class FileExtentResult {
+	private long long _offset;
+	private FileSystemError? _error;
+
+	private FileExtentResult(long long offset, FileSystemError? error) {
+		self._offset = offset;
+		self._error = error;
+	}
+
+	/// Wraps the offset reported by the file system.
+	class FileExtentResult Ok(long long offset) { return FileExtentResult(offset, null); }
+
+	/// Wraps a failed search.
+	class FileExtentResult Err(FileSystemError error) { return FileExtentResult(-1LL, error); }
+
+	/// Whether the file system found the requested extent.
+	public bool ok() { return self._error == null; }
+
+	/// The byte offset of the extent.
+	///
+	/// @throws "file extent search failed" when the search failed
+	public long long offset() {
+		if (!self.ok()) { throw "file extent search failed"; }
+		return self._offset;
+	}
+
+	/// Why the search failed, including `FS_NOT_FOUND` when no such extent remains.
+	///
+	/// @throws "file extent search succeeded" when the search succeeded
+	public FileSystemError error() {
+		FileSystemError? e = self._error;
+		if (e == null) { throw "file extent search succeeded"; }
 		return e;
 	}
 }

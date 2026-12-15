@@ -298,11 +298,16 @@ class NativeTypeImporter {
 
 	/* The named fields C code reaches through `layout`. An anonymous struct or
 	 * union member contributes its own fields to the enclosing record, as in
-	 * `rusage.ru_maxrss`. A bitfield has no projection yet and stays an error. */
+	 * `rusage.ru_maxrss`. Objective-C adapters copy each field, so reject
+	 * overlapping storage and bit widths before flattening anonymous members
+	 * or skipping unnamed fields. */
 	private Vector<NativeNode> memberFields(NativeNode layout) {
+		bool objectiveC = self.state.language == "objective-c";
+		if (objectiveC && layout.recordKind == "union") { self.state.fail("Objective-C union values require native-type lowering"); }
 		Vector<NativeNode> named = [];
 		for field in layout.fields {
 			if (field.isBitfield) {
+				if (objectiveC) { self.state.fail("Objective-C bitfields require native-type lowering"); }
 				if (!field.name.isEmpty()) { named.push(field); }
 				continue;
 			}
@@ -861,7 +866,7 @@ class NativeTypeImporter {
 
 	public Node callType(NativeNode native, bool parameter = false) {
 		NativeNode raw = self.unqualifiedNative(native);
-		if (parameter && raw.kind == NNK_NATIVE_RECORD_TYPE && raw.recordKind == "union") {
+		if (raw.kind == NNK_NATIVE_RECORD_TYPE && raw.recordKind == "union") {
 			self.state.fail("native union values require native-type lowering");
 		}
 		string nullability = self.callNullability(native);

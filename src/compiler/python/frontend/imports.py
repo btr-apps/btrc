@@ -42,8 +42,8 @@ class ResolutionFrame:
     absolute: str
     source_dir: str
     lines: list[str]
-    by_start: dict[int, SourceDirective]
-    covered: set[int]
+    directives: list[SourceDirective]
+    directive_cursor: int = 0
     cursor: int = 0
     pending: list[tuple[str, int, str]] = field(default_factory=list)
     pending_cursor: int = 0
@@ -57,20 +57,18 @@ class ResolutionFrame:
         self.pending_cursor += 1
         return dependency
 
-    def next_line(self) -> tuple[int, str] | None:
-        """Advance one source line, or report that this frame is finished."""
-
-        if self.cursor >= len(self.lines):
-            return None
-        line = self.lines[self.cursor]
-        self.cursor += 1
-        return self.cursor, line
-
-    def directive_at(self, line_number: int) -> SourceDirective | None:
-        return self.by_start.get(line_number)
-
-    def emits(self, line_number: int) -> bool:
-        return line_number not in self.covered
+    def emit_until_directive(self, output: list[tuple[str, str, int]]) -> SourceDirective | None:
+        """Emit one ordinary run with its original positions, then skip the owned lines."""
+        directive = None
+        stop = len(self.lines)
+        if self.directive_cursor < len(self.directives):
+            directive = self.directives[self.directive_cursor]
+            self.directive_cursor += 1
+            stop = directive.start - 1
+        for index in range(self.cursor, stop):
+            output.append((self.lines[index], self.absolute, index + 1))
+        self.cursor = directive.end if directive else stop
+        return directive
 
 
 class ImportResolver:
@@ -137,29 +135,30 @@ class ImportResolver:
         try:
             active_included = set() if included is None else included
             traced: list[tuple[str, str, int]] = []
-            if include_prelude:
+            with self._directives.resolution():
+                if include_prelude:
+                    traced.extend(
+                        self._resolve_prelude(
+                            source,
+                            source_path,
+                            packages,
+                            active_included,
+                            graph,
+                            conditionals,
+                            use_cache=use_cache,
+                        )
+                    )
                 traced.extend(
-                    self._resolve_prelude(
+                    self._resolve_traced(
                         source,
                         source_path,
                         packages,
                         active_included,
                         graph,
+                        source_path if use_cache else None,
                         conditionals,
-                        use_cache=use_cache,
                     )
                 )
-            traced.extend(
-                self._resolve_traced(
-                    source,
-                    source_path,
-                    packages,
-                    active_included,
-                    graph,
-                    source_path if use_cache else None,
-                    conditionals,
-                )
-            )
         except IncludeResolutionError as error:
             if not exit_on_error:
                 raise
@@ -240,6 +239,7 @@ class ImportResolver:
         source_path: str,
         packages: ResolvedPackages,
         conditionals: SourceConditionals,
+        access: PackageImportPolicy,
         *,
         use_cache: bool = True,
     ) -> tuple[tuple[str, ...], set[str]]:
@@ -265,6 +265,8 @@ class ImportResolver:
                     continue
             conditioned = conditionals.condition(raw, path).text
             user_names.update(self.stdlib.defined_names(conditioned))
+            # A selected provider is an implicit import, as in _open_frame.
+            pending.extend((implementation, None) for implementation in access.provider_for(path))
             for directive in self._directives.scan(
                 conditioned, cache_input=path if (use_cache and explicit_text is None) else None
             ):
@@ -331,12 +333,12 @@ class ImportResolver:
         prelude_paths = self.stdlib.prelude_files()
         if not prelude_paths:
             return []
+        access = PackageImportPolicy(packages.native_plan.target)
         user_files, user_names = self._collect_user_files_and_names(
-            source, source_path, packages, conditionals, use_cache=use_cache
+            source, source_path, packages, conditionals, access, use_cache=use_cache
         )
         if not user_files:
             return []
-        access = PackageImportPolicy(packages.native_plan.target)
         traced: list[tuple[str, str, int]] = []
         for prelude_path in prelude_paths:
             if self._prelude_closure_shadowed(prelude_path, packages, included, user_names, access, conditionals):
@@ -415,8 +417,7 @@ class ImportResolver:
             absolute=absolute,
             source_dir=os.path.dirname(absolute),
             lines=source.split("\n"),
-            by_start={directive.start: directive for directive in directives},
-            covered={line for directive in directives for line in range(directive.start, directive.end + 1)},
+            directives=directives,
             pending=[(path, 1, "import") for path in access.provider_for(absolute)],
         )
 
@@ -574,16 +575,11 @@ class ImportResolver:
                 if child is not None:
                     stack.append(child)
                 continue
-            advanced = frame.next_line()
-            if advanced is None:
+            directive = frame.emit_until_directive(output)
+            if directive is None:
                 stack.pop()
-                continue
-            line_number, line = advanced
-            directive = frame.directive_at(line_number)
-            if directive is not None:
-                self._splice_dependencies(frame, directive, line_number, packages, graph)
-            elif frame.emits(line_number):
-                output.append((line, frame.absolute, line_number))
+            else:
+                self._splice_dependencies(frame, directive, directive.start, packages, graph)
         return output
 
 

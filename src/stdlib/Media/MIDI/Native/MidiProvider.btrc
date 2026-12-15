@@ -322,6 +322,13 @@ class MidiProvider {
 	class bool tryPop(struct MidiRealtimeQueue queue, struct MidiMessage* message) { return btrcMidiQueuePop(queue.storage, message) != 0; }
 
 	@realtime
+	class struct MidiMessage receive(struct MidiRealtimeQueue queue) {
+		struct MidiMessage message = {0};
+		MidiProvider.tryPop(queue, &message);
+		return message;
+	}
+
+	@realtime
 	class uint pending(struct MidiRealtimeQueue queue) { return btrcMidiQueueLength(queue.storage); }
 
 	@realtime

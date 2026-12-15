@@ -49,6 +49,7 @@ from src.compiler.python.ir.nodes import (
     IRVar,
     IRVarDecl,
 )
+from src.compiler.python.lexer.lexer import LiteralDecoder
 from src.compiler.python.syntax.ast.generated import IntLiteral, TypeExpr
 
 from .span_helpers import SpanHelperRegistry
@@ -451,6 +452,7 @@ class CTypeLowerer:
                         ),
                         IRStructField(c_type=CType(text="size_t"), name="length"),
                     ],
+                    is_structural=True,
                 )
                 module.struct_defs.insert(layout_pos + offset, definition)
                 existing_defs.add(symbol)
@@ -608,6 +610,7 @@ class CTypeLowerer:
             proofs.append(
                 IREnumDef(
                     name=None,
+                    is_private=True,
                     values=[
                         IREnumValue(
                             name=f"__btrc_atomic_lock_free_{symbol}",
@@ -842,6 +845,16 @@ class CTypeLowerer:
             return resolved.generic_args
         return signature
 
+    @staticmethod
+    def _integer_zero_literal(value: IRExpr) -> bool:
+        while isinstance(value, IRUnaryOp) and value.op in {"+", "-"}:
+            value = value.operand
+        return (
+            isinstance(value, IRLiteral)
+            and value.text.startswith("0")
+            and LiteralDecoder.parse_integer_value(value.text) == 0
+        )
+
     def lower_numeric_operation(
         self, operator: str, left: IRExpr, right: IRExpr, left_type: TypeExpr | None, right_type: TypeExpr | None
     ) -> IRExpr:
@@ -854,6 +867,15 @@ class CTypeLowerer:
             and right_type is not None
             and (not TypeSystem.numeric_operands_need_cast(left_type, right_type, self._analyzed.enum_table))
         ):
+            # GCC warns about integer literal zero before promoting the divisor.
+            # Cast the whole operand so integer -0 stays positive after conversion.
+            if (
+                operator == "/"
+                and TypeSystem.is_floating_type(left_type)
+                and not TypeSystem.is_floating_type(right_type)
+                and self._integer_zero_literal(right)
+            ):
+                right = IRCast(target_type=target, expr=right)
             return IRBinOp(left=left, op=operator, right=right)
         return IRBinOp(
             left=IRCast(target_type=target, expr=left), op=operator, right=IRCast(target_type=target, expr=right)
@@ -1264,6 +1286,17 @@ class CTypeLowerer:
             return False
         info = self._analyzed.class_table.get(t.base)
         return info is not None and bool(info.generic_params)
+
+    def require_instance_layout(self, concrete: TypeExpr | None) -> None:
+        """Keep a dereferenced canonical receiver's layout visible to its module unit."""
+        if not self._session.modular_headers or concrete is None:
+            return
+        if self.is_generic_class_type(concrete):
+            self._session.module.required_instance_layouts.add(
+                self._identity.specialization_symbol(concrete.base, concrete.generic_args)
+            )
+        elif not concrete.generic_args and concrete.base in self._reference_classes:
+            self._session.module.required_instance_layouts.add(concrete.base)
 
     def is_direct_generic_instance_reference(self, t: TypeExpr | None) -> bool:
         """Whether ``t`` is one generic heap reference, not storage around it."""

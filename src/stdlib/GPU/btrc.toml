@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_gpu"
-exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUOcclusionPool", "GPUPresentation", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
+exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUFrameReader", "GPUOcclusionPool", "GPUPresentation", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "GPUWorkerContext", "Web.WebCanvasSurface"]
 
 [dependencies]
 core = { path = "../Core" }
@@ -10,6 +10,40 @@ media_image = { path = "../Media/Image" }
 media_realtime = { path = "../Media/Realtime" }
 system_concurrency = { path = "../System/Concurrency" }
 interop_callback = { path = "../Interop/Callback" }
+
+# Desktop GL interop shares the caller's current context and driver.
+[[native.sources]]
+path = "Worker/SharedGL.c"
+language = "c"
+standard = "c11"
+modules = ["Worker.SharedGL"]
+os = ["macos", "linux"]
+
+[[native.libraries]]
+name = "dl"
+modules = ["Worker.SharedGL"]
+os = ["linux"]
+
+[[native.bindings]]
+module = "Worker.SharedGL"
+header = "Worker/SharedGL.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "BtrcSharedGLHandle", "btrcSharedGLCreate", "btrcSharedGLDestroy", "btrcSharedGLCurrent",
+    "btrcSharedGLBind", "btrcSharedGLPublish", "btrcSharedGLPoll", "btrcSharedGLRead", "btrcSharedGLCopy",
+]
+owned-results = ["btrcSharedGLCreate"]
+borrowed-parameters = [
+    "btrcSharedGLCurrent.owner", "btrcSharedGLBind.owner", "btrcSharedGLPublish.owner",
+    "btrcSharedGLPoll.owner", "btrcSharedGLRead.owner", "btrcSharedGLCopy.owner",
+]
+spans = ["btrcSharedGLCopy.bytes:length"]
+os = ["macos", "linux"]
+
+[native.bindings.resources.BtrcSharedGLHandle]
+ownership = "unique"
+release = "btrcSharedGLDestroy"
 
 # The driver front (src/runtime/gpu/btrc_gpu.c), for every OS. It selects among
 # the backends that src/runtime/gpu/btrc_gpu_backends.h switches on, so each
@@ -166,7 +200,7 @@ symbols = [
 	"BTRC_GPU_CULL_NONE", "BTRC_GPU_FRONT_COUNTER_CLOCKWISE", "BTRC_GPU_FRONT_CLOCKWISE",
 	"BTRC_GPU_BLAS_FLOAT", "BTRC_GPU_BLAS_FLOAT16", "BTRC_GPU_BLAS_BFLOAT16",
 	"BTRC_GPU_LOAD_CLEAR", "BTRC_GPU_LOAD_KEEP", "BTRC_GPU_STORE_KEEP", "BTRC_GPU_STORE_DISCARD", "BTRC_GPU_PRESENT_VSYNC", "BTRC_GPU_PRESENT_IMMEDIATE", "BTRC_GPU_PRESENT_MAILBOX",
-	"btrc_gpu_available", "btrc_gpu_device_open", "btrc_gpu_device_close", "btrc_gpu_device_info", "btrc_gpu_device_wait_idle", "btrc_gpu_device_prepare", "btrc_gpu_device_prepare_async", "btrc_gpu_device_is_prepared",
+	"btrc_gpu_available", "btrc_gpu_device_open", "btrc_gpu_device_retain", "btrc_gpu_device_close", "btrc_gpu_device_info", "btrc_gpu_device_wait_idle", "btrc_gpu_device_prepare", "btrc_gpu_device_prepare_async", "btrc_gpu_device_is_prepared",
 	"btrc_gpu_buffer_create", "btrc_gpu_buffer_map_file", "btrc_gpu_buffer_destroy", "btrc_gpu_buffer_size", "btrc_gpu_buffer_storage", "btrc_gpu_buffer_contents", "btrc_gpu_buffer_did_modify", "btrc_gpu_buffer_set_readback_limit", "btrc_gpu_batch_note_readback_range", "btrc_gpu_buffer_wait",
 	"btrc_gpu_texture_create", "btrc_gpu_texture_destroy", "btrc_gpu_texture_describe", "btrc_gpu_sampler_create", "btrc_gpu_sampler_destroy", "btrc_gpu_format_texel_size", "btrc_gpu_swizzle_rb_u8",
 	"btrc_gpu_occlusion_pool_create", "btrc_gpu_occlusion_pool_destroy", "btrc_gpu_occlusion_pool_reset", "btrc_gpu_occlusion_pool_read",

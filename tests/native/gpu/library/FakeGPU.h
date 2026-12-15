@@ -11,6 +11,7 @@
 
 /* Makes the fake the only backend the driver front selects from. */
 void fakeGpuInstall(void);
+void fakeGpuSetRenderMode(uint32_t mode);
 /* 0: fences signal at submit. 1: pending until fakeGpuReleaseFences. 2: failed. */
 void fakeGpuSetFenceMode(uint32_t mode);
 void fakeGpuReleaseFences(void);

@@ -800,8 +800,12 @@ def test_image_gallery_cold_start_streaming_and_zero_shift_dismiss(native_projec
     program = """import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Core.Time.Timer;
+import Library.GPU.GPUDevice;
 import Library.Media.Image;
+import Library.System.Concurrency.TaskScheduler;
 import Library.Testing;
+import Library.UI.Collections.ThumbnailGrid;
+import Library.UI.Collections.ThumbnailGridView;
 import Library.UI.Native;
 import Library.UI.Native.App;
 import Library.UI.Native.IApplication;
@@ -812,6 +816,14 @@ import Library.UI.Native.ImageGallery;
 import Library.UI.Native.ImageGrid;
 import Library.UI.Native.ImageTileCache;
 import Library.UI.Native.MediaPagerInteraction;
+
+class OpenViewerAtPresent implements IApplicationWork {
+	private ImageGallery _gallery;
+
+	public OpenViewerAtPresent(ImageGallery gallery) { self._gallery = gallery; }
+
+	public void run() { self._gallery.openViewer(0); }
+}
 
 class ColdStartSource implements IImageGridSource {
 	public int count = 0;
@@ -941,6 +953,9 @@ int main() {
 	gallery.setSelectionHandler(host);
 	gallery.setDismissHandler(host);
 
+	// Hold the grid shader, but let the streamer's own decode workers run.
+	var shared = TaskScheduler.shared();
+	shared.setClassLimit(TASK_VISIBLE, 0);
 	// 1. Frame 0 with itemCount() == 0: GPU initializes and MUST still create ImageTileStreamer (#352).
 	for (int f = 0; f < 20 && gallery.grid() == null; f++) {
 		gallery.renderNow();
@@ -956,6 +971,34 @@ int main() {
 	Expect.isTrue(!micro.ensureCapacity(initialSlots), "ensureCapacity is no-op within capacity");
 	Expect.isTrue(micro.ensureCapacity(initialSlots + 100), "ensureCapacity grows beyond initial slots");
 	Expect.isTrue(micro.totalSlots >= initialSlots + 100, "micro atlas slot count grew");
+
+	// A metadata refresh can replace the initial order before the grid
+	// shader is ready. Discard old completions and dispatch the new window
+	// without waiting for a drawable or repeating its decode on each tick.
+	if (view.frameRenderer().device().supportsRenderPreparation()) {
+		var streaming = gallery.streamer();
+		var pendingGrid = gallery.grid();
+		if (streaming == null || pendingGrid == null) { throw "pending grid and streamer available"; }
+		source.count = 2;
+		gallery.setVisibleOrder([0]);
+		int seeded = streaming.totalSubmitted;
+		Expect.isTrue(seeded == 1, "first order submitted its thumbnail");
+		gallery.setVisibleOrder([1]);
+		gallery.renderNow();
+		Expect.isTrue(streaming.totalSubmitted == seeded + 1, "replacement order dispatched before shader readiness");
+		for (int tick = 0; tick < 200 && gallery.visibleThumbLoadedCount() == 0; tick++) {
+			gallery.renderNow();
+			Timer.sleepMillis(5);
+		}
+		gallery.renderNow();
+		Expect.isTrue(gallery.presentedFrames == 0ULL && gallery.visibleThumbLoadedCount() == 1, "replacement tile resident before first present");
+		Expect.isTrue(gallery.thumbUploadedCount() == 1 && streaming.totalSubmitted == seeded + 1, "stale tile dropped and no duplicate submission");
+		var rect = pendingGrid.lastVisibleRects.get(0);
+		Expect.isTrue(pendingGrid.hitTest(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f) == 1, "pending hit uses replacement order");
+		Vector<int> empty = [];
+		gallery.setVisibleOrder(empty);
+	}
+	shared.setClassLimit(TASK_VISIBLE, shared.cpuWorkerCount);
 
 	// 2. Async catalog discovery arrives (0 -> 36 items) and calls setVisibleOrder (#352).
 	source.count = 36;
@@ -1070,6 +1113,59 @@ int main() {
 	expectNear((double)progTarget.height, (double)postProgRect.height, 0.5, "programmatic dismiss target H vs grid cell H");
 
 	gallery.close();
+
+	// The replacement renderer must lay out and accept a resize before
+	// either pipeline is allowed to run. Its first draw needs no atlas shader.
+	shared.setClassLimit(TASK_VISIBLE, 0);
+	shared.setClassLimit(TASK_NEAR, 0);
+	var settings = ThumbnailGridOptions();
+	settings.focusSize = 64;
+	settings.workers = 1;
+	for (int tier = 0; tier < settings.tierCapacities.length; tier++) { settings.tierCapacities[tier] = 32; }
+	var attached = ImageGallery(window, view, source, opts, false);
+	ThumbnailGridView.attachToGallery(attached, settings);
+	attached.renderNow();
+	var rendererDevice = view.frameRenderer().device();
+	if (rendererDevice.backend() == GPU_BACKEND_METAL) {
+		Expect.isTrue(rendererDevice.supportsRenderPreparation(), "Metal provider opted into worker preparation");
+		Expect.isTrue(window.isDisplayFrameActive(), "renderNow requested another tick for the suspended renderer");
+		Expect.isTrue(attached.presentedFrames == 0ULL, "pending thumbnail pipeline withheld its drawable");
+		Expect.isTrue(attached.visibleTileCount() > 0, "pending thumbnail grid has hit targets");
+		int free = shared.freeTasks;
+		view.arrange(0.0, 0.0, 900.0, 650.0);
+		attached.renderNow();
+		Expect.isTrue(shared.freeTasks == free, "same-format resize reused both queued pipelines");
+	}
+	shared.setClassLimit(TASK_VISIBLE, shared.cpuWorkerCount);
+	shared.setClassLimit(TASK_NEAR, shared.cpuWorkerCount);
+	for (int frame = 0; frame < 300 && (attached.presentedFrames == 0ULL || attached.visibleThumbLoadedCount() == 0); frame++) {
+		attached.renderNow();
+		Timer.sleepMillis(5);
+	}
+	Expect.isTrue(attached.presentedFrames > 0ULL && attached.visibleThumbLoadedCount() > 0, "attached grid presented decoded thumbnails");
+	// A callback changes the required pipeline after acquiring a drawable.
+	// A one-shot capture belongs to the next draw, even across this retry.
+	if (rendererDevice.supportsRenderPreparation()) {
+		shared.setClassLimit(TASK_VISIBLE, 0);
+		var presented = attached.presentedFrames;
+		window.setDisplayFrameActive(false);
+		view.requestCapture();
+		attached.requestBeforePresent(OpenViewerAtPresent(attached));
+		for (int tick = 0; tick < 100 && attached.mode == GALLERY_MODE_GRID; tick++) {
+			attached.renderNow();
+			Timer.sleepMillis(5);
+		}
+		Expect.isTrue(attached.mode == GALLERY_MODE_VIEWER && attached.presentedFrames == presented, "viewer deferred its draw");
+		Expect.isTrue(window.isDisplayFrameActive(), "discarded draw still requests another tick");
+		Expect.isTrue(view.frameRenderer().captureEnabled(), "discarded draw kept the capture request");
+		shared.setClassLimit(TASK_VISIBLE, shared.cpuWorkerCount);
+		for (int tick = 0; tick < 300 && attached.presentedFrames == presented; tick++) {
+			attached.renderNow();
+			Timer.sleepMillis(5);
+		}
+		Expect.isTrue(attached.presentedFrames > presented && !view.frameRenderer().captureEnabled(), "viewer draw consumed capture once");
+	}
+	attached.close();
 	window.close();
 	GUI.close();
 	print(f"PASS_COLD_START_AND_ZERO_SHIFT_DISMISS (thumbs={gallery.thumbUploadedCount()}, target={dragTarget.x},{dragTarget.y},{dragTarget.width}x{dragTarget.height})\\n");

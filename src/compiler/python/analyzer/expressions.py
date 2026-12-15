@@ -121,6 +121,7 @@ class ExpressionAnalyzer:
         self.types = types
         self._refused_string_concats: set[int] = set()
         self._refused_macro_uses: set[int] = set()
+        self._evaluating_globals: set[str] = set()
 
     def _validate_fixed_array_assignment(self, target, expression) -> bool:
         """Reject array-object rebinding while preserving pointer-valued slots."""
@@ -760,14 +761,20 @@ class ExpressionAnalyzer:
             return root.name == target_name
         return self._is_borrowed_self_projection(root, target_name)
 
-    def _validate_literal_divisor(self, operator, operand):
+    def _validate_literal_divisor(self, operator, dividend, divisor):
         if operator not in {"/", "%", "/=", "%="}:
             return
-        zero = (isinstance(operand, IntLiteral) and operand.value == 0) or (
-            isinstance(operand, FloatLiteral) and operand.value == 0.0
-        )
-        if zero:
-            self.session.error("Division by zero", operand.line, operand.col)
+        if not isinstance(divisor, (IntLiteral, FloatLiteral)) or divisor.value != 0:
+            return
+        if operator in {"/", "/="}:
+            # The promoted quotient determines IEEE division, even with an integer zero.
+            left = self.gpu.values.read_type(self._infer_type(dividend))
+            quotient = self.types.numeric_result_type(
+                self.types.canonical_type(left), self._infer_type(divisor), frozenset(self.index.enum_table)
+            )
+            if self.types.is_floating_type(quotient):
+                return
+        self.session.error("Division by zero", divisor.line, divisor.col)
 
     def _reject_nonescaping_rich_enum_store(self, expression, canonical_target) -> bool:
         """Refuse a store that could make a borrowing rich enum outlive its payload owners."""
@@ -2669,19 +2676,34 @@ class ExpressionAnalyzer:
         if len(owners) == 1:
             owner = next(iter(owners))
             return (True, self.index.enum_constant_values.get((owner, name)))
-        sym = self.session.scope.lookup(name)
-        if sym is not None and sym.const_generic:
-            return (True, None)
+        # Read a global initializer in its declaration scope. A local at
+        # the use site can hide the bound, but not its initializer's inputs.
+        if not self._evaluating_globals:
+            sym = self.session.scope.lookup(name)
+            if sym is not None and sym.const_generic:
+                return (True, None)
+            if sym is not None and sym is not self.session.global_scope.lookup(name):
+                return (False, None)
         gdecl = self.index.global_declarations.get(name)
-        if (
-            gdecl is not None
-            and getattr(gdecl, "type", None) is not None
-            and gdecl.type.is_const
-            and getattr(gdecl, "initializer", None) is not None
-            and not gdecl.type.is_array
-            and gdecl.type.pointer_depth == 0
-        ):
-            return self._integer_constant_node(gdecl.initializer, enum_owner, allowed)
+        if gdecl is not None:
+            target = self.types.canonical_type(gdecl.type)
+            if (
+                target is None
+                or not target.is_const
+                or target.is_volatile
+                or not self.types.is_integral_value(target)
+                or gdecl.initializer is None
+                or name in self._evaluating_globals
+            ):
+                return (False, None)
+            self._evaluating_globals.add(name)
+            try:
+                valid, value = self._integer_constant_node(gdecl.initializer, enum_owner, allowed)
+            finally:
+                self._evaluating_globals.remove(name)
+            if not valid or value is None:
+                return (False, None)
+            return self._converted_constant(value, target.base)
         if self._is_constant_macro_name(name):
             return (True, None)
         return (False, None)
@@ -2988,7 +3010,7 @@ class ExpressionAnalyzer:
             self.session.replace_nonnull_paths(before_right & right_flow)
         else:
             yield node.right
-        self._validate_literal_divisor(node.op, node.right)
+        self._validate_literal_divisor(node.op, node.left, node.right)
         self._validate_binary_expr(node)
         self._infer_type(node)
 
@@ -3104,7 +3126,7 @@ class ExpressionAnalyzer:
             if target_type is not None:
                 self.contextualize_ternary_literals(expr.value, target_type)
             self._analyze_expr(expr.value)
-            self._validate_literal_divisor(expr.op, expr.value)
+            self._validate_literal_divisor(expr.op, expr.target, expr.value)
             if isinstance(expr.value, (ListLiteral, MapLiteral, BraceInitializer, TernaryExpr)):
                 if target_type:
                     self.calls.apply_initializer_plan(

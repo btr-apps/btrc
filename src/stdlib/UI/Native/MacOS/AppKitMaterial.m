@@ -6,11 +6,22 @@
  * older SDKs do not. */
 @protocol BTRCGlassEffect <NSObject>
 @property CGFloat cornerRadius;
+@property (strong) NSView *contentView;
+@property BOOL effectIsInteractive;
 @property (copy) NSColor *tintColor;
+@end
+
+/* Local action frames already use top-left coordinates before the group
+ * receives its first size. Keep that origin stable when glass lays out. */
+@interface BTRCToolbarContent : NSView
+@end
+@implementation BTRCToolbarContent
+- (BOOL)isFlipped { return YES; }
 @end
 
 @implementation BTRCMaterialHost {
 	NSView *_material;
+	NSView *_toolbarContent;
 	BOOL _glass;
 }
 
@@ -71,8 +82,39 @@
 #endif
 }
 
++ (instancetype)makeToolbarGroup {
+	if (![NSThread isMainThread]) { return nil; }
+	BTRCMaterialHost *host = [self makeViewWithKind:2];
+	if (!host) { return nil; }
+	NSView *content = [[BTRCToolbarContent alloc] initWithFrame:host.bounds];
+	if (!content) { return nil; }
+	host->_toolbarContent = content;
+	if (host->_glass) {
+		/* AppKit adjusts the contrast of controls embedded in contentView. */
+		id<BTRCGlassEffect> glass = (id<BTRCGlassEffect>)host->_material;
+		glass.contentView = content;
+		if ([glass respondsToSelector:@selector(setEffectIsInteractive:)]) {
+			glass.effectIsInteractive = YES;
+		}
+	} else {
+		content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		[host->_material addSubview:content];
+	}
+	return host;
+}
+
+- (NSView *)toolbarContent { return _toolbarContent; }
+
+- (void)layout {
+	[super layout];
+	if (_toolbarContent) {
+		[self setMaterialCornerRadius:MIN(NSWidth(self.bounds), NSHeight(self.bounds)) * 0.5];
+	}
+}
+
 #if !__has_feature(objc_arc)
 - (void)dealloc {
+	[_toolbarContent release];
 	[_material release];
 	[super dealloc];
 }
@@ -84,11 +126,11 @@
 	view.layer.opaque = NO;
 }
 
-/* The material is a backdrop: pointer events go to whatever is above it or
- * pass through to its container. */
+/* Passive backdrops never intercept events. The interactive variant lets
+ * AppKit track the actual controls inside the material. */
 - (NSView *)hitTest:(NSPoint)point {
-	(void)point;
-	return nil;
+	if (!_toolbarContent) { return nil; }
+	return [super hitTest:point];
 }
 
 - (BOOL)isGlass {

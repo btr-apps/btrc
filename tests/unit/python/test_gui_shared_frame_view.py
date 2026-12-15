@@ -446,6 +446,7 @@ def exercise_viewer(root, env, viewer, sender, valid, invalid, *, verify_dxgi=Fa
         stranger = launch(stack, sender, env)
         outputs = {peer: read_output(peer) for peer in (producer, stranger)}
         app = launch(stack, [viewer, root, str(producer.pid)], env)
+        expected_frames = []
         first = wait_file(root / "first", app)
         address = first
         for step, (peer, width, fourcc) in enumerate(
@@ -468,7 +469,7 @@ def exercise_viewer(root, env, viewer, sender, valid, invalid, *, verify_dxgi=Fa
             if verify_dxgi:
                 assert outputs[peer].get(timeout=5) == ("accepted" if step >= 2 else "rejected")
                 if step >= 2:
-                    subprocess.run([*sender, "--pixels", str(app.pid)], check=True, timeout=10, env=env)
+                    expected_frames.append(f"dxgi {width} {width // 2} ff0000 0000ff")
             if step == 2 and observe:
                 observe()
         if check_8k:
@@ -477,4 +478,7 @@ def exercise_viewer(root, env, viewer, sender, valid, invalid, *, verify_dxgi=Fa
             wait_file(root / "done-5", app)
         (root / "finish").touch()
         assert app.wait(timeout=5) == 0, app.stderr.read()
+        if verify_dxgi:
+            frames = [line for line in app.stdout.read().splitlines() if line.startswith("dxgi ")]
+            assert frames == expected_frames, app.stderr.read()
         assert send(producer, outputs[producer], address, 320, valid) == "closed"

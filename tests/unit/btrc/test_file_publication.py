@@ -817,6 +817,31 @@ def test_generation_retention_reads_outputs_and_releases_every_handle(
     assert {path: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes()) for path in paths} == before
 
 
+@pytest.mark.parametrize("change", ["manifest", "parent"])
+def test_generation_revalidates_committed_inventory_under_same_lease(publication_driver, tmp_path, monkeypatch, change):
+    state = tmp_path / "state"
+    monkeypatch.setenv("BTRC_STATE_DIR", str(state))
+    configuration = _layout(tmp_path)
+    first = _run(publication_driver, tmp_path, configuration, "generation")
+    assert first.returncode == 0, first.stderr
+    manifest = next(state.glob("*/committed.json"))
+    contents = manifest.read_text()
+    if change == "manifest":
+        # Keep the inode, byte count and syntax valid. Only the digest changes.
+        digest = json.loads(contents)["files"][0]["sha256"]
+        changed = ("0" if digest[0] != "0" else "1") + digest[1:]
+        configuration["recheck"] = {"path": str(manifest), "contents": contents.replace(digest, changed, 1)}
+        expected = "compiler generation authority changed"
+    else:
+        # Keep every manifest byte, but redirect a secondary output's parent.
+        configuration["recheck"] = {"path": str(Path(configuration["targets"][1]["path"]).parent)}
+        expected = "invalid compiler generation output identity"
+    result = _run(publication_driver, tmp_path, configuration, "generation")
+    assert result.returncode != 0
+    assert expected in result.stderr
+    _assert_generation(configuration, True)
+
+
 @pytest.mark.parametrize("clear_digests", [False, True])
 def test_generation_digests_follow_current_payloads_and_revalidate_files(
     publication_driver, tmp_path, monkeypatch, clear_digests

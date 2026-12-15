@@ -1,6 +1,14 @@
+import Library.Core.Collections.Vector;
 import Library.Testing.Expect;
-import Library.UI.Native.MacOS.MacOSApplication;
+import Library.UI.Declarative.AdaptiveLayout;
+import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Native.ViewportMetrics;
+import Library.UI.Native;
+import Library.UI.Native.ToolbarGroup;
+import Library.UI.Native.MacOS.MacOSActionQueue;
 import Library.UI.Native.MacOS.MacOSButton;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.AppKitText;
 
 
 void verifyAlignment(MacOSButton button, bool centered) { Expect.isTrue(ButtonAlignmentProbe.alignment(button.nativeView()) == (centered ? NSTextAlignmentCenter : NSTextAlignmentLeft)); }
@@ -25,7 +33,10 @@ void verifyExplicitAlignment(bool centered, bool symbolFirst) {
 	verifySymbol(button, centered, false);
 	button.setTitle("Library restored");
 	verifySymbol(button, centered, true);
+	button.setRole(BUTTON_ROLE_PRIMARY);
+	verifySymbol(button, centered, true);
 	button.setCentered(!centered);
+	button.setRole(BUTTON_ROLE_DEFAULT);
 	verifySymbol(button, !centered, true);
 	button.setTitle("");
 	verifySymbol(button, !centered, false);
@@ -37,8 +48,40 @@ void verifyExplicitAlignment(bool centered, bool symbolFirst) {
 	Expect.isTrue(!button.isOpen());
 }
 
+void verifyPrimaryAlignment() {
+	var native = NSButton.new();
+	var image = NSImage.imageWithSystemSymbolName(AppKitText.nativeValue("play.fill"), null);
+	if (native == null || image == null) { throw "Cannot create the native Play button"; }
+	native.setTitle(AppKitText.nativeValue("Play"));
+	native.setImage(image);
+	native.setImagePosition(NSImageLeading);
+	native.setImageHugsTitle(true);
+	bool centered = ButtonAlignmentProbe.alignment(native) == NSTextAlignmentCenter;
+	Expect.isTrue(centered, "AppKit centers the image and title together");
+
+	var play = MacOSButton("Play");
+	play.setRole(BUTTON_ROLE_PRIMARY);
+	play.setSystemSymbol("play.fill");
+	verifySymbol(play, centered, true);
+	play.setRole(BUTTON_ROLE_DEFAULT);
+	verifySymbol(play, false, true);
+	play.setRole(BUTTON_ROLE_PRIMARY);
+	verifySymbol(play, centered, true);
+	play.setTitle("");
+	verifySymbol(play, true, false);
+	play.setTitle("Resume");
+	verifySymbol(play, centered, true);
+	play.setSystemSymbol("");
+	verifyAlignment(play, centered);
+	play.close();
+}
+
 void verifyDefaultAlignment() {
+	verifyPrimaryAlignment();
 	var button = MacOSButton("Library");
+	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(button.nativeView(), false));
+	button.setTitle("Open\nLibrary");
+	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(button.nativeView(), false));
 	var nativeDefault = ButtonAlignmentProbe.alignment(button.nativeView());
 	button.setTitle("Library renamed");
 	Expect.isTrue(ButtonAlignmentProbe.alignment(button.nativeView()) == nativeDefault);
@@ -54,14 +97,149 @@ void verifyDefaultAlignment() {
 	Expect.isTrue(!button.isOpen());
 }
 
+void layoutOverflow(UIFlowOverflow overflow, UIFlowBar bar, double width) {
+	var snap = bar.solve(ViewportMetrics(width, 120.0, 2.0, INPUT_MODALITY_POINTER));
+	bool fast = overflow.displace(0, snap.findRect("fast"));
+	bool settings = overflow.displace(1, snap.findRect("settings"));
+	overflow.arrange(snap.findRect("flow_bar_overflow"), fast || settings, 0.0, 0.0);
+}
+
+void verifyOverflowReflow() {
+	var actions = MacOSActionQueue();
+	var host = ToolbarGroup.create();
+	var more = MacOSButton("…", actions);
+	ToolbarGroup.add(host, more, "More actions");
+	var bar = UIFlowBar().item(UIFlowBarItem("fast", "toggle", "Fast", 2, 100.0)).item(UIFlowBarItem("settings", "button", "Settings", 3, 100.0));
+	Vector<UIFlowCommand?> commands = [UIFlowCommand(0, "Fast"), UIFlowCommand(1, "Settings")];
+	var overflow = UIFlowOverflow(more, commands);
+	layoutOverflow(overflow, bar, 180.0);
+	Expect.isTrue(more.isVisible() && more.activate() && actions.pendingCount() == 1, "queued before identical layout");
+	layoutOverflow(overflow, bar, 180.0);
+	Expect.isTrue(more.matches(actions.take()) && actions.take() == null, "identical layout preserves one press");
+	Expect.isTrue(more.activate() && actions.pendingCount() == 1, "queued before width change");
+	layoutOverflow(overflow, bar, 190.0);
+	Expect.isTrue(more.isVisible() && actions.take() == null, "a moved anchor retires the press");
+	Expect.isTrue(more.activate() && actions.pendingCount() == 1, "queued before command change");
+	bar.items().get(0).minWidth = 146.0;
+	layoutOverflow(overflow, bar, 190.0);
+	Expect.isTrue(more.isVisible() && actions.take() == null, "a different command set retires the press");
+	Expect.isTrue(more.activate() && actions.pendingCount() == 1, "queued before full width");
+	layoutOverflow(overflow, bar, 420.0);
+	Expect.isTrue(!more.isVisible() && actions.take() == null, "a hidden anchor retires the press");
+	overflow.dispose();
+	host.close();
+	actions.close();
+}
+
+void verifyToolbarActions() {
+	var window = GUI.createWindow("Toolbar controls", 280.0, 140.0);
+	var parent = GUI.createContainer();
+	window.attachRoot(parent);
+	var group = ToolbarGroup.create();
+	parent.attach(group);
+	var actions = MacOSActionQueue();
+	var ordinary = MacOSButton("Open", actions);
+	ButtonAlignmentProbe.click(ordinary.nativeView());
+	Expect.isTrue(ordinary.matches(actions.take()) && !ordinary.isSelected() && ButtonAlignmentProbe.momentary(ordinary.nativeView(), false), "an ordinary button stays off");
+	ordinary.close();
+	var forward = MacOSButton("", actions);
+	forward.setSystemSymbol("chevron.right");
+	ToolbarGroup.add(group, forward, "Next");
+	ToolbarGroup.arrange(group, 10.0, 8.0, ToolbarGroup.width(36.0, 1), 32.0);
+	ToolbarGroup.place(forward, 0.0, 36.0, 32.0);
+	ButtonAlignmentProbe.click(forward.nativeView());
+	Expect.isTrue(forward.matches(actions.take()) && actions.take() == null);
+	Expect.isTrue(!forward.isSelected() && ButtonAlignmentProbe.momentary(forward.nativeView(), true), "a native click leaves Next momentary");
+	Expect.isTrue(forward.activate() && forward.matches(actions.take()) && actions.take() == null);
+	forward.setEnabled(false);
+	Expect.isTrue(!forward.isSelected() && ButtonAlignmentProbe.momentary(forward.nativeView(), true), "a disabled command stays off");
+	group.detach(forward);
+	forward.close();
+	var manual = MacOSButton("Previous");
+	ToolbarGroup.add(group, manual, "Previous");
+	ToolbarGroup.place(manual, 0.0, 36.0, 32.0);
+	Expect.isTrue(manual.activate() && !manual.isSelected() && ButtonAlignmentProbe.momentary(manual.nativeView(), true), "a manual command stays off");
+	group.detach(manual);
+	manual.close();
+	var play = MacOSButton("", actions);
+	play.setTransparent(true);
+	play.setBordered(false);
+	play.setSelected(true);
+	play.setSystemSymbol("play.fill");
+	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(play.nativeView(), true));
+	play.setToolTip("Play (Space)");
+	ToolbarGroup.add(group, play, "Play");
+	ToolbarGroup.arrange(group, 10.0, 8.0, ToolbarGroup.width(72.0, 2), 32.0);
+	double next = ToolbarGroup.place(play, 0.0, 36.0, 32.0);
+	Expect.isTrue(ToolbarGroup.buttonX(10.0, next) + 36.0 + ToolbarGroup.padding() == 10.0 + ToolbarGroup.width(72.0, 2));
+	Expect.isTrue(ButtonAlignmentProbe.toolbarMatches(play.nativeView()));
+	Expect.isTrue(play.isSelected() && play.accessibilityLabel() == "Play" && play.toolTip() == "Play (Space)");
+	ToolbarGroup.arrange(group, 10.0, 8.0, ToolbarGroup.width(36.0, 1), 32.0);
+	Expect.isTrue(ButtonAlignmentProbe.toolbarMatches(play.nativeView()));
+	Expect.isTrue(play.activate() && !play.isSelected() && play.matches(actions.take()) && actions.take() == null);
+	Expect.isTrue(ButtonAlignmentProbe.usesToolbarStyle(play.nativeView()));
+	ButtonAlignmentProbe.click(play.nativeView());
+	Expect.isTrue(play.matches(actions.take()) && play.isSelected() && ButtonAlignmentProbe.toolbarMatches(play.nativeView()));
+	play.setSelected(false);
+	Expect.isTrue(!play.isSelected() && ButtonAlignmentProbe.usesToolbarStyle(play.nativeView()));
+	play.setEnabled(false);
+	Expect.isTrue(!play.activate() && actions.take() == null);
+	group.detach(play);
+	play.close();
+	var recording = ToolbarGroup(parent, 32.0);
+	var recordButton = GUI.createButton("");
+	recordButton.setSystemSymbol("record.circle");
+	recordButton.setRole(BUTTON_ROLE_RECORD);
+	recordButton.setSelected(false);
+	recording.append(recordButton, "Record", 36.0);
+	recording.append(GUI.createButton("Stop"), "Stop", 64.0);
+	recording.move(10.0, 48.0);
+	Expect.isTrue(recording.isOpen() && recording.fittingWidth() == ToolbarGroup.width(100.0, 2));
+	var nativeRecord = (IMacOSView?)recordButton;
+	if (nativeRecord == null) { throw "Expected an AppKit button"; }
+	Expect.isTrue(ButtonAlignmentProbe.recordMatches(nativeRecord.nativeView(), false));
+	recordButton.setSelected(true);
+	Expect.isTrue(ButtonAlignmentProbe.recordMatches(nativeRecord.nativeView(), true));
+	recordButton.setSelected(false);
+	Expect.isTrue(ButtonAlignmentProbe.recordMatches(nativeRecord.nativeView(), false));
+	var measured = ToolbarGroup(parent, 32.0);
+	var transport = MacOSButton("", actions);
+	measured.appendButton(transport, "Play", "play.fill", "Start playback");
+	measured.move(100.0, 8.0);
+	verifySymbol(transport, true, false);
+	measured.updateAction(transport, "Pause", "pause.fill", "Pause playback");
+	ButtonAlignmentProbe.click(transport.nativeView());
+	Expect.isTrue(transport.matches(actions.take()) && actions.take() == null, "presentation changes preserve the original target");
+	Expect.isTrue(ButtonAlignmentProbe.momentary(transport.nativeView(), true), "a symbol change does not enable toggling");
+	measured.updateAction(transport, "Play from here", "unavailable.test.symbol", "Start playback", fallbackTitle="Play");
+	Expect.isTrue(transport.title() == "Play" && transport.accessibilityLabel() == "Play from here");
+	Expect.isTrue(!ButtonAlignmentProbe.symbolMatches(transport.nativeView(), true) && !ButtonAlignmentProbe.symbolMatches(transport.nativeView(), false), "fallback removes the previous image");
+	Expect.isTrue(measured.widthFor(transport) >= transport.fittingWidth());
+	var row = ToolbarGroup.row();
+	parent.attach(row);
+	var nested = GUI.createRow(0.0);
+	var command = MacOSButton("Record");
+	command.setRole(BUTTON_ROLE_PRIMARY);
+	nested.attach(command);
+	ToolbarGroup.addContent(row, nested);
+	row.arrange(0.0, 90.0, row.fittingWidth(), row.fittingHeight());
+	row.layout();
+	Expect.isTrue(command.role() == BUTTON_ROLE_PRIMARY);
+	Expect.isTrue(ButtonAlignmentProbe.usesToolbarStyle(command.nativeView()));
+	window.close();
+	actions.close();
+}
+
 int main() {
-	var app = MacOSApplication();
+	GUI.initialize();
+	verifyToolbarActions();
+	verifyOverflowReflow();
 	verifyDefaultAlignment();
 	verifyExplicitAlignment(true, false);
 	verifyExplicitAlignment(false, false);
 	verifyExplicitAlignment(true, true);
 	verifyExplicitAlignment(false, true);
-	app.close();
+	GUI.close();
 	print("PASS: native button alignment survives title and symbol changes");
 	return 0;
 }

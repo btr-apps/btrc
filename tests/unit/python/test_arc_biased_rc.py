@@ -941,6 +941,11 @@ int main() {
 }
 """.lstrip()
     export_source = """
+class Leaf {
+    public int id;
+    public Leaf(int id) { self.id = id; }
+}
+Leaf makeLeaf(int id) { return new Leaf(id); }
 class Node {
     public int id;
     public Node? next = null;
@@ -955,7 +960,10 @@ int probe() {
     b.next = a;
     return a.id + b.id;
 }
-int main() { return probe() == 7 ? 0 : 1; }
+int main() {
+    Leaf result = makeLeaf(probe());
+    return result.id == 7 ? 0 : 1;
+}
 """.lstrip()
 
     cyclic_path = tmp_path / "cyclic_st.btrc"
@@ -989,3 +997,26 @@ int main() { return probe() == 7 ? 0 : 1; }
     assert mt_result.ir_module is not None and not mt_result.ir_module.single_threaded_runtime
     assert mt_result.c_source is not None
     assert "__BTRC_ARC_BIASED" in mt_result.c_source
+
+    # Web uses the threaded helpers without biased counting. Compile this
+    # export with that feature gate, including its checked ARC configuration.
+    export_c = tmp_path / "export_mt.c"
+    export_c.write_text(mt_result.c_source)
+    for checks in ([], ["-DBTRC_ARC_CHECKS=1"]):
+        unbiased = subprocess.run(
+            [
+                compiler,
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-D__EMSCRIPTEN__=1",
+                *checks,
+                "-fsyntax-only",
+                str(export_c),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert unbiased.returncode == 0, unbiased.stderr

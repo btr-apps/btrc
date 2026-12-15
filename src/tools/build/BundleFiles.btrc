@@ -3,6 +3,7 @@
 //! their failures turned into thrown diagnostics.
 
 import Library.System.FileSystem;
+import Library.System.Platform;
 import Library.System.Process;
 import Library.System.Terminal.Console;
 
@@ -133,6 +134,49 @@ class BundleFiles {
 		if (!FileSystem.isFile(source)) { throw f"bundle resource '{source}' does not exist"; }
 		FileStatus status = FileSystem.stat(source);
 		BundleFiles.copy(source, destination, (status.mode & 0o111) != 0 ? 0o755 : 0o644);
+	}
+
+	/// Copies only the selected files, after the writer has staged its own
+	/// outputs and flat resources. Internal links contribute the file's bytes.
+	///
+	/// @throws if a source resolves outside the workspace, is not a regular
+	/// file, or its path would replace a staged item or traverse a staged link
+	class void copyResourceFiles(BundleResourceFiles shared, BundleResourceFiles platform, string workspace, string destination) {
+		if (shared.paths.isEmpty() && platform.paths.isEmpty()) { return; }
+		string root = FileSystem.realPath(workspace);
+		if (root.isEmpty()) { throw f"cannot resolve workspace '{workspace}'"; }
+		string prefix = root.endsWith(Platform.pathSeparator()) ? root : root + Platform.pathSeparator();
+		Map<string, bool> scanned = {};
+		Map<string, string> spellings = {};
+		for files in [shared, platform] {
+			for relative in files.paths {
+				string source = FileSystem.realPath(PathTools.join(root, relative));
+				if (source.isEmpty() || !source.startsWith(prefix) || !FileSystem.isFile(source)) {
+					throw f"{files.field}: '{relative}' must resolve to a regular file inside the workspace";
+				}
+				/* Cross-built MSIX layouts must also reject case aliases on
+				 * case-sensitive hosts. Index each staged directory only once. */
+				string target = destination;
+				Vector<string> parts = Strings.split(relative, "/");
+				for (int i = 0; i < parts.length; i++) {
+					if (!scanned.has(target)) {
+						if (FileSystem.isDir(target)) {
+							for name in FileSystem.listDir(target) { spellings.put(PathTools.join(target, name.toLower()), name); }
+						}
+						scanned.put(target, true);
+					}
+					string name = parts.get(i);
+					string key = PathTools.join(target, name.toLower());
+					target = PathTools.join(target, name);
+					FileStatus status = FileSystem.stat(target);
+					if ((spellings.has(key) && spellings.get(key) != name) || status.isSymlink() || (status.exists() && (i == parts.length - 1 || !status.isDir()))) {
+						throw f"{files.field}: '{relative}' collides with a bundle output at '{target}'";
+					}
+					spellings.put(key, name);
+				}
+				BundleFiles.copy(source, target, (FileSystem.stat(source).mode & 0o111) != 0 ? 0o755 : 0o644);
+			}
+		}
 	}
 
 	/// Every regular file under `root`, sorted, without following links.

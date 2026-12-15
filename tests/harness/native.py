@@ -48,7 +48,7 @@ class NativeCorpusBuild:
     @classmethod
     def from_result(cls, result, directory: Path):
         payload = result.native_plan.as_dict()
-        if any(
+        if result.c_headers or any(
             payload.get(key)
             for key in (
                 "units",
@@ -72,8 +72,17 @@ class NativeCorpusBuild:
         )
         outputs = [(str(artifact.primary), result.c_source)]
         outputs.extend(zip(result.native_plan.emitted_units, result.c_units, strict=True))
+        outputs.extend(
+            (str(directory / hname), htext)
+            for hname, htext in zip(result.c_header_names, result.c_headers, strict=True)
+        )
         outputs.append((str(artifact.plan), result.native_plan.canonical_json()))
-        roles = ["primary", *("secondary" for _ in result.c_units), "link-plan"]
+        roles = [
+            "primary",
+            *("secondary" for _ in result.c_units),
+            *("secondary" for _ in result.c_headers),
+            "link-plan",
+        ]
         writer = CompilerFileIO(publication=CompilerOutputPublication())
         prepared = writer.prepare_output_paths(
             [path for path, _ in outputs], result.input_paths, identities=result.input_identities
@@ -83,6 +92,8 @@ class NativeCorpusBuild:
 
     def required(self) -> bool:
         plan = NativePlanReader().read(self.plan)
+        if any(self.primary.parent.glob("unit-*.h")) or any(self.primary.parent.glob("inst-*.h")):
+            return True
         return any(
             (
                 plan.units,

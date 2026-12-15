@@ -483,6 +483,7 @@ def test_explicit_typedef_and_inferred_typedef_share_identity(native_project, na
         "typedef const struct Resource *Ref; Ref probe(void) __attribute__((cf_returns_retained));",
         "typedef const struct Resource *Ref; void probe(Ref __attribute__((cf_consumed)) value);",
         "union Value { int item; double other; }; union Value probe(void);",
+        "typedef union { int item; double other; } Value; Value probe(void);",
     ],
 )
 def test_unimplemented_native_semantics_are_not_erased(native_project, header, native_compile):
@@ -501,6 +502,26 @@ def test_unimplemented_native_semantics_are_not_erased(native_project, header, n
     result = native_compile(source)
     assert not result.successful and result.c_source is None
     assert "lowering" in str(result.failure)
+
+
+def test_native_c_union_pointer_preserves_bitfields(native_project, native_compile):
+    source, sdk, triple = native_project
+    root = source.parent.parent
+    (root / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "nativeUnion"\n'
+        '[[native.bindings]]\nmodule = "Foundation"\nheader = "Foundation.h"\n'
+        'language = "c"\nstandard = "c11"\nsymbols = ["NativeValue", "checkBits"]\n'
+    )
+    (root / "Foundation.h").write_text(
+        "typedef union NativeValue { unsigned int bits : 3; double other; } NativeValue;\n"
+        "static inline NativeValue *checkBits(NativeValue *value) { return value->bits == 5u ? value : 0; }\n"
+    )
+    (source.parent / "Foundation.btrc").write_text(
+        "int verifyFoundation() { NativeValue value; value.bits = 5u; return checkBits(&value) == &value ? 0 : 1; }\n"
+    )
+    result = native_compile(source)
+    assert result.successful, (result.failure, result.diagnostics)
+    run_native_executable(result.c_source, root, sdk, triple, False, frameworks=())
 
 
 def test_native_toolchain_target_must_match_requested_target(native_project, monkeypatch, native_compile):

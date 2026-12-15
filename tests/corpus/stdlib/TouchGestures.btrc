@@ -193,7 +193,12 @@ void panAcrossFingerCounts() {
 
 void parseWithoutSurface() { TouchRecording.parse("frame 0\n"); }
 
+void parseInvalidTouchId() { TouchRecording.parse("surface 100 80\nframe 0\ntouch 42x began 0.25 0.5\n"); }
+
 void recordingText() {
+	var wide = TouchRecording.parse("surface 100 80\nframe 0\ntouch 4294967296 began 0.25 0.5\n");
+	Expect.contains(wide.toText(), "touch 4294967296 began");
+	Expect.throws(parseInvalidTouchId, "invalid touch ID");
 	string text = "# two fingers, the second resting\nsurface 100 80\nframe 0\ntouch 1 began 0.25 0.5\ntouch 2 began 0.75 0.5\nframe 0.01\ntouch 1 moved 0.3 0.5\nframe 0.02\ntouch 1 ended 0.3 0.5\ntouch 2 ended 0.75 0.5\n";
 	var recording = TouchRecording.parse(text);
 	Expect.intEq(recording.frameCount(), 3);

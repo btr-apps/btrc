@@ -3,6 +3,7 @@
 #include "Windows/Win32ShimPrivate.h"
 #include "Shim/Menu.h"
 #include "Shim/ShimViews.h"
+#include "../../../conformance/probes/windows/Win32Input.c"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -65,6 +66,33 @@ static void frame(BtrcShimWindow *window, UINT32 number, POINTER_FLAGS flags, un
 
 static bool rejectSecond(const BtrcShimEvent *event) {
     return event->type != BTRC_SHIM_EVENT_TOUCH || event->touchId != 18;
+}
+
+/* Exercise the keyboard route with the two focus reports a covered window
+ * can receive. Keep the controls offscreen and never take desktop focus. */
+static void coveredKeyboard(HWND unrelated) {
+    DWORD thread = GetCurrentThreadId();
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    selected = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"Static", L"", WS_POPUP,
+        GetSystemMetrics(SM_XVIRTUALSCREEN) - 200, 0, 150, 80, NULL, NULL, instance, NULL);
+    assert(selected);
+    HWND edit = CreateWindowW(L"Edit", L"", WS_CHILD | WS_VISIBLE, 0, 0, 120, 30, selected, NULL, instance, NULL);
+    HWND combo = CreateWindowW(L"ComboBox", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+        0, 40, 120, 100, selected, NULL, instance, NULL);
+    assert(edit && combo);
+    ShowWindow(selected, SW_SHOWNOACTIVATE);
+    focusFallback = clickedControl(edit, selected);
+    assert(keyboardRecipient(thread, selected) == edit);
+    assert(keyboardRecipient(thread, NULL) == edit);
+    focusFallback = clickedControl(combo, NULL);
+    assert(keyboardRecipient(thread, selected) == combo);
+    assert(keyboardRecipient(thread, NULL) == combo);
+    assert(keyboardRecipient(thread, edit) == edit);
+    assert(keyboardRecipient(thread, unrelated) == NULL);
+    EnableWindow(combo, FALSE);
+    assert(keyboardRecipient(thread, selected) == selected);
+    assert(DestroyWindow(selected));
+    selected = focusFallback = NULL;
 }
 
 typedef struct PlacementMessages {
@@ -217,6 +245,7 @@ int main(void) {
 
     controlMovement(window);
     moveNestedView(window);
+    coveredKeyboard(window->handle);
     POINTER_FLAGS down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     POINTER_FLAGS move = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     frame(window, 1, down, BTRC_SHIM_TOUCH_BEGAN, true);

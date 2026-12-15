@@ -1104,16 +1104,22 @@ class Runner:
             "BTRC_CC": cc,
             "BTRC_CFLAGS": f"-std=c11 -pedantic-errors -Wall -Wextra -Werror -{opt}",
         }
+        # The gcc-16 row links test executables. Its Nix wrapper selects PIC,
+        # and GCC 16.2 can crash during final RTL emission when a local-dynamic
+        # TLS reference is optimized out. Executable TLS is present at startup.
+        if cc == "gcc-16":
+            env_set["BTRC_CFLAGS"] += " -ftls-model=initial-exec"
         if corpus_c:
             env_set["BTRC_TEST_CORPUS_C"] = corpus_c
         report = f"build/skip-report-c11-{cc}-{opt}.json"
         if not self.dry_run:
-            print(f"=== {cc} -std=c11 -{opt} ===")
+            print(f"=== {cc} -std=c11 -{opt} ===", flush=True)
         self.run(
             _pytest_cmd(
                 "tests/harness/runner.py",
                 "--compilers=python,btrc",
                 f"--skip-report={report}",
+                f"--failure-report=build/failure-report-c11-{cc}-{opt}.jsonl",
                 *_pytest_args(),
             ),
             env_set=env_set,

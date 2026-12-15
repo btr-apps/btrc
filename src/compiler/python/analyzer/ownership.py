@@ -625,7 +625,7 @@ class OwnershipAnalyzer:
         if (cls_info is None or bool(cls_info.native_language)) and iface_info is None:
             self.session.error("weak reference requires a nullable class or interface type", line, col)
             return False
-        self.session.weak_target_bases.add(canonical.base)
+        self.session.weak_target_sites.append((line, canonical.base))
         return True
 
     def is_weak_expression(self, expression) -> bool:

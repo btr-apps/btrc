@@ -1,0 +1,68 @@
+import Library.Core.Time.Timer;
+import Library.GPU.GPUFrameReader;
+import Library.GPU.GPUWorkerContext;
+import Library.System.Concurrency.TaskScheduler;
+
+import ./Host.btrc;
+
+class SharedFrameCheck implements ITaskHandler, IGPUFrameReader {
+	public SharedFrameCheck() {}
+
+	public int runTask(long long subject, int argument, int worker) {
+		if (argument < 0) { throw "exercise cleanup after handler failure"; }
+		return uploadWorkerTexture() == 0 ? 0 : (int)subject + argument;
+	}
+
+	public int readFrame(unsigned long long frame, int width, int height, Span<const unsigned char> rgba, int worker) {
+		if (width != 2 || height != 2 || rgba.length != (size_t)16) { return -1; }
+		for (int i = 0; i < 16; i++) {
+			if ((int)rgba[(size_t)i] != i + 1) { return -2; }
+		}
+		return (int)frame;
+	}
+
+	class GPUWorkerStatus drain(TaskScheduler scheduler, GPUWorkerContext slot, unsigned long long generation) {
+		var deadline = MonotonicClock.deadlineAfter(5000LL);
+		while (MonotonicClock.before(deadline)) {
+			var status = slot.poll(generation);
+			if (status != GPU_WORKER_PENDING) { return status; }
+			scheduler.waitForCompletion(1);
+		}
+		return GPU_WORKER_PENDING;
+	}
+
+	class int check(TaskScheduler scheduler, GPUWorkerContext slot) {
+		var handler = SharedFrameCheck();
+		if (slot.submit(3ULL, handler, 0LL, 0)) { return 1; }
+		if (!slot.submit(2ULL, handler, 0LL, -1)) { return 2; }
+		if (SharedFrameCheck.drain(scheduler, slot, 2ULL) != GPU_WORKER_FAILED) { return 3; }
+		if (!slot.submit(2ULL, handler, 27LL, 2)) { return 4; }
+		if (slot.submit(2ULL, handler, 0LL, 0)) { return 5; }
+		if (SharedFrameCheck.drain(scheduler, slot, 2ULL) != GPU_WORKER_READY || slot.result != 29) { return 6; }
+		uint source = attachWorkerTexture();
+		if (source == 0u) { return 7; }
+		if (slot.readback(2ULL, source, 0x8ce0u, 3, 2, 7ULL, handler)) { return 8; }
+		if (!slot.readback(2ULL, source, 0x8ce0u, 2, 2, 71ULL, handler)) { return 9; }
+		if (workerStatePreserved() == 0 || slot.submit(2ULL, handler, 0LL, 0)) { return 10; }
+		if (SharedFrameCheck.drain(scheduler, slot, 2ULL) != GPU_WORKER_READY || slot.result != 71) { return 11; }
+		if (!slot.readback(2ULL, source, 0x8ce0u, 2, 2, 72ULL, handler)) { return 12; }
+		if (SharedFrameCheck.drain(scheduler, slot, 3ULL) != GPU_WORKER_DISCARDED) { return 13; }
+		if (slot.submit(2ULL, handler, 0LL, 0)) { return 14; }
+		return 0;
+	}
+}
+
+int main() {
+	var scheduler = TaskScheduler(1, 1);
+	if (GPUWorkerContext.shareCurrent(scheduler, 1ULL) != null) { return 20; }
+	if (openWorkerHost() == 0) { return 21; }
+	var slot = GPUWorkerContext.shareCurrent(scheduler, 2ULL, 4);
+	if (slot == null) { return 22; }
+	int result = SharedFrameCheck.check(scheduler, slot);
+	slot.close();
+	slot.close();
+	if (slot.poll(2ULL) != GPU_WORKER_CLOSED) { return 23; }
+	closeWorkerHost();
+	scheduler.close();
+	return result;
+}

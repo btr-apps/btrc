@@ -47,7 +47,7 @@ class UITOMLWidgetSpec {
 	public string placeholder = "";
 	/// Reactive state cell binding name.
 	public string bind = "";
-	/// Action callback name (`action` or `on_click`).
+	/// Action callback name (`action`, `command` or `on_click`).
 	public string actionName = "";
 	/// Semantic button role (`primary`, `destructive`, `subtle`).
 	public string role = "";
@@ -137,8 +137,14 @@ class UITOMLFieldSpec {
 	public string label;
 	/// Reactive state cell binding name.
 	public string bind;
-	/// Optional action name for button fields.
+	/// Optional action name (`action`, `command` or `on_click` for buttons).
 	public string actionName = "";
+	/// Portable button icon (`icon` or `symbol`), displayed alongside the field label.
+	public string icon = "";
+	/// Semantic button role (`primary`, `destructive` or `subtle`).
+	public string role = "";
+	/// Whether to give the action primary prominence regardless of role.
+	public bool primary = false;
 	/// Optional option labels for `select` or `segmented`.
 	public Vector<string> options = [];
 	/// Slider minimum value.
@@ -567,7 +573,7 @@ class UITOMLDocument {
 			UIButton btn = UI.button(title, act);
 			StateCell<bool>? enabled = bindings != null && !spec.actionName.isEmpty() ? bindings.boolCell(f"enabled:{spec.actionName}") : null;
 			if (enabled != null) { btn.enabled(UITemplateBoolCellProvider(enabled)); }
-			if (!spec.icon.isEmpty()) { btn.symbol(spec.icon); }
+			if (!spec.icon.isEmpty()) { btn.symbol(spec.icon).accessibilityLabel(title); }
 			if (spec.primary || spec.role == "primary") { btn.primary(); }
 			else if (spec.role == "destructive") { btn.destructive(); }
 			else if (spec.role == "subtle") { btn.subtle(); }
@@ -774,6 +780,9 @@ class UITOMLDocument {
 				widgetSpec.text = fSpec.label;
 				widgetSpec.bind = fSpec.bind;
 				widgetSpec.actionName = fSpec.actionName;
+				widgetSpec.icon = fSpec.icon;
+				widgetSpec.role = fSpec.role;
+				widgetSpec.primary = fSpec.primary;
 				widgetSpec.options = fSpec.options;
 				widgetSpec.minValue = fSpec.minValue;
 				widgetSpec.maxValue = fSpec.maxValue;
@@ -1048,6 +1057,12 @@ class UITOMLDocument {
 		return out;
 	}
 
+	private class string readAction(TOMLTable table) { return table.optionalString("action", table.optionalString("command", table.optionalString("on_click", ""))); }
+
+	private class string readIcon(TOMLTable table) { return table.optionalString("icon", table.optionalString("symbol", "")); }
+
+	private class string readRole(TOMLTable table) { return table.optionalString("role", "").trim().toLower(); }
+
 	private class Vector<UITOMLSectionSpec> parseSections(TOMLArray arr, string prefix) {
 		Vector<UITOMLSectionSpec> out = [];
 		for (int s = 0; s < arr.length; s++) {
@@ -1063,7 +1078,14 @@ class UITOMLDocument {
 					string fBind = fTbl.optionalString("bind", "");
 					string fId = fTbl.optionalString("id", f"{prefix}_s{s}_f{f}");
 					var field = UITOMLFieldSpec(fId, fKind, fLabel, fBind);
-					field.actionName = fTbl.optionalString("action", fTbl.optionalString("on_click", ""));
+					if (fKind == "button") {
+						field.actionName = UITOMLDocument.readAction(fTbl);
+						field.icon = UITOMLDocument.readIcon(fTbl);
+						field.role = UITOMLDocument.readRole(fTbl);
+						field.primary = fTbl.optionalBool("primary", false);
+					} else {
+						field.actionName = fTbl.optionalString("action", fTbl.optionalString("on_click", ""));
+					}
 					field.minValue = fTbl.optionalDouble("min", 0.0);
 					field.maxValue = fTbl.optionalDouble("max", 1.0);
 					TOMLArray? opts = fTbl.optionalArray("items");
@@ -1088,11 +1110,11 @@ class UITOMLDocument {
 		spec.title = tbl.optionalString("title", "");
 		spec.text = tbl.optionalString("text", "");
 		spec.label = tbl.optionalString("label", "");
-		spec.icon = tbl.optionalString("icon", tbl.optionalString("symbol", ""));
+		spec.icon = UITOMLDocument.readIcon(tbl);
 		spec.placeholder = tbl.optionalString("placeholder", "");
 		spec.bind = tbl.optionalString("bind", "");
-		spec.actionName = tbl.optionalString("action", tbl.optionalString("command", tbl.optionalString("on_click", "")));
-		spec.role = tbl.optionalString("role", "").trim().toLower();
+		spec.actionName = UITOMLDocument.readAction(tbl);
+		spec.role = UITOMLDocument.readRole(tbl);
 		spec.priority = tbl.optionalInt("priority", 1);
 		spec.minWidth = tbl.optionalDouble("min_width", tbl.optionalDouble("minWidth", 0.0));
 		spec.height = tbl.optionalDouble("height", 0.0);

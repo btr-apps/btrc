@@ -185,7 +185,8 @@ class FeNativeHeaderDescriptions {
 	public string semantics(FeNativeBinding binding, string root, string target, Vector<string> arguments) {
 		self.error = "";
 		string module = FeNativeHeaderDescriptions.relative(binding.module, root);
-		string digest = SHA256.digest(self.sourceFiles.readRequired(binding.header).replace("\r\n", "\n"));
+		/* The source reader already normalizes CRLF and lone CR. */
+		string digest = self.sourceFiles.contentDigest(self.sourceFiles.readRequired(binding.header));
 		bool stale = false;
 		JSONValue? entries = self.entries(root);
 		if (entries == null) { return ""; }
@@ -201,6 +202,33 @@ class FeNativeHeaderDescriptions {
 	}
 
 	class string missing(string target) { return "typed header imports for " + target + " need BTRC_NATIVE_HEADER_READER or a btrc.headers entry (make native-headers)"; }
+}
+
+/* One target-filtered projection per prepare call. Application packages
+ * share flags, while each stdlib package sees only its own declarations. */
+class FeNativeReaderFlags {
+	public Vector<string> packages = [];
+	public Vector<string> options = [];
+
+	class string scope(string name) { return name.startsWith("btrc_stdlib_") ? name : ""; }
+
+	class Map<string, FeNativeReaderFlags> project(FeNativeLinkPlan plan) {
+		Map<string, FeNativeReaderFlags> scopes = {};
+		for item in plan.declarations {
+			if (item.kind != "pkg-config" && item.kind != "include-directory" && item.kind != "define") { continue; }
+			if (!item.selectedFor(plan.target)) { continue; }
+			string key = FeNativeReaderFlags.scope(item.packageName);
+			if (!scopes.has(key)) { scopes.put(key, FeNativeReaderFlags()); }
+			var flags = scopes.get(key);
+			if (item.kind == "pkg-config") {
+				string option = "--pkg-config=" + item.value;
+				if (!flags.packages.contains(option)) { flags.packages.push(option); }
+			} else if (item.kind == "include-directory") { flags.options.extend(["-I", item.value]); }
+			else { flags.options.push("-D" + item.value + (item.detail.isEmpty() ? "" : "=" + item.detail)); }
+		}
+		for flags in scopes.values() { flags.packages.sortBy((string left, string right) => Strings.lessThan(left, right)); }
+		return scopes;
+	}
 }
 
 class FeNativeDeclarationImporter {
@@ -299,10 +327,16 @@ class FeNativeDeclarationImporter {
 		return result;
 	}
 
+	/* Only for in-memory grouping. Prefix lengths keep argument boundaries
+	 * unambiguous without building and serializing a second JSON document. */
 	private string readerGroupKey(Vector<string> arguments) {
-		var value = JSONValue.makeArray();
-		for argument in self.readerGroup(arguments) { value.push(JSONValue.makeString(argument)); }
-		return value.stringify();
+		var key = StringBuilder();
+		for argument in self.readerGroup(arguments) {
+			key.append(Strings.fromInt(argument.length));
+			key.appendChar(':');
+			key.append(argument);
+		}
+		return key.toString();
 	}
 
 	private JSONValue readerSelection(Vector<string> arguments, string identity) {
@@ -323,17 +357,6 @@ class FeNativeDeclarationImporter {
 		return value;
 	}
 
-	private Vector<int> readerMembers(int index, Vector<Vector<string>> commands, Map<string, Vector<int>> groups) {
-		Vector<int> members = [];
-		/* Preserve the 8 MiB allowance per selection within int32 captures. */
-		for member in groups.get(self.readerGroupKey(commands.get(index))) {
-			if (member < index) { continue; }
-			members.push(member);
-			if (members.length == 255) { break; }
-		}
-		return members;
-	}
-
 	private FeNativeHeaderRead readerRequest(string reader, Vector<Vector<string>> commands, Vector<int> members) {
 		var arguments = commands.get(members.get(0));
 		if (members.length == 1) { return FeNativeHeaderRead(reader, arguments); }
@@ -350,7 +373,7 @@ class FeNativeDeclarationImporter {
 		return request;
 	}
 
-	private Map<string, FeNativeHeaderRead> prepareReaders(string reader, Vector<Vector<string>> commands, Map<string, Vector<int>> groups) {
+	private Map<string, FeNativeHeaderRead> prepareReaders(string reader, Vector<Vector<string>> commands, Vector<Vector<int>> groups) {
 		Map<string, FeNativeHeaderRead> prepared = {};
 		string root = Environment.get("BTRC_CACHE_DIR", "");
 		if (root.isEmpty()) { root = PathTools.join(Environment.get("HOME", ""), ".cache/btrc"); }
@@ -359,15 +382,13 @@ class FeNativeDeclarationImporter {
 		string directory = PathTools.join(root, "native-headers-v1");
 		Vector<FeNativeHeaderRead> requests = [];
 		Vector<string> identities = [];
-		Map<string, bool> selected = {};
 		var encoded = JSONValue.makeArray();
 		for index in range(commands.length) {
+			var members = groups.get(index);
+			if (members.get(0) != index) { continue; }
 			string identity = Strings.fromInt(index);
-			if (selected.has(identity)) { continue; }
-			var members = self.readerMembers(index, commands, groups);
 			var request = self.readerRequest(reader, commands, members);
 			requests.push(request); identities.push(identity);
-			for member in members { selected.put(Strings.fromInt(member), true); }
 			var group = JSONValue.makeObject();
 			group.set("id", JSONValue.makeString(identity));
 			group.set("input", request.input().isEmpty() ? JSONValue.makeNull() : JSONValue.makeString(request.input()));
@@ -425,17 +446,7 @@ class FeNativeDeclarationImporter {
 			}
 			if (missed.length > 0 && !self.fallbackCacheDirectory.isEmpty() && self.fallbackCacheDirectory != directory) {
 				var fallbackEncoded = JSONValue.makeArray();
-				for idx in missed {
-					var request = requests.get(idx);
-					var group = JSONValue.makeObject();
-					group.set("id", JSONValue.makeString(identities.get(idx)));
-					group.set("input", request.input().isEmpty() ? JSONValue.makeNull() : JSONValue.makeString(request.input()));
-					group.set("output_limit", JSONValue.makeInt(request.maxStdoutBytes));
-					var arguments = JSONValue.makeArray();
-					for argument in request.argv() { arguments.push(JSONValue.makeString(argument)); }
-					group.set("arguments", arguments);
-					fallbackEncoded.push(group);
-				}
+				for idx in missed { fallbackEncoded.push(encoded.at(idx)); }
 				var fallbackDoc = JSONValue.makeObject();
 				fallbackDoc.set("schema", JSONValue.makeString("btrc.native-session-requests.v1"));
 				fallbackDoc.set("compact", JSONValue.makeBool(true));
@@ -470,7 +481,7 @@ class FeNativeDeclarationImporter {
 		return prepared;
 	}
 
-	private string readHeader(int index, string reader, Vector<Vector<string>> commands, Map<string, Vector<int>> groups, Map<string, FeNativeHeaderRead> prepared, Map<string, FeNativeHeaderRead> pending, Map<string, FeNativeReadResult> responses) {
+	private string readHeader(int index, string reader, Vector<Vector<string>> commands, Vector<Vector<int>> groups, Map<string, FeNativeHeaderRead> prepared, Map<string, FeNativeHeaderRead> pending, Map<string, FeNativeReadResult> responses) {
 		string identity = Strings.fromInt(index);
 		if (!responses.has(identity)) {
 			if (!pending.has(identity)) {
@@ -480,7 +491,7 @@ class FeNativeDeclarationImporter {
 				for candidate in range(index, commands.length) {
 					string key = Strings.fromInt(candidate);
 					if (pending.has(key) || responses.has(key)) { continue; }
-					var members = self.readerMembers(candidate, commands, groups);
+					var members = groups.get(candidate);
 					var request = prepared.has(key) ? prepared.get(key) : self.readerRequest(reader, commands, members);
 					if (!batch.append(request)) { break; }
 					for member in members { pending.put(Strings.fromInt(member), request); }
@@ -488,7 +499,7 @@ class FeNativeDeclarationImporter {
 				self.headerReader(batch);
 			}
 			var result = pending.get(identity).result();
-			var members = self.readerMembers(index, commands, groups);
+			var members = groups.get(index);
 			for member in members { pending.remove(Strings.fromInt(member)); }
 			string? resultText = result.value;
 			if (resultText == null) { self.state.fail(result.error); }
@@ -507,7 +518,7 @@ class FeNativeDeclarationImporter {
 		return outputText;
 	}
 
-	private Vector<string> readerArguments(FeNativeBinding binding, FeNativeLinkPlan plan, string target, string sysroot) {
+	private Vector<string> readerArguments(FeNativeBinding binding, FeNativeLinkPlan plan, string target, string sysroot, FeNativeReaderFlags flags) {
 		Vector<string> arguments = [];
 		for name in binding.symbols { arguments.push("--symbol=" + name); }
 		if (binding.language == "c++") {
@@ -548,16 +559,7 @@ class FeNativeDeclarationImporter {
 		}
 		snapshotPaths.sortBy((string left, string right) => Strings.lessThan(left, right));
 		for path in snapshotPaths { arguments.push("--record-path=" + path); }
-		bool bindingIsStdlib = binding.packageName.startsWith("btrc_stdlib_");
-		Vector<string> packages = [];
-		for declaration in plan.declarations {
-			if (declaration.kind == "pkg-config" && declaration.selectedFor(plan.target)) {
-				if (declaration.packageName != binding.packageName && (bindingIsStdlib || declaration.packageName.startsWith("btrc_stdlib_"))) { continue; }
-				if (!packages.contains(declaration.value)) { packages.push(declaration.value); }
-			}
-		}
-		packages.sortBy((string left, string right) => Strings.lessThan(left, right));
-		for package in packages { arguments.push("--pkg-config=" + package); }
+		arguments.extend(flags.packages);
 		arguments.extend([binding.header, "--", "-x", binding.language, "-std=" + binding.standard, "--target=" + target]);
 		/* The NDK sysroot is a whole sysroot: clang then searches its usr/include
 		 * and per-architecture headers itself. */
@@ -575,12 +577,7 @@ class FeNativeDeclarationImporter {
 		// its validation found emscripten.h.
 		else if (plan.target.operatingSystem == "web") { arguments.extend(["-isystem", PathTools.join(sysroot, "include")]); }
 		if (binding.language == "c++") { for directory in self.cxxToolchainIncludes(binding.standard, target, sysroot) { arguments.extend(["-isystem", directory]); } }
-		for declaration in plan.declarations {
-			if (!declaration.selectedFor(plan.target)) { continue; }
-			if (declaration.packageName != binding.packageName && (bindingIsStdlib || declaration.packageName.startsWith("btrc_stdlib_"))) { continue; }
-			if (declaration.kind == "include-directory") { arguments.extend(["-I", declaration.value]); }
-			if (declaration.kind == "define") { arguments.push("-D" + declaration.value + (declaration.detail.isEmpty() ? "" : "=" + declaration.detail)); }
-		}
+		arguments.extend(flags.options);
 		return arguments;
 	}
 
@@ -640,7 +637,8 @@ class FeNativeDeclarationImporter {
 		plan.sysrootIdentity = sysrootIdentity;
 		self.resolvedIdentity.appendText("sysroot\x1f" + sysrootIdentity);
 		Vector<Vector<string>> commands = [];
-		Map<string, Vector<int>> groups = {};
+		Vector<Vector<int>> groups = [];
+		Map<string, Vector<int>> currentGroups = {};
 		Map<string, FeNativeReadResult> responses = {};
 		Map<string, FeNativeHeaderRead> pending = {};
 		/* Java bindings read class files through their own reader, never this session. */
@@ -655,28 +653,39 @@ class FeNativeDeclarationImporter {
 		var descriptions = FeNativeHeaderDescriptions(self.sourceFiles);
 		Map<string, string> roots = {};
 		for package in plan.packages { roots.put(package.name, package.root); }
+		var projected = FeNativeReaderFlags.project(plan);
+		var empty = FeNativeReaderFlags();
 		for index in range(bindings.length) {
 			var binding = bindings.get(index);
 			self.state.module = binding.module;
+			var flags = projected.getOrDefault(FeNativeReaderFlags.scope(binding.packageName), empty);
 			if (binding.language != "c" && binding.language != "objective-c" && binding.language != "c++") { self.state.fail("Objective-C++ call adapters are not implemented"); }
 			if (described) {
-				commands.push(FeNativeHeaderDescriptions.arguments(self.readerArguments(binding, plan, target, sysroot), roots.get(binding.packageName)));
+				commands.push(FeNativeHeaderDescriptions.arguments(self.readerArguments(binding, plan, target, sysroot, flags), roots.get(binding.packageName)));
 				continue;
 			}
 			if (self.headerReader == null) { self.state.fail("SDK header scanning is unavailable in this compiler host build"); }
-			var arguments = self.readerArguments(binding, plan, target, sysroot);
+			var arguments = self.readerArguments(binding, plan, target, sysroot, flags);
 			commands.push(arguments);
 			string key = self.readerGroupKey(arguments);
-			if (!groups.has(key)) {
-				Vector<int> members = [];
-				groups.put(key, members);
+			/* All members reference the same ordered chunk. Keep the 8 MiB
+			 * allowance per selection within the int32 capture limit. */
+			if (!currentGroups.has(key) || currentGroups.get(key).length == 255) {
+				Vector<int> chunk = [];
+				currentGroups.put(key, chunk);
 			}
-			groups.get(key).push(index);
+			var members = currentGroups.get(key);
+			members.push(index);
+			groups.push(members);
 		}
 
 		Map<string, FeNativeHeaderRead> prepared = useCache && !described ? self.prepareReaders(reader, commands, groups) : {};
 		BtrccPhaseTimer.mark("n-prepare");
 
+		/* Preserve the ordered key stream, hashing repeated compiler flags
+		 * and the reader spelling once per import session. */
+		string readerHash = BtrccFastDigest.digest(reader);
+		Map<string, string> argumentDigests = {};
 		for index in range(bindings.length) {
 			var binding = bindings.get(index);
 			self.state.module = binding.module;
@@ -690,7 +699,6 @@ class FeNativeDeclarationImporter {
 				}
 			} else { response = self.readHeader(index, reader, commands, groups, prepared, pending, responses); }
 			string respHash = BtrccFastDigest.digest(response);
-			string readerHash = BtrccFastDigest.digest(reader);
 			self.resolvedIdentity.appendText(respHash);
 			self.resolvedIdentity.appendText(readerHash);
 			if (!self.moduleDigestBuilders.has(binding.module)) { self.moduleDigestBuilders.put(binding.module, StringBuilder()); }
@@ -698,7 +706,8 @@ class FeNativeDeclarationImporter {
 			modBuf.append(respHash);
 			modBuf.append(readerHash);
 			for argument in commands.get(index) {
-				string argHash = BtrccFastDigest.digest(argument);
+				if (!argumentDigests.has(argument)) { argumentDigests.put(argument, BtrccFastDigest.digest(argument)); }
+				string argHash = argumentDigests.get(argument);
 				self.resolvedIdentity.appendText(argHash);
 				modBuf.append(argHash);
 			}

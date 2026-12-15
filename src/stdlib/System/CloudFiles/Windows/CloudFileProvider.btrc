@@ -1,0 +1,97 @@
+import Library.Core.Bytes;
+import Library.Core.Text.Strings;
+import Library.Net.Sockets.TCPStream;
+import Library.System.CloudFiles.CloudFileEvent;
+
+class CloudReaderProvider {
+	public BtrcCloudSource? file;
+
+	public Bytes read(int amount) {
+		if (self.file == null) { throw "Cloud file is closed"; }
+		Bytes data = Bytes.zeros(amount);
+		int count = btrcCloudRead(self.file, data.rawPointer(), amount);
+		if (count < 0) { throw "Cannot read local cloud file"; }
+		data.resize(count);
+		return data;
+	}
+
+	public void close() { self.file = null; }
+}
+
+class CloudFileProvider {
+	private BtrcCloudHost? _host;
+
+	class bool supported() { return btrcCloudSupported() != 0; }
+
+	class void registerRoot(string root, string provider, string version, Bytes identity) {
+		int status = btrcCloudRegister(root, provider, version, identity.rawPointer(), identity.length);
+		if (status != 0) { throw f"Cannot register sync root {root} (HRESULT {status})"; }
+	}
+
+	public CloudFileProvider(string root, Bytes identity) {
+		int status = 0;
+		self._host = btrcCloudConnect(root, identity.rawPointer(), identity.length, &status);
+		if (self._host == null) { throw f"Cannot connect sync root {root} (HRESULT {status})"; }
+	}
+
+	public int handle() { return self._host != null ? btrcCloudHandle(self._host) : -1; }
+
+	public CloudFileEvent? next() {
+		BtrcCloudNote note;
+		if (self._host == null || btrcCloudNext(self._host, &note) == 0) { return null; }
+		return self.copyNote(&note);
+	}
+
+	public CloudFileEvent? inspect(string path) {
+		BtrcCloudNote note;
+		if (self._host == null || btrcCloudInspect(self._host, path, &note) == 0) { return null; }
+		return self.copyNote(&note);
+	}
+
+	private CloudFileEvent copyNote(BtrcCloudNote* note) {
+		var event = CloudFileEvent();
+		event.kind = note.kind;
+		event.token = note.token;
+		event.fileId = note.fileId;
+		event.modifiedTicks = note.modifiedTicks;
+		event.directory = note.directory != 0;
+		event.transferKey = note.transferKey;
+		event.requestKey = note.requestKey;
+		event.pid = note.pid;
+		event.processPath = Strings.copy((char*)note.processPath);
+		event.offset = note.offset;
+		event.length = note.length;
+		event.size = note.size;
+		event.flags = note.flags;
+		event.dirty = note.dirty != 0;
+		event.path = Strings.copy((char*)note.path);
+		event.previousPath = Strings.copy((char*)note.previousPath);
+		if (note.identityLength > 0) { event.identity.appendRaw((char*)note.identity, note.identityLength); }
+		return event;
+	}
+
+	public void create(string path, Bytes identity, long long size, long long modifiedSeconds, bool directory) {
+		if (self._host == null) { throw "Sync root is disconnected"; }
+		int status = btrcCloudCreate(self._host, path, identity.rawPointer(), identity.length, size, modifiedSeconds, directory ? 1 : 0);
+		if (status != 0) { throw f"Cannot create placeholder {path} (HRESULT {status})"; }
+	}
+
+	public CloudReaderProvider? openDirty(CloudFileEvent event) {
+		if (self._host == null) { return null; }
+		var source = CloudReaderProvider();
+		source.file = btrcCloudOpenDirty(self._host, event.path, event.fileId, event.size, event.modifiedTicks);
+		if (source.file == null) { return null; }
+		return source;
+	}
+
+	public bool transfer(long long token, long long offset, Bytes data) { return self._host != null && btrcCloudTransfer(self._host, token, offset, data.rawPointer(), data.length) != 0; }
+
+	public bool complete(long long token, int status) { return self._host != null && btrcCloudComplete(self._host, token, status) != 0; }
+
+	public void disconnect() {
+		if (self._host == null) { return; }
+		int status = btrcCloudDisconnect(self._host);
+		if (status != 0) { throw f"Cannot disconnect sync root (HRESULT {status})"; }
+		self._host = null;
+	}
+}

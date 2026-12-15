@@ -1,6 +1,8 @@
 import Library.Core.Collections.Vector;
+import Library.Core.Math;
 import Library.Media.Image;
 import Library.UI.Native.MacOS.MacOSApplication;
+import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSButton;
 import Library.UI.Native.MacOS.MacOSGPUView;
 import Library.UI.Native.MacOS.MacOSComposedCapture;
@@ -8,6 +10,8 @@ import Library.UI.Native.MacOS.MacOSSystemText;
 import Library.UI.Native.MacOS.MacOSImageHandle;
 import Library.UI.Native.App;
 import Library.UI.Native.IApplication;
+import Library.UI.Native.ISelect;
+import Library.UI.Native.ITextField;
 import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.ISwitch;
 import Library.UI.Native.IView;
@@ -28,6 +32,26 @@ class GUIProvider {
 	class string toolkitName() { return "appkit"; }
 
 	class string toolkitReason() { return "AppKit is macOS's only native toolkit"; }
+
+	/* Let AppKit supply the horizontal bezel insets. The control still owns
+	 * its natural height, vertical centering and parent-coordinate conversion. */
+	class void arrangeFormControl(IView view, double x, double y, double width, double height) {
+		var popup = (ISelect?)view;
+		var field = (ITextField?)view;
+		if ((popup != null || field != null) && width > 0.0 && height > 0.0 && Math.isFinite(x) && Math.isFinite(width) && Math.isFinite(height)) {
+			var mac = (IMacOSView?)view;
+			if (mac != null) {
+				CGRect column = {{0.0, 0.0}, {0.0, 0.0}};
+				column.origin.x = x;
+				column.size.width = width;
+				column.size.height = height;
+				var frame = mac.nativeView().frameForAlignmentRect(column);
+				x = frame.origin.x;
+				width = frame.size.width;
+			}
+		}
+		view.arrange(x, y, width, height);
+	}
 
 	class IApplication createApplication(int workCapacity) { return MacOSApplication(workCapacity); }
 

@@ -602,6 +602,8 @@ class AnalyzedProgram:
     defined_global_names: frozenset[str] = frozenset()
     weak_globals: frozenset[str] = frozenset()
     weak_target_bases: frozenset[str] = frozenset()
+    # Combined source line and canonical base of each weak declaration.
+    weak_target_sites: tuple[tuple[int, str], ...] = ()
     native_owned_globals: frozenset[str] = frozenset()
     native_type_spellings: dict[str, str] = field(default_factory=dict)
     hosted_call_ids: set[int] = field(default_factory=set)
@@ -750,7 +752,7 @@ class AnalysisSession(AnalysisContext):
         self.binding_orders: dict[str, int] = {}
         self.next_binding_order: int = 2
         self.unmodeled_include_files: set[object] = set()
-        self.weak_target_bases: set[str] = set()
+        self.weak_target_sites: list[tuple[int, str]] = []
 
     def is_elided_body(self, body) -> bool:
         """Whether ``body`` is a foreign callable body elided in an interface file."""
@@ -807,7 +809,7 @@ class AnalysisSession(AnalysisContext):
         self.binding_orders = {}
         self.next_binding_order = 2
         self.unmodeled_include_files = set()
-        self.weak_target_bases = set()
+        self.weak_target_sites = []
         self._declaration_type_parameters = frozenset()
         self._initializing_variable = None
 

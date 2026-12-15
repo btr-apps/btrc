@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GPUViewOverlay", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISegmentedControl", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GPUViewOverlay", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISegmentedControl", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolbarGroup", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -418,7 +418,7 @@ module = "MacOS.GUIProvider"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]"]
+symbols = ["+[NSThread isMainThread]", "-[NSView frameForAlignmentRect:]"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -482,8 +482,11 @@ standard = "c11"
 symbols = [
 	"-[NSTextStorage editedRange]",
 	"-[NSTextField initWithFrame:]", "-[NSTextField becomeFirstResponder]", "-[NSTextField selectText:]", "-[NSTextField mouseDown:]",
+	"-[NSSearchField initWithFrame:]", "-[NSSearchField becomeFirstResponder]", "-[NSSearchField selectText:]", "-[NSSearchField mouseDown:]",
+	"-[NSSearchFieldCell setSearchButtonCell:]", "-[NSSearchFieldCell setCancelButtonCell:]",
 	"-[NSTextField cell]", "-[NSTextFieldCell setWraps:]", "-[NSTextFieldCell setScrollable:]",
 	"-[NSTextField currentEditor]",
+	"-[NSTextField setTarget:]", "-[NSTextField target]", "-[NSTextField setAction:]", "-[NSTextField action]",
 	"-[NSTextField setDelegate:]", "-[NSTextField delegate]", "-[NSControl stringValue]", "-[NSControl abortEditing]",
 	"-[NSTextFieldDelegate control:textShouldBeginEditing:]", "-[NSTextFieldDelegate control:textView:doCommandBySelector:]",
 	"-[NSTextFieldDelegate controlTextDidChange:]", "-[NSTextFieldDelegate controlTextDidEndEditing:]",
@@ -514,6 +517,29 @@ overrides = ["-[NSTextField becomeFirstResponder]", "-[NSTextField selectText:]"
 cancellation = "entry-barrier"
 super-admission = { "-[NSTextField becomeFirstResponder]" = { before = "beforeBecomeFirstResponder", after = "afterBecomeFirstResponder" }, "-[NSTextField selectText:]" = { before = "beforeSelectText", after = "afterSelectText" }, "-[NSTextField mouseDown:]" = { before = "beforeMouseDown", after = "afterMouseDown" } }
 
+[native.bindings.callbacks."-[NSSearchField initWithFrame:].self"]
+interface = "IAppKitSearchAdmission"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSSearchField"
+overrides = ["-[NSSearchField becomeFirstResponder]", "-[NSSearchField selectText:]", "-[NSSearchField mouseDown:]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSSearchField becomeFirstResponder]" = { before = "beforeBecomeFirstResponder", after = "afterBecomeFirstResponder" }, "-[NSSearchField selectText:]" = { before = "beforeSelectText", after = "afterSelectText" }, "-[NSSearchField mouseDown:]" = { before = "beforeMouseDown", after = "afterMouseDown" } }
+
+[native.bindings.callbacks."-[NSTextField setTarget:].target"]
+interface = "IAppKitSearchAction"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSTextField setTarget:]"
+slot-getter = "-[NSTextField target]"
+action-setter = "-[NSTextField setAction:]"
+action-getter = "-[NSTextField action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
 [native.bindings.callbacks."-[NSTextField setDelegate:].delegate"]
 interface = "IAppKitTextEvents"
 lifetime = "stored"
@@ -537,7 +563,7 @@ read-only-borrows = ["sel_registerName.str"]
 
 [[native.frameworks]]
 name = "AppKit"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSDirectoryPicker", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSegmentedControl", "MacOS.MacOSSelect", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSDirectoryPicker", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSegmentedControl", "MacOS.MacOSSelect", "MacOS.MacOSToolbar", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -641,11 +667,11 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "+[NSButton new]", "-[NSButton title]", "-[NSButton setTitle:]", "-[NSButton setButtonType:]", "-[NSButton setBezelStyle:]", "-[NSButton setContinuous:]",
-	"NSButtonTypeMomentaryPushIn", "NSButtonTypePushOnPushOff", "NSBezelStyleRounded", "-[NSButton setEnabled:]", "-[NSButton isEnabled]", "-[NSButton performClick:]",
+	"NSButtonTypeMomentaryPushIn", "NSButtonTypePushOnPushOff", "NSBezelStyleRounded", "NSBezelStyleToolbar", "-[NSButton setEnabled:]", "-[NSButton isEnabled]", "-[NSButton performClick:]",
 	"-[NSButton setFont:]", "+[NSFont systemFontOfSize:]", "-[NSButton setState:]", "-[NSButton state]", "NSControlStateValueOn", "NSControlStateValueOff",
 	"+[NSImage imageWithSystemSymbolName:accessibilityDescription:]", "-[NSButton setImage:]", "-[NSButton setImagePosition:]", "NSImageLeading",
 	"-[NSButton setImageHugsTitle:]", "-[NSButton setAlignment:]", "NSTextAlignmentLeft", "NSTextAlignmentCenter", "-[NSButton setTransparent:]", "-[NSButton setBordered:]",
-	"-[NSButton setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge", "NSImageOnly",
+	"-[NSButton setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge", "NSImageOnly", "NSNoImage",
 	"-[NSButton btrcConfigureTruncation]", "-[NSButton btrcSetButtonRole:bordered:]"
 ]
 os = ["macos"]
@@ -923,6 +949,55 @@ failure = "abort"
 executor = "caller"
 superclass = "NSMenuItem"
 overrides = ["-[NSMenuItem accessibilityPerformPress]", "-[NSMenuItem accessibilityPerformPick]", "-[NSMenuItem accessibilityPerformCancel]", "-[NSMenuItem accessibilityPerformAction:]"]
+
+[[native.sources]]
+modules = ["MacOS.MacOSToolbar"]
+path = "MacOS/AppKitToolbar.m"
+language = "objective-c"
+standard = "c11"
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.MacOSToolbar"
+header = "MacOS/AppKitToolbar.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]", "+[NSImage imageWithSystemSymbolName:accessibilityDescription:]",
+	"+[BTRCWindowToolbar new]", "-[BTRCWindowToolbar attachToWindow:]", "-[BTRCWindowToolbar detachFromWindow:]",
+	"-[BTRCWindowToolbar appendItem:]", "-[BTRCWindowToolbar appendSpace:]",
+	"+[NSToolbarItem btrcCommand:label:image:toggle:]", "+[NSToolbarItem btrcMenu:menu:]", "+[NSToolbarItem btrcSearch:]",
+	"-[NSToolbarItem btrcSearchField]", "-[NSToolbarItem btrcSetLabel:]", "-[NSToolbarItem btrcChecked]", "-[NSToolbarItem btrcSetChecked:]",
+	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]",
+	"-[NSToolbarItem setTarget:]", "-[NSToolbarItem target]", "-[NSToolbarItem setAction:]", "-[NSToolbarItem action]",
+	"-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]",
+	"-[NSSearchField setTarget:]", "-[NSSearchField target]", "-[NSSearchField setAction:]", "-[NSSearchField action]"
+]
+os = ["macos"]
+
+[native.bindings.callbacks."-[NSToolbarItem setTarget:].target"]
+interface = "IAppKitToolbarAction"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSToolbarItem setTarget:]"
+slot-getter = "-[NSToolbarItem target]"
+action-setter = "-[NSToolbarItem setAction:]"
+action-getter = "-[NSToolbarItem action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."-[NSSearchField setTarget:].target"]
+interface = "IAppKitToolbarSearch"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSSearchField setTarget:]"
+slot-getter = "-[NSSearchField target]"
+action-setter = "-[NSSearchField setAction:]"
+action-getter = "-[NSSearchField action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSMenu"
@@ -2082,9 +2157,9 @@ symbols = [
 	"btrcWebDomElementInsertBefore", "btrcWebDomElementRemoveChild", "btrcWebDomElementSetRect",
 	"btrcWebDomElementSetVisible", "btrcWebDomElementSetEnabled", "btrcWebDomElementSetCursor",
 	"btrcWebDomElementSetPixelCursor",
-	"btrcWebDomElementSetFont", "btrcWebDomElementSetText", "btrcWebDomElementSetPlaceholder",
+	"btrcWebDomElementSetFont", "btrcWebDomElementSetText", "btrcWebDomElementSetPlaceholder", "btrcWebDomElementSetSearch",
 	"btrcWebDomElementSetTooltip", "btrcWebDomElementSetAccessibilityLabel", "btrcWebDomElementFocus",
-	"btrcWebDomElementSetButtonRole", "btrcWebDomElementSetButtonSymbol", "btrcWebDomElementSetMonospacedDigits", "btrcWebDomElementSetTextColor",
+	"btrcWebDomElementSetButtonRole", "btrcWebDomElementSetButtonSymbol", "btrcWebDomElementButtonSize", "btrcWebDomElementSetMonospacedDigits", "btrcWebDomElementSetTextColor",
 	"btrcWebDomElementSetAlignment", "btrcWebDomElementSetSelected", "btrcWebDomElementSetCentered",
 	"btrcWebDomElementSetWrapping", "btrcWebDomElementSetSecondary", "btrcWebDomElementSetBordered",
 	"btrcWebDomElementSetTransparent", "btrcWebDomElementSetProgressColor",
@@ -2826,7 +2901,7 @@ module = "MacOS.MacOSMaterialView"
 header = "MacOS/AppKitMaterial.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[BTRCMaterialHost makeViewWithKind:]", "+[BTRCMaterialHost showThrough:]", "-[BTRCMaterialHost isGlass]", "-[BTRCMaterialHost setTintRed:green:blue:alpha:]", "-[BTRCMaterialHost setMaterialCornerRadius:]"]
+symbols = ["+[BTRCMaterialHost makeToolbarGroup]", "-[BTRCMaterialHost toolbarContent]", "+[BTRCMaterialHost makeViewWithKind:]", "+[BTRCMaterialHost showThrough:]", "-[BTRCMaterialHost isGlass]", "-[BTRCMaterialHost setTintRed:green:blue:alpha:]", "-[BTRCMaterialHost setMaterialCornerRadius:]"]
 os = ["macos"]
 
 [[native.sources]]

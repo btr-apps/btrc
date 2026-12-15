@@ -32,7 +32,27 @@ class Deliver {
 	class void toolbar(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
 }
 
+void checkCommandInsets() {
+	var state = WindowState();
+	state.width = 720.0;
+	state.height = 620.0;
+	state.safeAreaTop = 24.0;
+	state.safeAreaBottom = 12.0;
+	var full = state.viewportMetrics();
+	var below = state.viewportMetrics(8.0);
+	var equal = state.viewportMetrics(24.0);
+	var above = state.viewportMetrics(40.0);
+	Expect.isTrue(full.logicalHeight == 620.0 && full.safeAreaTop == 24.0);
+	Expect.isTrue(below.logicalHeight == 612.0 && below.safeAreaTop == 16.0);
+	Expect.isTrue(equal.logicalHeight == 596.0 && equal.safeAreaTop == 0.0);
+	Expect.isTrue(above.logicalHeight == 580.0 && above.safeAreaTop == 0.0);
+	Expect.isTrue(above.safeAreaBottom == full.safeAreaBottom && above.heightClass != full.heightClass);
+	Expect.isTrue(state.viewportMetrics(800.0).logicalHeight == 0.0);
+	Expect.isTrue(state.viewportMetrics(-1.0).logicalHeight == full.logicalHeight);
+}
+
 int main() {
+	checkCommandInsets();
 	string wayland = "the wayland toolkit";
 	IToolbar toolbar = UnavailableToolbar(UnavailableViews.limitation(wayland, "toolbar"));
 	ISplitLayout split = UnavailableSplitLayout(UnavailableViews.limitation(wayland, "split"), 3);

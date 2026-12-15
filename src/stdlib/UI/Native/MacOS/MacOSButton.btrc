@@ -6,13 +6,18 @@ import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSActionQueue;
 
-class MacOSButton implements IButton, IMacOSView {
+interface IMacOSToolbarAction {
+	void useToolbarStyle();
+}
+
+class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSButtonFeedback {
 	private NSButton? _button;
 	private MacOSView _view;
 	private MacOSActionQueue? _actions;
 	private MacOSAction? _action;
 	private bool _closing = false;
 	private bool _selectable = false;
+	private bool _toolbar = false;
 	private bool _bordered = true;
 	private bool _transparent = false;
 	private bool _symbol = false;
@@ -39,11 +44,15 @@ class MacOSButton implements IButton, IMacOSView {
 			self._view = MacOSView(button);
 			button.setTitle(AppKitText.nativeValue(normalized));
 			button.setButtonType(NSButtonTypeMomentaryPushIn);
-			button.setBezelStyle(NSBezelStyleRounded);
+			/* AppKit chooses the bezel from the content and placement until a toolbar takes over. */
 			button.setContinuous(false);
 			button.btrcConfigureTruncation();
 			if (binding != null) {
-				var action = binding.action(); action.attachState(self._view.stateNode()); self._action = action; self._view.bindEligibility(action);
+				var action = binding.action();
+				action.attachState(self._view.stateNode());
+				action.feedback = self;
+				self._action = action;
+				self._view.bindEligibility(action);
 			}
 		} catch (string error) { if (actions != null) { actions.unbind(button); } throw error; }
 	}
@@ -150,7 +159,7 @@ class MacOSButton implements IButton, IMacOSView {
 		self._fittingValid = false;
 		button.setBordered(bordered);
 		self._bordered = bordered;
-		if (self._role != BUTTON_ROLE_DEFAULT) { button.btrcSetButtonRole((int)self._role, self._bordered); }
+		if (self._role != BUTTON_ROLE_DEFAULT || self._toolbar) { self.updateSelectionAppearance(); }
 	}
 
 	public void setCentered(bool centered) {
@@ -176,7 +185,7 @@ class MacOSButton implements IButton, IMacOSView {
 		var button = self.control();
 		if (self._bordered && size > ButtonTypography.borderedMaximumSize()) { throw "Native bordered buttons support font sizes up to 20 points"; }
 		if (self._fontApplied && size == self._fontSize) { return; }
-		/* Rounded bezels keep a fixed native height even in a taller frame. */
+		/* The control size sets native metrics independently of the assigned frame. */
 		button.setControlSize(size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
 		button.setFont(NSFont.systemFontOfSize(size));
 		self._fontSize = size;
@@ -188,16 +197,31 @@ class MacOSButton implements IButton, IMacOSView {
 	 * the application republishes selection from its authoritative model. */
 	public void setSelected(bool selected) {
 		var button = self.control();
-		if (!self._selectable) { button.setButtonType(NSButtonTypePushOnPushOff); self._selectable = true; }
+		bool first = !self._selectable;
+		if (first) { button.setButtonType(NSButtonTypePushOnPushOff); self._selectable = true; }
 		var state = selected ? NSControlStateValueOn : NSControlStateValueOff;
 		if (button.state() != state) { button.setState(state); }
+		else if (!first) { return; }
+		if (self._toolbar || self._role == BUTTON_ROLE_RECORD) { self.updateSelectionAppearance(); }
 	}
 
-	public bool isSelected() { return self.control().state() == NSControlStateValueOn; }
+	public bool isSelected() {
+		var button = self.control();
+		return self._selectable && button.state() == NSControlStateValueOn;
+	}
 
 	public void setSystemSymbol(string name) {
 		var button = self.control();
-		if (self._symbol && name != null && name == self._symbolName) { return; }
+		if (name != null && name == self._symbolName) { return; }
+		if (name != null && name.isEmpty()) {
+			button.setImage(null);
+			button.setImagePosition(NSNoImage);
+			if (!self._explicitAlignment) { button.setAlignment(NSTextAlignmentCenter); }
+			self._symbol = false;
+			self._symbolName = "";
+			self._fittingValid = false;
+			return;
+		}
 		var image = NSImage.imageWithSystemSymbolName(AppKitText.nativeValue(name), null);
 		if (image == null) { throw "Native button system symbol is unavailable"; }
 		button.setImage(image);
@@ -217,26 +241,51 @@ class MacOSButton implements IButton, IMacOSView {
 		return MacOSButton.symbolSupported(name);
 	}
 
-	/* By default, a symbol without a title is centered instead of hugging an
-	 * empty leading title. Explicit alignment survives either presentation. */
+	/* AppKit centers a primary action's image and title as one unit.
+	 * Ordinary titled actions lead unless the caller chose an alignment. */
 	private void placeSymbol() {
 		var button = self.control();
 		if (!self._symbol) { return; }
 		bool titled = !self.title().isEmpty();
 		button.setImagePosition(titled ? NSImageLeading : NSImageOnly);
 		button.setImageHugsTitle(titled);
-		bool centered = !titled;
-		if (self._explicitAlignment) { centered = self._centered; }
+		bool centered = self._explicitAlignment ? self._centered : !titled || self._role == BUTTON_ROLE_PRIMARY;
 		button.setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft);
+	}
+
+	public void useToolbarStyle() {
+		self.stateNode().requireMutation();
+		self._toolbar = true;
+		self.updateSelectionAppearance();
+	}
+
+	/* A momentary NSButton can still advance its cell state on performClick.
+	 * Clear it before the action is delivered or the bezel reads it as selection.
+	 * Only setSelected opts a control into persistent state. */
+	public void buttonActivated() {
+		if (!self._selectable) {
+			var button = self.control();
+			if (button.state() != NSControlStateValueOff) { button.setState(NSControlStateValueOff); }
+			return;
+		}
+		if (self._toolbar || self._role == BUTTON_ROLE_RECORD) { self.updateSelectionAppearance(); }
+	}
+
+	private void updateSelectionAppearance() {
+		var button = self.control();
+		if (self._toolbar) { button.setBezelStyle(NSBezelStyleToolbar); }
+		button.btrcSetButtonRole((int)self._role, self._bordered);
+		self._fittingValid = false;
 	}
 
 	public void setRole(ButtonRole role) {
 		self.stateNode().requireMutation();
-		var button = self.control();
-		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_SUBTLE) { throw "Invalid native button role"; }
+		self.control();
+		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_RECORD) { throw "Invalid native button role"; }
 		if (role == self._role) { return; }
 		self._role = role;
-		button.btrcSetButtonRole((int)role, self._bordered);
+		self.updateSelectionAppearance();
+		if (self._symbol && !self._explicitAlignment) { self.placeSymbol(); }
 	}
 
 	public ButtonRole role() { self.control(); return self._role; }
@@ -249,6 +298,7 @@ class MacOSButton implements IButton, IMacOSView {
 		var control = self.control();
 		if (!control.isEnabled()) { return false; }
 		control.performClick(null);
+		if (self._action == null) { self.buttonActivated(); }
 		return true;
 	}
 

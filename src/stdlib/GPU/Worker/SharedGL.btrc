@@ -1,0 +1,71 @@
+/* The scheduler retains this dispatch object, never its own client owner.
+ * Frame fields are immutable from submission through completion. */
+import Library.Core.Bytes;
+import Library.GPU.GPUFrameReader;
+import Library.System.Concurrency.TaskScheduler;
+
+class SharedGL implements ITaskHandler {
+	private BtrcSharedGLHandle? handle;
+	private Bytes bytes;
+	public ITaskHandler? job = null;
+	public IGPUFrameReader? reader = null;
+	public unsigned long long frame = 0ULL;
+	public int width = 0;
+	public int height = 0;
+	public bool published = false;
+	public bool succeeded = false;
+
+	private SharedGL(BtrcSharedGLHandle handle, int size) {
+		self.handle = handle;
+		self.bytes = Bytes.zeros(size);
+	}
+
+	class SharedGL? open(int size) {
+		var handle = btrcSharedGLCreate(size);
+		if (handle == null) { return null; }
+		return SharedGL(handle, size);
+	}
+
+	public bool current() { return self.handle != null && btrcSharedGLCurrent(self.handle) != 0; }
+
+	public int poll() { return self.handle == null ? -1 : btrcSharedGLPoll(self.handle); }
+
+	public bool issue(uint framebuffer, uint source, int width, int height) {
+		if (self.handle == null || btrcSharedGLRead(self.handle, framebuffer, source, width, height) == 0) { return false; }
+		self.width = width;
+		self.height = height;
+		return true;
+	}
+
+	public int runTask(long long subject, int argument, int worker) {
+		if (self.handle == null || btrcSharedGLBind(self.handle) == 0) { return -1; }
+		int result = -1;
+		try {
+			var job = self.job;
+			var reader = self.reader;
+			if (job != null) {
+				result = job.runTask(subject, argument, worker);
+				self.succeeded = true;
+			} else if (reader != null && btrcSharedGLCopy(self.handle, self.bytes.asSpan()) != 0) {
+				var pixels = self.bytes.asConstSpan();
+				result = reader.readFrame(self.frame, self.width, self.height, pixels.slice((size_t)0, (size_t)(self.width * self.height * 4)), worker);
+				self.succeeded = true;
+			}
+		} finally {
+			self.published = btrcSharedGLPublish(self.handle) != 0;
+		}
+		return result;
+	}
+
+	public void reset() {
+		self.job = null;
+		self.reader = null;
+		self.published = false;
+		self.succeeded = false;
+	}
+
+	public void close() {
+		self.reset();
+		self.handle = null;
+	}
+}

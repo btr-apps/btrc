@@ -11,7 +11,7 @@ from tests.unit.python.test_network_runtime import _transpile
 FIXTURES = Path(__file__).resolve().parents[3] / "tests/native/audio"
 
 
-@pytest.mark.parametrize("probe", ["PeakPyramidCheck", "PeakTileCheck"])
+@pytest.mark.parametrize("probe", ["PeakPyramidCheck", "PeakTileCheck", "PeakCacheCheck"])
 def test_waveform_tiles(compiler: str, tmp_path: Path, request: pytest.FixtureRequest, probe: str) -> None:
     source = FIXTURES / f"{probe}.btrc"
     generated = tmp_path / f"{probe}-{compiler}.c"

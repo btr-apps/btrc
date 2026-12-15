@@ -96,6 +96,7 @@ def test_stage_one_is_the_suites_cached_compiler_unless_the_run_builds_it_differ
 def _write_fake_stage(prefix: Path, *, primary: str, units: dict[str, str], extra_define: str = "1") -> None:
     prefix.parent.mkdir(parents=True, exist_ok=True)
     (prefix.parent / f"{prefix.name}.c").write_text(primary, encoding="utf-8")
+    (prefix.parent / "unit-runtime.h").write_text("int rt(void);\n", encoding="utf-8")
     resolved_prefix = NativeLinkPlan.output_prefix(str(prefix))
     emitted_paths: list[str] = []
     digests: list[str] = []
@@ -138,6 +139,16 @@ def test_assert_units_identical_verifies_primary_manifest_and_every_unit(tmp_pat
     _write_fake_stage(p3, primary="int main(void) { return 0; }\n", units=units)
 
     assert bootstrap.assert_units_identical(str(p2), str(p3)) == 2
+
+    # An altered declaration or missing package header must break the fixed point on its own.
+    (p3.parent / "unit-runtime.h").write_text("long rt(void);\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"header unit-runtime\.h differs"):
+        bootstrap.assert_units_identical(str(p2), str(p3))
+    (p3.parent / "unit-runtime.h").write_bytes((p2.parent / "unit-runtime.h").read_bytes())
+    (p2.parent / "pkg-Core.h").write_text("int vec(void);\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="header sets differ"):
+        bootstrap.assert_units_identical(str(p2), str(p3))
+    (p3.parent / "pkg-Core.h").write_bytes((p2.parent / "pkg-Core.h").read_bytes())
 
     # Changing a secondary unit fails even if primary C matches.
     _write_fake_stage(

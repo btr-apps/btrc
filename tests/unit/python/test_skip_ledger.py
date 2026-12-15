@@ -466,6 +466,77 @@ def test_the_ci_runner_manifests_explain_their_recorded_skips(runner):
     assert manifest.classify("tests/unit/python/test_cases.py::test_x", "requires the native Windows CRT") is None
 
 
+@pytest.mark.parametrize("runner", ["linux", "linux-devcontainer", "linux-hosted", "windows"])
+def test_apple_native_cases_require_the_exact_platform_reason(runner):
+    manifest = ExpectedSkipManifest.load(MANIFEST_ROOT / f"{runner}.json")
+    cases = [
+        (
+            "tests/unit/python/test_audio_blocks.py::test_capture_and_playback_blocks_sanitized_darwin",
+            "macOS ASan/UBSan uses Apple clang outside Nix wrappers",
+        ),
+        (
+            "tests/unit/python/test_background_jobs_drop_and_posix_spawn.py::test_apple_stdlib_c_units_compile_under_posix_c_source[Media/Realtime/RealtimeWorkerPool.btrc]",
+            "tests macOS _DARWIN_C_SOURCE guard under -D_POSIX_C_SOURCE",
+        ),
+        (
+            "tests/unit/python/test_image_decode_c_abi.py::test_image_decode_c_abi_apple_imageio_fast_path",
+            "Apple ImageIO fast path runs on macOS",
+        ),
+        (
+            "tests/unit/python/test_modular_headers.py::test_native_binding_consumers_share_adapters_and_forward_opaque_parameters[btrcc]",
+            "requires the Objective-C Foundation SDK",
+        ),
+        (
+            "tests/unit/python/test_userspace_filesystem_runtime.py::test_native_provider_falls_back_to_file_callbacks[python]",
+            "requires the native provider and Darwin forwarding together",
+        ),
+        (
+            "tests/unit/python/test_metal_division_repro.py::test_hidden_numerators_divide_correctly_in_vertex_and_fragment_functions",
+            "requires a Metal device",
+        ),
+    ]
+    if runner in ("linux", "linux-devcontainer"):
+        cases.extend(
+            [
+                (
+                    "tests/unit/btrc/test_gpu_worker_context.py::test_shared_context_upload_and_frame_readback",
+                    "requires macOS CGL",
+                ),
+                (
+                    "tests/unit/python/test_adaptive_ui_toml_presets.py::test_stage_hud_icon_buttons_and_reactive_overlay_drawer_appkit",
+                    "macOS AppKit live mount test runs on macOS",
+                ),
+            ]
+        )
+        cases.extend(
+            (
+                f"tests/unit/python/test_modular_headers.py::test_shared_native_owner_follows_sibling_binding_and_body_edits[{frontend}]",
+                "requires the Objective-C Foundation SDK",
+            )
+            for frontend in ("python", "btrcc")
+        )
+    for node, reason in cases:
+        rule = manifest.classify(node, reason)
+        assert rule and rule.category == "platform" and rule.covered_by == ("macos-hosted",)
+        assert manifest.classify(node, "provider failed to compile") is None
+        assert manifest.classify("tests/unit/python/test_cases.py::test_other", reason) is None
+        if rule.nodes:
+            assert manifest.classify(node.split("::")[0] + "::test_other", reason) is None
+
+
+@pytest.mark.parametrize("runner", ["linux", "linux-devcontainer", "macos", "macos-hosted"])
+def test_web_composite_skip_requires_the_live_browser_toolchain(runner):
+    manifest = ExpectedSkipManifest.load(MANIFEST_ROOT / f"{runner}.json")
+    module = "tests/unit/python/test_ui_web_composites.py::"
+    reason = "a live Web run needs emcc with a built sysroot (EM_CACHE) and Chrome (BTRC_CHROME)"
+    for frontend in ("python", "btrc"):
+        node = f"{module}test_web_composite_views_from_btrc_take_a_persons_input[{frontend}]"
+        rule = manifest.classify(node, reason)
+        assert rule and rule.id == "webgpu-browser-bound" and not rule.covered_by
+        assert manifest.classify(node, "Chrome crashed") is None
+    assert manifest.classify(module + "test_other", reason) is None
+
+
 @pytest.mark.parametrize("runner", ["linux", "linux-devcontainer", "macos", "macos-hosted"])
 def test_bundle_coverage_is_specific_to_the_host_tool_and_case(runner):
     manifest = ExpectedSkipManifest.load(MANIFEST_ROOT / f"{runner}.json")
@@ -840,6 +911,7 @@ def test_web_gui_skips_require_the_browser_prerequisite_and_a_known_node(runner)
     for node in (
         "test_native_ui_material_web.py::test_a_backdrop_filter_material_shows_through_a_premultiplied_canvas",
         "test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[python]",
+        "test_native_ui_web_sineater.py::test_web_dom_menu_keyboard",
     ):
         path = f"tests/unit/python/{node}"
         assert manifest.classify(path, reason).id == "webgpu-browser-bound"
@@ -2109,3 +2181,17 @@ def test_section_9_7_gpu_skip_rules_cover_the_right_runners_and_never_admit_spir
     for runner in ("macos", "macos-hosted", "linux", "linux-devcontainer", "windows"):
         rule = manifests[runner].classify(web_node, web_reason)
         assert rule is not None and rule.id == "target-abi-emscripten-bound", runner
+
+
+def test_digest_skip_requires_both_a_foreign_target_and_its_exact_reader():
+    for runner in ("linux", "linux-hosted", "linux-devcontainer", "macos", "macos-hosted", "windows"):
+        manifest = ExpectedSkipManifest.load(MANIFEST_ROOT / f"{runner}.json")
+        for target, triple in (("linux", "x86_64-unknown-linux-gnu"), ("windows", "x86_64-w64-windows-gnu")):
+            node = "tests/unit/btrc/test_native_digest.py::test_digest_owns_result_and_matches_binary_vectors"
+            reason = f"{target}-x64 needs a header reader configured for {triple}"
+            for frontend in ("reference", "selfhost"):
+                case = f"{node}[{target}-x64-{frontend}-65]"
+                rule = manifest.classify(case, reason)
+                assert (rule is None) == runner.startswith(target), (runner, case)
+                assert manifest.classify(case, "missing native header reader") is None
+                assert manifest.classify(f"{node}[native-{frontend}-65]", reason) is None

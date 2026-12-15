@@ -265,6 +265,30 @@ def test_cached_directive_with_external_comment_context_falls_back(tmp_path, mon
         assert SourceDirectiveScanner(CompilerCache()).scan(source, cache_input=path) == expected
 
 
+def test_repeated_directives_share_only_the_parse_within_one_resolution(monkeypatch):
+    scanner = SourceDirectiveScanner()
+    original = scanner._scan
+    scanned = []
+
+    def record(text):
+        scanned.append(text)
+        return original(text)
+
+    monkeypatch.setattr(scanner, "_scan", record)
+    text = "import Library.{\n Math, Vector\n};"
+    with scanner.resolution():
+        [first] = scanner._restore(text, ((1, 3),))
+        first.payload.names.append("LocalChange")
+        [second] = scanner._restore("// other file\n" + text, ((2, 4),))
+        assert second.payload.names == ["Math", "Vector"]
+        assert (second.start, second.end) == (2, 4)
+        assert scanned == [text]
+        assert scanner._restore(text, ((1, 4),)) is None
+    with scanner.resolution():
+        assert scanner._restore(text, ((1, 3),))
+        assert scanned == [text, text]
+
+
 def test_invalid_source_does_not_publish_an_empty_directive_scan(tmp_path, monkeypatch):
     monkeypatch.setenv("BTRC_CACHE_DIR", str(tmp_path))
     scanner = SourceDirectiveScanner(CompilerCache())

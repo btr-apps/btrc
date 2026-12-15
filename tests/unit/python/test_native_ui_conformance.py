@@ -8,7 +8,6 @@ cases.toml in its own process on the session's display. Run it inside
 through the display server, and those sessions are private ones that take it.
 """
 
-import fcntl
 import os
 import re
 import subprocess
@@ -38,7 +37,12 @@ NAMES = [case["name"] for case in CASES]
 # platform's provider has.
 NEEDS = {case["name"]: case["needs"] for case in CASES if "needs" in case}
 HAS = {"web", "freetype", "modal", "wheel"}
-LINUX_ONLY = "requires Linux: the GUI conformance suite's Linux rows"
+# Collect every row for the skip ledger, but check the host before any
+# fixture or probe asks which display session it is running in.
+pytestmark = [
+    pytest.mark.linux_gui,
+    pytest.mark.skipif(sys.platform != "linux", reason="requires Linux: the GUI conformance suite's Linux rows"),
+]
 SESSION = os.environ.get("BTRC_UI_SESSION") or (
     "wayland" if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("GDK_BACKEND") == "wayland" else "x11"
 )
@@ -60,6 +64,8 @@ class ConformancePrograms:
 
     def program(self, request, frontend, sanitized):
         """The suite's program for this compiler and mode, built by one worker only."""
+        import fcntl
+
         mode = "sanitized" if sanitized else "plain"
         directory = self.shared / f"{frontend}-{mode}"
         directory.mkdir(parents=True, exist_ok=True)
@@ -77,8 +83,6 @@ class ConformancePrograms:
         return Path(result.read_text())
 
     def run(self, request, frontend, sanitized, argument, **extra_environment):
-        if sys.platform != "linux":
-            pytest.skip(LINUX_ONLY)
         require_linux_reader()
         if error := linux_display_error():
             pytest.skip(error)
@@ -112,11 +116,8 @@ def programs(tmp_path_factory):
     return ConformancePrograms(tmp_path_factory)
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 def test_plain_linux_gui_without_webkit(tmp_path, request, frontend):
-    if sys.platform != "linux":
-        pytest.skip(LINUX_ONLY)
     require_linux_reader()
     if error := linux_display_error():
         pytest.skip(error)
@@ -134,8 +135,6 @@ def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, 
     """Builds tests/native/gui/toolkit/<name>.c against the dispatcher and the
     probe's input, then runs it with the toolkit module built beside the
     suite's program. Skips where the host cannot."""
-    if sys.platform != "linux":
-        pytest.skip(LINUX_ONLY)
     if error := linux_display_error():
         pytest.skip(error)
     if SESSION != "wayland":
@@ -211,7 +210,6 @@ def frame_target(tmp_path, toolkit):
     return [target, *libraries]
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("toolkit", ["gtk", "qt"])
 def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
     """Each Linux toolkit module's composite views (Shim/ShimViews.h), taken
@@ -223,7 +221,6 @@ def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
     assert result.stdout.count("PASS") == 10, result.stdout
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("toolkit", ["gtk", "qt"])
 def test_linux_toolkit_local_views(programs, request, tmp_path, toolkit):
     """Exercise viewports, appearance and the GPU capture fallback without driving the seat."""
@@ -234,7 +231,6 @@ def test_linux_toolkit_local_views(programs, request, tmp_path, toolkit):
     assert result.stdout.count("PASS") == 3, result.stdout
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("toolkit", ["gtk", "qt"])
 def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
     """Touchpad scrolling with its phases and momentum, pinches and swipes
@@ -246,7 +242,6 @@ def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
     assert result.stdout.count("PASS") == (4 if toolkit == "gtk" else 3), result.stdout
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("toolkit", ["gtk", "qt"])
 def test_linux_toolkit_wayland_frames(programs, request, tmp_path, toolkit):
     """Observe idle commits and the composite pixels of a toolkit window and its GPU child."""
@@ -291,12 +286,11 @@ def test_linux_toolkit_wayland_frames(programs, request, tmp_path, toolkit):
             assert pixels[row : row + 3 * 500] == left * 250 + right * 250, (path, y)
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "sanitized"])
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 @pytest.mark.parametrize("name", [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS])
 def test_linux_conformance_case(programs, request, name, frontend, sanitized, tmp_path):
-    if sys.platform == "linux" and name == "picker.directory" and os.environ.get("BTRC_UI_PRIVATE_SESSION") == "1":
+    if name == "picker.directory" and os.environ.get("BTRC_UI_PRIVATE_SESSION") == "1":
         # ModalProbe expects a missing chooser here. A private session bus can
         # still start the host's portal from its service directories. Give
         # this case a real bus without service discovery. test_linux_portal_picker
@@ -320,7 +314,6 @@ def test_linux_conformance_case(programs, request, name, frontend, sanitized, tm
     assert result.stdout.splitlines()[-2:] == [f"CASE {name} PASS", "CONFORMANCE ran=1 failed=0"], report
 
 
-@pytest.mark.linux_gui
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 def test_wayland_window_and_subtree_capture_without_gpu(programs, request, frontend, tmp_path):
     if SESSION != "wayland":
@@ -350,7 +343,6 @@ def test_wayland_window_and_subtree_capture_without_gpu(programs, request, front
     )
 
 
-@pytest.mark.linux_gui
 def test_the_program_lists_exactly_the_recorded_cases(programs, request):
     listed = programs.run(request, "python", False, "--list")
     assert listed.returncode == 0, listed.stderr

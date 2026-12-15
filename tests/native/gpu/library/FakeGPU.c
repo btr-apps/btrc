@@ -16,6 +16,10 @@
 #include "FakeGPU.h"
 
 void fakeGpuInstall(void) { btrc_gpu_fake_install(); }
+void fakeGpuSetRenderMode(uint32_t mode) {
+    btrc_gpu_fake_set_features(FAKE_DEFAULT_FEATURES | BTRC_GPU_FEATURE_RENDER_PREPARATION);
+    btrc_gpu_fake_set_render_mode(mode);
+}
 void fakeGpuSetFenceMode(uint32_t mode) { btrc_gpu_fake_set_fence_mode(mode); }
 void fakeGpuReleaseFences(void) { btrc_gpu_fake_release_fences(); }
 void fakeGpuSetLimits(uint32_t maxTextureDimension2D, uint32_t maxTextureDimension3D, uint32_t maxTextureArrayLayers, uint64_t maxBufferSize, uint64_t maxBufferBindingSize, uint64_t totalMemory) {

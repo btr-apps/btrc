@@ -11,12 +11,18 @@ layouts of 100,000 items stay inside their budgets.
 import os
 import subprocess
 import sys
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.unit.python.test_network_runtime import _transpile
+
+# Keep the module fixtures on one worker under CI's --dist=loadgroup.
+pytestmark = pytest.mark.xdist_group(name="thumbnail_grid")
+GridSources = Callable[[str, str], tuple[Path, Path]]
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "thumbnail_grid"
@@ -30,19 +36,34 @@ def _cc() -> str:
     return "/usr/bin/clang" if sys.platform == "darwin" else os.environ.get("CC", "cc")
 
 
-def _build(compiler: str, program: str, tmp_path: Path, request: pytest.FixtureRequest) -> Path:
-    generated = tmp_path / f"{program}-{compiler}.c"
-    executable = tmp_path / f"{program}-{compiler}"
-    _transpile(compiler, FIXTURE / f"{program}.btrc", generated, request)
-    NativePlanBuilder().build(
-        plan_path=generated.with_suffix(".json"), generated_c=generated, output=executable, cc=_cc()
-    )
+@pytest.fixture(scope="module")
+def grid_sources(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> GridSources:
+    """Use the same C and link plan for parity and execution, once per program and frontend."""
+    directory = tmp_path_factory.mktemp("thumbnail-grid")
+
+    @cache
+    def transpile(compiler: str, program: str) -> tuple[Path, Path]:
+        generated = directory / f"{program}-{compiler}.c"
+        plan = _transpile(compiler, FIXTURE / f"{program}.btrc", generated, request)
+        return generated, plan
+
+    return transpile
+
+
+def _build(generated: Path, plan: Path) -> Path:
+    executable = generated.with_suffix("")
+    NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable, cc=_cc())
     return executable
 
 
-def test_grid_check_passes_on_both_frontends(compiler: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
+@pytest.fixture(scope="module")
+def grid_benchmark(grid_sources: GridSources) -> Path:
+    return _build(*grid_sources("python", "ThumbnailGridBench"))
+
+
+def test_grid_check_passes_on_both_frontends(compiler: str, grid_sources: GridSources) -> None:
     """Layer checks always; ring uploads, pixels and a zero-allocation update where a GPU opens."""
-    executable = _build(compiler, "ThumbnailGridCheck", tmp_path, request)
+    executable = _build(*grid_sources(compiler, "ThumbnailGridCheck"))
     ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert ran.stdout.startswith(LAYERS), ran.stdout + ran.stderr
     if ran.returncode == 77:
@@ -51,17 +72,12 @@ def test_grid_check_passes_on_both_frontends(compiler: str, tmp_path: Path, requ
     assert GPU in ran.stdout
 
 
-def test_grid_check_is_the_same_c_on_both_frontends(
-    compiler: str, tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
-    """The self-hosted compiler emits the reference compiler's bytes for the check and the benchmark."""
-    if compiler != "btrc":
-        pytest.skip("compares the self-hosted output with the reference")
+@pytest.mark.usefixtures("immutable_btrcc")
+def test_grid_check_is_the_same_c_on_both_frontends(grid_sources: GridSources) -> None:
+    """Compare both compilers once for each check, benchmark and live program."""
     for program in ("ThumbnailGridCheck", "ThumbnailGridBench", "ThumbnailGridLive"):
-        generated = tmp_path / f"{program}.c"
-        plan = _transpile(compiler, FIXTURE / f"{program}.btrc", generated, request)
-        reference = tmp_path / f"{program}-reference.c"
-        reference_plan = _transpile("python", FIXTURE / f"{program}.btrc", reference, request)
+        generated, plan = grid_sources("btrc", program)
+        reference, reference_plan = grid_sources("python", program)
         assert generated.read_bytes() == reference.read_bytes(), program
         assert plan.read_bytes() == reference_plan.read_bytes(), program
 
@@ -70,11 +86,10 @@ def _fields(line: str) -> dict[str, str]:
     return dict(part.split("=", 1) for part in line.split("|") if "=" in part)
 
 
-def test_benchmark_update_allocates_nothing(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+def test_benchmark_update_allocates_nothing(grid_benchmark: Path) -> None:
     """A 10,000-item fling: the frame thread's update makes no allocator call."""
-    executable = _build("python", "ThumbnailGridBench", tmp_path, request)
     ran = subprocess.run(
-        [str(executable), "alloc", "10000", "120"], capture_output=True, text=True, timeout=RUN_TIMEOUT
+        [str(grid_benchmark), "alloc", "10000", "120"], capture_output=True, text=True, timeout=RUN_TIMEOUT
     )
     if ran.returncode != 0 and "GPU" in ran.stderr:
         pytest.skip(NO_DEVICE)
@@ -83,7 +98,7 @@ def test_benchmark_update_allocates_nothing(tmp_path: Path, request: pytest.Fixt
     if summary["probe"] == "true":
         assert float(summary["update_allocs_per_frame"]) == 0.0, ran.stdout
     measured = subprocess.run(
-        [str(executable), "pinch", "100000", "36", "masonry", "phases"],
+        [str(grid_benchmark), "pinch", "100000", "36", "masonry", "phases"],
         capture_output=True,
         text=True,
         timeout=RUN_TIMEOUT,
@@ -97,13 +112,10 @@ def test_benchmark_update_allocates_nothing(tmp_path: Path, request: pytest.Fixt
 
 
 @pytest.mark.parametrize("arrangement", ["justified", "masonry"])
-def test_layout_of_100000_items_fits_its_budget(
-    arrangement: str, tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
+def test_layout_of_100000_items_fits_its_budget(arrangement: str, grid_benchmark: Path) -> None:
     """A full layout of 100,000 items in under 25 ms here (5 ms on the acceptance machines), and a smaller reflow."""
-    executable = _build("python", "ThumbnailGridBench", tmp_path, request)
     ran = subprocess.run(
-        [str(executable), "layout", "100000", "1", arrangement], capture_output=True, text=True, timeout=RUN_TIMEOUT
+        [str(grid_benchmark), "layout", "100000", "1", arrangement], capture_output=True, text=True, timeout=RUN_TIMEOUT
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
     fields = _fields(ran.stdout.splitlines()[0])

@@ -2,10 +2,12 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_transport"
-exports = ["RealtimeClipPractice", "RealtimeClipStream", "RealtimeClipTransport", "StreamingCache", "StreamingClip"]
+exports = ["PeakCache", "RealtimeClipPractice", "RealtimeClipStream", "RealtimeClipTransport", "StreamingCache", "StreamingClip"]
 
 [dependencies]
 core = { path = "../../Core" }
+crypto_hash = { path = "../../Crypto/Hash" }
+media_dsp = { path = "../DSP" }
 media_realtime = { path = "../Realtime" }
 media_audio = { path = "../Audio" }
 interop_callback = { path = "../../Interop/Callback" }
@@ -23,13 +25,19 @@ symbols = [
 	"btrcStreamOpen", "btrcStreamClose", "btrcStreamSetBudget",
 	"btrcStreamSourceOpen", "btrcStreamDecoder", "btrcStreamFrames", "btrcStreamInvalidate", "btrcStreamSourceClose",
 	"btrcStreamGroupOpen", "btrcStreamGroupClose", "btrcStreamWindow", "btrcStreamBeginSpans", "btrcStreamAddSpan",
+	"btrcStreamPrepareSpans", "btrcStreamCancelSpans", "btrcStreamReadRange", "btrcStreamReaderVersion",
 	"btrcStreamCommitSpans", "btrcStreamPin", "btrcStreamCue", "btrcStreamReaderOpen", "btrcStreamReaderClose",
-	"btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric", "btrcStreamReadPcm", "btrcStreamPrefetch",
+	"btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric", "btrcStreamReadPcm", "btrcStreamPrefetch", "btrcStreamRequestPrefetch",
 	"btrcStreamPlan", "btrcStreamSlot", "btrcStreamDeadline", "btrcStreamJobDecoder", "btrcStreamJobStart",
 	"btrcStreamJobFrames", "btrcStreamJobChannel", "btrcStreamComplete"
 ]
 read-only-borrows = ["btrcStreamSourceOpen.key", "btrcStreamReadPcm.path"]
-realtime-safe = ["btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamMetric"]
+realtime-safe = ["btrcStreamSetPlayhead", "btrcStreamScale", "btrcStreamRead", "btrcStreamReadRange", "btrcStreamReaderVersion", "btrcStreamMetric"]
+
+[[native.include-directories]]
+path = "Native"
+modules = ["StreamingCache"]
+os = ["macos", "ios", "linux", "windows", "android", "web"]
 
 [[native.sources]]
 path = "Native/StreamingCache.c"

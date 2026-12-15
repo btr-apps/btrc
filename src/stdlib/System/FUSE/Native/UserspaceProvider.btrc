@@ -173,8 +173,10 @@ class NativeUserspace implements IUserspaceMount, IUserspaceChannel {
 
 	public void entry(long id, UserspaceEntry value) { self.created(id, value, 0L, -1); }
 
+	// Both created and opened can offer a descriptor for kernel passthrough.
+	// FSKit and ProjFS always use the normal handle. Its owner keeps the
+	// descriptor for read and write callbacks and releases it on close.
 	public void created(long id, UserspaceEntry value, long handle, int direct) {
-		if (direct >= 0) { self.fail(id, UserspaceError.unsupported().native()); return; }
 		BtrcFSReply reply = {0L};
 		reply.node = value.node;
 		reply.generation = value.generation;
@@ -190,7 +192,6 @@ class NativeUserspace implements IUserspaceMount, IUserspaceChannel {
 	}
 
 	public void opened(long id, long handle, bool cache, int direct) {
-		if (direct >= 0) { self.fail(id, UserspaceError.unsupported().native()); return; }
 		BtrcFSReply reply = {0L};
 		reply.handle = handle;
 		self.send(id, &reply);

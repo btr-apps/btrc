@@ -1447,7 +1447,12 @@ int galleryContent(GPUDevice device) {
 	var source = GalleryPhotos();
 	var content = GalleryThumbnailContent(options);
 	var grid = ImageGrid.createForFormat(device, GPU_FORMAT_BGRA8_UNORM);
+	/* Direct content owners have no asynchronous readiness handshake. */
+	var shared = TaskScheduler.shared();
+	shared.setClassLimit(TASK_VISIBLE, 0);
 	grid.attachContent(content, source);
+	failures += check(content.readyForFormat(GPU_FORMAT_BGRA8_UNORM), "direct grid content is drawable at attachment");
+	shared.setClassLimit(TASK_VISIBLE, shared.cpuWorkerCount);
 	grid.layout = IMAGE_GRID_FIXED;
 	grid.targetTileSize = 64.0f;
 	grid.gap = 4.0f;

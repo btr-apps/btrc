@@ -10,8 +10,50 @@ import Library.Core.Data.TOML;
 
 import ./TomlParser.btrc;
 
+/// Explicit workspace paths from one bundle table. Check path syntax
+/// when reading the manifest and resolve files only for the selected target.
+class BundleResourceFiles {
+	/// The manifest key used in diagnostics.
+	public string field;
+	/// Validated paths relative to the workspace and the bundle's resources.
+	public Vector<string> paths = [];
+
+	/// Creates an empty list for the given bundle table.
+	public BundleResourceFiles(string section) { self.field = f"{section}.resource_files"; }
+
+	/// Reads the table's optional list without opening any files.
+	public void read(TOMLTable table) {
+		string where = f"{table.source}:{table.line}";
+		for path in ManifestToml.optionalStringArray(table, "resource_files") {
+			self.paths.push(self.resourceFile(path, where));
+		}
+	}
+
+	/* A manifest can target Windows on a POSIX host. Use one set of path
+	 * components for both the source and destination on every host. */
+	private string resourceFile(string path, string where) {
+		ManifestToml.requireRelativePath(path, where, self.field);
+		string relative = path.replace("\\", "/");
+		if (relative.startsWith("/") || relative.contains(":") || relative.endsWith("/") || relative.endsWith("/.")) {
+			throw f"{where}: {self.field} needs a workspace-relative file path, found '{path}'";
+		}
+		Vector<string> parts = [];
+		for part in Strings.split(relative, "/") {
+			if (part.isEmpty() || part == ".") { continue; }
+			if (part.endsWith(".") || part.endsWith(" ")) {
+				throw f"{where}: {self.field} has an invalid path component '{part}' in '{path}'";
+			}
+			parts.push(part);
+		}
+		if (parts.isEmpty()) { throw f"{where}: {self.field} needs a file path, found '{path}'"; }
+		return parts.join("/");
+	}
+}
+
 /// `[bundle.macos]`: the `.app` executable name, icon, Info.plist, entitlements and signing.
 class MacBundleConfig {
+	/// Additional workspace files included only for macOS.
+	public BundleResourceFiles resourceFiles = BundleResourceFiles("[bundle.macos]");
 	/// Name of the executable in `Contents/MacOS`; empty means `[bundle].executable`.
 	public string executable;
 	/// Workspace-relative `.icns` copied into `Contents/Resources`.
@@ -55,6 +97,8 @@ class MacBundleConfig {
 
 /// `[bundle.linux]`: the FHS tree's desktop entry, categories, bundled libraries and AppImage.
 class LinuxBundleConfig {
+	/// Additional workspace files included only for Linux.
+	public BundleResourceFiles resourceFiles = BundleResourceFiles("[bundle.linux]");
 	/// Name of the executable in `usr/bin`; empty means `[bundle].executable`.
 	public string executable;
 	/// Workspace-relative `.desktop` template; empty generates one from the manifest.
@@ -78,6 +122,8 @@ class LinuxBundleConfig {
 
 /// `[bundle.windows]`: the MSIX layout's executable name, manifest template and publisher.
 class WindowsBundleConfig {
+	/// Additional workspace files included only for Windows.
+	public BundleResourceFiles resourceFiles = BundleResourceFiles("[bundle.windows]");
 	/// Name of the executable without `.exe`; empty means `[bundle].executable`.
 	public string executable;
 	/// Workspace-relative AppxManifest.xml template; empty generates one from the manifest.
@@ -114,8 +160,10 @@ class BundleConfig {
 	public string icon;
 	/// Other `[bin.*]` targets shipped beside the main executable.
 	public Vector<string> helpers;
-	/// Workspace-relative files or directories copied into the bundle's resources.
+	/// Workspace-relative files or directories copied by basename into the bundle's resources.
 	public Vector<string> resources;
+	/// Explicit files from [bundle].resource_files, each keeping its workspace-relative path.
+	public BundleResourceFiles resourceFiles = BundleResourceFiles("[bundle]");
 	/// `@KEY@` replacements applied to Info.plist, desktop entry and AppxManifest templates.
 	public Vector<KeyValueEntry> substitutions;
 	/// `[bundle.macos]` settings.
@@ -177,6 +225,7 @@ class BundleConfig {
 			"icon",
 			"helpers",
 			"resources",
+			"resource_files",
 			"substitutions",
 			"macos",
 			"linux",
@@ -191,11 +240,13 @@ class BundleConfig {
 		config.icon = ManifestToml.optionalString(table, "icon", "").trim();
 		config.helpers = ManifestToml.optionalStringArray(table, "helpers");
 		config.resources = ManifestToml.optionalStringArray(table, "resources");
+		config.resourceFiles.read(table);
 		config.substitutions = ManifestToml.optionalStringTable(table, "substitutions");
 		TOMLTable? mac = ManifestToml.optionalTable(table, "macos");
 		if (mac != null) {
 			ManifestToml.rejectUnknownKeys(mac, [
 				"executable",
+				"resource_files",
 				"icon",
 				"info_plist",
 				"entitlements",
@@ -205,6 +256,7 @@ class BundleConfig {
 				"minimum_system_version",
 				"hardened_runtime",
 			], "[bundle.macos]");
+			config.macos.resourceFiles.read(mac);
 			config.macos.executable = ManifestToml.optionalString(mac, "executable", "").trim();
 			config.macos.icon = ManifestToml.optionalString(mac, "icon", "").trim();
 			config.macos.infoPlist = ManifestToml.optionalString(mac, "info_plist", "").trim();
@@ -222,11 +274,13 @@ class BundleConfig {
 		if (linux != null) {
 			ManifestToml.rejectUnknownKeys(linux, [
 				"executable",
+				"resource_files",
 				"desktop_entry",
 				"categories",
 				"exclude_libraries",
 				"appimage",
 			], "[bundle.linux]");
+			config.linux.resourceFiles.read(linux);
 			config.linux.executable = ManifestToml.optionalString(linux, "executable", "").trim();
 			config.linux.desktopEntry = ManifestToml.optionalString(linux, "desktop_entry", "").trim();
 			if (linux.entry("categories") != null) { config.linux.categories = ManifestToml.optionalStringArray(linux, "categories"); }
@@ -237,10 +291,12 @@ class BundleConfig {
 		if (windows != null) {
 			ManifestToml.rejectUnknownKeys(windows, [
 				"executable",
+				"resource_files",
 				"appx_manifest",
 				"publisher",
 				"publisher_display_name",
 			], "[bundle.windows]");
+			config.windows.resourceFiles.read(windows);
 			config.windows.executable = ManifestToml.optionalString(windows, "executable", "").trim();
 			config.windows.appxManifest = ManifestToml.optionalString(windows, "appx_manifest", "").trim();
 			config.windows.publisher = ManifestToml.optionalString(windows, "publisher", "").trim();

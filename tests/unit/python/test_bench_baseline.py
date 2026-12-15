@@ -101,6 +101,46 @@ def test_relative_timings_forgive_a_slow_machine_and_catch_one_timing_that_grew(
     assert Baseline.machine_factor({"c.a.bytes": 1}, recorded) == 1.0 and Baseline.machine_factor(slow, None) == 1.0
 
 
+def test_host_estimate_gives_each_tool_equal_weight_when_btrcc_gets_faster() -> None:
+    current = {
+        "reference.compile.A_ms": 120.0,
+        "cc.A.O0_ms": 90.0,
+        "cc.A.O2_ms": 110.0,
+        "run.A_ms": 80.0,
+        "btrcc.compile.A_ms": 40.0,
+        "btrcc.compile.A_cpu_ms": 40.0,
+    }
+    recorded = dict.fromkeys(current, 100.0)
+    assert Baseline.machine_factor(current, recorded) == 1.0
+    findings = Baseline.compare(current, recorded, relative_timings=True)
+    assert {finding.status for finding in findings} == {"ok", "improvement"}
+
+
+@pytest.mark.parametrize("tool", ["btrcc.compile", "reference.compile", "cc", "run"])
+def test_a_slowdown_across_one_tool_still_fails_on_a_slow_host(tool: str) -> None:
+    # Give the affected tool a majority of the timings so a pooled median would hide the regression.
+    recorded = {
+        "reference.compile.A_ms": 100.0,
+        "cc.A.O0_ms": 50.0,
+        "run.A_ms": 10.0,
+        "btrcc.compile.A_ms": 60.0,
+        f"{tool}.B_ms": 12.0,
+        f"{tool}.C_ms": 20.0,
+        f"{tool}.D_ms": 30.0,
+    }
+    affected = {name for name in recorded if name.startswith(f"{tool}.")}
+    current = {name: value * 1.8 * (1.6 if name in affected else 1.0) for name, value in recorded.items()}
+    assert Baseline.machine_factor(current, recorded) == pytest.approx(1.8)
+    findings = Baseline.compare(current, recorded, relative_timings=True)
+    assert {finding.name for finding in findings if finding.status == "regression"} == affected
+
+
+def test_partial_runs_use_all_comparable_timings() -> None:
+    recorded = {"cc.A.O0_ms": 100.0, "run.A_ms": 10.0, "btrcc.compile.A_ms": 60.0, "reference.compile.A_ms": 0.0}
+    current = {"cc.A.O0_ms": 130.0, "run.A_ms": 15.0, "btrcc.compile.A_ms": 30.0, "reference.compile.A_ms": 100.0}
+    assert Baseline.machine_factor(current, recorded) == 1.3
+
+
 def test_a_baseline_from_several_runs_is_their_median_with_the_newest_runs_exact_facts() -> None:
     runs = [
         {"a.compile_ms": 10.0, "a.compile_peak": 3 << 20, "c.a.bytes": 900, "c.a.parity": 0, "old.only_ms": 1.0},

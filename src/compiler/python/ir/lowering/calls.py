@@ -94,7 +94,6 @@ COPY = "copy"
 REJECT = "reject"
 # These are dispatch views over the analyzer-owned string-method specification.
 _STRING_METHODS = {name: spec.helper for name, spec in STRING_METHODS.items() if spec.helper}
-_STRING_TRACK_METHODS = {name for name, spec in STRING_METHODS.items() if spec.tracked}
 _STRING_CONVERSION_METHODS = STRING_CONVERSIONS
 
 
@@ -850,8 +849,12 @@ class CallableSignatureLowerer:
         self._generic_parameter_names: frozenset[str] | None = None
 
     def source_binding_c_name(self, name: str) -> str:
-        """Return a C binding name that cannot collide with a source type."""
-        if name in HOSTED_ABI.macros or self._binding_conflicts_with_type(name):
+        """Keep a local distinct from file-scope names in the lowered IR and C."""
+        if (
+            name in self._analyzed.global_var_types
+            or name in HOSTED_ABI.macros
+            or self._binding_conflicts_with_type(name)
+        ):
             return f"__btrc_source_{name}"
         return name
 
@@ -3129,6 +3132,7 @@ class CallLowerer:
             helper = "__btrc_string_length"
             self._session.require_helper(helper)
             return IRCall(callee=helper, args=[receiver], helper_ref=helper)
+        self._types.require_instance_layout(receiver_type)
         return IRFieldAccess(obj=receiver, field="len", arrow=True)
 
     def _materialize_builtin_print(self, plan: CallPlan, operands: list[IRExpr]) -> IRExpr:
@@ -3156,11 +3160,8 @@ class CallLowerer:
     def _materialize_string_helper(self, method: str, operands: list[IRExpr]) -> IRExpr:
         helper = _STRING_METHODS[method]
         self._session.require_helper(helper)
-        call = IRCall(callee=helper, args=operands, helper_ref=helper)
-        if method not in _STRING_TRACK_METHODS:
-            return call
-        self._session.require_helper("__btrc_string_adopt")
-        return IRCall(callee="__btrc_string_adopt", args=[call], helper_ref="__btrc_string_adopt")
+        # String methods return managed results directly.
+        return IRCall(callee=helper, args=operands, helper_ref=helper)
 
     @staticmethod
     def _materialize_string_special(method: str, operands: list[IRExpr]) -> IRExpr:

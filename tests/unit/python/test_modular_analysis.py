@@ -19,8 +19,9 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.compiler import Compiler
+from src.compiler.python.application.modular import ModularGenerationRecord
 from src.compiler.python.application.results import CompilerOptions
-from src.compiler.python.artifacts.cache import CompilerCache
+from tests.harness.module_records import RecordingCache
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
@@ -110,6 +111,41 @@ def _write_dag(src_dir: Path) -> None:
         'import "./Mid.btrc";\nimport "./Peer.btrc";\nint main() {\n\treturn (midValue() + peerValue()) - 35;\n}\n',
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_shared_leaf_reuse_across_an_import_cycle(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Mid and Bridge form one group. Peer reaches the same leaf through a second branch."""
+    src = tmp_path / "src"
+    _write_dag(src)
+    (src / "Mid.btrc").write_text(
+        'import "./Bridge.btrc";\nint midValue() { return bridgeValue() + 5; }\n', encoding="utf-8"
+    )
+    (src / "Bridge.btrc").write_text(
+        'import "./Mid.btrc";\nimport "./Leaf.btrc";\nint bridgeValue() { return leafValue(); }\n', encoding="utf-8"
+    )
+    (src / "Peer.btrc").write_text(
+        'import "./Leaf.btrc";\nint peerValue() { return leafValue() * 2; }\n', encoding="utf-8"
+    )
+
+    def emit(label: str, store: str) -> tuple[str, dict[str, bytes]]:
+        out = tmp_path / label
+        result, _, _ = _run_compile(frontend, request, src, "Main.btrc", out, tmp_path / store, ["--no-stdlib"])
+        assert result.returncode == 0, result.stderr
+        return result.stderr, {p.name: p.read_bytes() for p in out.iterdir() if p.suffix in {".c", ".h"}}
+
+    _, before = emit("cold", "cache")
+    (src / "Leaf.btrc").write_text("int leafValue() { return 12; }\n", encoding="utf-8")
+    stderr, warm = emit("warm", "cache")
+    _, clean = emit("clean", "fresh")
+    counts = _parse_modular(stderr)
+    assert counts is not None, stderr
+    analyzed, reused, cutoff = counts
+    assert analyzed > 0 and reused == cutoff > 0, stderr
+    assert warm != before
+    assert warm == clean
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
@@ -204,54 +240,12 @@ def test_cross_compiler_modular_cache_interchange(
 ) -> None:
     """btrcpy and btrcc write byte-identical M2 records and reuse each other's cache bidirectionally."""
 
-    class _SharedStore(CompilerCache):
-        def __init__(self, initial: dict[str, list[str]]) -> None:
-            self.records: dict[str, list[str]] = {k: list(v) for k, v in initial.items()}
-
-        def load_artifacts(self, *args, **kwargs):
-            return None
-
-        def store_artifacts(self, *args, **kwargs):
-            return None
-
-        def load_module_unit(self, identity: str, input_path: str | None = None):
-            row = self.records.get(identity)
-            if row is None:
-                return None
-            return row[0], row[1]
-
-        def load_module_artifacts(self, identity: str, input_path: str | None = None):
-            row = self.records.get(identity)
-            if row is None:
-                return None
-            return (
-                row[0],
-                row[1],
-                row[2] if len(row) > 2 else "",
-                row[3] if len(row) > 3 else "",
-            )
-
-        def store_module_unit(
-            self,
-            identity: str,
-            record: str,
-            text: str,
-            input_path: str | None = None,
-            *,
-            interface_header: str = "",
-            link_plan_fragment: str = "",
-        ) -> None:
-            row = [record, text]
-            if interface_header or link_plan_fragment:
-                row.extend((interface_header, link_plan_fragment))
-            self.records[identity] = row
-
     # 1. Verify btrcpy and btrcc emit 100% byte-identical M2 records on cold build.
     root = tmp_path.resolve()
     src = root / "src"
     _write_dag(src)
     main = src / "Main.btrc"
-    py_store = _SharedStore({})
+    py_store = RecordingCache({})
     py_compiler = Compiler(cache=py_store)
     py_opts = CompilerOptions(
         include_stdlib=False,
@@ -273,9 +267,9 @@ def test_cross_compiler_modular_cache_interchange(
     cc_records: dict[str, list[str]] = cc_cold["records"]
 
     m2_kinds = {
-        "group-analysis-v2",
+        "group-analysis-v3",
         "group-interface-v2",
-        "summary-file-v5",
+        "group-summary-v2",
         "modular-generation-v2",
         "modular-latest-v2",
     }
@@ -303,7 +297,7 @@ def test_cross_compiler_modular_cache_interchange(
 
     # 3. Direction 2: btrcc's updated store -> leaf edit -> btrcpy hits btrcc's M2 cache!
     (src / "Leaf.btrc").write_text("int leafValue() {\n\treturn 99;\n}\n", encoding="utf-8")
-    py_from_cc = _SharedStore(inc_cc["records"])
+    py_from_cc = RecordingCache(inc_cc["records"])
     py_inc_opts = CompilerOptions(
         include_stdlib=False,
         module_units=True,
@@ -324,10 +318,161 @@ def test_cross_compiler_modular_cache_interchange(
         units_prefix=str(root / "clean_py"),
         use_cache=False,
     )
-    py_clean = Compiler(cache=_SharedStore({})).compile(main.read_text(encoding="utf-8"), str(main), clean_opts)
+    py_clean = Compiler(cache=RecordingCache({})).compile(main.read_text(encoding="utf-8"), str(main), clean_opts)
     assert py_clean.successful
     assert py_inc.c_source == py_clean.c_source
     assert py_inc.c_units == py_clean.c_units
+
+
+def test_entry_hashes_transfer_across_compilers(tmp_path: Path, module_record_driver: Path) -> None:  # noqa: F811
+    """Both directions reuse a transitive importer after a real caller changes."""
+    root = tmp_path.resolve()
+    src = root / "src"
+    _write_dag(src)
+    main = src / "Main.btrc"
+    leaf = src / "Leaf.btrc"
+
+    def write(value: int) -> None:
+        leaf.write_text(f"int leafValue(int n = {value}) {{ return n; }}\n")
+
+    def build(cache: RecordingCache, label: str):
+        options = CompilerOptions(
+            include_stdlib=False, module_units=True, units_prefix=str(root / label), use_cache=True, profile=True
+        )
+        result = Compiler(cache=cache).compile(main.read_text(), str(main), options)
+        assert result.successful, result.failure
+        return result
+
+    records = RecordingCache()
+    write(10)
+    build(records, "cold")
+    write(20)
+    request = root / "edit.json"
+    request.write_text(json.dumps({"prefix": str(root / "edit"), "use_cache": True, "records": records.records}))
+    proc = _driver(module_record_driver, "pipeline", request, str(main))
+    assert proc.returncode == 0, proc.stderr
+    edited = json.loads(proc.stdout)
+    assert (edited["lowered"], edited["reused"]) == (2, 2)
+    fresh = build(RecordingCache(), "clean")
+    assert edited["output"] == fresh.c_source and tuple(edited["units"]) == fresh.c_units
+    assert edited["headers"] == dict(zip(fresh.c_header_names, fresh.c_headers, strict=True))
+
+    write(30)
+    again = build(RecordingCache(edited["records"]), "again")
+    assert again.profile["m2-analyze(modular-analysis=analyzed:2,reused:2,early-cutoff:1)"] > 0
+    assert (len(again.module_units_lowered), len(again.module_units_reused)) == (2, 2)
+    final = build(RecordingCache(), "final")
+    assert again.c_source == final.c_source and again.c_units == final.c_units
+    assert again.c_header_names == final.c_header_names and again.c_headers == final.c_headers
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_callback_shard_facts_match_clean_after_signature_edit(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """An implicit callback class contributes to the same keys as an explicit class."""
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+    (src / "Callback.btrc").write_text(
+        "interface Callback { int apply(int value); }\nint invoke(Callback callback) { return callback.apply(7); }\n"
+    )
+    (src / "Main.btrc").write_text('import "./Provider.btrc";\nint main() { return Provider.run(); }\n')
+    provider = src / "Provider.btrc"
+    base = 'import "./Callback.btrc";\nclass Provider {\n\tclass int run() { return invoke((x) => x + 2); }\n'
+    provider.write_text(base + "}\n")
+
+    def generations(store: Path) -> set[Path]:
+        return {
+            entry.with_name("unit.c")
+            for entry in store.glob("modules-v1/*/record.txt")
+            if entry.read_text().split("\n", 3)[-1] == ModularGenerationRecord.RECORD_KIND
+        }
+
+    def compile_group(label: str, store: Path):
+        before = generations(store)
+        result, units, primary = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"]
+        )
+        assert result.returncode == 0, result.stderr
+        (path,) = generations(store) - before
+        gen = ModularGenerationRecord.from_text(path.read_text())
+        assert gen is not None
+        keys = {
+            row.state_name: (row.shard_program_digest, row.scoped_program_identity, row.unit_key)
+            for row in gen.unit_rows
+        }
+        assert any(name.startswith("BtrcSam_") for rows in gen.cycle_rows.values() for name in rows)
+        return result.stderr, (gen.cycle_rows, keys, units, primary)
+
+    compile_group("cold", cache)
+    provider.write_text(base + "\tclass int spare() { return 4; }\n}\n")
+    log, incremental = compile_group("edited", cache)
+    assert _parse_modular(log) is not None, log
+    _, clean = compile_group("clean", tmp_path / "clean_cache")
+    assert incremental == clean
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_signature_batch_keeps_per_group_keys_and_visibility(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """All three actual callers share analysis while keeping their own imports and cache keys."""
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+
+    def write(name: str, text: str) -> None:
+        (src / f"{name}.btrc").write_text(text + "\n", encoding="utf-8")
+
+    def emit(label: str, store: Path = cache) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
+        return _run_compile(frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"])
+
+    def check(label: str, counts: tuple[int, int, int]) -> str:
+        incremental, units, primary = emit(label)
+        assert incremental.returncode == 0, incremental.stderr
+        assert _parse_modular(incremental.stderr) == counts, incremental.stderr
+        clean_label = f"clean_{label}"
+        clean, fresh_units, fresh_primary = emit(clean_label, tmp_path / f"cache_{label}")
+        assert clean.returncode == 0, clean.stderr
+        assert (units, primary) == (fresh_units, fresh_primary)
+        assert {p.name: p.read_bytes() for p in (tmp_path / label).glob("*.h")} == {
+            p.name: p.read_bytes() for p in (tmp_path / clean_label).glob("*.h")
+        }
+        return incremental.stderr
+
+    write("Provider", "int scale(int x, int n = 2) { return x * n; }")
+    write("Private", "int privateValue() { return 7; }")
+    write("Side", "int sideValue() { return 3; }")
+    write(
+        "Left", 'import "./Provider.btrc";\nimport "./Private.btrc";\nint leftValue() { return scale(privateValue()); }'
+    )
+    write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(4); }')
+    write(
+        "Main",
+        'import "./Left.btrc";\nimport "./Right.btrc";\nimport "./Side.btrc";\nimport "./Provider.btrc";\n'
+        "int main() { return leftValue() + rightValue() + scale(sideValue()); }",
+    )
+    cold, _, _ = emit("cold")
+    assert cold.returncode == 0, cold.stderr
+
+    # An independent dirty dependency of Main must be ready before its batch.
+    write("Provider", "int scale(int x, int n = 3) { return x * n; }")
+    write("Side", "int sideValue() { return 5; }")
+    stderr = check("signature", (5, 1, 0))
+    if frontend == "btrcc":
+        assert re.findall(r"m2-batch=(\d+)", stderr) == ["3"], stderr
+
+    # A later body edit must read the individual records produced by the batch.
+    write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(6); }')
+    check("body", (1, 5, 1))
+
+    # Right still has no access to Left's import, even in a shared analysis.
+    write("Provider", "int scale(int x, int n = 4) { return x * n; }")
+    write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(privateValue()); }')
+    invalid, _, _ = emit("invalid")
+    assert invalid.returncode != 0, invalid.stderr
+    assert "does not import" in invalid.stderr and "Private.btrc" in invalid.stderr, invalid.stderr
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
@@ -592,7 +737,7 @@ def test_modular_warnings_visibility_generics_and_corrupt_cache_recovery(
     for path in list(cache.rglob("*")):
         if path.is_file() and path.name in ("record.txt", "unit.c"):
             text = path.read_text(encoding="utf-8", errors="ignore")
-            if "modular-generation-v2" in text or "group-analysis-v2" in text:
+            if "modular-generation-v2" in text or "group-analysis-v3" in text:
                 path.write_text("CORRUPTED_MODULAR_RECORD\n", encoding="utf-8")
     (src / "Leaf.btrc").write_text(
         'import "./Box.btrc";\nint useBox() {\n\tBox<int> b = new Box<int>(4);\n\tBox<double> d = new Box<double>(2.0);\n\treturn b.get() + (int)d.get();\n}\n',

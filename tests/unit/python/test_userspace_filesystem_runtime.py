@@ -100,3 +100,78 @@ def test_native_queue_keeps_deferred_replies_and_cancels_on_close(tmp_path):
         timeout=COMPILE_TIMEOUT,
     )
     subprocess.run([executable], check=True, timeout=RUN_TIMEOUT)
+
+
+def test_forwarding_preserves_held_nodes_without_a_mount(
+    compiler: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    if sys.platform not in ("darwin", "linux"):
+        pytest.skip("requires Linux or Darwin backing descriptors")
+    source = tmp_path / "source"
+    (source / "catalog").mkdir(parents=True)
+    for name in ("a", "b", "c"):
+        (source / "catalog" / name).touch()
+    (source / "left").write_text("original left")
+    (source / "right").write_text("original right")
+    (tmp_path / "outside").write_text("untouched")
+    (source / "link").symlink_to("../outside")
+    generated = tmp_path / f"forwarding-{compiler}.c"
+    plan = _transpile(compiler, FIXTURE / "Forwarding.btrc", generated, request)
+    if compiler == "btrc":
+        reference = tmp_path / "reference.c"
+        expected = _transpile("python", FIXTURE / "Forwarding.btrc", reference, request)
+        assert plan.read_bytes() == expected.read_bytes()
+        assert generated.read_bytes() == reference.read_bytes()
+    executable = tmp_path / "forwarding"
+    _compile("clang", generated, executable)
+    ran = subprocess.run([executable], cwd=tmp_path, capture_output=True, text=True, timeout=RUN_TIMEOUT)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert (source / "left").read_text() == "orig"
+    assert int((source / "left").stat().st_mtime) == 123456789
+    assert (source / "fresh").read_text() == "saved"
+    assert (tmp_path / "outside").read_text() == "untouched"
+
+
+def test_native_provider_falls_back_to_file_callbacks(
+    compiler: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    if sys.platform != "darwin":
+        pytest.skip("requires the native provider and Darwin forwarding together")
+    generated = tmp_path / f"native-forwarding-{compiler}.c"
+    plan = _transpile(compiler, FIXTURE / "UserspaceMounts.btrc", generated, request)
+    if compiler == "btrc":
+        reference = tmp_path / "reference.c"
+        expected = _transpile("python", FIXTURE / "UserspaceMounts.btrc", reference, request)
+        assert plan.read_bytes() == expected.read_bytes()
+        assert generated.read_bytes() == reference.read_bytes()
+    provider = ProviderSources.of("macos-aarch64", "System/FUSE/Native/UserspaceProvider.btrc")
+    executable = tmp_path / "native-forwarding"
+    subprocess.run(
+        [
+            "clang",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic-errors",
+            "-pthread",
+            generated,
+            *provider.in_directory(ROOT / "src/stdlib/System/FUSE/Native"),
+            FIXTURE / "NativeForwarding.c",
+            "-o",
+            executable,
+        ],
+        check=True,
+        timeout=COMPILE_TIMEOUT,
+    )
+    source = tmp_path / "source"
+    source.mkdir()
+    ran = subprocess.run(
+        [executable, "forward", source, "unused", "passthrough"],
+        capture_output=True,
+        text=True,
+        timeout=RUN_TIMEOUT,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "forward: passthrough 0, reads 1, writes 1" in ran.stdout
+    assert (source / "draft").read_bytes() == b"saved"

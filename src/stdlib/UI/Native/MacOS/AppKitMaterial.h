@@ -8,6 +8,9 @@
  * is a MaterialViewKind: 0 window, 1 sidebar, 2 bar, 3 popover, 4 sheet. */
 @interface BTRCMaterialHost : NSView
 + (instancetype)makeViewWithKind:(int)kind;
+/* An interactive host with a dedicated native content view for controls. */
++ (instancetype)makeToolbarGroup;
+- (NSView *)toolbarContent;
 /* Makes a view's layer composite with transparency. */
 + (void)showThrough:(NSView *)view;
 - (BOOL)isGlass;

@@ -155,6 +155,8 @@ class MemoryCache:
         input_path=None,
         *,
         c_units=(),
+        header_names=(),
+        c_headers=(),
         link_plan,
         diagnostics=(),
         split_source_spaces=False,
@@ -164,6 +166,8 @@ class MemoryCache:
         self.value = SimpleNamespace(
             c_source=c_source,
             c_units=c_units,
+            header_names=header_names,
+            c_headers=c_headers,
             link_plan=link_plan,
             diagnostics=diagnostics,
             split_source_spaces=split_source_spaces,

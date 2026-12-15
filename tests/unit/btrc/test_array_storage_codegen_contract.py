@@ -60,6 +60,48 @@ def _strict_link_and_run(generated: Path, companion: Path, output: Path) -> None
     assert run.returncode == 0, run.stderr
 
 
+def test_named_fixed_bounds_and_realtime_loop_share_one_length(semantic_btrcc: Path, tmp_path: Path) -> None:
+    source = """
+        const int WINDOW = 4;
+        typedef int Row[WINDOW];
+        int result[WINDOW];
+        struct Frame { int values[WINDOW]; };
+        class Cache {
+            public int data[WINDOW];
+            class int saved[WINDOW];
+            public Cache() {}
+        }
+        @realtime void reset(struct Frame* s) {
+            for (int i = 0; i < WINDOW; i++) { s->values[i] = 1; }
+        }
+        int count(int WINDOW) {
+            int dynamic[WINDOW + 1];
+            return (int)(sizeof(dynamic) / sizeof(int));
+        }
+        int main() {
+            struct Frame frame = {};
+            reset(&frame);
+            Row row = {};
+            int local[WINDOW + 1] = {};
+            static int history[WINDOW] = {};
+            var cache = Cache();
+            row[3] = frame.values[3];
+            local[4] = row[3];
+            cache.data[3] = local[4];
+            Cache.saved[3] = 2;
+            history[3] = Cache.saved[3];
+            result[3] = cache.data[3] + history[3];
+            return result[3] == 3 && count(2) == 3 ? 0 : 1;
+        }
+    """
+    actual, reference = _compile_both(semantic_btrcc, tmp_path, source)
+    assert actual.read_bytes() == reference.read_bytes()
+    emitted = actual.read_text()
+    assert "int values[4];" in emitted
+    assert "int local[5]" in emitted
+    strict_build_and_run(actual, tmp_path / "named-fixed-arrays")
+
+
 def test_unsized_static_class_array_is_a_rebindable_pointer_slot(
     semantic_btrcc: Path,
     tmp_path: Path,

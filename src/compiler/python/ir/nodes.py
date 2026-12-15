@@ -602,6 +602,8 @@ class IRStructDef(IRNode):
     struct_alignment: int | None = None
     is_union: bool = False
     is_gpu_uniform_block: bool = False
+    is_private: bool = False
+    is_structural: bool = False
 
 
 @dataclass
@@ -861,6 +863,7 @@ class IREnumDef(IRNode):
 
     name: str | None
     values: list[IREnumValue] = field(default_factory=list)
+    is_private: bool = False
 
 
 @dataclass
@@ -1695,6 +1698,11 @@ class IRModule(IRNode):
     consulted_sources: set[str] = field(
         default_factory=set, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
     )
+    # A field projection can require a concrete layout without naming the
+    # receiver's type in C. Retain its symbol for modular header selection.
+    required_instance_layouts: set[str] = field(
+        default_factory=set, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
+    )
     # Program definitions visible to this Stage 4 unit through prototypes.
     error_definitions: frozenset[str] = field(
         default_factory=frozenset, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
@@ -1861,6 +1869,11 @@ class IRModule(IRNode):
         """Remember runtime declarations installed by the current finalization."""
 
         self._generated_runtime_preprocessor.extend(declarations)
+
+    def peek_generated_runtime_preprocessor(self) -> tuple[IRInclude | IRMacroDef, ...]:
+        """Inspect runtime declarations installed by finalization without clearing them."""
+
+        return tuple(self._generated_runtime_preprocessor)
 
     def take_generated_runtime_preprocessor(self) -> tuple[IRInclude | IRMacroDef, ...]:
         """Transfer and forget runtime declarations installed by finalization."""

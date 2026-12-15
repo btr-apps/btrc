@@ -118,6 +118,39 @@ def test_overfull_fixed_array_initializer_is_rejected(literal: str):
     assert _has(errors, "2 elements but fixed array bound is 1")
 
 
+def test_named_array_extents_use_declared_type_and_initializer_scope():
+    _, emitted = _emit("""
+        typedef const unsigned char Count;
+        Count small = 258;
+        const int width = small + 2;
+        struct Packet { int slots[small]; };
+        int length(int small) {
+            int samples[width];
+            return small + (int)(sizeof(samples) / sizeof(int));
+        }
+        int main() {
+            struct Packet packet = {};
+            return length(1) + packet.slots[0];
+        }
+    """)
+    assert "int slots[2];" in emitted
+    assert "int samples[4];" in emitted
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    (
+        ("const int length = 0;", "must be positive"),
+        ("const int length = -1;", "must be positive"),
+        ("int length = 4;", "must be a constant expression"),
+        ("const volatile int length = 4;", "must be a constant expression"),
+    ),
+)
+def test_invalid_named_array_extents_are_rejected(declaration: str, message: str):
+    errors = _errors(declaration + " struct Packet { int slots[length]; };")
+    assert _has(errors, f"Array bound for struct field 'Packet.slots' {message}")
+
+
 def test_exact_and_underfull_fixed_array_initializers_remain_valid():
     result = _analyze("""
         void run() { int exact[2] = {1, 2}; int partial[2] = {1}; }

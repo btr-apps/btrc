@@ -358,7 +358,9 @@ jobs:
     needs: [scope, prepare]
     if: contains(fromJSON(needs.scope.outputs.plan).jobs, 'tests')
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Strict C11 runs two optimization levels in sequence on the same runner.
+    # A full -O0 pass alone took 93 minutes on hosted GCC.
+    timeout-minutes: ${{ matrix.target == 'test-c11-compiler' && 240 || 180 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.plan).matrix.tests }}
@@ -399,6 +401,16 @@ jobs:
           path: |
             build/failure-report-unit.jsonl
             build/failure-report-unit.progress.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Retain partial C11 failures
+        if: always() && matrix.c11_cc
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: failure-report-ci-tests-${{ matrix.shard }}
+          path: |
+            build/failure-report-c11-*.jsonl
+            build/failure-report-c11-*.progress.json
           if-no-files-found: ignore
           retention-days: 14
       # The bootstrap shard's boundary-check writes build/boundary-report.json;

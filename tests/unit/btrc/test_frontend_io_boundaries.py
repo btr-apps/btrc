@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import configured_c_compiler, host_c_compiler
+from tests.unit.btrc.selfhost_snippet_harness import strict_build_and_run
 
 REPO = Path(__file__).resolve().parents[3]
 CC = configured_c_compiler()
@@ -347,6 +349,9 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
     first_source = "import Library.Mutable;\nint firstValue;\n"
     second_source = 'import Library.Mutable;\n#include "isolated.btrc"\nint secondValue;\n'
     refreshed_module = "class AfterRefresh { }\n"
+    manifest = stdlib_path / "btrc.toml"
+    original = 'manifest-version = 1\n[package]\nname = "Original"\n'
+    changed = original.replace("Original", "Modified")
     program.write_text(
         f"import {json.dumps(str(stage))};\n"
         "\n"
@@ -356,6 +361,20 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
         "    EbnfGrammarParser grammarParser = EbnfGrammarParser(grammarSource);\n"
         "    GrammarInfo grammar = grammarParser.parse();\n"
         f"    FeStdlibRepository stdlib = FeStdlibRepository({json.dumps(str(stdlib_path))}, sourceFiles);\n"
+        f"    string manifest = {json.dumps(str(manifest))};\n"
+        "    if (FileSystem.isFile(manifest)) {\n"
+        "        var discovery = stdlib.importPolicy();\n"
+        '        if (discovery.manifestName(manifest) != "Original") { return 6; }\n'
+        "        var graph = stdlib.importPolicy(null, discovery);\n"
+        '        if (graph.manifestName(manifest) != "Original") { return 7; }\n'
+        f"        if (!FileSystem.writeText(manifest, {json.dumps(changed)})) {{ return 8; }}\n"
+        "        var changedGraph = stdlib.importPolicy(null, discovery);\n"
+        "        changedGraph.manifestName(manifest);\n"
+        "        return 9;\n"
+        "    }\n"
+        "    var paths = FeSourcePathPolicy();\n"
+        '    if (paths.normalizeAbsoluteFor("/.cache/a/../b//./c/.", "", false) != "/.cache/b/c") { return 10; }\n'
+        '    if (paths.normalizeAbsoluteFor("/.cache/../..", "", false) != "/") { return 11; }\n'
         "    FeFrontendResolver resolver = FeFrontendResolver(\n"
         "        grammar, stdlib, false, true);\n"
         f"    string firstSource = {json.dumps(first_source)};\n"
@@ -411,6 +430,11 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
         timeout=30,
     )
     assert executed.returncode == 0, executed.stderr
+    # A cached parse must never authorize a different manifest at the same name.
+    manifest.write_text(original, encoding="utf-8")
+    rejected = subprocess.run([str(executable)], cwd=REPO, capture_output=True, text=True, timeout=30)
+    assert rejected.returncode != 0
+    assert f"source input changed after read: {manifest}" in rejected.stderr
 
 
 @pytest.mark.skipif(
@@ -548,6 +572,17 @@ def test_stdlib_repository_instances_reuse_their_own_isolated_state(
     (stdlib_a / "Vector.btrc").write_text("import Library.Zeta;\nclass Alpha { }\n", encoding="utf-8")
     (stdlib_a / "Zeta.btrc").write_text("class Zeta { }\n", encoding="utf-8")
     (stdlib_b / "Strings.btrc").write_text("class Beta { }\n", encoding="utf-8")
+    strict_root = tmp_path / "strict"
+    core = strict_root / "Core"
+    core.mkdir(parents=True)
+    (core / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "core"\nexports = ["Prelude"]\nprelude = ["Prelude"]\n',
+        encoding="utf-8",
+    )
+    (core / "Prelude.btrc").write_text("class Prelude { }\n", encoding="utf-8")
+    (tmp_path / "helper.btrc").write_text("class Helper { }\n", encoding="utf-8")
+    (tmp_path / "alias.btrc").write_text("class Alias { }\n", encoding="utf-8")
+    strict_source = '#include "helper.btrc"\n#include "./alias.btrc"\n'
     first_input = tmp_path / "first_input.btrc"
     second_input = tmp_path / "second_input.btrc"
     first_input.write_bytes(b"\xef\xbb\xbfalpha\r\n")
@@ -593,6 +628,27 @@ def test_stdlib_repository_instances_reuse_their_own_isolated_state(
         '            || firstSource.contains("import Library.Zeta")) { return 6; }\n'
         '    if (!secondResolver.sourceAtSnapshot("int userValue;\\n", secondSnapshot).contains("class Beta")) { return 7; }\n'
         '    if (secondResolver.sourceAtSnapshot("class Beta { }\\n", secondSnapshot).contains("class Beta")) { return 8; }\n'
+        # A same-size snapshot with overlapping canonical paths must have its own positions.
+        "    string vectorPath = firstSnapshot.pathAt(0);\n"
+        "    string zetaPath = firstSnapshot.pathAt(1);\n"
+        '    string vectorAlias = PathTools.join(first.directory(), "./Vector.btrc");\n'
+        '    var aliases = FeStdlibRootSnapshot([vectorAlias, vectorPath], ["first", "second"]);\n'
+        '    if (first.readSourceForCompilation(vectorPath, aliases) != "first") { return 15; }\n'
+        "    if (first.snapshotContains(aliases, zetaPath)\n"
+        "            || first.readSourceForCompilation(zetaPath, aliases) != firstSnapshot.sourceAt(1)) { return 16; }\n"
+        "    if (!first.snapshotContains(firstSnapshot, zetaPath)\n"
+        "            || first.readSourceForCompilation(vectorAlias, firstSnapshot) != firstSnapshot.sourceAt(0)) { return 17; }\n"
+        # The prelude scan and graph share conditioned text, but each original spelling
+        # still needs its own source binding for output validation.
+        f"    var strictRoot = FeStdlibRepository({json.dumps(str(strict_root))}, sourceFiles);\n"
+        "    var strictResolver = FeFrontendResolver(grammar, strictRoot, true, true);\n"
+        f"    var strictSource = strictResolver.resolve({json.dumps(strict_source)}, {json.dumps(str(tmp_path / 'entry.btrc'))});\n"
+        '    if (!strictSource.userSource.contains("class Prelude")\n'
+        '            || !strictSource.userSource.contains("class Helper")\n'
+        '            || !strictSource.userSource.contains("class Alias")) { return 18; }\n'
+        "    bool originalRead = false;\n"
+        '    for path in sourceFiles.inputPaths() { if (path.endsWith("./alias.btrc")) { originalRead = true; } }\n'
+        "    if (!originalRead) { return 19; }\n"
         "    if (!sourceFiles.validateInputs().isEmpty()) { return 9; }\n"
         f'    if (!FileSystem.writeText({json.dumps(str(first_input))}, "updated\\n")) {{ return 10; }}\n'
         f"    string updatedRead = sourceFiles.readRequired({json.dumps(str(first_input))});\n"
@@ -765,6 +821,59 @@ def test_stdlib_symbol_index_detects_changes_and_recovers_atomically(
         timeout=120,
     )
     assert executed.returncode == 0, executed.stderr
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or host_c_compiler() is None,
+    reason="needs symbolic links and a C compiler",
+)
+def test_source_digest_tracks_each_read_but_publication_checks_the_first(tmp_path: Path) -> None:
+    """Retarget the same spelling to identical bytes at a new canonical path."""
+    source_io = REPO / "src/compiler/btrc/frontend/SourceIo.btrc"
+    original, replacement = tmp_path / "First.btrc", tmp_path / "Second.btrc"
+    alias, pending = tmp_path / "Source.btrc", tmp_path / "Pending.btrc"
+    raw = b"\xef\xbb\xbfint x;\r\n"
+    text = b"int x;\n"
+    for target in (original, replacement):
+        target.write_bytes(raw)
+    alias.symlink_to(original)
+    pending.symlink_to(replacement)
+
+    def expected(target: Path, payload: bytes) -> str:
+        parts = (os.fsencode(alias), os.fsencode(target.resolve()), payload)
+        record = "".join(hashlib.sha256(part).hexdigest() for part in parts)
+        return hashlib.sha256(record.encode("ascii")).hexdigest()
+
+    program = tmp_path / "ReadIdentity.btrc"
+    generated = tmp_path / "ReadIdentity.c"
+    program.write_text(
+        f"""#include <stdio.h>
+import {json.dumps(str(source_io))};
+
+int main() {{
+    string path = {json.dumps(str(alias))};
+    var sources = FeSourceFileReader();
+    sources.readRequired(path);
+    if (sources.contentIdentity() != "{expected(original, text)}") {{ return 1; }}
+    sources.digestRequired(path);
+    if (sources.contentIdentity() != "{expected(original, raw)}") {{ return 2; }}
+    if (!sources.validateInputs().isEmpty()) {{ return 3; }}
+    if (rename({json.dumps(str(pending))}, path) != 0) {{ return 4; }}
+    sources.readRequired(path);
+    if (sources.contentIdentity() != "{expected(replacement, text)}") {{ return 5; }}
+    string digest = sources.digestRequired(path);
+    if (sources.contentIdentity() != "{expected(replacement, raw)}") {{ return 6; }}
+    var tools = FeSourceFileReader();
+    if (tools.binaryIdentity(path) != digest || tools.contentIdentity() != sources.contentIdentity()) {{ return 7; }}
+    if (sources.validateInputs().isEmpty() || !tools.validateInputs().isEmpty()) {{ return 8; }}
+    return 0;
+}}
+""",
+        encoding="utf-8",
+    )
+    transpile = _reference(program, generated, timeout=300, no_stdlib=False)
+    assert transpile.returncode == 0, transpile.stderr
+    strict_build_and_run(generated, tmp_path / "ReadIdentity")
 
 
 @pytest.mark.skipif(

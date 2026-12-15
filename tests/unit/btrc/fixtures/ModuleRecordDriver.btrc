@@ -199,6 +199,11 @@ class ModulePipelineProbe {
 		var units = JSONValue.makeArray();
 		for unit in built.units { units.push(JSONValue.makeString(unit)); }
 		result.set("units", units);
+		var headers = JSONValue.makeObject();
+		for (int headerIndex = 0; headerIndex < built.headerNames.length; headerIndex++) {
+			headers.set(built.headerNames.get(headerIndex), JSONValue.makeString(built.headers.get(headerIndex)));
+		}
+		result.set("headers", headers);
 		result.set("lowered", JSONValue.makeInt(built.moduleUnitsLowered.length));
 		result.set("reused", JSONValue.makeInt(built.moduleUnitsReused.length));
 		var records = JSONValue.makeObject();

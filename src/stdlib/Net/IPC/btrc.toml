@@ -2,11 +2,90 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_net_ipc"
-exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalSession"]
+exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalRecordChannel", "LocalSession"]
 
 [dependencies]
 Core = { path = "../../Core" }
+Net_Sockets = { path = "../Sockets" }
 System_FileSystem = { path = "../../System/FileSystem" }
+
+[[package.providers]]
+module = "LocalRecordChannel"
+implementation = "Unix.LocalRecordProvider"
+os = ["linux", "android", "macos", "ios"]
+
+[[package.providers]]
+module = "LocalRecordChannel"
+implementation = "Windows.LocalRecordProvider"
+os = ["windows"]
+
+[[native.bindings]]
+module = "Windows.LocalRecordProvider"
+header = "Windows/RecordSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "BtrcWinRecord",
+    "btrcIpcWinRecordOpen",
+    "btrcIpcWinRecordAccept",
+    "btrcIpcWinRecordToken",
+    "btrcIpcWinRecordRelease",
+    "btrcIpcWinRecordReceive",
+    "btrcIpcWinRecordSend",
+    "btrcIpcWinRecordWritable",
+    "btrcIpcWinRecordWait",
+]
+owned-results = ["btrcIpcWinRecordOpen", "btrcIpcWinRecordAccept"]
+borrowed-parameters = ["btrcIpcWinRecordToken.record"]
+read-only-borrows = ["btrcIpcWinRecordOpen.path"]
+os = ["windows"]
+
+[native.bindings.resources.BtrcWinRecord]
+ownership = "unique"
+release = "btrcIpcWinRecordRelease"
+
+[[native.sources]]
+path = "Windows/RecordSocket.c"
+language = "c"
+standard = "c11"
+modules = ["Windows.LocalRecordProvider"]
+os = ["windows"]
+
+[[native.bindings]]
+module = "Unix.LocalRecordProvider"
+header = "Socket.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "btrcIpcPathFits",
+    "btrcIpcCurrentUser",
+    "btrcIpcInspectPath",
+    "btrcIpcCheckPrivateSockIgnoreMode",
+    "btrcIpcUnlinkEndpoint",
+    "btrcIpcRecordSocket",
+    "btrcIpcPrivateDirectory",
+    "btrcIpcConnectStart",
+    "btrcIpcFinishConnect",
+    "btrcIpcProbe",
+    "btrcIpcBindAndSecure",
+    "btrcIpcRecordAccept",
+    "btrcIpcRecvPacket",
+    "btrcIpcPollOne",
+    "btrcIpcRecv",
+    "btrcIpcSend",
+    "btrcIpcClose",
+]
+read-only-borrows = [
+    "btrcIpcPathFits.path",
+    "btrcIpcPrivateDirectory.path",
+    "btrcIpcInspectPath.path",
+    "btrcIpcCheckPrivateSockIgnoreMode.path",
+    "btrcIpcUnlinkEndpoint.path",
+    "btrcIpcConnectStart.path",
+    "btrcIpcProbe.path",
+    "btrcIpcBindAndSecure.path",
+]
+os = ["linux", "android", "macos", "ios"]
 
 [[package.providers]]
 module = "LocalPeerCredentials"
@@ -72,7 +151,7 @@ os = ["linux", "android"]
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["LocalApplicationChannel", "LinuxKernel.LocalPeerCredentialsProvider"]
+modules = ["LocalApplicationChannel", "Unix.LocalRecordProvider", "LinuxKernel.LocalPeerCredentialsProvider"]
 os = ["linux", "android"]
 
 [[package.providers]]
@@ -98,7 +177,7 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "advapi32"
-modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel", "LocalSession"]
+modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel", "LocalSession", "Windows.LocalRecordProvider"]
 os = ["windows"]
 
 [[native.bindings]]
@@ -139,7 +218,7 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "ws2_32"
-modules = ["LocalApplicationChannel", "LocalSession"]
+modules = ["LocalApplicationChannel", "LocalSession", "Windows.LocalRecordProvider"]
 os = ["windows"]
 
 # The session: one framing core for every system, and one file per family for

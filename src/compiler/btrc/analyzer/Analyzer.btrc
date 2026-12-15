@@ -111,7 +111,7 @@ class SemanticAnalyzer {
 		StdlibClassification? wovenStdlibKeys = self.stdlibKeys;
 		if (wovenStdlibKeys != null) {
 			for declaration in program.declarations() {
-				if (hostedAbi.compilerStdlibNode(declaration)) { wovenStdlibKeys.btrcNodes.put(declaration, true); }
+				if (!wovenStdlibKeys.prebuilt.has(declaration) && hostedAbi.compilerStdlibNode(declaration)) { wovenStdlibKeys.btrcNodes.put(declaration, true); }
 			}
 		}
 		self.generics.useParallelRunner(self.parallelBodyRunner, program);
@@ -195,8 +195,7 @@ class SemanticAnalyzer {
 		return self.analysis;
 	}
 
-	@TimedPhase("a-register")
-	private void registerAndWeave(Node program) {
+	@TimedPhase("a-register") private void registerAndWeave(Node program) {
 		self.declarations.registerProgram(program);
 		AspectWeaver(self.analysis).weaveProgram(program);
 		StateAndLambdaLowerer(self.analysis, self.declarations).lowerProgram(program);

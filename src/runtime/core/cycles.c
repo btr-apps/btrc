@@ -1689,8 +1689,8 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_retain_slow(void* object, int recover
 #endif
 static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_checked(void* object, int recoverable) {
     if (!object) return 0;
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (header->state != __BTRC_ARC_LIVE) {
         if (recoverable) return 1;
         __btrc_arc_raise_unlocked(
@@ -1699,6 +1699,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_checked(void* object,
     header->rc++;
     return 0;
 #elif defined(BTRC_SINGLE_THREADED)
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     __btrc_arc_validate(object);
     if (header->state != __BTRC_ARC_LIVE) {
         if (recoverable) return 1;
@@ -1711,6 +1712,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_retain_checked(void* object,
     return 0;
 #else
 #ifdef __BTRC_ARC_BIASED
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (__BTRC_ARC_LIKELY(!recoverable)) {
         unsigned int tag = __btrc_tls.arc_bias_tag;
         unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
@@ -3365,8 +3367,8 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_slow(
 static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release(
         void* object, const __btrc_arc_type* type) {
     if (!object) return 0;
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     (void)type;
     if (--header->rc == 0) {
         __btrc_arc_enqueue_locked(object);
@@ -3374,6 +3376,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release(
     }
     return 0;
 #elif defined(BTRC_SINGLE_THREADED)
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     const __btrc_arc_type* runtime_type = __btrc_arc_type_of(object, type);
     if (!runtime_type || !runtime_type->destroy) {
         fprintf(stderr, "btrc: untyped managed release\n");
@@ -3400,6 +3403,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release(
     return 0;
 #else
 #ifdef __BTRC_ARC_BIASED
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     __btrc_tls_record* tls = &__btrc_tls;
     unsigned int tag = tls->arc_bias_tag;
     unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);
@@ -3695,8 +3699,8 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
 static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_acyclic(
         void* object, const __btrc_arc_type* type) {
     if (!object) return 0;
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     (void)type;
     (void)__btrc_arc_type_of;
     if (--header->rc == 0) {
@@ -3705,6 +3709,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_acyclic(
     }
     return 0;
 #elif defined(BTRC_SINGLE_THREADED)
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     const __btrc_arc_type* runtime_type = __btrc_arc_type_of(object, type);
     if (!runtime_type || !runtime_type->destroy) {
         fprintf(stderr, "btrc: untyped managed release\n");
@@ -3747,6 +3752,7 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_release_acyclic(
     return 0;
 #else
 #ifdef __BTRC_ARC_BIASED
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
     __btrc_tls_record* tls = &__btrc_tls;
     unsigned int tag = tls->arc_bias_tag;
     unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order_relaxed);

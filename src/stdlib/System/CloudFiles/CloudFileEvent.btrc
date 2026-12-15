@@ -1,0 +1,50 @@
+//! Owned copies of Cloud Files callback data.
+import Library.Core.Bytes;
+
+/// Only CLOUD_FETCH needs a reply. On CLOUD_RESCAN reconcile the local tree.
+enum CloudFileEventKind {
+	CLOUD_FETCH = 1,
+	CLOUD_CANCEL = 2,
+	CLOUD_CLOSE = 3,
+	CLOUD_RENAME = 4,
+	CLOUD_DELETE = 5,
+	CLOUD_RESCAN = 6,
+};
+
+/// A snapshot that remains valid after the next poll or a disconnect.
+class CloudFileEvent {
+	/// One of the CloudFileEventKind values.
+	public int kind;
+	/// Opaque reply token for this fetch. A cancellation invalidates it.
+	public long long token;
+	/// File reference number on this volume.
+	public long long fileId;
+	/// Last write time in Windows FILETIME ticks on inspection or close, zero when unknown.
+	public long long modifiedTicks;
+	/// True when a close or rename still refers to an existing directory.
+	public bool directory;
+	/// Opaque key for this file transfer.
+	public long long transferKey;
+	/// Opaque platform request key, zero when unavailable.
+	public long long requestKey;
+	/// Originating process ID, or -1 if Windows omitted it.
+	public long long pid = -1LL;
+	/// Process image path supplied by Windows, or an empty string.
+	public string processPath = "";
+	/// First requested or cancelled byte.
+	public long long offset;
+	/// Number of requested or cancelled bytes.
+	public long long length;
+	/// Logical file size in bytes.
+	public long long size;
+	/// Native callback flags, including the cancellation reason.
+	public int flags;
+	/// A close needs reconciliation if the file is unsynced or its state is unknown.
+	public bool dirty;
+	/// Slash-separated path relative to the sync root. A rename carries the destination.
+	public string path = "";
+	/// Original relative path on a rename within the root.
+	public string previousPath = "";
+	/// Opaque bytes recorded on the placeholder. New local files can have none.
+	public Bytes identity = Bytes();
+}

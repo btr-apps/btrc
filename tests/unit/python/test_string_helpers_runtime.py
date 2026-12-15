@@ -120,8 +120,23 @@ int main(void) {
     CHECK(strcmp(value, "") == 0); __btrc_string_release(value);
     value = __btrc_repeat("ab", 3);
     CHECK(strcmp(value, "ababab") == 0); __btrc_string_release(value);
-    value = __btrc_removePrefix("abc", "abcdef");
-    CHECK(strcmp(value, "abc") == 0); __btrc_string_release(value);
+    const char* original = "abc";
+    const char* absent[] = {NULL, "", "z", "abcdef"};
+    for (size_t i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) {
+        char* prefix = __btrc_removePrefix(original, absent[i]);
+        char* suffix = __btrc_removeSuffix(original, absent[i]);
+        char* replaced = __btrc_replace(original, absent[i], "x");
+        CHECK(__btrc_string_live_count() == 3);
+        CHECK(!strcmp(prefix, original) && !strcmp(suffix, original) && !strcmp(replaced, original));
+        __btrc_string_release(prefix);
+        __btrc_string_release(suffix);
+        __btrc_string_release(replaced);
+        CHECK(__btrc_string_live_count() == 0);
+    }
+    value = __btrc_removePrefix("abc", "ab");
+    CHECK(strcmp(value, "c") == 0); __btrc_string_release(value);
+    value = __btrc_removeSuffix("abc", "bc");
+    CHECK(strcmp(value, "a") == 0); __btrc_string_release(value);
 
     CHECK(__btrc_find("abc", "", 3) == 3);
     CHECK(__btrc_find("abc", "a", -8) == 0);

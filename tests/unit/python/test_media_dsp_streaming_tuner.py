@@ -244,6 +244,96 @@ int testLatencyAndZeroStTransparency() {
 	return 0;
 }
 
+int testScaleSineLevels() {
+	int sr = 48000;
+	int block = 128;
+	int frames = 24576;
+	var tuner = StreamingVocalTuner(sr);
+	var params = StreamingVocalTuners.scaleParams(9, SVT_SCALE_MAJOR_PENTATONIC, 0.0f, 0.0f);
+	params.formantPreserve = 0.85f;
+	tuner.setParams(params);
+	Array<float> input = Array(block);
+	Array<float> left = Array(block);
+	Array<float> right = Array(block);
+	Array<float> wet = Array(frames);
+	double sources[6] = {202.0, 211.0, 229.0, 404.0, 424.0, 456.0};
+	for (int k = 0; k < 6; k++) {
+		tuner.reset();
+		double step = Math.TAUDouble() * sources[k] / (double)sr;
+		for (int pos = 0; pos < frames; pos += block) {
+			for (int i = 0; i < block; i++) {
+				input.set(i, (float)(0.5 * Math.sinDouble(step * (double)(pos + i))));
+			}
+			tuner.processStereoArrays(input, input, left, right, block);
+			for (int i = 0; i < block; i++) {
+				if (left.get(i) != right.get(i)) { return 192; }
+				wet.set(pos + i, left.get(i));
+			}
+		}
+		// A 200 ms window holds an integer number of cycles at either target.
+		int win = sr / 5;
+		double target = k < 3 ? 220.0 : 440.0;
+		double phase = Math.TAUDouble() * target / (double)sr;
+		double re = 0.0;
+		double im = 0.0;
+		double energy = 0.0;
+		for (int i = 0; i < win; i++) {
+			double x = (double)wet.get(win + i);
+			re += x * Math.cosDouble(phase * (double)i);
+			im += x * Math.sinDouble(phase * (double)i);
+			energy += x * x;
+		}
+		double power = 2.0 * (re * re + im * im) / (double)win;
+		double amp = Math.sqrtDouble(2.0 * power / (double)win);
+		double residual = Math.sqrtDouble(Math.maxDouble(energy - power, 0.0) / Math.maxDouble(power, 1e-12));
+		if (amp < 0.49 || amp > 0.51 || residual > 0.02) { return 193 + k; }
+	}
+	return 0;
+}
+
+int testExternalTargetCrossesUnison() {
+	int sr = 48000;
+	var tuner = StreamingVocalTuner(sr);
+	var params = StreamingVocalTuners.chromaticParams(12.0f);
+	params.humanize = 0.0f;
+	params.formantPreserve = 0.90f;
+	tuner.setParams(params);
+	var view = tuner.view();
+	int hop = tuner.hopSize();
+	int change = 24064;
+	Array<float> output = Array(sr);
+	float hz = 440.0f * Math.exp((60.45f - 69.0f) * 0.05776226505f);
+	double step = Math.TAUDouble() * (double)hz / (double)sr;
+	float last = 0.0f;
+	float peak = 0.0f;
+	for (int pos = 0; pos < sr; pos += hop) {
+		float progress = Math.fclamp((float)(pos - change) / (0.012f * (float)sr), 0.0f, 1.0f);
+		tuner.setExternalTargetMidi(62.0f - 2.0f * (0.5f - 0.5f * Math.cos(progress * Math.PI())));
+		for (int j = 0; j < hop; j++) {
+			int i = pos + j;
+			float x = 0.0f;
+			if (i >= 2400 && i < 45600) {
+				int edge = Math.min(i - 2400, 45599 - i);
+				float gain = edge < 240 ? 0.5f - 0.5f * Math.cos(Math.PI() * (float)edge / 240.0f) : 1.0f;
+				x = 0.35f * gain * (float)Math.sinDouble(step * (double)(i - 2400));
+			}
+			var frame = StreamingVocalTuners.processFrame(view, x, x);
+			output.set(i, frame.left);
+			if (i >= 23800 && i < 25600) {
+				float delta = Math.fabs(frame.left - last);
+				if (delta > peak) { peak = delta; }
+			}
+			last = frame.left;
+		}
+	}
+	if (peak > 0.015f) { return 199; }
+	// Both targets must be audible. Simply returning dry would also avoid clicks.
+	double before = estimateSliceF0(output, 16000, 4096, sr, 210.0, 340.0);
+	double after = estimateSliceF0(output, 32000, 4096, sr, 210.0, 340.0);
+	if (Math.absDouble(before - 293.665) > 0.5 || Math.absDouble(after - 261.626) > 0.5) { return 200; }
+	return 0;
+}
+
 int testPureSinePrecisionThdAndFlatAmplitude() {
 	int sr = 48000;
 	int n = 19200; // 400 ms
@@ -832,6 +922,10 @@ int testBlockInvarianceStereoAndZeroAllocations() {
 int main() {
 	int rc = testLatencyAndZeroStTransparency();
 	if (rc != 0) { print(f"FAIL testLatencyAndZeroStTransparency rc={rc}"); return rc; }
+	rc = testScaleSineLevels();
+	if (rc != 0) { print(f"FAIL testScaleSineLevels rc={rc}"); return rc; }
+	rc = testExternalTargetCrossesUnison();
+	if (rc != 0) { print(f"FAIL testExternalTargetCrossesUnison rc={rc}"); return rc; }
 	rc = testPureSinePrecisionThdAndFlatAmplitude();
 	if (rc != 0) { print(f"FAIL testPureSinePrecisionThdAndFlatAmplitude rc={rc}"); return rc; }
 	rc = testFormantPreservationAndFormantShift();

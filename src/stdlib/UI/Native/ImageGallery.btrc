@@ -267,6 +267,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private ImagePreviewCache? _previewCache = null;
 	private ImageGrid? _grid = null;
 	private IImageGridContent? _content = null;
+	private IImageGridPreparation? _preparation = null;
 	private ImageTileStreamer? _streamer = null;
 	private GPUReadback? _readback = null;
 	private MediaPagerInteraction _pager;
@@ -388,10 +389,12 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	///
 	/// @param content the renderer to attach when the device is ready
 	/// @param binding prepared order support for the same renderer
-	public void setGridContent(IImageGridContent content, IImageGridOrderBinding? binding = null) {
+	/// @param preparation optional readiness notification for a renderer that compiles in the background
+	public void setGridContent(IImageGridContent content, IImageGridOrderBinding? binding = null, IImageGridPreparation? preparation = null) {
 		if (self._closed || self._grid != null || self._content != null) { throw "Install grid content once before the first gallery frame"; }
 		self._content = content;
 		self._orderBinding = binding;
+		self._preparation = preparation;
 	}
 
 	/// Returns the atlas used for low-resolution placeholder images.
@@ -1069,6 +1072,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	@ui(allowBlocking)
 	private void initializeGPU(GPUSurfaceRenderer surface) {
 		GPUDevice device = surface.device();
+		ImageGrid grid = ImageGrid.prepareForSurface(surface, self._options.maxVisibleTiles, self._content != null);
 		int totalItems = self._source.itemCount();
 		int cap = totalItems > 256 ? totalItems : 256;
 		/* With separate grid pools the atlases only serve the pager, the
@@ -1079,7 +1083,6 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		ImageThumbnailAtlas thumbs = ImageThumbnailAtlas(device, content == null ? self._options.thumbnailAtlasLayers : 1, 4096, self._options.thumbnailTileSize);
 		int pageEdge = self._options.previewMaxEdge > 0 ? self._options.previewMaxEdge : 2048;
 		ImagePreviewCache previews = ImagePreviewCache(device, self._options.previewCacheCapacity, content == null ? 0 : pageEdge);
-		ImageGrid grid = ImageGrid.createForSurface(surface, self._options.maxVisibleTiles);
 
 		double scale = self._view.backingScale();
 		if (scale < 1.0) { scale = 1.0; }
@@ -1992,6 +1995,57 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 	}
 
+	private bool readyToDraw(ImageGrid grid, GPUSurfaceRenderer surface) {
+		var attached = self._preparation;
+		bool ready = attached == null || attached.readyForFormat(surface.format());
+		return grid.readyForSurface(surface, self.mode == GALLERY_MODE_VIEWER) && ready;
+	}
+
+	/* A discarded drawable consumes a one-shot capture. Transfer it to
+	 * the frame which will actually draw the requested content. */
+	private void discardForRetry(GPUSurfaceRenderer surface) {
+		bool capture = surface.captureEnabled();
+		surface.discardFrame();
+		if (capture) { self._view.requestCapture(); }
+	}
+
+	private void retryPendingFrame() {
+		self._needsRender = true;
+		/* renderNow can be the first request, before run starts the loop. */
+		if (!self._closed && self._window.isOpen()) { self._window.setDisplayFrameActive(true); }
+	}
+
+	/* Publishing a new order cancels old requests, even while shaders are
+	 * pending. Schedule from the current hit rectangles on either path. */
+	private void requestGridWindow(ImageGrid grid, float height, double dtSec) {
+		var streamer = self._streamer;
+		if (self._content != null || streamer == null || grid.lastVisibleRects.length == 0) { return; }
+		int first = self._visibleOrder.length;
+		int last = -1;
+		for (int i = 0; i < grid.lastVisibleRects.length; i++) {
+			int pos = self.visiblePositionOf(grid.lastVisibleRects.get(i).itemIndex);
+			if (pos < first) { first = pos; }
+			if (pos > last) { last = pos; }
+		}
+		double velocity = height > 0.0f ? (double)(grid.scrollY - self._lastGridOffset) / ((double)height * dtSec) : 0.0;
+		self._lastGridOffset = grid.scrollY;
+		streamer.requestWindow(self._visibleOrder, self._itemToVisiblePos, first, last + 1, velocity, self._indexedOrder);
+		/* This frame's upload pass ran before layout. Dispatch any queued
+		 * requests now without pumping again for work already in flight. */
+		if (streamer.pendingCount() > streamer.outstanding() + streamer.pendingUploadCount()) { streamer.pumpDispatch(); }
+	}
+
+	/* Input, visible tile requests and geometry remain live during pipeline
+	 * preparation. Keep the displayed frame until a complete replacement can
+	 * be drawn, without acquiring another drawable on every pending tick. */
+	private void preparePendingFrame(ImageGrid grid, ImageMicroAtlas micro, ImageThumbnailAtlas thumbs, float width, float height, double dtSec) {
+		if (self.mode == GALLERY_MODE_GRID && width > 1.0f && height > 1.0f) {
+			grid.prepareVisibleGrid(self._source, self._visibleOrder, thumbs, width, height, micro);
+			self.requestGridWindow(grid, height, dtSec);
+		}
+		self.retryPendingFrame();
+	}
+
 	private void renderFrameBody(bool scheduleNext) {
 		if (!self._window.isOpen()) {
 			self.close();
@@ -2008,6 +2062,19 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		bool frameRetry = false;
 		if (ready) {
 			var surface = self._view.frameRenderer();
+			var previous = self._grid;
+			if (previous != null && !previous.matchesDevice(surface.device())) {
+				var savedContent = self._content;
+				var savedBinding = self._orderBinding;
+				var savedPreparation = self._preparation;
+				self.closeResources();
+				self._content = savedContent;
+				self._orderBinding = savedBinding;
+				self._preparation = savedPreparation;
+				self._needsRender = true;
+				self._viewerOverrideTex = null;
+				self._viewerOverrideItem = -1;
+			}
 			if (self._grid == null) { self.initializeGPU(surface); }
 			if (self._closed) { return; }
 
@@ -2135,12 +2202,21 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 						try { GUI.requestQuit(); } catch (string ignored) {}
 						return;
 					}
+					if (!self.readyToDraw(g, surface)) {
+						self.preparePendingFrame(g, micro, thumbs, preVw, preVh, dtSec);
+						return;
+					}
 					var frame = self._view.beginFrame((double)self._options.bgRed, (double)self._options.bgGreen, (double)self._options.bgBlue, 1.0);
 					if (frame == GPU_SURFACE_FRAME_READY) {
 						/* An offscreen view resizes by making a new renderer at beginFrame. */
 						surface = self._view.frameRenderer();
 						float vw = (float)surface.width();
 						float vh = (float)surface.height();
+						if (!g.matchesDevice(surface.device())) {
+							self.discardForRetry(surface);
+							self.retryPendingFrame();
+							return;
+						}
 						self.syncViewportSize(g, vw, vh);
 						if (self._beforePresent.length > 0) {
 							try {
@@ -2156,24 +2232,24 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 							}
 						}
 
+						/* beginFrame can settle a different target format and a
+						 * before-present callback can enter the viewer. */
+						try {
+							if (!self.readyToDraw(g, surface)) {
+								self.discardForRetry(surface);
+								self.preparePendingFrame(g, micro, thumbs, vw, vh, dtSec);
+								return;
+							}
+						} catch (string error) {
+							if (surface.isOpen()) { surface.discardFrame(); }
+							throw error;
+						}
 						if (self.mode == GALLERY_MODE_GRID) {
 							g.renderGridToSurface(surface, self._source, self._visibleOrder, micro, thumbs, vw, vh);
 							if (!self._verifyCapture && self._gridOverlayRenderer != null && g.lastVisibleRects.length > 0) {
 								self._gridOverlayRenderer.renderGridOverlay(self, surface, g.lastVisibleRects, vw, vh, self._lastScale);
 							}
-							if (content == null && activeStreamer != null && g.lastVisibleRects.length > 0) {
-								int minVisPos = self._visibleOrder.length;
-								int maxVisPos = -1;
-								for (int vi = 0; vi < g.lastVisibleRects.length; vi++) {
-									int itemIdx = g.lastVisibleRects.get(vi).itemIndex;
-									int vPos = self.visiblePositionOf(itemIdx);
-									if (vPos < minVisPos) { minVisPos = vPos; }
-									if (vPos > maxVisPos) { maxVisPos = vPos; }
-								}
-								double velocity = vh > 0.0f ? (double)(g.scrollY - self._lastGridOffset) / ((double)vh * dtSec) : 0.0;
-								self._lastGridOffset = g.scrollY;
-								activeStreamer.requestWindow(self._visibleOrder, self._itemToVisiblePos, minVisPos, maxVisPos + 1, velocity, self._indexedOrder);
-							}
+							self.requestGridWindow(g, vh, dtSec);
 						} else {
 							if (!self._pager.closing && activeStreamer != null && !previews.has(self.activeItemIndex)) {
 								activeStreamer.requestActivePreview(self.activeItemIndex, self._options.previewMaxEdge);
@@ -2292,6 +2368,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			if (self._grid != null) { self._grid.close(); self._grid = null; }
 			self._content = null;
 			self._orderBinding = null;
+			self._preparation = null;
 			if (self._previewCache != null) { self._previewCache.close(); self._previewCache = null; }
 			if (self._thumbnailAtlas != null) { self._thumbnailAtlas.close(); self._thumbnailAtlas = null; }
 			if (self._microAtlas != null) { self._microAtlas.close(); self._microAtlas = null; }

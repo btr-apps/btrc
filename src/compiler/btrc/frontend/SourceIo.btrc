@@ -72,8 +72,8 @@ class FeSourcePathPolicy {
 
 	public string composeFor(string path, string current, bool windows) {
 		string input = self.slashFormFor(path, windows);
-		string cwd = self.slashFormFor(current, windows);
 		if (self.isAbsoluteFor(input, windows)) { return input; }
+		string cwd = self.slashFormFor(current, windows);
 		if (self.isRootRelativeFor(input, windows)) {
 			if (self.hasDriveFor(cwd, true)) {
 				return cwd.substring(0, 2) + input;
@@ -94,6 +94,9 @@ class FeSourcePathPolicy {
 	}
 
 	public string normalizeAbsoluteFor(string path, string current, bool windows) {
+		/* Most requests already name a lexical absolute path. Keep a symlink
+		 * spelling intact and reserve component splitting for paths that need it. */
+		if (!windows && path != null && path.startsWith("/") && !path.endsWith("/") && !path.contains("//") && !path.contains("/./") && !path.contains("/../") && !path.endsWith("/.") && !path.endsWith("/..")) { return path; }
 		string composed = self.composeFor(path, current, windows);
 		bool driveRoot = self.hasDriveFor(composed, windows) && composed.length >= 3 && composed[2] == '/';
 		bool uncRoot = windows && composed.startsWith("//");
@@ -251,12 +254,16 @@ class FeSourceReadIdentity {
 	private string path;
 	private string canonical;
 	private FileSnapshot version;
+	private bool immutable;
 
 	public FeSourceReadIdentity(string path, FileSnapshot version) {
 		self.path = PathTools.isAbsolute(path) ? path : PathTools.join(Platform.currentDirectory(), path);
 		self.canonical = PathTools.absolute(self.path);
 		self.version = version;
+		self.immutable = FeSourceReadIdentity.immutableStoreFile(self.canonical);
 	}
+
+	public string canonicalPath() { return self.canonical; }
 
 	/* `directories` memoizes resolved parents across one validation pass. A
 	 * path that resolves to its name in its resolved parent needs no second
@@ -265,8 +272,13 @@ class FeSourceReadIdentity {
 	public string validate(Map<string, string>? memo = null) {
 		var current = FileSystem.inspectExact(self.canonical);
 		if (!current.ok() || !self.sameVersion(current.value())) { return "source input changed after read: " + self.path; }
-		Map<string, string> directories = {};
-		if (memo != null) { directories = memo; }
+		/* Before and after an individual read, resolve the requested name
+		 * directly. Only a batch validation has a parent map to share. */
+		if (memo == null) {
+			if (PathTools.absolute(self.path) != self.canonical) { return "source input changed after read: " + self.path; }
+			return "";
+		}
+		Map<string, string> directories = memo;
 		string parent = PathTools.dirname(self.path);
 		if (!directories.has(parent)) { directories.put(parent, PathTools.absolute(parent)); }
 		if (PathTools.join(directories.get(parent), PathTools.basename(self.path)) == self.canonical) { return ""; }
@@ -279,7 +291,7 @@ class FeSourceReadIdentity {
 	 * link count and change time move while its mode, size and modification
 	 * time do not. Only those last three are compared there. */
 	public bool sameVersion(FileSnapshot version) {
-		if (FeSourceReadIdentity.immutableStoreFile(self.canonical)) { return self.version.sameImmutableVersion(version); }
+		if (self.immutable) { return self.version.sameImmutableVersion(version); }
 		return self.version.sameVersion(version);
 	}
 
@@ -313,6 +325,14 @@ class FeSourceFileReader {
 	public string contentDigest(string text) {
 		var provider = self.digests;
 		return provider == null ? SHA256.digest(text) : provider.digest(text);
+	}
+
+	/* Absolute names were resolved and checked on this read. The first
+	 * identity in readIdentities may belong to an earlier read. Preserve
+	 * the platform lookup for relative names and readers without snapshots. */
+	private string pathDigest(string path, FeSourceReadIdentity? identity) {
+		if (identity != null && PathTools.isAbsolute(path)) { return self.contentDigest(identity.canonicalPath()); }
+		return self.contentDigest(PathTools.absolute(path));
 	}
 
 	/* Copied inventory of successful reads, including grammar, manifests and
@@ -363,7 +383,7 @@ class FeSourceFileReader {
 		if (!valid || !closed || !identity.validate().isEmpty()) { return ""; }
 		if (!self.readIdentities.has(path)) { self.readIdentities.put(path, identity); }
 		self.readPaths.put(path, true);
-		self.contentDigests.put(path, self.contentDigest(PathTools.absolute(path)) + result);
+		self.contentDigests.put(path, self.pathDigest(path, identity) + result);
 		self.binaryIdentities.put(path, result);
 		return result;
 	}
@@ -382,7 +402,7 @@ class FeSourceFileReader {
 		exit(1);
 	}
 
-	private Bytes readRequiredBytes(string path) {
+	private string readRequiredValue(string path, bool rawDigest) {
 		File source = File(path, "rb");
 		if (!source.ok()) { self.fail(path, "open failed"); }
 		FeSourceReadIdentity? identity = null;
@@ -415,21 +435,20 @@ class FeSourceFileReader {
 			if (!self.readIdentities.has(path)) { self.readIdentities.put(path, identity); }
 		}
 		self.readPaths.put(path, true);
-		return encoded;
-	}
-
-	public string readRequired(string path) {
-		string decoded = self.decoder.decode(self.readRequiredBytes(path), path);
-		self.contentDigests.put(path, self.contentDigest(PathTools.absolute(path)) + self.contentDigest(decoded));
+		if (rawDigest) {
+			string digest = BtrccFastDigest.digestBytes(encoded);
+			self.contentDigests.put(path, self.pathDigest(path, identity) + digest);
+			return digest;
+		}
+		string decoded = self.decoder.decode(encoded, path);
+		self.contentDigests.put(path, self.pathDigest(path, identity) + self.contentDigest(decoded));
 		return decoded;
 	}
 
+	public string readRequired(string path) { return self.readRequiredValue(path, false); }
+
 	/* Native build plans bind raw source bytes, including BOM and newlines. */
-	public string digestRequired(string path) {
-		string digest = BtrccFastDigest.digestBytes(self.readRequiredBytes(path));
-		self.contentDigests.put(path, self.contentDigest(PathTools.absolute(path)) + digest);
-		return digest;
-	}
+	public string digestRequired(string path) { return self.readRequiredValue(path, true); }
 }
 
 /* Directory traversal streams through the operating system's own iterator.  The

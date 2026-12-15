@@ -14,7 +14,9 @@ enum ButtonRole {
 	BUTTON_ROLE_DEFAULT,
 	BUTTON_ROLE_PRIMARY,
 	BUTTON_ROLE_DESTRUCTIVE,
-	BUTTON_ROLE_SUBTLE
+	BUTTON_ROLE_SUBTLE,
+	/// Recording control. Selection means recording is in progress.
+	BUTTON_ROLE_RECORD
 };
 
 /// Typography limits every provider enforces rather than clipping text.
@@ -43,17 +45,18 @@ class ButtonTypography {
 /// line.3.horizontal.decrease, xmark, magnifyingglass, tuningfork,
 /// quote.bubble, terminal, pianokeys, scissors, slider.horizontal.3,
 /// music.note, plus, trash, arrow.uturn.backward, arrow.uturn.forward,
-/// square.and.arrow.up and waveform.path.ecg; a name the provider cannot
-/// draw throws "Native button system symbol is unavailable".
+/// square.and.arrow.up, waveform.path.ecg, line.3.horizontal, square.and.arrow.down,
+/// arrow.counterclockwise, record.circle, record.circle.fill and stop.circle.fill.
+/// A nonempty name the provider cannot draw throws "Native button system symbol is unavailable".
 ///
 /// @example Configure a native toolbar button
 /// ```btrc no-run
 /// import Library.UI.Native;
+/// import Library.UI.Native.IButton;
 ///
 /// GUI.initialize();
-/// var button = GUI.createButton("Settings");
-/// button.setSystemSymbol("gearshape");
-/// button.setToolTip("Open settings");
+/// var button = GUI.createButton("");
+/// ButtonPresentation.apply(button, "Settings", "gearshape", "Open settings");
 /// GUI.close();
 /// ```
 interface IButton extends IView {
@@ -69,11 +72,11 @@ interface IButton extends IView {
 	void setFont(double size);
 	/// Selects centered alignment for the control's text.
 	void setCentered(bool centered);
-	/// Selects a named system symbol. The provider reports an error for unsupported names.
+	/// Selects a named system symbol. An empty string clears the image and preserves the title.
 	void setSystemSymbol(string name);
 	/// Reports whether the active provider can render the named system symbol.
 	bool supportsSystemSymbol(string name);
-	/// Sets the button's semantic visual role (default, primary, destructive or subtle).
+	/// Sets the button's semantic visual role without changing its action.
 	void setRole(ButtonRole role);
 	/// Returns the button's current semantic visual role.
 	ButtonRole role();
@@ -91,4 +94,31 @@ interface IButton extends IView {
 	bool activate();
 	/// Registers a queued activation handler owned by the callback scope.
 	ICallbackRegistration onAction(IButtonAction action, CallbackScope scope);
+}
+
+/// Presents an action on a new or reused native button without changing its
+/// role, selection, enabled state or callback.
+class ButtonPresentation {
+	/// Sets the accessible name, tooltip, title and symbol. Try the requested
+	/// symbol first, then the fallback symbol. A title appears beside either.
+	/// With no usable symbol, clear the old image and show the title, fallback
+	/// title or accessible name, in that order.
+	///
+	/// @returns the visible title, empty for a symbol-only button
+	/// @throws when the accessible name is empty
+	class string apply(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		if (label == null || label.isEmpty()) { throw "A button needs an accessible name"; }
+		string icon = "";
+		if (symbol != null && !symbol.isEmpty() && button.supportsSystemSymbol(symbol)) { icon = symbol; }
+		else if (fallbackSymbol != null && !fallbackSymbol.isEmpty() && button.supportsSystemSymbol(fallbackSymbol)) { icon = fallbackSymbol; }
+		string visible = title == null ? "" : title;
+		if (visible.isEmpty() && icon.isEmpty()) {
+			visible = fallbackTitle != null && !fallbackTitle.isEmpty() ? fallbackTitle : label;
+		}
+		button.setAccessibilityLabel(label);
+		button.setToolTip(tip);
+		button.setTitle(visible);
+		button.setSystemSymbol(icon);
+		return visible;
+	}
 }

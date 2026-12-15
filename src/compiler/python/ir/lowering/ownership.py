@@ -317,6 +317,7 @@ class CycleMetadata:
         self._type_identity = type_identity
         self._graph_values = ManagedValueSemantics(analyzed, type_identity)
         self._visitor_types: set[str] = set()
+        self._external_visitor_types: frozenset[str] = frozenset()
         self._generic_instances: dict[str, tuple[str, list[TypeExpr]]] | None = None
         self._emitted_may_cycle: dict[str, bool] = {}
         self._emitted_reaches_cycle: dict[str, bool] = {}
@@ -505,10 +506,35 @@ class CycleMetadata:
             )
         )
 
+    def inherited_visitors(self, bases: set[str]) -> dict[str, str]:
+        """Runtime types whose own layout has no visitor but whose descendants can carry one."""
+        result: dict[str, str] = {}
+        for base in bases:
+            info = self._analyzed.class_table.get(base) or self._analyzed.interface_table.get(base)
+            if info is None or info.generic_params:
+                continue
+            type_expr = TypeExpr(base=base)
+            if not self.type_needs_visitor(type_expr, set()) and self.type_may_have_visitor(type_expr):
+                result[base] = base
+        for base, instances in self._analyzed.generic_instances.items():
+            if base not in bases or base not in self._analyzed.class_table:
+                continue
+            for args in instances:
+                type_expr = TypeExpr(base=base, generic_args=list(args))
+                if not self.generic_instance_needs_visitor(base, list(args)) and self.type_may_have_visitor(type_expr):
+                    result[self._emitted_name(type_expr)] = base
+        return result
+
+    def seed_runtime_visitors(self, names: frozenset[str]) -> None:
+        """Supply facts about subclasses and implementers outside a scoped lowering session."""
+        self._external_visitor_types = names
+
     def type_may_have_visitor(self, type_expr: TypeExpr) -> bool:
         """Return whether any runtime value of this type carries a non-NULL cycle visitor."""
         type_expr = self._values.canonical(type_expr) or type_expr
         if self._values.is_mutex(type_expr):
+            return True
+        if self._external_visitor_types and self._emitted_name(type_expr) in self._external_visitor_types:
             return True
         for candidate in self._runtime_type_candidates(type_expr):
             resolved = self._graph_values.canonical(candidate)

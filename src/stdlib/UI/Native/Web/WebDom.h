@@ -250,11 +250,13 @@ bool btrcWebDomElementPixelCursorSize(int elementId, double* width, double* heig
 void btrcWebDomElementSetFont(int elementId, double sizePoints, bool bold);
 void btrcWebDomElementSetText(int elementId, const char* text);
 const char* btrcWebDomElementText(int elementId);
+void btrcWebDomElementSetSearch(int elementId, bool decorated);
 void btrcWebDomElementSetPlaceholder(int elementId, const char* placeholder);
 void btrcWebDomElementSetTooltip(int elementId, const char* tooltip);
 void btrcWebDomElementSetAccessibilityLabel(int elementId, const char* label);
 void btrcWebDomElementFocus(int elementId);
 void btrcWebDomElementSetButtonRole(int elementId, int role);
+bool btrcWebDomElementButtonSize(int elementId, int* width, int* height);
 void btrcWebDomElementSetButtonSymbol(int elementId, const char* symbolName, const char* svgMarkup);
 const char* btrcWebDomElementButtonSymbol(int elementId);
 const char* btrcWebDomElementButtonSvg(int elementId);

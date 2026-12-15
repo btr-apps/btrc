@@ -7,8 +7,11 @@
 //! @platform android partial The system's blur behind the window (API 31 and later), in an activity whose theme is translucent and while the system allows cross-window blur; otherwise `tryCreate` returns null. Kinds that blend within the window blur what is behind it too.
 //! @platform web full A `<div>` with CSS `backdrop-filter` beneath the canvas, which then presents with premultiplied alpha. Where the browser has no `backdrop-filter`, `tryCreate` returns null.
 
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IMaterialView;
+import Library.UI.Native.IStack;
 
 /// Native materials. Every member is static and belongs to the UI thread.
 ///
@@ -24,6 +27,15 @@ import Library.UI.Native.IMaterialView;
 /// GUI.close();
 /// ```
 class MaterialView {
+	/// The system container used by ToolbarGroup.create().
+	class IContainer toolbarGroup() { return MaterialViewProvider.toolbarGroup(); }
+
+	/// An intrinsic toolbar row where the platform supports a material host.
+	class IStack? toolbarRow(double spacing) { return MaterialViewProvider.toolbarRow(spacing); }
+
+	/// Adopts the platform's toolbar styling, preserving the action's role and state.
+	class void toolbarAction(IButton button) { MaterialViewProvider.toolbarAction(button); }
+
 	/// A material view of `kind`, when this system composites one.
 	///
 	/// @param kind what the material stands for

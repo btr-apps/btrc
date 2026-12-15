@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -50,11 +51,12 @@ from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.generated import Program
-from .modular import ModularCompiler
+from .modular import ModularCompiler, PrebuiltStdlib
 from .modules import (
     ForkedFunctionMap,
     ModuleUnitCompiler,
     ModuleUnitStore,
+    PrebuiltMiss,
     ProgramInterface,
     StdlibArchivePartition,
 )
@@ -944,6 +946,7 @@ class CompilationPipeline:
         options: CompilerOptions,
         profile: dict[str, float] | None = None,
         parsed_imports: ParsedImports | None = None,
+        prebuilt: PrebuiltStdlib | None = None,
     ) -> FrontendParseResult:
         return self.frontend.parse(
             source,
@@ -955,6 +958,8 @@ class CompilationPipeline:
             parse=options.parses_program,
             profile=profile,
             parse_imports=parsed_imports.parse if parsed_imports is not None else None,
+            prebuilt_source=prebuilt.remaining_source() if prebuilt else None,
+            restore_prebuilt=prebuilt.restore if prebuilt else None,
         )
 
     def analyze(
@@ -1030,6 +1035,26 @@ class CompilationPipeline:
         self._add_native_realtime_externals(module, analyzed)
         return module
 
+    def _prepare_program_facts(self, analyzed, filename, options, source_map, groups, facts, *, native_defines=()):
+        """Prepare program lowering facts, cycle visitor names, and native sidecars without a declarations session."""
+        lowerer = self._lowerer(
+            analyzed,
+            filename,
+            options,
+            source_map,
+            groups=groups,
+            owned_group="",
+            program_facts=facts,
+            modular_headers=True,
+            native_defines=native_defines,
+        )
+        lowerer.prepare_program_facts()
+        visitors = lowerer.collect_visitor_names()
+        sidecars, native_defs = lowerer.lower_native_sidecars()
+        if native_defs:
+            facts.error_definitions.update(native_defs)
+        return visitors, sidecars
+
     def _lowerer(
         self,
         analyzed,
@@ -1041,6 +1066,7 @@ class CompilationPipeline:
         program_facts=None,
         unit_facts: ModuleLoweringFacts | None = None,
         declarations_elsewhere=False,
+        modular_headers=False,
         shard_index=0,
         shard_count=1,
         fragment_kind="",
@@ -1067,6 +1093,7 @@ class CompilationPipeline:
             program_facts=program_facts,
             unit_facts=unit_facts,
             declarations_elsewhere=declarations_elsewhere,
+            modular_headers=modular_headers,
             shard_index=shard_index,
             shard_count=shard_count,
             fragment_kind=fragment_kind,
@@ -1187,6 +1214,8 @@ class CompilationPipeline:
         source: ResolvedSource,
         options: CompilerOptions,
         profile: dict[str, float] | None,
+        *,
+        module_roots: tuple[str, ...] | None = None,
         **values,
     ) -> CompilerResult:
         native_plan = cls._enriched_native_plan(
@@ -1197,6 +1226,8 @@ class CompilationPipeline:
             c_unit_names=values.get("c_unit_names"),
         )
         analyzed = values.get("analyzed")
+        if module_roots is not None:
+            native_plan = replace(native_plan, module_roots=module_roots)
         if analyzed is not None:
             exports = ExportAnalyzer.program_symbols(analyzed.function_table.values())
             if exports:
@@ -1219,6 +1250,8 @@ class CompilationPipeline:
         module_store: ModuleUnitStore | None = None,
         input_path: str | None = None,
         summary_identity: str = "",
+        allow_prebuilt: bool = True,
+        retry_groups: frozenset[str] = frozenset(),
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
@@ -1240,6 +1273,18 @@ class CompilationPipeline:
         )
         modular: ModularCompiler | None = None
         modular_context = ""
+        # Auxiliary executables are selected from retained runtime helpers
+        # before the linker drops unused functions. Keep the source closure
+        # for those targets, while still accepting complete syntax records.
+        require_reachability = (
+            module_units_active
+            and options.dce
+            and not options.stdlib_strict
+            and any(
+                item.auxiliary is not None and item.selected_for(source.native_plan.target)
+                for item in source.native_plan.declarations
+            )
+        )
         # A miss for --emit-summaries must validate and publish the group
         # indexes and generation receipt. An incremental C hit only restores
         # the payloads, so use the summary cache's own group reuse below.
@@ -1262,6 +1307,7 @@ class CompilationPipeline:
                 self._result,
                 self.failure_for,
                 self.gpu_payloads,
+                self.freestanding_runtime,
             )
             modular_context = ModularCompiler.context_digest(
                 options,
@@ -1269,6 +1315,7 @@ class CompilationPipeline:
                 source.native_plan.preprocessor_definitions(),
                 source.dsp_only_roots,
                 "",
+                require_reachability=require_reachability,
             )
             attempt = modular.try_incremental(
                 module_store,
@@ -1282,6 +1329,41 @@ class CompilationPipeline:
             if attempt.handled and attempt.result is not None:
                 return attempt.result
 
+        prebuilt = None
+        prebuilt_time = 0.0
+        if (
+            module_units_active
+            and source.strict_imports
+            and not source.stdlib_source
+            and not uses_archive
+            and not options.debug
+            and options.summaries_dir is None
+        ):
+            prebuilt = PrebuiltStdlib(source, self.frontend, require_reachability=require_reachability)
+            if modular is not None and module_store is not None:
+                started = time.perf_counter()
+                select_seed = getattr(module_store, "with_module_seed", None)
+                if select_seed is not None:
+                    module_store = select_seed(self.frontend.stdlib.directory())
+                prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt, retry_groups)
+                prebuilt_time = time.perf_counter() - started
+
+        original_source = source
+
+        def retry_from_source(verified: frozenset[str] = frozenset()) -> CompilerResult:
+            return self.compile_resolved(
+                original_source,
+                filename,
+                options,
+                profile,
+                module_store=module_store,
+                input_path=input_path,
+                summary_identity=summary_identity,
+                allow_prebuilt=False,
+                # At most one selective retry. Any further miss starts clean.
+                retry_groups=verified if allow_prebuilt else frozenset(),
+            )
+
         parsed_imports = None
         if (
             summary_identity
@@ -1292,7 +1374,7 @@ class CompilationPipeline:
         ):
             parsed_imports = ParsedImports(source, module_store, input_path)
         try:
-            parsed = self.parse(source, filename, options, profile, parsed_imports)
+            parsed = self.parse(source, filename, options, profile, parsed_imports, prebuilt)
             if parsed_imports is not None and parsed_imports.reused and profile is not None:
                 profile["parse"] -= parsed_imports.reuse_seconds
                 profile[f"parsed-imports-reused:{parsed_imports.reused}"] = parsed_imports.reuse_seconds
@@ -1303,6 +1385,8 @@ class CompilationPipeline:
             PreprocessorConditionalError,
             RecursionError,
         ) as error:
+            if prebuilt and (prebuilt.records or prebuilt.interfaces):
+                return retry_from_source()
             return self._result(
                 source,
                 options,
@@ -1329,6 +1413,14 @@ class CompilationPipeline:
         prepared_modular_interfaces = (
             ModularCompiler.prepare_whole_program_interfaces(source, source_declarations) if modular is not None else {}
         )
+        if prebuilt is not None:
+            prebuilt.select(source_declarations, {} if source.qualified_names else prepared_modular_interfaces)
+            if prebuilt.records and (source.qualified_names or prebuilt.records.keys() - prebuilt.eligible):
+                return retry_from_source()
+            if prebuilt.records and source.native_declarations:
+                # Analysis mutates the imported AST. A late miss must re-enter
+                # with every original import, including generated declarations.
+                original_source = replace(original_source, native_declarations=deepcopy(source.native_declarations))
         interface_digest = None
         interfaces = ProgramInterface()
         summaries = GroupSummaries() if options.summaries_dir is not None else None
@@ -1364,7 +1456,11 @@ class CompilationPipeline:
                 error_unmarked_blocking=options.error_unmarked_blocking,
                 exported_package_files=source.exported_package_files,
                 dsp_only_roots=source.dsp_only_roots,
-                external_blocking_effects=archive_blocking_effects,
+                external_blocking_effects=prebuilt.blocking if prebuilt else archive_blocking_effects,
+                elided_bodies=prebuilt.elided if prebuilt else None,
+                external_realtime_witnesses=prebuilt.realtime if prebuilt else None,
+                external_diverges=prebuilt.diverges if prebuilt else None,
+                external_borrow_only=prebuilt.borrow if prebuilt else None,
                 warn_nullable=options.warn_nullable,
                 summarize=options.summaries_dir is not None or modular is not None,
                 summary_borrow=summaries.replay_borrow if summaries is not None and summaries.borrow_hints else None,
@@ -1395,7 +1491,14 @@ class CompilationPipeline:
         for line in analyzed.summary_check:
             sys.stderr.write(f"summary-check: {line}\n")
         if analyzed.errors or any(diagnostic.severity == "error" for diagnostic in analyzed.diags):
+            if prebuilt and prebuilt.records:
+                return retry_from_source()
             return self._result(source, options, profile, **common)
+
+        if prebuilt and prebuilt.records and not prebuilt.verify(analyzed, prepared_modular_interfaces):
+            if profile is not None:
+                profile["prebuilt-stdlib-miss=dependency"] = prebuilt_time
+            return retry_from_source(prebuilt.retry_groups)
 
         if module_units_active:
             if not source.strict_imports:
@@ -1417,6 +1520,7 @@ class CompilationPipeline:
                     self._finalize_module_unit_ir,
                     self.runtime_catalog,
                     self.freestanding_runtime,
+                    prepare_facts=self._prepare_program_facts,
                 ).compile(
                     analyzed,
                     source,
@@ -1428,11 +1532,20 @@ class CompilationPipeline:
                     input_path=input_path,
                     interface_digest=interface_digest,
                     interfaces=interfaces,
+                    prebuilt_shards=prebuilt.shards if prebuilt else None,
                     profile=profile,
                     timed=self._timed,
                 )
+            except PrebuiltMiss:
+                return retry_from_source()
             except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
+                if prebuilt and prebuilt.records:
+                    return retry_from_source()
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
+            if profile is not None and prebuilt and prebuilt.records:
+                profile[f"prebuilt-stdlib={len(prebuilt.records)}"] = prebuilt_time
+            if profile is not None and prebuilt and prebuilt.interfaces:
+                profile[f"prebuilt-stdlib-interfaces={len(prebuilt.interfaces)}"] = prebuilt_time
             summary_files = {}
             if summaries is not None:
                 groups = source.graph.compilation_groups(source.root_source_path)
@@ -1457,6 +1570,9 @@ class CompilationPipeline:
                 c_source=build.primary,
                 c_units=build.units,
                 c_unit_names=build.unit_names,
+                module_roots=build.module_roots,
+                c_headers=build.headers,
+                c_header_names=build.header_names,
                 module_units_lowered=build.lowered,
                 module_units_reused=build.reused,
                 worker_profiles=build.worker_profiles,
@@ -1475,6 +1591,7 @@ class CompilationPipeline:
                     input_path,
                     result.native_plan,
                     prepared_interfaces=prepared_modular_interfaces,
+                    prebuilt=prebuilt,
                 )
             return result
 

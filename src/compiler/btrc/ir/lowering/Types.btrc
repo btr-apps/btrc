@@ -282,7 +282,7 @@ class CTypeLowerer {
 		self.atomicTypeOrder = [];
 	}
 
-	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsType(name)); }
+	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
 
 	public Node resolveBodyType(Node? typeExpr, Map<string, Node> substitutions, bool resolvesSubstitutions) {
 		if (resolvesSubstitutions) {
@@ -548,6 +548,7 @@ class CTypeLowerer {
 			module.structForwards.insert(spanForwardPosition + spanIndex, IRStructForward(name));
 			IRStructDef definition = IRStructDef();
 			definition.name = name;
+			definition.isStructural = true;
 			definition.fields.push(IRStructField(self.lower(element) + "*", "data"));
 			definition.fields.push(IRStructField("size_t", "length"));
 			module.structDefs.insert(spanLayoutPosition + spanIndex, definition);
@@ -564,6 +565,7 @@ class CTypeLowerer {
 			string name = self.atomicTypeOrder.get(atomicIndex);
 			Node payload = self.atomicTypes.get(name);
 			IREnumDef proof = IREnumDef("");
+			proof.isPrivate = true;
 			proof.values.push(IREnumValue("__btrc_atomic_lock_free_" + name, IRNode.binary(IRNode.literal("1"), "/", IRNode.binary(IRNode.variable(self.atomicLockFreeMacro(payload)), "==", IRNode.literal("2")))));
 			enums.push(proof);
 			atomicIndex = atomicIndex + 1;

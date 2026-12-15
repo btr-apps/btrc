@@ -487,7 +487,7 @@ class MacOSDriverHost implements IUIAppDriverHost {
 
 /* One application owner on the main thread. Desktop run() configures AppKit;
  * attachHost() preserves the host's delegate and existing native loop. */
-class MacOSApplication implements IMacOSApplication {
+class MacOSApplication implements IMacOSApplication, ISearchFieldProvider {
 	private ApplicationActivity _activity = APPLICATION_ACTIVITY_UNKNOWN;
 	private NSApplication _application;
 	private bool _running = false;
@@ -772,6 +772,8 @@ class MacOSApplication implements IMacOSApplication {
 
 	public ITextField createTextField(string text, string placeholder) { self.requireCreation(); var field = MacOSTextField(text, placeholder); self.rememberView(field); return field; }
 
+	public ISearchEditor createSearchEditor(string placeholder) { self.requireCreation(); var field = MacOSTextField("", placeholder, true); self.rememberView(field); return field; }
+
 	public IContainer createContainer() { self.requireCreation(); var container = MacOSContainer(); self.rememberView(container); return container; }
 
 	public IStack createRow(double spacing) { self.requireCreation(); var row = MacOSStack(false, spacing); self.rememberView(row); return row; }
@@ -798,8 +800,11 @@ class MacOSApplication implements IMacOSApplication {
 
 	public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { self.requireCreation(); var view = MacOSGrid(columns, rows, columnSpacing, rowSpacing); self.rememberView(view); return view; }
 
-	/* Composite views (8.7): the AppKit provider has none yet, so each is the documented unavailable view. */
-	public IToolbar createToolbar(IWindow window) { self.requireCreation(); return UnavailableToolbar(UnavailableViews.limitation("the AppKit provider", "toolbar")); }
+	public IToolbar createToolbar(IWindow window) {
+		self.requireCreation();
+		for owned in self._windows { if (owned == window) { return owned.createToolbar(self); } }
+		throw "A toolbar needs an open window owned by this application";
+	}
 
 	public ISplitLayout createSplitLayout(IWindow window, int panes) {
 		self.requireCreation();

@@ -1,0 +1,64 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_system_cloud_files"
+exports = ["CloudFiles", "CloudFileEvent"]
+
+[dependencies]
+Core = { path = "../../Core" }
+Net_Sockets = { path = "../../Net/Sockets" }
+
+[[package.providers]]
+module = "CloudFiles"
+implementation = "Windows.CloudFileProvider"
+os = ["windows"]
+
+[[package.providers]]
+module = "CloudFiles"
+implementation = "Unsupported.CloudFileProvider"
+os = ["android", "ios", "linux", "macos", "web"]
+
+[[native.bindings]]
+module = "Windows.CloudFileProvider"
+header = "Windows/Session.h"
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+    "BtrcCloudHost", "BtrcCloudNote", "BtrcCloudSource", "btrcCloudSupported", "btrcCloudRegister",
+    "btrcCloudConnect", "btrcCloudDisconnect", "btrcCloudRelease", "btrcCloudHandle",
+    "btrcCloudInspect", "btrcCloudOpenDirty", "btrcCloudRead", "btrcCloudCloseReader",
+    "btrcCloudCreate", "btrcCloudNext", "btrcCloudTransfer", "btrcCloudComplete"
+]
+owned-results = ["btrcCloudConnect", "btrcCloudOpenDirty"]
+borrowed-parameters = [
+    "btrcCloudDisconnect.host", "btrcCloudHandle.host", "btrcCloudCreate.host",
+    "btrcCloudInspect.host", "btrcCloudOpenDirty.host", "btrcCloudRead.source",
+    "btrcCloudNext.host", "btrcCloudTransfer.host", "btrcCloudComplete.host"
+]
+read-only-borrows = [
+    "btrcCloudRegister.root", "btrcCloudRegister.provider", "btrcCloudRegister.version",
+    "btrcCloudConnect.root", "btrcCloudCreate.path", "btrcCloudInspect.path", "btrcCloudOpenDirty.path"
+]
+
+[native.bindings.resources.BtrcCloudHost]
+ownership = "unique"
+release = "btrcCloudRelease"
+
+[native.bindings.resources.BtrcCloudSource]
+ownership = "unique"
+release = "btrcCloudCloseReader"
+
+[[native.sources]]
+path = "Windows/Session.c"
+language = "c"
+standard = "c11"
+modules = ["Windows.CloudFileProvider"]
+os = ["windows"]
+
+[[native.sources]]
+path = "Windows/Win32.c"
+language = "c"
+standard = "c11"
+modules = ["Windows.CloudFileProvider"]
+os = ["windows"]

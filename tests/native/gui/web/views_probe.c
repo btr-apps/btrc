@@ -18,6 +18,27 @@ EM_JS(int, probeFlag, (int which), {
 })
 EM_JS(void, probeReady, (void), { window.btrcReady = true; })
 
+EM_JS(int, cellDisplayed, (int id), {
+	return window.getComputedStyle(window.__btrcWebDom.nodes[id]).display !== "none" ? 1 : 0;
+})
+
+/* The grid can hide a button before a toolbar measures or updates it. */
+static bool checkHiddenButton(int parent) {
+	int button = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_BUTTON, "Options");
+	btrcWebDomElementAppendChild(parent, button);
+	btrcWebDomElementSetGridCell(button, 0, 0, true);
+	int width = 0, height = 0;
+	bool measured = btrcWebDomElementButtonSize(button, &width, &height) && width > 0 && height > 0;
+	btrcWebDomElementSetButtonSymbol(button, "plus", "<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14'/>");
+	bool hidden = !cellDisplayed(button);
+	btrcWebDomElementSetButtonSymbol(button, "", "");
+	hidden = hidden && !cellDisplayed(button);
+	btrcWebDomElementSetGridCell(button, 0, 0, false);
+	bool restored = cellDisplayed(button);
+	btrcWebDomElementDestroy(button);
+	return measured && hidden && restored;
+}
+
 enum { ROWS = 100000 };
 
 static int window;
@@ -87,6 +108,10 @@ int main(void) {
 	window = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_WINDOW, "Views");
 	btrcWebDomElementSetRect(window, 0, 0, btrcWebDomViewportWidth(), btrcWebDomViewportHeight());
 	btrcWebDomElementMountRoot(window, true);
+	if (!checkHiddenButton(window)) {
+		printf("hidden grid button changed size or visibility\nBTRC_WEB_EXIT 1\n");
+		return 1;
+	}
 
 	toolbar = btrcWebDomToolbarCreate(window);
 	menu = btrcWebDomMenuCreate(72, false);

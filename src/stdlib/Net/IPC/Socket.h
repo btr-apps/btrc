@@ -2,6 +2,7 @@
 #define BTRC_STDLIB_NET_IPC_SOCKET_H
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stddef.h>
 #include <string.h>
@@ -111,6 +112,40 @@ static inline int btrcIpcUnlinkEndpoint(const char *path, unsigned long long use
 
 static inline int btrcIpcCreateSocket(void) {
     return socket(AF_UNIX, SOCK_STREAM, 0);
+}
+
+/* Open the directory before tightening permissions. A replacement symlink
+ * must never redirect chmod to a different directory. */
+static inline int btrcIpcPrivateDirectory(const char *path) {
+    int flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY;
+    int fd = open(path, flags);
+    if (fd < 0 && errno == ENOENT) {
+        if (mkdir(path, 0700) != 0 && errno != EEXIST) { return 0; }
+        fd = open(path, flags);
+    }
+    if (fd < 0) { return 0; }
+    struct stat st;
+    int ok = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid()
+        && (st.st_mode & 0022) == 0 && ((st.st_mode & 07777) == 0700 || fchmod(fd, 0700) == 0);
+    close(fd);
+    return ok;
+}
+
+static inline int btrcIpcRecordSocket(int framed) {
+#if defined(__linux__)
+    int kind = framed ? SOCK_STREAM : SOCK_SEQPACKET;
+    return socket(AF_UNIX, kind | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+#else
+    return framed ? btrcIpcCreateSocket() : -1;
+#endif
+}
+
+static inline int btrcIpcRecordAccept(int fd) {
+#if defined(__linux__)
+    return accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
+    return accept(fd, NULL, NULL);
+#endif
 }
 
 static inline int btrcIpcFillAddress(const char *path, struct sockaddr_un *address, int *errOut) {
@@ -235,14 +270,30 @@ static inline int btrcIpcPollOne(int fd, int writing, int waitMillis, int *errOu
     return -1;
 }
 
-static inline int btrcIpcRecv(int fd, unsigned char *buffer, int length, int *errOut) {
-    ssize_t count = recv(fd, buffer, (size_t)length, 0);
+static inline int btrcIpcRecvFlags(int fd, unsigned char *buffer, int length, int flags, int *errOut) {
+    ssize_t count = recv(fd, buffer, (size_t)length, flags);
     if (count > 0) { return (int)count; }
     if (count == 0) { return 0; }
     int code = errno;
     if (code == EINTR || code == EAGAIN || code == EWOULDBLOCK) { return -2; }
     if (errOut != NULL) { *errOut = code; }
     return -1;
+}
+
+static inline int btrcIpcRecv(int fd, unsigned char *buffer, int length, int *errOut) {
+    return btrcIpcRecvFlags(fd, buffer, length, 0, errOut);
+}
+
+static inline int btrcIpcRecvPacket(int fd, unsigned char *buffer, int length) {
+#if defined(__linux__)
+    /* Report the original packet length even if it did not fit. */
+    return btrcIpcRecvFlags(fd, buffer, length, MSG_TRUNC, NULL);
+#else
+    (void)fd;
+    (void)buffer;
+    (void)length;
+    return -1;
+#endif
 }
 
 static inline int btrcIpcSend(int fd, const unsigned char *buffer, int length, int *errOut) {

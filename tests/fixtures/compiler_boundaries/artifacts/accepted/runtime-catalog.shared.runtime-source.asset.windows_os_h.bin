@@ -488,7 +488,8 @@ void __btrc_win_pipe_release(void *session);
 /* btrc-runtime-helper:begin __btrc_win_bg_start */
 int __btrc_win_bg_start(const char *executable, char **argv, int argc, const char *cwd,
     char **env_overrides, int env_count, char **env_unsets, int unset_count,
-    int stdout_mode, int stderr_mode, int stdin_mode, int *error_code_out);
+    int stdout_mode, int stderr_mode, int stdin_mode, const char *stdout_path,
+        const char *stderr_path, const char *stdin_path, long long stdin_offset, int *error_code_out);
 /* btrc-runtime-helper:end __btrc_win_bg_start */
 /* btrc-runtime-helper:begin __btrc_win_bg_reap */
 int __btrc_win_bg_reap(int child_pid, int blocking, int *raw_status_out);

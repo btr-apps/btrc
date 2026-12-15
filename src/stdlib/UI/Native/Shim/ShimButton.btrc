@@ -139,12 +139,14 @@ class ShimButton extends ShimNodeView implements IButton {
 	}
 
 	public void setSystemSymbol(string name) {
-		int symbol = ShimSymbols.symbol(name);
-		if (symbol < 0) { throw "Native button system symbol is unavailable"; }
+		bool clear = name != null && name.isEmpty();
+		int symbol = clear ? -1 : ShimSymbols.symbol(name);
+		if (!clear && symbol < 0) { throw "Native button system symbol is unavailable"; }
 		if (self._symbol == symbol) { return; }
 		self._symbol = symbol;
 		self.invalidateMeasure();
-		self.drawSymbol();
+		if (clear) { btrcShimButtonBeginSymbol(self.control(), 0.0); }
+		else { self.drawSymbol(); }
 		self.node().invalidate();
 	}
 
@@ -165,11 +167,12 @@ class ShimButton extends ShimNodeView implements IButton {
 	}
 
 	public void setRole(ButtonRole role) {
-		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_SUBTLE) { throw "Invalid native button role"; }
+		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_RECORD) { throw "Invalid native button role"; }
 		if (self._role == role) { return; }
 		self._role = role;
 		self.invalidateMeasure();
-		btrcShimButtonSetRole(self.control(), (int)role);
+		/* Recording uses the platform's ordinary toggle, never a destructive action. */
+		btrcShimButtonSetRole(self.control(), role == BUTTON_ROLE_RECORD ? (int)BUTTON_ROLE_DEFAULT : (int)role);
 		self.node().invalidate();
 	}
 

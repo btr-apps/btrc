@@ -138,6 +138,8 @@ void checkDefinitionRules() {
 	Expect.isTrue(parseFailure("a = 1\n[a.b]\n") == "cameras/sony.toml:2: a is already an integer, not a table");
 	Expect.isTrue(parseFailure("x = 012\n") == "cameras/sony.toml:1: 012: a number cannot start with a leading zero");
 	Expect.isTrue(parseFailure("x = 1__0\n") == "cameras/sony.toml:1: 1__0: an underscore must sit between two digits");
+	Expect.isTrue(TOMLDocument.parse("x = -9_223_372_036_854_775_808\n").requireLong("x") == -9223372036854775807LL - 1LL);
+	Expect.isTrue(parseFailure("x = -9223372036854775809\n") == "cameras/sony.toml:1: -9223372036854775809 does not fit a 64-bit integer");
 	Expect.isTrue(parseFailure("x = 9223372036854775808\n") == "cameras/sony.toml:1: 9223372036854775808 does not fit a 64-bit integer");
 	Expect.isTrue(parseFailure("x = \"\\q\"\n") == "cameras/sony.toml:1: invalid escape \\q");
 	Expect.isTrue(parseFailure("x = \"open\n") == "cameras/sony.toml:1: unterminated string");

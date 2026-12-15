@@ -6,11 +6,11 @@
 //! directory. The kernel then turns every operation on that directory into a
 //! request, which the program answers through the reply objects of
 //! `UserspaceRequest`. `UserspaceMemory` is a complete file system held in
-//! memory, and `UserspaceForwarding` passes every operation on to a real
+//! memory, and `UserspaceForwarding` forwards requests to a real
 //! directory. `import Library.System.FUSE;` brings in the mount, the
 //! interfaces and the request types.
 //!
 //! Linux mounts through `/dev/fuse` with `CAP_SYS_ADMIN`. macOS mounts through
 //! the BTRC FSKit extension. Windows projects read-only file and directory
-//! contents through ProjFS on NTFS. `UserspaceForwarding` uses Linux directory
-//! file descriptors. All targets can use `UserspaceMemory` and the reply types.
+//! contents through ProjFS on NTFS. `UserspaceForwarding` holds file descriptors
+//! on Linux and macOS. All targets can use `UserspaceMemory` and the reply types.

@@ -34,8 +34,15 @@ class Compiler {
 	 * spelling: every alias of one row, and the inferred host, share a key. */
 	private string artifactIdentity(string rootSource, BtrccResolvedCompilation input, BtrccOptions options) {
 		var digest = SHA256();
-		for value in ["btrcc-artifacts-v1", rootSource, input.sourcePath, input.source.source,
-			input.source.userSource, input.contentIdentity, input.nativeIdentity,
+		/* Preserve both fields of the v1 key. Without a prepended stdlib,
+		 * resolution uses the same text for the combined and user source. */
+		for value in ["btrcc-artifacts-v1", rootSource, input.sourcePath] {
+			digest.appendText(self.sourceFiles.contentDigest(value));
+		}
+		string userDigest = self.sourceFiles.contentDigest(input.source.userSource);
+		digest.appendText(input.source.stdlibSource.isEmpty() ? userDigest : self.sourceFiles.contentDigest(input.source.source));
+		digest.appendText(userDigest);
+		for value in [input.contentIdentity, input.nativeIdentity,
 			input.packages.linkPlan.canonicalJson(), self.grammar.vocabulary.cacheIdentity(),
 			self.stdlibDirectory, Platform.currentDirectory(), input.packages.linkPlan.target.label(),
 			options.outputPath, options.unitsPrefix, options.linkPlanPath,
@@ -79,6 +86,11 @@ class Compiler {
 			if (restored != null) {
 				cached.inputPaths = input.inputPaths;
 				cached.unitPaths = restored.emittedUnits;
+				if (cached.headerNames.length > 0 && !options.unitsPrefix.isEmpty()) {
+					string hdrDir = PathTools.dirname(FeNativeLinkPlan.outputPrefix(options.unitsPrefix));
+					cached.headerPaths = [];
+					for hname in cached.headerNames { cached.headerPaths.push(PathTools.join(hdrDir, hname)); }
+				}
 				BtrccPhaseTimer.mark("artifact-hit");
 				BtrccPhaseTimer.print();
 				return cached;

@@ -547,7 +547,7 @@ class FunctionLowerer:
                     captured_array_lengths.append(
                         (cap.name, IRFieldAccess(obj=IRVar(name="__env"), field=len_field, arrow=True))
                     )
-            self._session.module.struct_defs.append(IRStructDef(name=env_name, fields=cap_fields))
+            self._session.module.struct_defs.append(IRStructDef(name=env_name, fields=cap_fields, is_private=True))
         params = []
         for p in node.params:
             params.append(provenance.lower_source_param(p))

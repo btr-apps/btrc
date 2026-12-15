@@ -1,0 +1,372 @@
+//! Equalization for a studio band or a three-way pedal crossover.
+//! Build the plan off the audio thread. One audio thread owns each state.
+//! Chain studio bands in signal order and split blocks at automation edits.
+
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.Signal;
+
+/// Studio plans share the same response. Live plans expand coefficients
+/// in float32. The pedal uses two parallel one-pole low passes.
+enum EqModel {
+	EQ_STUDIO,
+	EQ_STUDIO_LIVE,
+	EQ_PEDAL
+};
+
+/// A studio band stores its prewarped frequency g, damping k and three
+/// output weights. In a pedal plan g and k are the low and high crossover
+/// update fractions, and the weights are low, middle and high linear gains.
+struct RealtimeEqParams {
+	EqModel model;
+	float g;
+	float k;
+	float m0;
+	float m1;
+	float m2;
+	float smoothingPole;
+};
+
+/// Two integrator memories per channel. Zero initialization starts at rest.
+struct EqHistory {
+	float z1;
+	float z2;
+};
+
+/// A single stereo band. Both channels share one control trajectory.
+struct RealtimeEqState {
+	struct RealtimeEqParams target;
+	struct RealtimeEqParams current;
+	struct DspSvfCoeffs coefficients;
+	struct EqHistory left;
+	struct EqHistory right;
+	struct EffectRamp active;
+	bool primed;
+	bool moving;
+};
+
+/// Studio and pedal controls, coefficient preparation and audio kernels.
+class RealtimeEq {
+	/// Preset order is independent of the order in which bands process audio.
+	class EffectControl studioControl(int index) {
+		if (index == 0) { return EffectControl("low_freq", "Low Shelf Freq", "Hz", 30.0f, 500.0f, 120.0f, 12.0f); }
+		if (index == 1) { return EffectControl("low_gain_db", "Low Shelf Gain", "dB", -18.0f, 18.0f, 0.0f, 12.0f); }
+		if (index == 2) { return EffectControl("mid_freq", "Bell 2 Freq", "Hz", 120.0f, 8000.0f, 1800.0f, 12.0f); }
+		if (index == 3) { return EffectControl("mid_q", "Bell 2 Q", "Q", 0.3f, 10.0f, 1.2f, 12.0f); }
+		if (index == 4) { return EffectControl("mid_gain_db", "Bell 2 Gain", "dB", -18.0f, 18.0f, 0.0f, 12.0f); }
+		if (index == 5) { return EffectControl("high_freq", "High Shelf Freq", "Hz", 2000.0f, 16000.0f, 8000.0f, 12.0f); }
+		if (index == 6) { return EffectControl("high_gain_db", "High Shelf Gain", "dB", -18.0f, 18.0f, 0.0f, 12.0f); }
+		if (index == 7) { return EffectControl("hpf_freq", "HPF Freq", "Hz", 20.0f, 600.0f, 40.0f, 12.0f); }
+		if (index == 8) { return EffectControl("hpf_enabled", "HPF On", "", 0.0f, 1.0f, 0.0f, 12.0f, false, 1.0f); }
+		if (index == 9) { return EffectControl("bell1_freq", "Bell 1 Freq", "Hz", 60.0f, 2000.0f, 320.0f, 12.0f); }
+		if (index == 10) { return EffectControl("bell1_q", "Bell 1 Q", "Q", 0.3f, 10.0f, 1.2f, 12.0f); }
+		if (index == 11) { return EffectControl("bell1_gain_db", "Bell 1 Gain", "dB", -18.0f, 18.0f, 0.0f, 12.0f); }
+		if (index == 12) { return EffectControl("bell3_freq", "Bell 3 Freq", "Hz", 500.0f, 12000.0f, 3500.0f, 12.0f); }
+		if (index == 13) { return EffectControl("bell3_q", "Bell 3 Q", "Q", 0.3f, 10.0f, 1.4f, 12.0f); }
+		if (index == 14) { return EffectControl("bell3_gain_db", "Bell 3 Gain", "dB", -18.0f, 18.0f, 0.0f, 12.0f); }
+		if (index == 15) { return EffectControl("bell4_freq", "Bell 4 Freq", "Hz", 1000.0f, 16000.0f, 6200.0f, 12.0f); }
+		if (index == 16) { return EffectControl("bell4_q", "Bell 4 Q", "Q", 0.3f, 10.0f, 1.4f, 12.0f); }
+		if (index == 17) { return EffectControl("bell4_gain_db", "Bell 4 Gain", "dB", -18.0f, 18.0f, 0.0f, 12.0f); }
+		if (index == 18) { return EffectControl("lpf_freq", "LPF Freq", "Hz", 1000.0f, 20000.0f, 18000.0f, 12.0f); }
+		if (index == 19) { return EffectControl("lpf_enabled", "LPF On", "", 0.0f, 1.0f, 0.0f, 12.0f, false, 1.0f); }
+		if (index == 20) { return EffectControl("low_enabled", "Low Shelf On", "", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		if (index == 21) { return EffectControl("bell1_enabled", "Bell 1 On", "", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		if (index == 22) { return EffectControl("mid_enabled", "Bell 2 On", "", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		if (index == 23) { return EffectControl("bell3_enabled", "Bell 3 On", "", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		if (index == 24) { return EffectControl("bell4_enabled", "Bell 4 On", "", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		if (index == 25) { return EffectControl("high_enabled", "High Shelf On", "", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		throw "Invalid studio EQ control";
+	}
+
+	/// Pedal presets store integer millidecibels, including the neutral zero.
+	class EffectControl pedalControl(int index) {
+		if (index == 0) { return EffectControl("low_gain_millidecibels", "Low", "mdB", -24000.0f, 24000.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("mid_gain_millidecibels", "Mid", "mdB", -24000.0f, 24000.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("high_gain_millidecibels", "High", "mdB", -24000.0f, 24000.0f, 0.0f, 0.0f, false, 1.0f); }
+		throw "Invalid pedal EQ control";
+	}
+
+	/// Prepare a low pass, high pass, bell or shelf in Hz, Q and dB.
+	/// Bell bandwidth compensation is limited near Nyquist. A disabled
+	/// band glides to a unity mix with the same pole as other edits.
+	class struct RealtimeEqParams studio(int sampleRate, DspSvfMode mode, float hz, float q = 0.70710678f, float gainDb = 0.0f, bool enabled = true, bool fast = false) {
+		if (sampleRate <= 0 || sampleRate > 768000) { throw "Invalid studio EQ sample rate"; }
+		if (!(hz >= 16.0f && hz <= 20000.0f && q > 0.0f && Math.isFinite(q) && gainDb >= -18.0f && gainDb <= 18.0f)) { throw "Invalid studio EQ band"; }
+		bool cut = mode == DSP_SVF_LOWPASS || mode == DSP_SVF_HIGHPASS;
+		if (!cut && mode != DSP_SVF_PEAK && mode != DSP_SVF_LOW_SHELF && mode != DSP_SVF_HIGH_SHELF) { throw "Unsupported studio EQ mode"; }
+		struct RealtimeEqParams p = {};
+		p.model = fast ? EQ_STUDIO_LIVE : EQ_STUDIO;
+		p.smoothingPole = fast ? Math.exp(-1.0f / (0.012f * (float)sampleRate)) : EffectControls.smoothingPole(sampleRate, 12.0f);
+		if (fast && p.smoothingPole <= 0.0f) { p.smoothingPole = 0.99826f; }
+		if (!enabled || (!cut && Math.fabs(gainDb) <= 0.005f)) {
+			p.g = 0.1f;
+			p.k = 1.41421356f;
+			p.m0 = 1.0f;
+			return p;
+		}
+		double sr = (double)sampleRate;
+		double fc = Math.clampDouble((double)hz, cut ? 12.0 : 16.0, sr * (cut ? 0.47 : 0.46));
+		double x = Math.PIDouble() * fc / sr;
+		double g = Math.tanDouble(x);
+		p.g = (float)g;
+		if (cut) {
+			p.k = 1.0f / Math.fclamp(q, 0.1f, 24.0f);
+			if (mode == DSP_SVF_HIGHPASS) {
+				p.m0 = 1.0f;
+				p.m1 = -p.k;
+				p.m2 = -1.0f;
+			} else { p.m2 = 1.0f; }
+			return p;
+		}
+		double a = Math.expDouble((double)gainDb * 0.057564627324851145);
+		if (mode == DSP_SVF_PEAK) {
+			double correction = g > 1e-9 ? Math.clampDouble((x * (1.0 + g * g)) / g, 1.0, 2.5) : 1.0;
+			double damping = correction / (Math.clampDouble((double)q, 0.15, 18.0) * a);
+			p.k = (float)damping;
+			p.m0 = 1.0f;
+			p.m1 = (float)(damping * (a * a - 1.0));
+		} else {
+			double damping = 1.0 / Math.clampDouble((double)q, 0.25, 4.0);
+			p.k = (float)damping;
+			if (mode == DSP_SVF_LOW_SHELF) {
+				p.g = (float)(g / Math.sqrtDouble(a));
+				p.m0 = 1.0f;
+				p.m1 = (float)(damping * (a - 1.0));
+				p.m2 = (float)(a * a - 1.0);
+			} else {
+				p.g = (float)(g * Math.sqrtDouble(a));
+				p.m0 = (float)(a * a);
+				p.m1 = (float)(damping * (1.0 - a) * a);
+				p.m2 = (float)(1.0 - a * a);
+			}
+		}
+		return p;
+	}
+
+	private class float crossover(int sampleRate, float hz) {
+		float corner = Math.fmin(hz, (float)sampleRate * 0.45f);
+		return 1.0f - Math.exp(-2.0f * Math.PI() * corner / (float)sampleRate);
+	}
+
+	private class float pedalGain(int millidecibels) { return Math.pow(10.0f, Math.fclamp((float)millidecibels, -24000.0f, 24000.0f) / 20000.0f); }
+
+	/// Two parallel crossovers at 250 and 2500 Hz. Settled plans use
+	/// the authored gains directly. Optional automation glides in linear gain.
+	class struct RealtimeEqParams pedal(int sampleRate, int lowMilliDb, int midMilliDb, int highMilliDb, float smoothingMs = 0.0f) {
+		if (sampleRate <= 0 || sampleRate > 768000 || !(smoothingMs >= 0.0f && smoothingMs <= 1000.0f)) { throw "Invalid pedal EQ timing"; }
+		struct RealtimeEqParams p = {};
+		p.model = EQ_PEDAL;
+		p.g = RealtimeEq.crossover(sampleRate, 250.0f);
+		p.k = RealtimeEq.crossover(sampleRate, 2500.0f);
+		p.m0 = RealtimeEq.pedalGain(lowMilliDb);
+		p.m1 = RealtimeEq.pedalGain(midMilliDb);
+		p.m2 = RealtimeEq.pedalGain(highMilliDb);
+		p.smoothingPole = EffectControls.smoothingPole(sampleRate, smoothingMs);
+		return p;
+	}
+
+	@realtime
+	private class bool valid(struct RealtimeEqParams p) {
+		if (!(p.smoothingPole >= 0.0f && p.smoothingPole < 1.0f)) { return false; }
+		if (p.model == EQ_PEDAL) {
+			return p.g > 0.0f && p.g <= p.k && p.k <= 1.0f && p.m0 > 0.0f && p.m0 <= 16.0f && p.m1 > 0.0f && p.m1 <= 16.0f && p.m2 > 0.0f && p.m2 <= 16.0f;
+		}
+		if (p.model != EQ_STUDIO && p.model != EQ_STUDIO_LIVE) { return false; }
+		if (!(p.g > 0.0f && p.g <= 16.0f && p.k > 0.0f && p.k <= 48.0f)) { return false; }
+		return p.m0 >= 0.0f && p.m0 <= 8.0f && p.m1 >= -48.0f && p.m1 <= 48.0f && p.m2 >= -8.0f && p.m2 <= 8.0f;
+	}
+
+	@realtime
+	private class void expand(struct RealtimeEqState* s) {
+		struct RealtimeEqParams* p = &s->current;
+		if (p->model == EQ_PEDAL) { return; }
+		float g = p->g < 1.0e-6f ? 1.0e-6f : p->g;
+		float k = p->k < 0.02f ? 0.02f : p->k;
+		if (p->model == EQ_STUDIO_LIVE) {
+			s->coefficients = dspSvfFromMix(g, k, p->m0, p->m1, p->m2);
+		} else {
+			// Expand before rounding each coefficient for offline rendering.
+			double gd = (double)g;
+			double a = 1.0 / (1.0 + gd * (gd + (double)k));
+			struct DspSvfCoeffs c = {(float)a, (float)(gd * a), (float)(gd * gd * a), p->m0, p->m1, p->m2};
+			s->coefficients = c;
+		}
+	}
+
+	@realtime
+	private class void settle(struct RealtimeEqState* s) {
+		s->left.z1 = 0.0f;
+		s->left.z2 = 0.0f;
+		s->right.z1 = 0.0f;
+		s->right.z2 = 0.0f;
+		s->current = s->target;
+		s->moving = false;
+		RealtimeEq.expand(s);
+	}
+
+	/// Clear both channels after a seek. Keep the intended bypass position.
+	@realtime
+	class void reset(struct RealtimeEqState* s) {
+		if (s == null) { return; }
+		s->primed = false;
+		EffectControls.reset(&s->active, s->active.target);
+		RealtimeEq.settle(s);
+	}
+
+	/// Install a prepared plan. Invalid plans leave the current state intact.
+	@realtime
+	class bool prepare(struct RealtimeEqState* s, struct RealtimeEqParams p) {
+		if (s == null || !RealtimeEq.valid(p)) { return false; }
+		s->target = p;
+		EffectControls.reset(&s->active, 1.0f);
+		RealtimeEq.reset(s);
+		return true;
+	}
+
+	/// Change targets before the next sample. Re-prepare to change models.
+	@realtime
+	class bool setParams(struct RealtimeEqState* s, struct RealtimeEqParams p) {
+		if (s == null || p.model != s->target.model || !RealtimeEq.valid(p)) { return false; }
+		s->target = p;
+		s->current.smoothingPole = p.smoothingPole;
+		s->moving = s->primed && p.smoothingPole > 0.0f;
+		if (!s->moving) {
+			s->current = p;
+			RealtimeEq.expand(s);
+		}
+		return true;
+	}
+
+	/// Fade to dry or back to the band. Clear the integrators at full bypass.
+	@realtime
+	class void setBypassed(struct RealtimeEqState* s, bool bypassed, int frames) {
+		if (s == null) { return; }
+		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
+		if (bypassed && s->active.value == 0.0f) { RealtimeEq.reset(s); }
+	}
+
+	@realtime
+	private class float glide(float x, float goal, struct RealtimeEqParams* p) {
+		float delta = goal - x;
+		if (p->model == EQ_STUDIO && (delta == -1.0e-7f || delta == 1.0e-7f)) { return goal; }
+		return EffectControls.smooth(x, goal, p->smoothingPole);
+	}
+
+	/// Advance once before filtering the channels of one frame. Return
+	/// the wet fraction, or zero when both channels should pass through.
+	@realtime
+	class float advance(struct RealtimeEqState* s) {
+		if (s == null) { return 0.0f; }
+		float active = EffectControls.next(&s->active);
+		if (active == 0.0f) {
+			if (s->primed) { RealtimeEq.reset(s); }
+			return 0.0f;
+		}
+		s->primed = true;
+		if (s->moving) {
+			struct RealtimeEqParams* p = &s->target;
+			struct RealtimeEqParams* c = &s->current;
+			float g = RealtimeEq.glide(c->g, p->g, p);
+			float k = RealtimeEq.glide(c->k, p->k, p);
+			float m0 = RealtimeEq.glide(c->m0, p->m0, p);
+			float m1 = RealtimeEq.glide(c->m1, p->m1, p);
+			float m2 = RealtimeEq.glide(c->m2, p->m2, p);
+			s->moving = g != c->g || k != c->k || m0 != c->m0 || m1 != c->m1 || m2 != c->m2;
+			c->g = g;
+			c->k = k;
+			c->m0 = m0;
+			c->m1 = m1;
+			c->m2 = m2;
+			if (s->moving) { RealtimeEq.expand(s); }
+			else if (p->model != EQ_PEDAL && p->m0 == 1.0f && p->m1 == 0.0f && p->m2 == 0.0f) {
+				// A float glide can stop a few ULPs short of unity.
+				// Clear the dormant band before it can be re-enabled.
+				RealtimeEq.settle(s);
+			}
+		}
+		return active;
+	}
+
+	/// Apply the parallel crossovers with an immutable pedal plan. A caller
+	/// with fixed settings only needs two floats of history per channel.
+	/// Pass the finite output from the preceding stage.
+	@realtime
+	class float pedalChannel(struct EqHistory* h, struct RealtimeEqParams* p, float x) {
+		if (h == null || p == null || p->model != EQ_PEDAL) { return x; }
+		h->z1 += p->g * (x - h->z1);
+		h->z2 += p->k * (x - h->z2);
+		return h->z1 * p->m0 + (h->z2 - h->z1) * p->m1 + (x - h->z2) * p->m2;
+	}
+
+	/// Apply one band in a cascade. Call advance() once per frame.
+	/// Offline bands clamp each input. Live bands retain intermediate
+	/// headroom and can defer flushing settled histories to the last frame.
+	@realtime
+	class float filterChannel(struct RealtimeEqState* s, struct EqHistory* h, float x, bool lastFrame = true) {
+		if (s == null || h == null) { return x; }
+		EqModel model = s->current.model;
+		if (model == EQ_PEDAL) { return RealtimeEq.pedalChannel(h, &s->current, x); }
+		if (model == EQ_STUDIO) { x = RealtimeEq.clean(x, model); }
+		struct DspSvfCoeffs* c = &s->coefficients;
+		if (c->m0 == 1.0f && c->m1 == 0.0f && c->m2 == 0.0f) { return x; }
+		float v3 = x - h->z2;
+		float v1 = c->a1 * h->z1 + c->a2 * v3;
+		float v2 = h->z2 + c->a2 * h->z1 + c->a3 * v3;
+		h->z1 = 2.0f * v1 - h->z1;
+		h->z2 = 2.0f * v2 - h->z2;
+		if (lastFrame || model == EQ_STUDIO || s->moving) {
+			h->z1 = dspSanitizeSample(h->z1);
+			h->z2 = dspSanitizeSample(h->z2);
+		}
+		return c->m0 * x + c->m1 * v1 + c->m2 * v2;
+	}
+
+	@realtime
+	private class float clean(float x, EqModel model) {
+		if (model == EQ_PEDAL) { return (floatBitsToUint(x) & 2147483647u) >= 2139095040u ? 0.0f : x; }
+		if (model == EQ_STUDIO) {
+			x = dspSanitizeSample(x);
+			return x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x);
+		}
+		return dspSanitizeSample(x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x));
+	}
+
+	/// Process one stereo frame. Feed zeroes to let the response decay.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct RealtimeEqState* s, float left, float right) {
+		struct EffectStereoFrame y = {left, right};
+		float active = RealtimeEq.advance(s);
+		if (s == null || active == 0.0f) { return y; }
+		EqModel model = s->current.model;
+		if (model != EQ_STUDIO || active != 1.0f) {
+			left = RealtimeEq.clean(left, model);
+			right = RealtimeEq.clean(right, model);
+		}
+		y.left = RealtimeEq.clean(RealtimeEq.filterChannel(s, &s->left, left), model);
+		y.right = RealtimeEq.clean(RealtimeEq.filterChannel(s, &s->right, right), model);
+		if (active != 1.0f) {
+			y.left = left + active * (y.left - left);
+			y.right = right + active * (y.right - right);
+		}
+		return y;
+	}
+
+	/// Process an interleaved block in place. Mirror mono into both histories.
+	@realtime
+	class bool processBlock(struct RealtimeEqState* s, Span<float> interleaved, int channels, int frames) {
+		if (s == null || (channels != 1 && channels != 2) || frames < 0) { return false; }
+		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		for (int i = 0; i < frames; i++) {
+			size_t offset = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			float right = 0.0f;
+			interleaved.tryGet(offset, &left);
+			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
+			struct EffectStereoFrame y = RealtimeEq.processFrame(s, left, channels == 2 ? right : left);
+			interleaved.trySet(offset, y.left);
+			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+		}
+		return true;
+	}
+}

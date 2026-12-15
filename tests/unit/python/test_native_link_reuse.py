@@ -46,6 +46,37 @@ def identity(path):
     return path.read_bytes(), metadata.st_ino, metadata.st_mtime_ns, metadata.st_mode
 
 
+def test_link_receipt_indexes_duplicate_objects_once(tmp_path):
+    from src.runtime.link_plan.native_plan import _DarwinLinkReceipt
+
+    class Objects(list[Path]):
+        passes = 0
+
+        def __iter__(self):
+            self.passes += 1
+            return super().__iter__()
+
+    first, last = tmp_path / "first object.o", tmp_path / "last.o"
+    first.write_bytes(b"first")
+    last.write_bytes(b"last")
+    objects = Objects([first, first, last])
+    staged, output = tmp_path / "staged", tmp_path / "program"
+    command = ["/usr/bin/clang", str(first), str(first), str(last), "-o", str(staged)]
+    receipt = _DarwinLinkReceipt(
+        tmp_path, subprocess.run, command, objects, output, {"unit_keys": ["first", "first", "last"], "debug": False}
+    )
+    context = receipt.context()
+    assert context is not None
+    # One pass to index paths and one to record identities. Neither the
+    # driver command nor its linker expansion should rescan the objects.
+    assert objects.passes <= 2
+    expected = [{"object": 0}, {"object": 0}, {"object": 2}]
+    assert context["command"] == [command[0], *expected, "-o", {"output": str(output)}]
+    assert [x for x in context["expanded"] if isinstance(x, dict) and "object" in x] == expected
+    assert {"output": str(output)} in context["expanded"]
+    assert len(context["objects"]) == len(objects)
+
+
 @pytest.mark.parametrize("debug", [False, True])
 def test_unchanged_link_retains_executable_and_reports_zero_links(tmp_path, debug):
     options = setup_build(tmp_path, debug=debug)

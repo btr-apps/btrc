@@ -1,0 +1,94 @@
+import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.ControlEvents;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSViewState;
+import Library.UI.Native.SearchField;
+
+class SearchRecorder implements ISearchFieldHandler {
+	public int changes = 0;
+	public int submissions = 0;
+	public string last = "";
+
+	public void searchChanged(string query) { self.changes++; self.last = query; }
+
+	public void searchSubmitted(string query) { self.submissions++; self.last = query; }
+}
+
+void dispatchSearch(IMacOSView view) {
+	var context = view.stateNode().context();
+	if (context == null) { throw "Search editor is detached"; }
+	for (int index = 0; index < 16; index++) { if (!context.dispatchOne()) { return; } }
+	throw "Search notifications did not settle";
+}
+
+int main() {
+	double minimum = SearchField.minimumWidth(28.0);
+	GUI.initialize();
+	var owner = CallbackScope();
+	var window = GUI.createWindow("Search", 380.0, 120.0);
+	var host = GUI.createContainer();
+	window.attachRoot(host);
+	var search = SearchField("Search photos", owner, 0.2);
+	var listener = SearchRecorder();
+	search.onSearch(listener, owner);
+	var field = search.textField();
+	field.setAccessibilityLabel("Library search");
+	var editor = (IMacOSView?)field;
+	if (editor == null) { throw "Search editor has no native view"; }
+	var view = editor.nativeView();
+	host.attach(search.root());
+	// Admit local editor events without presenting or activating the test window.
+	var root = (IMacOSView?)host;
+	if (root == null) { throw "Missing native search host"; }
+	root.stateNode().windowChanged(true, WINDOW_EXPOSURE_EXPOSED);
+	Expect.isTrue(editor.stateNode().effectiveEligible(), "hidden fixture admits search input");
+	double height = search.fittingHeight();
+	Expect.isTrue(height >= field.fittingHeight() && search.fittingWidth() >= minimum);
+	search.setFrame(0.0, 0.0, search.fittingWidth(), height);
+	Expect.isTrue(search.iconRevision() == 0 && !search.isClearVisible());
+	Expect.isTrue(SearchProbe.systemStyle(view), "search uses platform font, icons, accessibility and inherited appearance");
+	search.setQuery("previous");
+	Expect.isTrue(SearchProbe.clear(view), "native cancel button clears a model value before editing");
+	dispatchSearch(editor);
+	Expect.isTrue(search.query().isEmpty() && listener.changes == 1 && listener.last.isEmpty(), "unfocused clear reports once");
+	listener.changes = 0;
+	search.focus();
+	Expect.isTrue(SearchProbe.typeDraft(view), "the active native field editor accepts text");
+	dispatchSearch(editor);
+	Expect.isTrue(search.query() == "ocean" && listener.changes == 0 && search.isClearVisible(), "draft is debounced");
+	search.setFrame(0.0, 0.0, minimum, height);
+	Expect.isTrue(SearchProbe.sameEditor(view), "narrow layout preserves selection and focus");
+	Expect.isTrue(SearchProbe.clear(view), "native cancel button clears the draft");
+	dispatchSearch(editor);
+	Expect.isTrue(search.query().isEmpty() && !search.isClearVisible() && listener.changes == 1 && listener.last.isEmpty() && listener.submissions == 0, "clear cancels debounce and reports once");
+	search.focus();
+	Expect.isTrue(SearchProbe.typeDraft(view));
+	dispatchSearch(editor);
+	Expect.isTrue(SearchProbe.command(view, true));
+	dispatchSearch(editor);
+	Expect.isTrue(listener.submissions == 1 && listener.last == "ocean" && listener.changes == 1, "Return submits immediately");
+	Expect.isTrue(SearchProbe.command(view, false));
+	dispatchSearch(editor);
+	Expect.isTrue(listener.changes == 2 && listener.last.isEmpty() && search.query().isEmpty(), "Escape clears and keeps focus");
+	Expect.isTrue(SearchProbe.typeDraft(view));
+	dispatchSearch(editor);
+	search.clear();
+	Expect.isTrue(field.text().isEmpty() && search.query().isEmpty() && listener.changes == 3, "programmatic clear replaces a live draft");
+	search.setQuery("forest");
+	search.clearButton().setToolTip("Clear library search");
+	Expect.isTrue(search.isClearVisible() && field.text() == "forest", "a configurable clear button preserves the editor");
+	var ink = RGBA(183, 183, 185);
+	var background = RGBA(20, 22, 24);
+	search.setAppearance(background, ink, ink, ink);
+	search.setAppearance(background, ink, ink, ink);
+	Expect.isTrue(field == search.textField() && field.text() == "forest" && search.iconRevision() == 1 && search.isClearVisible());
+	Expect.isTrue(SearchProbe.customStyle(view), "custom chrome reuses the same editor without extra search icons");
+	owner.cancel();
+	window.close();
+	GUI.close();
+	print("PASS: native search appearance and editing");
+	return 0;
+}

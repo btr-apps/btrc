@@ -130,6 +130,7 @@ class DeclarationLowerer {
 	private CppNativeLowerer nativeCpp;
 	private JavaNativeLowerer nativeJava;
 	private ObjcNativeLowerer nativeObjc;
+	private Map<string, bool>? cachedGpuTypes = null;
 
 	public DeclarationLowerer(Analyzed analyzed, HostedAbiRepository hostedAbi, DeclarationRegistry semanticDeclarations, ManagedValueSemantics managedValues, CycleSemantics cycles, TypedSlotAdapters slotAdapters, CallableValueSemantics callableValues, CallableBoundaryPolicy callableBoundaries, LoweringContext context, ManagedLifetimeLowerer managedLifetime, ManagedTypeLowerer managedTypes, CycleBoundaryLowerer cycleBoundaries, CycleReturnBoundaryLowerer cycleReturns, CTypeLowerer cTypes, FunctionLowerer functions, ExpressionLowerer expressions, CNativeLowerer nativeC, CppNativeLowerer nativeCpp, JavaNativeLowerer nativeJava, ObjcNativeLowerer nativeObjc) {
 		self.analyzed = analyzed;
@@ -152,7 +153,7 @@ class DeclarationLowerer {
 
 	private Vector<int> classShardLoads = [];
 
-	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsType(name)); }
+	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
 
 	private string compactPackDirective(string text) {
 		string compact = text.replace(" ", "");
@@ -221,6 +222,95 @@ class DeclarationLowerer {
 			self.preprocessorFail("#pragma pack(push) has no matching pop");
 		}
 		return alignments;
+	}
+
+	public void lowerNativeSidecars(Node prog, IRModule m, Map<string, IRFunction> errorDefs) {
+		if (self.analyzed.nativeDeclarations.length == 0) { return; }
+		StdlibReachability? reachability = self.context.reachability;
+		Map<string, bool> nativeAdapters = {};
+		Map<string, bool> nativeConstants = {};
+		for imported in self.analyzed.nativeDeclarations {
+			if (reachability != null && !reachability.reaches(imported.declaration)) { continue; }
+			int firstAdapter = m.functions.length;
+			self.emitNativeDeclaration(imported, m, nativeAdapters, nativeConstants);
+			for (int index = firstAdapter; index < m.functions.length; index++) {
+				IRFunction fn = m.functions.get(index);
+				fn.role = "native_adapter";
+				if (!errorDefs.has(fn.name)) { errorDefs.put(fn.name, fn); }
+			}
+		}
+	}
+
+	public Map<string, bool> collectVisitorNames(Node prog) {
+		Map<string, bool> visitors = {};
+		int index = 0;
+		while (index < prog.declarations().length) {
+			Node d = prog.declarations().get(index);
+			if (!self.analyzed.isNativeDeclaration(d) && d.kind == NK_CLASS_DECL && d.genericParams().length == 0 && !d.isAspect) {
+				if (self.cycles.classNeedsVisitor(d.name)) {
+					visitors.put("__btrc_arc_visit_" + d.name, true);
+				}
+			}
+			index = index + 1;
+		}
+		return visitors;
+	}
+
+	private void collectGpuTypeNames(Node? t, Map<string, bool> names, Vector<string> pending) {
+		if (t == null) { return; }
+		if (!t.base.isEmpty() && !names.has(t.base)) {
+			names.put(t.base, true);
+			pending.push(t.base);
+		}
+		for arg in t.genericArgs() { self.collectGpuTypeNames(arg, names, pending); }
+	}
+
+	public Map<string, bool> gpuReferencedTypeNames(Node prog) {
+		Map<string, bool>? cached = self.cachedGpuTypes;
+		if (cached != null) { return cached; }
+		Map<string, bool> names = {};
+		Vector<string> pending = [];
+		for d in prog.declarations() {
+			if (d.kind == NK_FUNCTION_DECL && d.gpu != null) {
+				self.collectGpuTypeNames(d.returnType, names, pending);
+				for p in d.params() { self.collectGpuTypeNames(p.type, names, pending); }
+			}
+		}
+		while (pending.length > 0) {
+			string tname = pending.pop();
+			if (self.analyzed.structTable.has(tname)) {
+				Node sd = self.analyzed.structTable.get(tname);
+				for f in sd.fields() { self.collectGpuTypeNames(f.type, names, pending); }
+			}
+			if (self.analyzed.typedefTable.has(tname)) {
+				self.collectGpuTypeNames(self.analyzed.typedefTable.get(tname), names, pending);
+			}
+		}
+		self.cachedGpuTypes = names;
+		return names;
+	}
+
+	private string declarationOwner(Node d) {
+		if (!self.analyzed.isNativeDeclaration(d)) { return self.context.groupOfLine(d.line); }
+		for imported in self.analyzed.nativeDeclarations {
+			if (imported.declaration == d) {
+				return imported.module.isEmpty() ? "" : self.context.groupOfFilePath(imported.module);
+			}
+		}
+		return "";
+	}
+
+	private void emitFunctionPrototype(Node d, IRModule m) {
+		string fret = self.cTypes.lower(d.returnType);
+		if (fret == "") { fret = "void"; }
+		IRFunctionDecl declaration = IRFunctionDecl(self.semanticDeclarations.sourceFunctionSymbol(d.name), fret, d.returnType != null && d.returnType.isStatic);
+		int fp = 0;
+		while (fp < d.params().length) {
+			Node pp = d.params().get(fp);
+			declaration.params.push(self.cTypes.lowerParameter(pp));
+			fp = fp + 1;
+		}
+		m.functionDecls.push(declaration);
 	}
 
 	private void emitNativeDeclaration(FeNativeImportedDeclaration imported, IRModule m, Map<string, bool> nativeAdapters, Map<string, bool> nativeConstants) {
@@ -304,7 +394,7 @@ class DeclarationLowerer {
 			definition.isVolatile = SemanticTypeSystem.typeVolatileQualifiesObject(declaration.original, self.analyzed);
 			Map<string, Node> empty = {};
 			CallableFlowState callableFlow = CallableFlowState();
-			definition.arraySize = self.expressions.lowerExpr(declaration.original.arraySize, empty, callableFlow);
+			definition.arraySize = self.expressions.lowerArrayBound(declaration.original.arraySize, empty, callableFlow);
 			return definition;
 		}
 		IRTypedefDef definition = IRTypedefDef(self.cTypes.lower(declaration.original), declaration.alias);
@@ -340,10 +430,12 @@ class DeclarationLowerer {
 			return;
 		}
 		StdlibReachability? reachability = self.context.reachability;
+		bool modular = self.context.modularHeaders;
+		Map<string, bool> gpuTypes = (modular && reachability != null) ? self.gpuReferencedTypeNames(prog) : {};
 		for d in prog.declarations() {
 			if (d.kind != NK_ENUM_DECL && d.kind != NK_RICH_ENUM_DECL) { continue; }
 			if (self.analyzed.isNativeDeclaration(d)) { continue; }
-			if (reachability != null && (d.kind == NK_ENUM_DECL || d.kind == NK_RICH_ENUM_DECL) && !reachability.reaches(d)) { continue; }
+			if (reachability != null && !reachability.reaches(d) && !(modular && d.kind == NK_ENUM_DECL && gpuTypes.has(d.name))) { continue; }
 			string owner = self.context.groupOfLine(d.line);
 			if (self.context.declarationsElsewhere && (owner != self.context.ownedGroup || self.context.shardIndex != 0)) { continue; }
 			int stampedFrom = m.functions.length;
@@ -369,6 +461,14 @@ class DeclarationLowerer {
 			for declaration in prog.declarations() {
 				if (declaration.kind != NK_INTERFACE_DECL) { continue; }
 				if (interfaceReachability == null || interfaceReachability.reachesName(declaration.name)) { self.emitInterface(declaration.name, m); }
+			}
+		} else if (self.context.modularHeaders && self.context.shardIndex == 0 && self.context.fragmentKind != "class" && self.context.fragmentKind != "method") {
+			LoweringProgramFacts? ifaceFacts = self.context.sharedFacts;
+			Vector<Node> ifaces = (ifaceFacts != null && ifaceFacts.moduleIndexComputed) ? ifaceFacts.interfaceDecls : prog.declarations();
+			for declaration in ifaces {
+				if (declaration.kind != NK_INTERFACE_DECL) { continue; }
+				if (self.declarationOwner(declaration) != self.context.ownedGroup) { continue; }
+				if (interfaceReachability == null || interfaceReachability.reachesName(declaration.name)) { self.emitInterfaceTable(declaration.name, m); }
 			}
 		}
 		Map<string, bool> nativeAdapters = {};
@@ -454,7 +554,14 @@ class DeclarationLowerer {
 						if (d.kind == NK_FUNCTION_DECL && d.bodyNode != null && d.gpu == null) {
 							bool emitFn = (ownedFuncOrdinal % self.context.shardCount) == self.context.shardIndex;
 							ownedFuncOrdinal = ownedFuncOrdinal + 1;
-							if (!emitFn) { continue; }
+							if (!emitFn) {
+								if (self.context.modularHeaders && self.context.shardIndex == 0) {
+									DeclarationOwnershipScope protoScope = self.context.beginOwnership(m, self.context.ownedGroup);
+									self.emitFunctionPrototype(d, m);
+									self.context.endOwnership(m, protoScope);
+								}
+								continue;
+							}
 						} else if (d.kind != NK_CLASS_DECL && self.context.shardIndex != 0) {
 							continue;
 						}
@@ -508,6 +615,11 @@ class DeclarationLowerer {
 					bool emitFn = (ownedFuncOrdinal % self.context.shardCount) == self.context.shardIndex;
 					ownedFuncOrdinal = ownedFuncOrdinal + 1;
 					if (!emitFn) {
+						if (self.context.modularHeaders && self.context.shardIndex == 0) {
+							DeclarationOwnershipScope protoScope = self.context.beginOwnership(m, owner);
+							self.emitFunctionPrototype(d, m);
+							self.context.endOwnership(m, protoScope);
+						}
 						i++;
 						continue;
 					}
@@ -530,9 +642,13 @@ class DeclarationLowerer {
      * before _emit_generic_collections. */
 	public void emitStructDefinitions(Node prog, IRModule m) {
 		Vector<Node> ordered = DeclarationValidator.orderedStructDefinitions(prog, self.analyzed.structTable);
+		bool modular = self.context.modularHeaders;
+		StdlibReachability? reachability = self.context.reachability;
+		Map<string, bool> gpuTypes = (modular && reachability != null) ? self.gpuReferencedTypeNames(prog) : {};
 		int index = 0;
 		while (index < ordered.length) {
-			if (!self.analyzed.isNativeDeclaration(ordered.get(index))) { self.emitStructDecl(ordered.get(index), m); }
+			Node sd = ordered.get(index);
+			if (!self.analyzed.isNativeDeclaration(sd) && (!modular || (self.context.groupOfLine(sd.line) == self.context.ownedGroup && (reachability == null || reachability.reaches(sd) || gpuTypes.has(sd.name))))) { self.emitStructDecl(sd, m); }
 			index = index + 1;
 		}
 	}
@@ -589,6 +705,7 @@ class DeclarationLowerer {
 		}
 		m.enumDefs.push(tagDefinition);
 		IRTaggedUnionDef tagged = IRTaggedUnionDef(name, name + "_Tag");
+		bool hasPayload = false;
 		int v2 = 0;
 		while (v2 < d.variants().length) {
 			Node v = d.variants().get(v2);
@@ -602,6 +719,7 @@ class DeclarationLowerer {
 				variant.fields.push(variantField);
 				p = p + 1;
 			}
+			if (variant.fields.length > 0) { hasPayload = true; }
 			tagged.variants.push(variant);
 			v2 = v2 + 1;
 		}
@@ -616,7 +734,10 @@ class DeclarationLowerer {
 			constructor.returnType = name;
 			constructor.isStatic = true;
 			Vector<IRNode> constructorBody = [];
-			constructorBody.push(IRNode.variableDeclaration(name, "__result", null));
+			/* An empty variant still returns the payload union by value. */
+			IRNode? initial = null;
+			if (hasPayload && v.params().length == 0) { initial = IRNode.initializerList([IRNode.literal("0")]); }
+			constructorBody.push(IRNode.variableDeclaration(name, "__result", initial));
 			constructorBody.push(IRNode.assignment(IRNode.fieldAccess(IRNode.variable("__result"), "tag", false), IRNode.variable(name + "_" + v.name + "_TAG")));
 			int p2 = 0;
 			while (p2 < v.params().length) {
@@ -714,7 +835,7 @@ class DeclarationLowerer {
 				if (flexible) {
 					field.isUnsizedArray = true;
 				} else {
-					field.arraySize = self.expressions.lowerExpr(f.type.arraySize, empty, callableFlow);
+					field.arraySize = self.expressions.lowerArrayBound(f.type.arraySize, empty, callableFlow);
 				}
 				field.isVolatile = SemanticTypeSystem.typeVolatileQualifiesObject(f.type, self.analyzed);
 				field.effectiveIsVolatile = SemanticTypeSystem.typeEffectiveOuterVolatile(f.type, self.analyzed);
@@ -761,7 +882,7 @@ class DeclarationLowerer {
 			global.effectiveIsVolatile = SemanticTypeSystem.typeEffectiveOuterVolatile(d.type, self.analyzed);
 			Map<string, Node> empty = {};
 			if (d.type.arraySize != null) {
-				global.arraySize = self.expressions.lowerExpr(d.type.arraySize, empty, callableFlow);
+				global.arraySize = self.expressions.lowerArrayBound(d.type.arraySize, empty, callableFlow);
 			} else if (inferredArray) {
 				global.arraySize = self.expressions.arrayInitializerExtent(d.type, d.initializer);
 			} else {
@@ -1400,7 +1521,10 @@ class DeclarationLowerer {
 					}
 				}
 			}
-			if (referenced) { self.emitInterface(name, module); }
+			if (referenced) {
+				if (self.context.modularHeaders) { self.emitInterfaceDispatchers(name, module); }
+				else { self.emitInterface(name, module); }
+			}
 		}
 	}
 
@@ -1474,11 +1598,41 @@ class DeclarationLowerer {
 		}
 	}
 
-	private void emitInterface(string name, IRModule module) {
+	/// Reports whether `name` is a static interface dispatcher (`<Interface>_<method>`).
+	public bool isInterfaceDispatcherName(string name) {
+		for ifaceName in self.analyzed.interfaceTable.keys() {
+			string prefix = ifaceName + "_";
+			if (!name.startsWith(prefix)) { continue; }
+			string tail = name.substring(prefix.length, name.length - prefix.length);
+			for method in self.analyzed.interfaceMethods(ifaceName) {
+				if (method.name == tail) { return true; }
+			}
+		}
+		return false;
+	}
+
+	private void emitInterfaceTable(string name, IRModule module) {
 		if (self.analyzed.interfaceTable.get(name).genericParams().length > 0) { return; }
 		string tableName = f"__btrc_interface_{name.length}_{name}";
 		var table = IRStructDef();
 		table.name = tableName;
+		for method in self.analyzed.interfaceMethods(name) {
+			string retType = self.cTypes.lower(method.returnType);
+			var signature = IRFunctionPointerTypedef(tableName + "_" + method.name + "_fn", retType);
+			signature.paramTypes.push("void*");
+			for parameter in method.params() {
+				var lowered = self.cTypes.lowerParameter(parameter);
+				signature.paramTypes.push(lowered.cType);
+			}
+			module.functionPointerTypedefs.push(signature);
+			table.fields.push(IRStructField(signature.name, method.name));
+		}
+		if (table.fields.length > 0) { module.structDefs.push(table); }
+	}
+
+	private void emitInterfaceDispatchers(string name, IRModule module) {
+		if (self.analyzed.interfaceTable.get(name).genericParams().length > 0) { return; }
+		string tableName = f"__btrc_interface_{name.length}_{name}";
 		for method in self.analyzed.interfaceMethods(name) {
 			var dispatch = IRFunction();
 			dispatch.name = name + "_" + method.name;
@@ -1486,28 +1640,27 @@ class DeclarationLowerer {
 			dispatch.isStatic = true;
 			dispatch.archiveExport = true;
 			dispatch.params.push(IRParam(name + "*", "self"));
-			var signature = IRFunctionPointerTypedef(tableName + "_" + method.name + "_fn", dispatch.returnType);
-			signature.paramTypes.push("void*");
 			Vector<IRNode> arguments = [IRNode.variable("self")];
 			for parameter in method.params() {
 				var lowered = self.cTypes.lowerParameter(parameter);
 				dispatch.params.push(lowered);
-				signature.paramTypes.push(lowered.cType);
 				arguments.push(IRNode.variable(lowered.name));
 			}
-			module.functionPointerTypedefs.push(signature);
-			table.fields.push(IRStructField(signature.name, method.name));
 			self.context.referenceHelper("__btrc_interface_methods");
 			IRNode lookup = IRNode.call("__btrc_interface_methods", [IRNode.variable("self"), IRNode.literal("\"" + name + "\"")]);
 			string tableType = "const struct " + tableName + "*";
 			IRNode methods = IRNode.variableDeclaration(tableType, "__btrc_methods", IRNode.cast(tableType, lookup));
 			IRNode call = IRNode.indirectCall(IRNode.fieldAccess(IRNode.variable("__btrc_methods"), method.name, true), arguments);
 			dispatch.body = IRNode.block(self.functions.forwardingBody(call, dispatch.returnType, [methods]));
-			/* D11: its guard reads one effect atom per interface method. */
 			dispatch.role = "interface_dispatch";
 			self.cTypes.appendFunction(dispatch, module);
 		}
-		if (table.fields.length > 0) { module.structDefs.push(table); }
+	}
+
+	private void emitInterface(string name, IRModule module) {
+		if (self.analyzed.interfaceTable.get(name).genericParams().length > 0) { return; }
+		self.emitInterfaceTable(name, module);
+		self.emitInterfaceDispatchers(name, module);
 	}
 
 	private int emitInterfaceBindings(string emittedName, Node declaration, IRModule module) {
@@ -2275,7 +2428,7 @@ class DeclarationLowerer {
 	private IRNode lowerArrayFieldBound(Node arraySize) {
 		Map<string, Node> noVariables = {};
 		CallableFlowState callableFlow = CallableFlowState();
-		return self.expressions.lowerExpr(arraySize, noVariables, callableFlow);
+		return self.expressions.lowerArrayBound(arraySize, noVariables, callableFlow);
 	}
 
 	private Map<string, IRNode> lowerGenericArrayFieldBounds(GenInstance inst) {
@@ -2641,10 +2794,160 @@ class DeclarationLowerer {
 		self.appendEnumToStringForwardDecl(declaration, destination);
 	}
 
+	private void addErrorDefinition(Map<string, IRFunction> defs, string name, string returnType, Vector<IRParam> params, bool isRealtime) {
+		if (defs.has(name)) { return; }
+		IRFunction fn = IRFunction();
+		fn.name = name;
+		fn.returnType = returnType;
+		fn.params = params;
+		fn.body = IRNode.block([]);
+		fn.isRealtime = isRealtime;
+		defs.put(name, fn);
+	}
+
+	private bool classMethodIsRealtime(string className, string methodName) {
+		Node? m = self.analyzed.isGenericClass(className) ? self.analyzed.genericClassMethod(className, methodName) : self.analyzed.classMethod(className, methodName);
+		if (m != null) { return m.isRealtime; }
+		Node? decl = self.analyzed.classDecl(className);
+		string cur = decl != null ? DeclarationRegistry.parentName(decl) : "";
+		while (!cur.isEmpty()) {
+			Node? pm = self.analyzed.isGenericClass(cur) ? self.analyzed.genericClassMethod(cur, methodName) : self.analyzed.classMethod(cur, methodName);
+			if (pm != null) { return pm.isRealtime; }
+			Node? pdecl = self.analyzed.classDecl(cur);
+			cur = pdecl != null ? DeclarationRegistry.parentName(pdecl) : "";
+		}
+		return false;
+	}
+
+	/// Collects program-wide BTRC callable signatures for error-frame foreign-call pairing without a declarations-only lowering session.
+	public void collectProgramErrorDefinitions(Node prog, Vector<GenericClassLoweringPlan> classPlans, Vector<GenericMethodLoweringPlan> methodPlans, Map<string, IRFunction> defs) {
+		StdlibReachability? reachability = self.context.reachability;
+		for d in prog.declarations() {
+			if (self.analyzed.isNativeDeclaration(d)) { continue; }
+			if (reachability != null && d.kind != NK_STRUCT_DECL && !reachability.reaches(d)) { continue; }
+			if (d.kind == NK_FUNCTION_DECL && d.bodyNode != null && d.gpu == null) {
+				string cname = d.name == "main" ? "main" : self.semanticDeclarations.sourceFunctionSymbol(d.name);
+				string ret = self.cTypes.lower(d.returnType);
+				Vector<IRParam> params = [];
+				for p in d.params() { params.push(self.cTypes.lowerParameter(p)); }
+				self.addErrorDefinition(defs, cname, ret, params, d.isRealtime);
+			} else if (d.kind == NK_ENUM_DECL && !d.name.isEmpty()) {
+				self.addErrorDefinition(defs, d.name + "_toString", "char*", [IRParam(d.name, "value")], false);
+			} else if (d.kind == NK_RICH_ENUM_DECL) {
+				for v in d.variants() {
+					Vector<IRParam> vp = [];
+					for p in v.params() { vp.push(self.cTypes.lowerParameter(p)); }
+					self.addErrorDefinition(defs, d.name + "_" + v.name, d.name, vp, false);
+				}
+				self.addErrorDefinition(defs, d.name + "_toString", "char*", [IRParam(d.name, "value")], false);
+			} else if (d.kind == NK_CLASS_DECL && d.genericParams().length == 0 && !d.isAspect) {
+				self.addErrorDefinition(defs, d.name + "_destroy", "void", [IRParam("void*", "object")], false);
+				if (self.analyzed.classMethod(d.name, "__del__") != null) {
+					self.addErrorDefinition(defs, d.name + "___del__", "void", [IRParam(d.name + "*", "self")], false);
+				}
+				self.addErrorDefinition(defs, "__btrc_arc_visit_" + d.name, "void", [IRParam("void*", "object"), IRParam("__btrc_cycle_visit_fn", "visit"), IRParam("void*", "ctx")], false);
+				IRModule tmp = IRModule();
+				self.emitMethodForwardDecls(d, tmp);
+				string prefix = d.name + "_";
+				for proto in tmp.functionDecls {
+					string mname = proto.name.startsWith(prefix) ? proto.name.substring(prefix.length, proto.name.length - prefix.length) : "";
+					bool rt = !mname.isEmpty() && self.classMethodIsRealtime(d.name, mname);
+					self.addErrorDefinition(defs, proto.name, proto.returnType, proto.params, rt);
+				}
+			}
+		}
+		for cp in classPlans {
+			GenInstance inst = cp.instance;
+			string mangled = inst.mangled;
+			string prevInst = self.analyzed.beginInstance(GenericSpecializer.classInstanceContext(inst));
+			self.context.genericBody = true;
+			self.context.activeTypeMap = cp.substitutions;
+			self.addErrorDefinition(defs, mangled + "_destroy", "void", [IRParam("void*", "object")], false);
+			if (self.analyzed.genericClassMethod(inst.base, "__del__") != null) {
+				self.addErrorDefinition(defs, mangled + "___del__", "void", [IRParam(mangled + "*", "self")], false);
+			}
+			self.addErrorDefinition(defs, "__btrc_arc_visit_" + mangled, "void", [IRParam("void*", "object"), IRParam("__btrc_cycle_visit_fn", "visit"), IRParam("void*", "ctx")], false);
+			Vector<IRParam> ctorParams = [];
+			Node? ctor = self.analyzed.genericClassConstructor(inst.base);
+			if (ctor != null) {
+				for p in ctor.params() {
+					ctorParams.push(self.cTypes.lowerResolvedParameter(p, SemanticTypeSystem.resolveGenericType(p.type, cp.substitutions, self.analyzed), self.cTypes.lowerGeneric(p.type, cp.substitutions)));
+				}
+			}
+			Vector<IRParam> initParams = [IRParam(mangled + "*", "self")];
+			for p in ctorParams { initParams.push(self.cTypes.copyParameter(p)); }
+			self.addErrorDefinition(defs, mangled + "_init", "void", initParams, false);
+			self.addErrorDefinition(defs, mangled + "_new", mangled + "*", ctorParams, false);
+			IRModule tmp = IRModule();
+			Map<string, bool> ownDeclMethods = {};
+			Map<string, bool> ownDeclProps = {};
+			for mem in cp.declaration.members() {
+				if (mem.kind == NK_METHOD_DECL) { ownDeclMethods.put(mem.name, true); }
+				bool lowered = reachability == null || mem.kind != NK_METHOD_DECL || reachability.reachesMethod(cp.declaration, mem);
+				if (lowered && mem.kind == NK_METHOD_DECL && !mem.isConstructor && mem.name != "__del__" && mem.genericParams().length == 0 && mem.gpu == null && GenericLowerer.selects(self.analyzed, inst, "method", mem.name)) {
+					string retC = self.cTypes.lowerGeneric(mem.returnType, cp.substitutions);
+					Vector<IRParam> mp = [];
+					if (mem.access != "class") { mp.push(IRParam(mangled + "*", "self")); }
+					for pp in mem.params() { mp.push(self.cTypes.lowerResolvedParameter(pp, SemanticTypeSystem.resolveGenericType(pp.type, cp.substitutions, self.analyzed), self.cTypes.lowerGeneric(pp.type, cp.substitutions))); }
+					self.addErrorDefinition(defs, mangled + "_" + mem.name, retC, mp, mem.isRealtime);
+				} else if (mem.kind == NK_PROPERTY_DECL) {
+					ownDeclProps.put(mem.name, true);
+					self.emitGenericPropertyForwardDecls(inst, mem, cp.substitutions, tmp);
+				}
+			}
+			string par = DeclarationRegistry.parentName(cp.declaration);
+			if (!par.isEmpty() && self.analyzed.isAnyClass(par)) {
+				for e in self.analyzed.mergedMethods(par) {
+					bool inhLowered = reachability == null || reachability.reachesMethod(cp.declaration, e.sig);
+					if (inhLowered && !ownDeclMethods.has(e.name) && e.sig.genericParams().length == 0 && GenericLowerer.selects(self.analyzed, inst, "method", e.name)) {
+						string defOwner = self.analyzed.methodOwner(inst.base, e.name);
+						if (defOwner.isEmpty()) { defOwner = par; }
+						Map<string, Node> ancSubs = SemanticTypeSystem.ancestorTypeMap(self.analyzed, inst.base, inst.args, defOwner);
+						string retC = self.cTypes.lowerGeneric(e.sig.returnType, ancSubs);
+						Vector<IRParam> wp = [];
+						if (e.sig.access != "class") { wp.push(IRParam(mangled + "*", "self")); }
+						for pp in e.sig.params() { wp.push(self.cTypes.lowerResolvedParameter(pp, SemanticTypeSystem.resolveGenericType(pp.type, ancSubs, self.analyzed), self.cTypes.lowerGeneric(pp.type, ancSubs))); }
+						self.addErrorDefinition(defs, mangled + "_" + e.name, retC, wp, e.sig.isRealtime);
+					}
+				}
+				for prop in DeclarationRegistry.mergedClassProperties(self.analyzed, par) {
+					if (!ownDeclProps.has(prop.name)) {
+						string propOwner = self.analyzed.memberOwner(inst.base, prop.name);
+						if (propOwner.isEmpty()) { propOwner = par; }
+						Map<string, Node> propSubs = SemanticTypeSystem.ancestorTypeMap(self.analyzed, inst.base, inst.args, propOwner);
+						self.emitGenericPropertyForwardDecls(inst, prop, propSubs, tmp);
+					}
+				}
+			}
+			for proto in tmp.functionDecls { self.addErrorDefinition(defs, proto.name, proto.returnType, proto.params, false); }
+			self.context.genericBody = false;
+			self.context.activeTypeMap = {};
+			self.analyzed.endInstance(prevInst);
+		}
+		for mp in methodPlans {
+			MethodGenInstance minst = mp.instance;
+			string prevInst = self.analyzed.beginInstance(GenericSpecializer.methodInstanceContext(minst));
+			self.context.genericBody = true;
+			self.context.activeTypeMap = mp.substitutions;
+			string selfMangled = minst.classArgs.length > 0 ? TypeIdentity.mangleGenericType(minst.classBase, minst.classArgs) : minst.classBase;
+			string retC = self.cTypes.lowerGeneric(mp.method.returnType, mp.substitutions);
+			Vector<IRParam> mparams = [];
+			if (mp.method.access != "class") { mparams.push(IRParam(selfMangled + "*", "self")); }
+			for pp in mp.method.params() { mparams.push(self.cTypes.lowerResolvedParameter(pp, SemanticTypeSystem.resolveGenericType(pp.type, mp.substitutions, self.analyzed), self.cTypes.lowerGeneric(pp.type, mp.substitutions))); }
+			self.addErrorDefinition(defs, mp.symbol, retC, mparams, mp.method.isRealtime);
+			self.context.genericBody = false;
+			self.context.activeTypeMap = {};
+			self.analyzed.endInstance(prevInst);
+		}
+	}
+
 	public void emitForwardDecls(Node prog, IRModule m) {
 		Vector<IRFunctionDecl> functionDeclarations = [];
 		/* One typedef per record: a forward and its definition share it. */
 		Map<string, bool> forwardedRecords = {};
+		bool modular = self.context.modularHeaders;
+		StdlibReachability? fwdReach = self.context.reachability;
+		Map<string, bool> gpuTypes = (modular && fwdReach != null) ? self.gpuReferencedTypeNames(prog) : {};
 		int i = 0;
 		while (i < prog.declarations().length) {
 			Node d = prog.declarations().get(i);
@@ -2652,8 +2955,13 @@ class DeclarationLowerer {
 				i++;
 				continue;
 			}
-			StdlibReachability? reachability = self.context.reachability;
-			if (reachability != null && d.kind != NK_STRUCT_DECL && !reachability.reaches(d)) {
+			if (modular) {
+				if (self.declarationOwner(d) != self.context.ownedGroup) {
+					i++;
+					continue;
+				}
+			}
+			if (fwdReach != null && (modular || d.kind != NK_STRUCT_DECL) && !fwdReach.reaches(d) && !(modular && (d.kind == NK_STRUCT_DECL || d.kind == NK_ENUM_DECL) && gpuTypes.has(d.name))) {
 				/* An unreached stdlib declaration gets no forward or prototype
 				 * either: lowering skips it entirely. */
 				i++;
@@ -2682,7 +2990,7 @@ class DeclarationLowerer {
 				self.appendEnumToStringForwardDecl(d, functionDeclarations);
 			} else if (d.kind == NK_FUNCTION_DECL && d.gpu == null && d.bodyNode != null && d.name != "main") {
 				string ret = self.cTypes.lower(d.returnType);
-				IRFunctionDecl functionDeclaration = IRFunctionDecl(self.semanticDeclarations.sourceFunctionSymbol(d.name), ret, d.returnType != null && d.returnType.isStatic);
+				IRFunctionDecl functionDeclaration = IRFunctionDecl(self.semanticDeclarations.sourceFunctionSymbol(d.name), ret, d.returnType != null && d.returnType.isStatic && !modular);
 				int parameter = 0;
 				while (parameter < d.params().length) {
 					Node sourceParameter = d.params().get(parameter);
@@ -2695,15 +3003,17 @@ class DeclarationLowerer {
 		}
 		/* Forward declarations use the same canonical instance order as bodies.
 		 * They still precede definitions and function prototypes. */
-		GenericLowerer generics = GenericLowerer(self.analyzed);
-		for instance in generics.classInstances() {
-			m.structForwards.push(IRStructForward(instance.mangled));
+		if (!modular) {
+			GenericLowerer generics = GenericLowerer(self.analyzed);
+			for instance in generics.classInstances() {
+				m.structForwards.push(IRStructForward(instance.mangled));
+			}
+			/* Tuple struct definitions + typedefs (mirrors _emit_tuple_structs):
+             * emitted after the generic typedefs and before the deferred function
+             * forward decls, so a tuple-returning function's prototype sees the
+             * tuple's typedef. */
+			self.emitTupleStructs(prog, m);
 		}
-		/* Tuple struct definitions + typedefs (mirrors _emit_tuple_structs):
-         * emitted after the generic typedefs and before the deferred function
-         * forward decls, so a tuple-returning function's prototype sees the
-         * tuple's typedef. */
-		self.emitTupleStructs(prog, m);
 		int j = 0;
 		while (j < functionDeclarations.length) {
 			m.functionDecls.push(functionDeclarations.get(j));
@@ -2734,39 +3044,77 @@ class DeclarationLowerer {
 	public void emitTupleStructs(Node prog, IRModule m) {
 		TupleShapeScan scan = TupleShapeScan();
 		scan.varTypes = self.tupleScanGlobals();
-		int i = 0;
-		while (i < prog.declarations().length) {
-			Node d = prog.declarations().get(i);
-			if (d.kind == NK_FUNCTION_DECL) {
-				self.collectSignatureTupleTypes(d, scan);
-				scan.enterScope();
-				self.bindCallableTupleParams(d, scan);
-				self.collectTupleTypesBody(d, scan);
-				scan.leaveScope();
-			} else if (d.kind == NK_CLASS_DECL) {
-				if (d.genericParams().length == 0 && !d.isAspect) { self.collectClassTupleTypes(d, scan); }
-			} else if (d.kind == NK_INTERFACE_DECL) {
-				Vector<string> unbound = scan.bindUnbound(d.genericParams());
-				scan.enterScope();
-				self.collectTupleTypesBody(d, scan);
-				scan.leaveScope();
-				scan.unbound = unbound;
-			} else if (d.kind == NK_VAR_DECL_STMT || d.kind == NK_STRUCT_DECL || d.kind == NK_TYPEDEF_DECL || d.kind == NK_ENUM_DECL || d.kind == NK_RICH_ENUM_DECL) {
-				/* A global (static or not), struct field, typedef target,
-                 * enum value or rich-enum payload may be the only spelling of
-                 * a tuple type. */
-				scan.enterScope();
-				self.collectTupleTypesBody(d, scan);
-				scan.leaveScope();
+		bool modular = self.context.modularHeaders;
+		string fragKind = self.context.fragmentKind;
+		string fragSymbol = self.context.fragmentSymbol;
+		LoweringProgramFacts? facts = self.context.sharedFacts;
+		if (!modular || (fragKind != "class" && fragKind != "method")) {
+			int i = 0;
+			while (i < prog.declarations().length) {
+				Node d = prog.declarations().get(i);
+				if (modular) {
+					if (self.declarationOwner(d) != self.context.ownedGroup) { i = i + 1; continue; }
+					StdlibReachability? tupleReach = self.context.reachability;
+					if (tupleReach != null && !tupleReach.reaches(d)) { i = i + 1; continue; }
+				}
+				if (d.kind == NK_FUNCTION_DECL) {
+					self.collectSignatureTupleTypes(d, scan);
+					scan.enterScope();
+					self.bindCallableTupleParams(d, scan);
+					self.collectTupleTypesBody(d, scan);
+					scan.leaveScope();
+				} else if (d.kind == NK_CLASS_DECL) {
+					if (d.genericParams().length == 0 && !d.isAspect) { self.collectClassTupleTypes(d, scan); }
+				} else if (d.kind == NK_INTERFACE_DECL) {
+					Vector<string> unbound = scan.bindUnbound(d.genericParams());
+					scan.enterScope();
+					self.collectTupleTypesBody(d, scan);
+					scan.leaveScope();
+					scan.unbound = unbound;
+				} else if (d.kind == NK_VAR_DECL_STMT || d.kind == NK_STRUCT_DECL || d.kind == NK_TYPEDEF_DECL || d.kind == NK_ENUM_DECL || d.kind == NK_RICH_ENUM_DECL) {
+					/* A global (static or not), struct field, typedef target,
+	                 * enum value or rich-enum payload may be the only spelling of
+	                 * a tuple type. */
+					scan.enterScope();
+					self.collectTupleTypesBody(d, scan);
+					scan.leaveScope();
+				}
+				i = i + 1;
 			}
-			i = i + 1;
 		}
-		GenericLowerer generics = GenericLowerer(self.analyzed);
+		Vector<GenericClassLoweringPlan> classPlans = [];
+		Vector<GenericMethodLoweringPlan> methodPlans = [];
+		if (modular) {
+			if (fragKind == "class" && facts != null && facts.classPlanBySymbol.has(fragSymbol)) {
+				GenericClassLoweringPlan cp = facts.classPlanBySymbol.get(fragSymbol);
+				if (self.context.groupOfLine(cp.declaration.line) == self.context.ownedGroup) { classPlans.push(cp); }
+			} else if (fragKind == "method" && facts != null && facts.methodPlanBySymbol.has(fragSymbol)) {
+				GenericMethodLoweringPlan mp = facts.methodPlanBySymbol.get(fragSymbol);
+				if (self.context.groupOfLine(mp.method.line) == self.context.ownedGroup) { methodPlans.push(mp); }
+			} else if (fragKind.isEmpty()) {
+				Vector<GenericClassLoweringPlan> allC = (facts != null && facts.genericPlansComputed) ? facts.classPlans : GenericLowerer(self.analyzed).classPlans();
+				for cp in allC {
+					if (self.context.groupOfLine(cp.declaration.line) == self.context.ownedGroup && (self.context.shardCount <= 1 || BtrccFastDigest.instanceShard(cp.instance.mangled, self.context.shardCount) == self.context.shardIndex)) {
+						classPlans.push(cp);
+					}
+				}
+				Vector<GenericMethodLoweringPlan> allM = (facts != null && facts.genericPlansComputed) ? facts.methodPlans : GenericLowerer(self.analyzed).methodPlans();
+				for mp in allM {
+					if (self.context.groupOfLine(mp.method.line) == self.context.ownedGroup && (self.context.shardCount <= 1 || BtrccFastDigest.instanceShard(mp.symbol, self.context.shardCount) == self.context.shardIndex)) {
+						methodPlans.push(mp);
+					}
+				}
+			}
+		} else {
+			GenericLowerer generics = GenericLowerer(self.analyzed);
+			classPlans = generics.classPlans();
+			methodPlans = generics.methodPlans();
+		}
 		/* Each instance walk runs inside the analyzer's instance context, as
          * its lowering does, so inferred types see that instance's call
          * arguments. Any type parameter the substitution leaves behind stays
          * unbound. */
-		for classPlan in generics.classPlans() {
+		for classPlan in classPlans {
 			scan.substitutions = classPlan.substitutions;
 			Vector<string> unbound = scan.bindUnbound(classPlan.declaration.genericParams());
 			string previousInstance = self.analyzed.beginInstance(GenericSpecializer.classInstanceContext(classPlan.instance));
@@ -2774,7 +3122,7 @@ class DeclarationLowerer {
 			self.analyzed.endInstance(previousInstance);
 			scan.unbound = unbound;
 		}
-		for methodPlan in generics.methodPlans() {
+		for methodPlan in methodPlans {
 			scan.substitutions = methodPlan.substitutions;
 			Vector<string> parameters = [];
 			for (int index = 0; index < methodPlan.owner.genericParams().length; index++) { parameters.push(methodPlan.owner.genericParams().get(index)); }
@@ -2809,6 +3157,7 @@ class DeclarationLowerer {
 			Node tt = scan.tupleTypes.get(s);
 			IRStructDef sd = IRStructDef();
 			sd.name = mangled;
+			sd.isStructural = true;
 			int f = 0;
 			while (f < tt.genericArgs().length) {
 				Node argument = tt.genericArgs().get(f);
@@ -3907,7 +4256,7 @@ class DeclarationLowerer {
 				Map<string, Node> empty = {};
 				if (fieldType.isArray) {
 					if (fieldType.arraySize != null) {
-						global.arraySize = self.expressions.lowerExpr(fieldType.arraySize, empty, callableFlow);
+						global.arraySize = self.expressions.lowerArrayBound(fieldType.arraySize, empty, callableFlow);
 					} else if (field.initializer != null && (field.initializer.kind == NK_LIST_LITERAL || field.initializer.kind == NK_BRACE_INITIALIZER)) {
 						global.arraySize = self.expressions.arrayInitializerExtent(fieldType, field.initializer);
 					} else if (stringExtent != null) {
@@ -3955,7 +4304,7 @@ class DeclarationLowerer {
 				self.context.genericBody = true;
 				self.context.activeTypeMap = typeMap;
 			}
-			field.arraySize = self.expressions.lowerExpr(fieldType.arraySize, noVariables, callableFlow);
+			field.arraySize = self.expressions.lowerArrayBound(fieldType.arraySize, noVariables, callableFlow);
 			self.context.genericBody = savedGeneric;
 			self.context.activeTypeMap = savedTypeMap;
 		}

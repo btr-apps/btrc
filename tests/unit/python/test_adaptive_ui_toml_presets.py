@@ -451,6 +451,7 @@ def test_six_adaptive_presets_tokens_toml_and_json_compat_in_btrc(tmp_path: Path
     """Execute a comprehensive native BTRC verification program testing tokens, all 6 presets across all 7 geometries, JSON compat, TOML diagnostics, and hot-reload."""
     program = """
 import Library.Core.Collections.Vector;
+import Library.Core.Data.TOML;
 import Library.Core.Math;
 import Library.Core.Reactive.StateCell;
 import Library.System.FileSystem;
@@ -684,6 +685,34 @@ int main() {
 	if (phoneForm.resolvedColumns != 1 || phoneForm.requireRect("out").height < 44.0) { return 81; }
 	if (tabletForm.resolvedColumns != 1 || tabletForm.requireRect("out").height < 44.0) { return 82; }
 	if (laptopForm.resolvedColumns != 2 || laptopForm.requireRect("out").x <= laptopForm.requireRect("out_label").right()) { return 83; }
+
+	// Inspector buttons use the same action aliases, roles and symbols as inline widgets.
+	string header = "schema = 1\\n[layout]\\npreset = 'inspector_form'\\n";
+	string fields = "sections = [{ fields = ["
+		+ "{id='save',kind='button',title='Save',command='write',symbol='folder',primary=true},"
+		+ "{id='erase',preset='button',label='Erase',action='remove',role=' Destructive ',icon='trash'},"
+		+ "{id='help',kind='button',label='Help',on_click='show',role='subtle',icon='unavailable.symbol'},"
+		+ "{id='plain',kind='button',label='More'},"
+		+ "{id='apply',kind='button',label='Apply',role='primary'}"
+		+ "] }]";
+	var spec = UITOMLDocument.widget(TOMLDocument.parse(fields), "panel");
+	var parsed = spec.sections.get(0).fields;
+	if (parsed.get(0).icon != "folder" || parsed.get(1).icon != "trash") { return 84; }
+	if (!parsed.get(0).primary || parsed.get(1).role != "destructive" || parsed.get(2).role != "subtle") { return 85; }
+	if (parsed.get(0).actionName != "write" || parsed.get(1).actionName != "remove" || parsed.get(2).actionName != "show") { return 86; }
+	if (!parsed.get(3).role.isEmpty() || parsed.get(3).primary || parsed.get(4).role != "primary") { return 87; }
+	var actionForm = UITOMLDocument.parse(header + fields).solveLayout(ViewportMetrics(360.0, 600.0));
+	if (actionForm.requireRect("save").label != "Save" || actionForm.requireRect("help").label != "Help") { return 88; }
+	if (!actionForm.requireRect("erase").interactive || !actionForm.audit().passed) { return 89; }
+	Vector<string> invalid = ["role=7", "icon=false", "primary='yes'", "command=1"];
+	for attribute in invalid {
+		try {
+			UITOMLDocument.parse(header + "sections = [{ fields = [{kind='button'," + attribute + "}] }]", "bad.ui.toml");
+			return 101;
+		} catch (string error) {
+			if (error.indexOf("bad.ui.toml") < 0) { return 102; }
+		}
+	}
 
 	// 9. Backward compatibility: JSON UITemplate + UITemplateCache + .ui.toml auto-detect & mtime hot-reload
 	string dir = FileSystem.tempDir("btrc-ui-toml-test-");
@@ -1344,6 +1373,66 @@ int main() {
         f"StageHud335AppKit failed ({proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}"
     )
     assert proc.stdout.strip() == "STAGE_HUD_335_APPKIT_OK"
+
+
+@pytest.mark.macos_gui
+@pytest.mark.linux_gui
+def test_flow_bar_overflow_reuses_mounted_actions(tmp_path: Path) -> None:
+    """Replay native menu choices against the same mounted controls across width changes."""
+    if sys.platform not in {"darwin", "linux"}:
+        pytest.skip("runs on AppKit and Linux")
+
+    program = """
+import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Native;
+import Library.UI.Native.Menu;
+import Library.UI.Native.ViewportMetrics;
+
+int main() {
+	@state bool fast = false;
+	@state int clicks = 0;
+	@state int toggles = 0;
+	var bar = UI.flowBar()
+		.item(UIFlowBarItem("menu", "button", "Menu", 1, 88.0, true, UI.button("Menu")))
+		.item(UIFlowBarItem("fast", "toggle", "Fast", 3, 100.0, true, UI.toggle("Fast", fast, false, () => { toggles = toggles + 1; }).id("fast")))
+		.item(UIFlowBarItem("settings", "button", "Settings", 3, 100.0, true, UI.button("Settings", () => { clicks = clicks + 1; }).id("settings")));
+	var mounted = UI.mount(UI.window("Overflow", 640.0, 180.0).body(bar), false);
+	var narrow = ViewportMetrics(184.0, 180.0, 2.0, INPUT_MODALITY_POINTER);
+	var wide = ViewportMetrics(640.0, 180.0, 2.0, INPUT_MODALITY_POINTER);
+	mounted.applyViewport(narrow);
+	int controls = mounted.nativeControlCount();
+	IContainer? root = (IContainer?)mounted.rootView();
+	IButton? toggle = (IButton?)mounted.viewById("fast");
+	IButton? settings = (IButton?)mounted.viewById("settings");
+	if (root == null || toggle == null || settings == null) { return 1; }
+	IButton? more = (IButton?)root.childAt(root.childCount() - 1);
+	if (more == null || !more.isVisible() || more.accessibilityLabel() != "More actions" || toggle.isVisible() || settings.isVisible()) { return 2; }
+	if (bar.replayOverflow(MenuRecording().choose(2).choose(3)) != 1 || !fast || toggles != 1 || clicks != 0 || toggle.title() != "Fast: On") { return 3; }
+	settings.setEnabled(false);
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 0) { return 4; }
+	settings.setEnabled(true);
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 1 || clicks != 1) { return 5; }
+	mounted.applyViewport(wide);
+	if (more.isVisible() || !toggle.isVisible() || !settings.isVisible() || toggle.title() != "Fast: On") { return 6; }
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 1) { return 7; }
+	mounted.applyViewport(narrow);
+	fast = false;
+	if (bar.replayOverflow(MenuRecording().dismiss().choose(2)) != 0 || fast || toggles != 1) { return 8; }
+	if (bar.replayOverflow(MenuRecording().choose(2)) != 1 || !fast || toggles != 2 || toggle.title() != "Fast: On") { return 9; }
+	if (mounted.mountCount() != 1 || mounted.nativeControlCount() != controls) { return 10; }
+	mounted.close();
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 1) { return 11; }
+	print("FLOW_BAR_OVERFLOW_OK");
+	return 0;
+}
+"""
+    exe = _compile_and_link_host(program, tmp_path, "FlowBarOverflow")
+    env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
+    proc = subprocess.run([str(exe)], cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"FlowBarOverflow failed ({proc.returncode}): {proc.stdout} {proc.stderr}"
+    assert proc.stdout.strip() == "FLOW_BAR_OVERFLOW_OK"
 
 
 @pytest.mark.macos_gui

@@ -59,6 +59,7 @@ void printDirectives(string label, Vector<FeDirective> directives) {
 int conditionedMode(GrammarInfo grammar, string source) {
 	var cache = KeyedDirectives();
 	var scanner = FeDirectiveScanner(grammar, cache);
+	scanner.beginResolution();
 	string linux = conditioned(grammar, source, "linux");
 	string windows = conditioned(grammar, source, "windows");
 	var linuxCold = scanner.scan(linux);
@@ -66,6 +67,7 @@ int conditionedMode(GrammarInfo grammar, string source) {
 	Expect.isTrue(cache.entries.length == 2 && cache.hits == 0);
 	var linuxWarm = scanner.scan(linux);
 	var windowsWarm = scanner.scan(windows);
+	scanner.endResolution();
 	Expect.isTrue(cache.hits == 2);
 	Expect.isTrue(linuxWarm.length == linuxCold.length && windowsWarm.length == windowsCold.length);
 	printDirectives("linux", linuxWarm);
@@ -82,7 +84,17 @@ int main(int argc, char** argv) {
 	if (mode == "conditioned") { return conditionedMode(grammar, source); }
 	var cache = RememberedDirectives();
 	var scanner = FeDirectiveScanner(grammar, cache);
+	scanner.beginResolution();
 	var first = scanner.scan(source);
+	if (mode == "shift") {
+		var warm = scanner.scan(source);
+		warm.get(0).payload = "changed";
+		string shifted = "\n" + source;
+		scanner.scan(shifted);
+		printDirectives("shift", scanner.scan(shifted));
+		scanner.endResolution();
+		return 0;
+	}
 	if (mode == "malformed") {
 		Expect.isTrue(cache.stores == 0);
 		scanner.scan(source);
@@ -91,7 +103,9 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	Expect.isTrue(cache.stores == 1);
-	if (mode == "grammar") {
+	if (mode == "grammar-invalid") {
+		grammar.vocabulary.addKeyword("Math", "RETURN");
+	} else if (mode == "grammar") {
 		grammar.vocabulary.addKeyword("unusedKeyword", "UNUSED");
 	} else if (mode == "grammar-keyword-replace") {
 		grammar.vocabulary.addKeyword("return", "CHANGED");
@@ -111,6 +125,7 @@ int main(int argc, char** argv) {
 		cache.ranges = invalid;
 	}
 	var second = scanner.scan(source);
+	scanner.endResolution();
 	Expect.isTrue(first.length == second.length);
 	for (int index = 0; index < second.length; index++) {
 		var item = second.get(index);

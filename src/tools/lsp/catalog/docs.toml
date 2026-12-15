@@ -4764,12 +4764,17 @@ doc = "The platform's button."
 [[members]]
 type = "ButtonPrefab"
 name = "schema"
-doc = "`title`, `command`, `role` (normal, primary or destructive) and `symbol`."
+doc = "`title`, `command`, `role` (normal, primary, destructive or record) and `symbol`."
 
 [[members]]
 type = "ButtonPrefab"
 name = "themed"
 doc = "The drawn button."
+
+[[members]]
+type = "ButtonPresentation"
+name = "apply"
+doc = "Sets the accessible name, tooltip, title and symbol. Try the requested symbol first, then the fallback symbol. A title appears beside either. With no usable symbol, clear the old image and show the title, fallback title or accessible name, in that order."
 
 [[members]]
 type = "ButtonTypography"
@@ -6835,6 +6840,161 @@ doc = "Reports cancellation completion state for this subscription."
 type = "ClipboardSubscription"
 name = "run"
 doc = "Samples the clipboard revision on the GUI executor and re-arms polling."
+
+[[members]]
+type = "CloudFileEvent"
+name = "directory"
+doc = "True when a close or rename still refers to an existing directory."
+
+[[members]]
+type = "CloudFileEvent"
+name = "dirty"
+doc = "A close needs reconciliation if the file is unsynced or its state is unknown."
+
+[[members]]
+type = "CloudFileEvent"
+name = "fileId"
+doc = "File reference number on this volume."
+
+[[members]]
+type = "CloudFileEvent"
+name = "flags"
+doc = "Native callback flags, including the cancellation reason."
+
+[[members]]
+type = "CloudFileEvent"
+name = "identity"
+doc = "Opaque bytes recorded on the placeholder. New local files can have none."
+
+[[members]]
+type = "CloudFileEvent"
+name = "kind"
+doc = "One of the CloudFileEventKind values."
+
+[[members]]
+type = "CloudFileEvent"
+name = "length"
+doc = "Number of requested or cancelled bytes."
+
+[[members]]
+type = "CloudFileEvent"
+name = "modifiedTicks"
+doc = "Last write time in Windows FILETIME ticks on inspection or close, zero when unknown."
+
+[[members]]
+type = "CloudFileEvent"
+name = "offset"
+doc = "First requested or cancelled byte."
+
+[[members]]
+type = "CloudFileEvent"
+name = "path"
+doc = "Slash-separated path relative to the sync root. A rename carries the destination."
+
+[[members]]
+type = "CloudFileEvent"
+name = "pid"
+doc = "Originating process ID, or -1 if Windows omitted it."
+
+[[members]]
+type = "CloudFileEvent"
+name = "previousPath"
+doc = "Original relative path on a rename within the root."
+
+[[members]]
+type = "CloudFileEvent"
+name = "processPath"
+doc = "Process image path supplied by Windows, or an empty string."
+
+[[members]]
+type = "CloudFileEvent"
+name = "requestKey"
+doc = "Opaque platform request key, zero when unavailable."
+
+[[members]]
+type = "CloudFileEvent"
+name = "size"
+doc = "Logical file size in bytes."
+
+[[members]]
+type = "CloudFileEvent"
+name = "token"
+doc = "Opaque reply token for this fetch. A cancellation invalidates it."
+
+[[members]]
+type = "CloudFileEvent"
+name = "transferKey"
+doc = "Opaque key for this file transfer."
+
+[[members]]
+type = "CloudFileReader"
+name = "close"
+doc = "Releases the read handle so that new writes may proceed."
+
+[[members]]
+type = "CloudFileReader"
+name = "read"
+doc = "Reads up to amount bytes. An empty result means EOF. Read errors throw."
+
+[[members]]
+type = "CloudFileSession"
+name = "complete"
+doc = "Completes a fetch once. Zero requires all bytes to have been delivered. A nonzero status fails the remaining range. A partial cancellation invalidates the original token and reissues the unaffected ranges."
+
+[[members]]
+type = "CloudFileSession"
+name = "create"
+doc = "Adds a missing placeholder without replacing local content. Paths are relative to the root. Modification time is in Unix seconds."
+
+[[members]]
+type = "CloudFileSession"
+name = "disconnect"
+doc = "Stops callbacks and lets Windows fail outstanding reads. Leaves the root registered."
+
+[[members]]
+type = "CloudFileSession"
+name = "handle"
+doc = "A borrowed socket token for PollSet. Returns -1 after disconnect."
+
+[[members]]
+type = "CloudFileSession"
+name = "inspect"
+doc = "Returns a close-style snapshot for reconciliation after a restart. Ordinary files are dirty and have no placeholder identity. A missing or inaccessible file returns null and must be reconciled separately."
+
+[[members]]
+type = "CloudFileSession"
+name = "next"
+doc = "Returns the next event immediately, or null when the queue is empty."
+
+[[members]]
+type = "CloudFileSession"
+name = "openDirty"
+doc = "Opens a dirty close for sequential copying without hydrating missing bytes. Returns null if replaced, incomplete, open for writes or otherwise unsafe."
+
+[[members]]
+type = "CloudFileSession"
+name = "transfer"
+doc = "Supplies the next contiguous part of a fetch. Chunks must be 4096-byte aligned except for the last bytes at EOF. Returns false for stale requests."
+
+[[members]]
+type = "CloudFiles"
+name = "connect"
+doc = "Starts receiving requests. Always reconcile outstanding local edits on reconnect."
+
+[[members]]
+type = "CloudFiles"
+name = "registerRoot"
+doc = "Registers an existing private directory with an opaque stable identity. An existing matching registration is reused. Other registrations are left alone."
+
+[[members]]
+type = "CloudFiles"
+name = "supported"
+doc = "Reports whether the platform exports the required Cloud Files operations."
+
+[[members]]
+type = "CloudFiles"
+name = "validate"
+doc = "Rejects empty paths, invalid UTF-8, embedded NULs and identities outside 1 to 65,536 bytes."
 
 [[members]]
 type = "Collective"
@@ -9078,6 +9238,16 @@ doc = "Sequence number used to order delivered snapshots."
 
 [[members]]
 type = "ControlMetrics"
+name = "fit"
+doc = "Reserve a control's full measured size, including button titles and the selected value and arrow of a native pop-up. Measure after setting its contents and font. Pass a cached measurement when laying out repeatedly."
+
+[[members]]
+type = "ControlMetrics"
+name = "growth"
+doc = "Extra space needed for a compact control. Offset its origin by half this amount to keep its center fixed."
+
+[[members]]
+type = "ControlMetrics"
 name = "minimumHitTarget"
 doc = "Minimum interactive hit-target size in logical points for the current compilation target."
 
@@ -9085,6 +9255,16 @@ doc = "Minimum interactive hit-target size in logical points for the current com
 type = "ControlMetrics"
 name = "minimumHitTargetForPlatform"
 doc = "Minimum interactive hit-target size in logical points for the named platform (`\"macOS\"`, `\"Linux\"`, `\"Windows\"`, `\"iOS\"`, `\"Android\"`, or `\"Web\"`)."
+
+[[members]]
+type = "ControlMetrics"
+name = "symbolWidth"
+doc = "Width of a symbol-only action in a compact row. AppKit's suggested push button width includes optional horizontal padding. Other toolkits need their native decoration to fit within the slot."
+
+[[members]]
+type = "ControlMetrics"
+name = "target"
+doc = "Compact visual edge in logical points. Linux widgets need their full toolkit minimum. Touch and hybrid layouts also reserve the viewport's hit target. A desktop pointer layout can place small symbols inside a larger hit area."
 
 [[members]]
 type = "CoverageSummary"
@@ -10563,6 +10743,11 @@ doc = "Wraps a directory a provider opened, and counts it as open."
 
 [[members]]
 type = "DirectoryHandle"
+name = "attribute"
+doc = "Reads an extended attribute through the held directory."
+
+[[members]]
+type = "DirectoryHandle"
 name = "close"
 doc = "Closes the handle."
 
@@ -10608,8 +10793,33 @@ doc = "The path the handle was opened with."
 
 [[members]]
 type = "DirectoryHandle"
+name = "removeAttribute"
+doc = "Removes one directory attribute."
+
+[[members]]
+type = "DirectoryHandle"
+name = "setAccessedSeconds"
+doc = "Sets the directory's last access time without changing its write time."
+
+[[members]]
+type = "DirectoryHandle"
+name = "setAttribute"
+doc = "Replaces an attribute on this directory, even after a rename."
+
+[[members]]
+type = "DirectoryHandle"
+name = "setModifiedMilliseconds"
+doc = "Sets the directory's last write time without changing its access time."
+
+[[members]]
+type = "DirectoryHandle"
 name = "snapshot"
 doc = "The directory as it is now, read through the handle."
+
+[[members]]
+type = "DirectoryHandle"
+name = "storage"
+doc = "Reads the held directory's allocation, hard link count and timestamps."
 
 [[members]]
 type = "DirectoryHandleOpen"
@@ -12102,6 +12312,91 @@ name = "unpackNegated"
 doc = "Decodes a 32-byte encoding into the negation of its point, the -A that verification needs."
 
 [[members]]
+type = "EffectControl"
+name = "bounded"
+doc = "Clamps and snaps a value in preset units. Invalid numbers restore the default."
+
+[[members]]
+type = "EffectControl"
+name = "defaultValue"
+doc = "Initial stored value."
+
+[[members]]
+type = "EffectControl"
+name = "id"
+doc = "Persistent preset and automation key."
+
+[[members]]
+type = "EffectControl"
+name = "logarithmic"
+doc = "Whether knob position varies with the logarithm of the value."
+
+[[members]]
+type = "EffectControl"
+name = "mapped"
+doc = "Converts knob position to the units stored by automation and presets."
+
+[[members]]
+type = "EffectControl"
+name = "maximum"
+doc = "Highest stored value."
+
+[[members]]
+type = "EffectControl"
+name = "minimum"
+doc = "Lowest stored value."
+
+[[members]]
+type = "EffectControl"
+name = "name"
+doc = "Display label."
+
+[[members]]
+type = "EffectControl"
+name = "normalized"
+doc = "Converts a stored value to a position from zero through one."
+
+[[members]]
+type = "EffectControl"
+name = "smoothingMs"
+doc = "One-pole smoothing time constant in milliseconds."
+
+[[members]]
+type = "EffectControl"
+name = "step"
+doc = "Discrete interval in the stored units. Zero selects continuous values."
+
+[[members]]
+type = "EffectControl"
+name = "unit"
+doc = "Unit or list of numbered choices."
+
+[[members]]
+type = "EffectControls"
+name = "next"
+doc = "Advances one frame and lands exactly on the target at the end."
+
+[[members]]
+type = "EffectControls"
+name = "reset"
+doc = "Sets an initial value without a transition."
+
+[[members]]
+type = "EffectControls"
+name = "setTarget"
+doc = "Starts from the current value. Repeated target notifications leave the deadline intact. Zero frames applies the value immediately."
+
+[[members]]
+type = "EffectControls"
+name = "smooth"
+doc = "Advances a one-pole smoother. Values within rounding distance settle exactly."
+
+[[members]]
+type = "EffectControls"
+name = "smoothingPole"
+doc = "Computes the sample-rate-adjusted pole for a time constant in milliseconds. A nonpositive duration disables smoothing."
+
+[[members]]
 type = "EmbeddedWeb"
 name = "create"
 doc = "Creates a web view through the installed embedded web provider."
@@ -12917,9 +13212,44 @@ name = "writeLine"
 doc = "Writes text and then \"\\n\"."
 
 [[members]]
+type = "FileExtentResult"
+name = "Err"
+doc = "Wraps a failed search."
+
+[[members]]
+type = "FileExtentResult"
+name = "Ok"
+doc = "Wraps the offset reported by the file system."
+
+[[members]]
+type = "FileExtentResult"
+name = "error"
+doc = "Why the search failed, including `FS_NOT_FOUND` when no such extent remains."
+
+[[members]]
+type = "FileExtentResult"
+name = "offset"
+doc = "The byte offset of the extent."
+
+[[members]]
+type = "FileExtentResult"
+name = "ok"
+doc = "Whether the file system found the requested extent."
+
+[[members]]
 type = "FileHandle"
 name = "adoptNativeState"
 doc = "Wraps a file a provider opened, and counts it as open."
+
+[[members]]
+type = "FileHandle"
+name = "attribute"
+doc = "Reads an extended attribute from the held object, including a zero-length value. Windows stores these in a private extended attribute namespace with names of up to 125 UTF-8 bytes. The volume must support extended attributes."
+
+[[members]]
+type = "FileHandle"
+name = "cloneFrom"
+doc = "Replaces this writable file's contents with a copy-on-write clone of the held source. Neither name is looked up. There is no fallback to copying bytes."
 
 [[members]]
 type = "FileHandle"
@@ -12939,7 +13269,12 @@ doc = "Whether the handle is open."
 [[members]]
 type = "FileHandle"
 name = "openExact"
-doc = "Opens a regular file for reading."
+doc = "Opens an existing regular file for reading and optionally writing."
+
+[[members]]
+type = "FileHandle"
+name = "openOrCreateExact"
+doc = "Opens a regular file for reading and writing, creating it if absent. Refuses final symlinks and never truncates existing contents."
 
 [[members]]
 type = "FileHandle"
@@ -12953,13 +13288,93 @@ doc = "The path the handle was opened with."
 
 [[members]]
 type = "FileHandle"
+name = "punchHole"
+doc = "Releases storage for a range of a writable file, preserving its length. File systems can require alignment or zero the partial blocks at either end."
+
+[[members]]
+type = "FileHandle"
 name = "readAt"
 doc = "Reads up to `maximumBytes` bytes at `offset`."
 
 [[members]]
 type = "FileHandle"
+name = "releaseExclusiveLease"
+doc = "Releases the advisory lock acquired through this handle. Closing also releases it."
+
+[[members]]
+type = "FileHandle"
+name = "releaseLease"
+doc = "Releases a shared or exclusive lease. Closing also releases it."
+
+[[members]]
+type = "FileHandle"
+name = "removeAttribute"
+doc = "Removes an extended attribute from the held object."
+
+[[members]]
+type = "FileHandle"
+name = "resize"
+doc = "Changes the length in bytes through the writable handle. Returns null on success or the error."
+
+[[members]]
+type = "FileHandle"
+name = "resizeSparse"
+doc = "Resizes a writable file, requiring all newly added bytes to be holes. Existing data below the new end is preserved. Serialize writes and size changes through completion. A failed growth check attempts to restore the old length. Discard the result on error even if the length changed."
+
+[[members]]
+type = "FileHandle"
+name = "seekData"
+doc = "Finds the first data at or after a byte offset."
+
+[[members]]
+type = "FileHandle"
+name = "seekHole"
+doc = "Finds the first hole at or after a byte offset, including the implicit hole at EOF."
+
+[[members]]
+type = "FileHandle"
+name = "setAccessedSeconds"
+doc = "Sets the last access time without changing the last write time."
+
+[[members]]
+type = "FileHandle"
+name = "setAttribute"
+doc = "Creates or replaces a binary extended attribute on the held object."
+
+[[members]]
+type = "FileHandle"
+name = "setModifiedMilliseconds"
+doc = "Sets the last write time without changing the last access time."
+
+[[members]]
+type = "FileHandle"
 name = "snapshot"
 doc = "The file as it is now, read through the handle."
+
+[[members]]
+type = "FileHandle"
+name = "storage"
+doc = "Reads the held file's allocation, hard link count and timestamps."
+
+[[members]]
+type = "FileHandle"
+name = "sync"
+doc = "Flushes the held file to storage. Returns null on success or the error."
+
+[[members]]
+type = "FileHandle"
+name = "tryExclusiveLease"
+doc = "Tries once to acquire an exclusive advisory lock on the held file. Other users must take the same lock. This does not prevent an ordinary open."
+
+[[members]]
+type = "FileHandle"
+name = "trySharedLease"
+doc = "Tries once to share a reader lease. A competing exclusive lease reports FS_RESOURCE_EXHAUSTED without waiting."
+
+[[members]]
+type = "FileHandle"
+name = "writeAt"
+doc = "Writes all bytes at the given position without resolving the path. Returns null on success. An error can follow a partial write."
 
 [[members]]
 type = "FileHandleOpen"
@@ -13387,6 +13802,51 @@ name = "uid"
 doc = "The owner's user id, links followed; 0 when not found."
 
 [[members]]
+type = "FileStorage"
+name = "accessedSeconds"
+doc = "Last access in seconds since the Unix epoch."
+
+[[members]]
+type = "FileStorage"
+name = "allocatedBytes"
+doc = "Bytes allocated on the volume, including partially filled blocks."
+
+[[members]]
+type = "FileStorage"
+name = "linkCount"
+doc = "Number of hard links to the object."
+
+[[members]]
+type = "FileStorage"
+name = "modifiedMilliseconds"
+doc = "Last write in milliseconds since the Unix epoch."
+
+[[members]]
+type = "FileStorageResult"
+name = "Err"
+doc = "Wraps a failed query."
+
+[[members]]
+type = "FileStorageResult"
+name = "Ok"
+doc = "Wraps a successful query."
+
+[[members]]
+type = "FileStorageResult"
+name = "error"
+doc = "The error. Throws when the query succeeded."
+
+[[members]]
+type = "FileStorageResult"
+name = "ok"
+doc = "Whether the query succeeded."
+
+[[members]]
+type = "FileStorageResult"
+name = "value"
+doc = "The metadata. Throws when the query failed."
+
+[[members]]
 type = "FileSystem"
 name = "absolutePath"
 doc = "An absolute form of a path, canonical when the path exists."
@@ -13425,6 +13885,16 @@ doc = "Creates a private directory in the system's temporary directory that `clo
 type = "FileSystem"
 name = "exists"
 doc = "Whether something exists at the path, links followed."
+
+[[members]]
+type = "FileSystem"
+name = "freeBytes"
+doc = "Space the caller can use on the volume containing a file or directory."
+
+[[members]]
+type = "FileSystem"
+name = "hardLink"
+doc = "Gives a file a second name on the same file system."
 
 [[members]]
 type = "FileSystem"
@@ -13535,6 +14005,11 @@ doc = "A whole file as text, links followed."
 type = "FileSystem"
 name = "realPath"
 doc = "The canonical absolute path, every link, \".\" and \"..\" resolved."
+
+[[members]]
+type = "FileSystem"
+name = "removeDirectory"
+doc = "Removes only an empty directory. A final symbolic link is refused even when the path ends in a separator."
 
 [[members]]
 type = "FileSystem"
@@ -15723,6 +16198,11 @@ doc = "Queries the device for the specified optional feature."
 
 [[members]]
 type = "GPUDevice"
+name = "supportsRenderPreparation"
+doc = "Whether render state can be compiled and retired on a scheduler worker."
+
+[[members]]
+type = "GPUDevice"
 name = "totalMemory"
 doc = "Device memory in bytes; zero when the backend cannot tell."
 
@@ -16179,7 +16659,17 @@ doc = "Borrows the compiled native graphics pipeline while it remains open."
 [[members]]
 type = "GPURenderPipeline"
 name = "isOpen"
-doc = "Reports whether the resource still has its native handle."
+doc = "Reports whether the resource is pending or has its native handle."
+
+[[members]]
+type = "GPURenderPipeline"
+name = "isPrepared"
+doc = "Never waits. Resubmits a dropped request after scheduler shutdown, retries a failed compilation once and reports a persistent error once. Closing the device or pipeline prevents publication of a late result."
+
+[[members]]
+type = "GPURenderPipeline"
+name = "prepareAsync"
+doc = "Schedules a render pipeline on a device with supportsRenderPreparation(). Poll isPrepared on the owner thread before drawing. Closing abandons this request without waiting. Specialization still occurs at draw time."
 
 [[members]]
 type = "GPURenderState"
@@ -17542,9 +18032,49 @@ name = "textureFormatForDepth"
 doc = "The texture format of a depth attachment. Throws for GPU_DEPTH_NONE."
 
 [[members]]
+type = "GPUWorkerContext"
+name = "cancel"
+doc = "Drops pending work. Keep polling until the slot retires before reusing the job's resources."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "close"
+doc = "Cancels and drains the slot at teardown. May wait for a running callback."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "poll"
+doc = "Advances the operation without waiting for the CPU task or GPU."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "readback"
+doc = "Issues an asynchronous RGBA8 read into the reserved pixel pack buffer."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "result"
+doc = "The handler's return code, valid only after poll reports GPU_WORKER_READY."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "shareCurrent"
+doc = "Opens a surfaceless sibling of the current CGL, desktop EGL or direct GLX context."
+
+[[members]]
+type = "GPUWorkerContext"
+name = "submit"
+doc = "Runs a job with the shared GL context current. The job must leave it current."
+
+[[members]]
 type = "GUI"
 name = "activateApplication"
 doc = "Brings the application forward: unhides it, raises and focuses its frontmost window, and restores that window when every window is minimized. Call it when the person asked for the app, such as after a choice in its tray menu; systems refuse focus to an app the person did not just use."
+
+[[members]]
+type = "GUI"
+name = "arrangeFormControl"
+doc = "Aligns the visible edges of a text field or pop-up to a form column. The native frame may extend past the column to accommodate decoration. Other views keep their ordinary frame. Use arrange() for tight slots."
 
 [[members]]
 type = "GUI"
@@ -18355,6 +18885,11 @@ doc = "The number of uncollected worker jobs."
 type = "GalleryThumbnailContent"
 name = "prepare"
 doc = "Updates the visible rectangles and decorations for one draw."
+
+[[members]]
+type = "GalleryThumbnailContent"
+name = "readyForFormat"
+doc = "Keeps the last presented frame until this format's base layer is ready."
 
 [[members]]
 type = "GalleryThumbnailContent"
@@ -23488,6 +24023,11 @@ doc = "Source item drawn above the grid, or -1. Its slot stays in layout and hit
 
 [[members]]
 type = "ImageGrid"
+name = "matchesDevice"
+doc = "A replacement surface may reuse this grid only on the original device."
+
+[[members]]
+type = "ImageGrid"
 name = "maxScrollYFor"
 doc = "Computes the largest vertical offset for this data set and viewport."
 
@@ -23503,6 +24043,11 @@ doc = "Finds the visible item nearest the supplied screen point."
 
 [[members]]
 type = "ImageGrid"
+name = "prepareForSurface"
+doc = "Creates a gallery whose layout and hit testing can run while its Metal pipelines compile. Poll readyForSurface before recording a frame."
+
+[[members]]
+type = "ImageGrid"
 name = "prepareVisibleGrid"
 doc = "Without a micro atlas every tile names its micro cell; with one, only uploaded cells do, and the others draw the loading placeholder."
 
@@ -23515,6 +24060,11 @@ doc = "A rectangle of the viewer in viewport pixels from the top-left, as the pr
 type = "ImageGrid"
 name = "previewPipeline"
 doc = "Creates the typed preview pipeline for a device and target format."
+
+[[members]]
+type = "ImageGrid"
+name = "readyForSurface"
+doc = "Polls only the pipelines required by this frame. Resizing on the same device and format leaves pending work and ready pipelines intact."
 
 [[members]]
 type = "ImageGrid"
@@ -26343,8 +26893,78 @@ doc = "Returns the full account SID from the last message read on a Windows name
 
 [[members]]
 type = "LocalPeerCredentials"
+name = "peerUid"
+doc = "Returns the peer's effective user ID, or -1 when the kernel cannot verify it."
+
+[[members]]
+type = "LocalPeerCredentials"
 name = "peerUser"
 doc = "Reads the user id of a connected Unix-domain socket's peer."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "accept"
+doc = "Accepts a waiting connection of the same user, or returns null."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "close"
+doc = "Closes once and discards pending data. A listener removes only the socket file it created."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "connect"
+doc = "Tries to connect once without waiting. Both the socket and its parent must be private to the effective user."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "flush"
+doc = "Tries to complete a partial stream write without waiting."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "flushWithin"
+doc = "Drains a previously accepted record before close, with one deadline for all remaining writes. Returns immediately if nothing is pending."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "isOpen"
+doc = "Whether the endpoint still owns its socket."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "listen"
+doc = "Listens at an absolute socket path in a dedicated private directory. Unix sets mode 0600. Windows verifies user-only access to the socket."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "peerUid"
+doc = "Returns the effective UID of a verified Unix peer, or -1 for a listener, closed endpoint or Windows peer. Windows checks the SID at connection time."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "prepareDirectory"
+doc = "Prepares a dedicated private directory before its first endpoint opens. Creates the final directory if missing. Unix sets mode 0700 after verifying ownership. Windows requires a protected, user-only ACL."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "receive"
+doc = "Takes one complete record. An empty result means no complete record is waiting. Check isOpen to distinguish that from EOF or invalid input."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "receiveWithin"
+doc = "Waits up to the given number of milliseconds for a complete record. A timeout preserves any partial record for the next call."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "send"
+doc = "Offers one nonempty text record. False means this record was not accepted. The caller can retry on backpressure while the peer is open. A true result may leave a partial stream write for flush, wait or the next call to send or receive."
+
+[[members]]
+type = "LocalRecordChannel"
+name = "wait"
+doc = "Waits for readable data, a waiting connection or a disconnected peer. A partial frame also counts as readable. Pending writes make progress during the wait."
 
 [[members]]
 type = "LocalSession"
@@ -27260,6 +27880,21 @@ doc = "The system material that stands for `kind`."
 type = "MaterialView"
 name = "showThrough"
 doc = "Makes `view` composite with transparency, so the views beneath it, a material among them, show wherever its frame is transparent. Its renderer then clears to a transparent colour where the material should show."
+
+[[members]]
+type = "MaterialView"
+name = "toolbarAction"
+doc = "Adopts the platform's toolbar styling, preserving the action's role and state."
+
+[[members]]
+type = "MaterialView"
+name = "toolbarGroup"
+doc = "The system container used by ToolbarGroup.create()."
+
+[[members]]
+type = "MaterialView"
+name = "toolbarRow"
+doc = "An intrinsic toolbar row where the platform supports a material host."
 
 [[members]]
 type = "MaterialView"
@@ -28185,6 +28820,11 @@ doc = "Opens a port for sending."
 type = "Midi"
 name = "pendingMessages"
 doc = "How many messages an input's queue holds now."
+
+[[members]]
+type = "Midi"
+name = "receive"
+doc = "Takes the oldest message by value without waiting. An empty or null queue returns a zeroed message of kind MIDI_MESSAGE_NONE. Check the kind, since an aborted System Exclusive chunk can have length zero."
 
 [[members]]
 type = "Midi"
@@ -29943,6 +30583,11 @@ doc = "Reads the requested pair into stereo spans with a positioned file read."
 
 [[members]]
 type = "PcmFileRegion"
+name = "decodeInto"
+doc = "Decodes a waveform block without registering a playback source."
+
+[[members]]
+type = "PcmFileRegion"
 name = "decodeRaw"
 doc = "Reads the requested pair directly into caller pointers with a positioned file read."
 
@@ -29958,8 +30603,23 @@ doc = "Frames available from the first sample of the region."
 
 [[members]]
 type = "PcmFileRegion"
+name = "frames"
+doc = "Source length for an offline waveform build."
+
+[[members]]
+type = "PcmFileRegion"
+name = "isCurrent"
+doc = "Checks for a replacement, edit or removal since the region was opened."
+
+[[members]]
+type = "PcmFileRegion"
 name = "key"
 doc = "Returns a key including inode, size and nanosecond modification time."
+
+[[members]]
+type = "PcmFileRegion"
+name = "matchesPlayback"
+doc = "Checks the recording path, encoding, timeline extent and channel pair. A rewritten container can put the same samples at a new byte offset."
 
 [[members]]
 type = "PcmFileRegion"
@@ -29970,6 +30630,81 @@ doc = "Exposes this region to the cache's direct PCM path."
 type = "PcmFileRegion"
 name = "snapshot"
 doc = "File identity and revision at registration time."
+
+[[members]]
+type = "PeakCache"
+name = "close"
+doc = "Releases the mapping after the last worker read."
+
+[[members]]
+type = "PeakCache"
+name = "copyTile"
+doc = "Copies min L, max L, min R, max R. Returns the valid bucket count or zero when unavailable or corrupt. Never exposes a partial tile."
+
+[[members]]
+type = "PeakCache"
+name = "open"
+doc = "Returns null for a missing, stale or incomplete sidecar. No tile is decoded until copyTile is called."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "cancel"
+doc = "Abandon queued work without affecting the previous revision."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "framesDone"
+doc = "Number of source frames reduced so far."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "publish"
+doc = "After the last step, publish from the owner while its revision is current."
+
+[[members]]
+type = "PeakCacheBuild"
+name = "step"
+doc = "Decodes at most one pair of scratch spans. Returns true at EOF. Decode and sink errors abandon the build without replacing a sidecar."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "bucketCount"
+doc = "Valid buckets in this tile, or zero for an invalid address."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "header"
+doc = "The version and revision token."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "offset"
+doc = "Tile offsets need no index proportional to the duration. A child precedes its parent when both end on the same frame, including EOF."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "size"
+doc = "Exact file length, including the final partial tiles."
+
+[[members]]
+type = "PeakCacheLayout"
+name = "tileCount"
+doc = "Count of tiles covering the source at this level."
+
+[[members]]
+type = "PeakCacheWriter"
+name = "cancel"
+doc = "Discards only the unpublished staging file."
+
+[[members]]
+type = "PeakCacheWriter"
+name = "publish"
+doc = "Publish only a complete file for the current source revision."
+
+[[members]]
+type = "PeakCacheWriter"
+name = "writePeakTile"
+doc = "Accepts complete tiles in order and forwards each one to the preview."
 
 [[members]]
 type = "PeakPyramid"
@@ -29985,6 +30720,11 @@ doc = "Width of a bucket in source frames, or zero outside levels 0 to 6."
 type = "PeakPyramid"
 name = "push"
 doc = "Appends planar samples. Blocks may start or end inside a bucket."
+
+[[members]]
+type = "PeakPyramid"
+name = "pushStereo"
+doc = "Appends equally sized stereo decoder outputs."
 
 [[members]]
 type = "PeakPyramid"
@@ -35697,9 +36437,454 @@ name = "transportRate"
 doc = "The transport's rate."
 
 [[members]]
+type = "RealtimeCompressor"
+name = "addKey"
+doc = "Add one sidechain sample to a zeroed key. The first channel has its own filter. Further channels use the second lane in source order. An empty key represents missing data after a shorter sidechain ends."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "advance"
+doc = "Advance exactly once per frame, before applying the linked gain to any output channels. A key never enters the output mix."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "applyChannel"
+doc = "Render a channel using this frame's gain. The first lane is left and every further channel passes through the right lane in source order."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "beginBlock"
+doc = "Start a new metering interval for individual frames or an external key."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "pedal"
+doc = "Prepare a linear hard-knee pedal with independent peak detection."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "pedalControl"
+doc = "Pedal presets use integer milliseconds and thousandths."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "prepare"
+doc = "Initialize a bus with its first preset. Invalid plans leave it unchanged."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "processBlock"
+doc = "Process interleaved mono or stereo audio in place. Invalid spans leave the meter, detector and output intact."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "processChannel"
+doc = "Process one pedal channel. Inputs are bounded to four times full scale. Preserve makeup headroom for the following stage."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "processFrame"
+doc = "Process a stereo frame with its own linked key."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "reset"
+doc = "Clear all audio and metering history after a discontinuity."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "resetFollower"
+doc = "Clear one independent peak detector."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "setBypassed"
+doc = "Ramp the processed fraction. Fully dry bypass discards hidden history."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "setParams"
+doc = "Publish the next control values at a sample boundary. The envelope, optical release and filter memories remain continuous through edits."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "studio"
+doc = "Prepare linked stereo dynamics. Fast mode uses low-latency polynomial transfers. Below 18 Hz the sidechain filter is bypassed."
+
+[[members]]
+type = "RealtimeCompressor"
+name = "studioControl"
+doc = "Studio preset and automation order. The live model steps ratio and knee at the edit frame. Both models smooth the makeup in linear gain."
+
+[[members]]
+type = "RealtimeDelay"
+name = "bind"
+doc = "Start a fresh echo with the supplied sample storage. A failed bind leaves the previous voice intact."
+
+[[members]]
+type = "RealtimeDelay"
+name = "echo"
+doc = "Convert a duration to the first whole sample at or after it. Zero milliseconds selects one sample, avoiding instantaneous feedback."
+
+[[members]]
+type = "RealtimeDelay"
+name = "processBlock"
+doc = "Process an in-place mono or stereo interleaved block. Invalid shapes return false without advancing the state. Mono feeds both planes."
+
+[[members]]
+type = "RealtimeDelay"
+name = "processFrame"
+doc = "Process a stereo frame. The feedback storage is bounded to +/-4. A fully bypassed voice returns the sanitized input unchanged."
+
+[[members]]
+type = "RealtimeDelay"
+name = "requiredFrames"
+doc = "Minimum number of samples per channel, including interpolation margin. Zero indicates invalid parameters. Reserve for the longest automated time."
+
+[[members]]
+type = "RealtimeDelay"
+name = "reset"
+doc = "Discard the tail and settle control ramps at their targets."
+
+[[members]]
+type = "RealtimeDelay"
+name = "setBypassed"
+doc = "Fade to exact dry and discard the hidden tail. To retain spillover, process zero input instead of bypassing the voice."
+
+[[members]]
+type = "RealtimeDelay"
+name = "setParams"
+doc = "Apply an event before the next sample. Positive ramp lengths glide the tap with linear interpolation and move both channels together. Excessive times or invalid gains leave the voice untouched."
+
+[[members]]
+type = "RealtimeDrive"
+name = "ampControl"
+doc = "Amp controls in their persistent index order."
+
+[[members]]
+type = "RealtimeDrive"
+name = "ampParams"
+doc = "Builds amp parameters from normalized tone, gain in dB and wet fraction. Models 3 to 6 are clean, crunch, high-gain and bass neural amps."
+
+[[members]]
+type = "RealtimeDrive"
+name = "ampShape"
+doc = "Stateless amp models 0 to 2. Neural models require the prepared weights."
+
+[[members]]
+type = "RealtimeDrive"
+name = "guitarParams"
+doc = "Builds cubic pedal parameters. Drive and level are linear multipliers, tone and mix are fractions. The model changes both voicing and clipping."
+
+[[members]]
+type = "RealtimeDrive"
+name = "prepare"
+doc = "Initializes caller-owned state before the first frame. No fade is needed."
+
+[[members]]
+type = "RealtimeDrive"
+name = "processBlock"
+doc = "Processes mono or interleaved stereo in place. Split at automation boundaries to change parameters on an exact sample. An invalid request returns false without changing the buffer or state."
+
+[[members]]
+type = "RealtimeDrive"
+name = "processExtraChannel"
+doc = "Processes an additional sample of the current frame through the right channel's history, without advancing automation. For hosts that fold additional channels through the same filter, call after `processFrame`."
+
+[[members]]
+type = "RealtimeDrive"
+name = "processFrame"
+doc = "Advances exactly one stereo frame. Feed silence to render the filter tail."
+
+[[members]]
+type = "RealtimeDrive"
+name = "processGuitarChannel"
+doc = "Processes one pedal channel with already prepared coefficients. Keep one zero-initialized `DriveChannel` per input and per independent pedal."
+
+[[members]]
+type = "RealtimeDrive"
+name = "reset"
+doc = "Clears all audible histories after a seek. Keeps the newest requested parameters and bypass setting, with no pending transitions."
+
+[[members]]
+type = "RealtimeDrive"
+name = "setBypassed"
+doc = "Ramps to the original signal or back to the effect, starting from the current blend even when a previous fade is reversed. Full bypass clears filter history once and skips further processing."
+
+[[members]]
+type = "RealtimeDrive"
+name = "setParams"
+doc = "Applies automation before the next frame. Continuous controls follow their smoothing pole. At zero frames, changing the amp model or cabinet keeps the live filter and oversampler histories. Supply a positive frame count to crossfade presets with independent histories. During a fade only the most recent queued preset is kept."
+
+[[members]]
+type = "RealtimeEq"
+name = "advance"
+doc = "Advance once before filtering the channels of one frame. Return the wet fraction, or zero when both channels should pass through."
+
+[[members]]
+type = "RealtimeEq"
+name = "filterChannel"
+doc = "Apply one band in a cascade. Call advance() once per frame. Offline bands clamp each input. Live bands retain intermediate headroom and can defer flushing settled histories to the last frame."
+
+[[members]]
+type = "RealtimeEq"
+name = "pedal"
+doc = "Two parallel crossovers at 250 and 2500 Hz. Settled plans use the authored gains directly. Optional automation glides in linear gain."
+
+[[members]]
+type = "RealtimeEq"
+name = "pedalChannel"
+doc = "Apply the parallel crossovers with an immutable pedal plan. A caller with fixed settings only needs two floats of history per channel. Pass the finite output from the preceding stage."
+
+[[members]]
+type = "RealtimeEq"
+name = "pedalControl"
+doc = "Pedal presets store integer millidecibels, including the neutral zero."
+
+[[members]]
+type = "RealtimeEq"
+name = "prepare"
+doc = "Install a prepared plan. Invalid plans leave the current state intact."
+
+[[members]]
+type = "RealtimeEq"
+name = "processBlock"
+doc = "Process an interleaved block in place. Mirror mono into both histories."
+
+[[members]]
+type = "RealtimeEq"
+name = "processFrame"
+doc = "Process one stereo frame. Feed zeroes to let the response decay."
+
+[[members]]
+type = "RealtimeEq"
+name = "reset"
+doc = "Clear both channels after a seek. Keep the intended bypass position."
+
+[[members]]
+type = "RealtimeEq"
+name = "setBypassed"
+doc = "Fade to dry or back to the band. Clear the integrators at full bypass."
+
+[[members]]
+type = "RealtimeEq"
+name = "setParams"
+doc = "Change targets before the next sample. Re-prepare to change models."
+
+[[members]]
+type = "RealtimeEq"
+name = "studio"
+doc = "Prepare a low pass, high pass, bell or shelf in Hz, Q and dB. Bell bandwidth compensation is limited near Nyquist. A disabled band glides to a unity mix with the same pole as other edits."
+
+[[members]]
+type = "RealtimeEq"
+name = "studioControl"
+doc = "Preset order is independent of the order in which bands process audio."
+
+[[members]]
 type = "RealtimeFrameRate"
 name = "framesPerSecond"
 doc = "The rate."
+
+[[members]]
+type = "RealtimeGate"
+name = "beginBlock"
+doc = "Start a new metering interval for frame or sidechain processing."
+
+[[members]]
+type = "RealtimeGate"
+name = "levelDb"
+doc = "Convert an amplitude to decibels with the studio silence floor."
+
+[[members]]
+type = "RealtimeGate"
+name = "nextGain"
+doc = "Advance once for an external peak and apply the returned linear gain to every linked channel. Supply zero after the key ends."
+
+[[members]]
+type = "RealtimeGate"
+name = "pedal"
+doc = "Linear peak gate. The lower threshold is half the upper threshold, with a 60 ms hold and a 2 ms opening ramp. Detector times below one millisecond use one millisecond."
+
+[[members]]
+type = "RealtimeGate"
+name = "prepare"
+doc = "Install a plan and reset all history. Invalid plans leave the voice intact."
+
+[[members]]
+type = "RealtimeGate"
+name = "processBlock"
+doc = "Gate an interleaved mono or stereo block in place. Each call starts a new peak reduction interval. Invalid spans leave all history intact."
+
+[[members]]
+type = "RealtimeGate"
+name = "processChannel"
+doc = "Process an independent channel with an immutable plan and no meter. Use a separate follower for each channel that must open independently."
+
+[[members]]
+type = "RealtimeGate"
+name = "processFrame"
+doc = "Link the stereo detector to the louder input. An optional nonnegative key replaces the internal peak without entering the audio output."
+
+[[members]]
+type = "RealtimeGate"
+name = "reset"
+doc = "Clear envelope, latch and meter on a seek without changing bypass."
+
+[[members]]
+type = "RealtimeGate"
+name = "resetFollower"
+doc = "Clear a compact channel. A zero-initialized follower starts ready for a linear gate. Pass its plan when resetting a decibel detector."
+
+[[members]]
+type = "RealtimeGate"
+name = "setBypassed"
+doc = "Fade to dry or back to gated audio. Full bypass discards hidden history."
+
+[[members]]
+type = "RealtimeGate"
+name = "setParams"
+doc = "Apply an edit before the next sample, retaining the detector and hold. Re-prepare to switch between linear and decibel threshold units."
+
+[[members]]
+type = "RealtimeGate"
+name = "studio"
+doc = "Linked peak gate in dB. The detector rises immediately and falls over 12 ms. The live setting uses polynomial level conversion."
+
+[[members]]
+type = "RealtimeGate"
+name = "studioControl"
+doc = "Controls in studio preset order. The floor glides in linear gain."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "beginBlock"
+doc = "Start a new interval for gain-reduction metering. Audio history is continuous."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "pedal"
+doc = "Prepare the pedal. A zero release setting selects the 1 ms minimum."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "pedalControl"
+doc = "Pedal presets store integer thousandths and whole milliseconds."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "prepare"
+doc = "Initialize a linked bus at its preset values. Invalid plans leave it untouched."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "processBlock"
+doc = "Limit interleaved mono or stereo audio in place. The block defines one meter interval. Invalid spans leave state and audio unchanged."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "processChannel"
+doc = "Attack immediately. Hold the reduced gain while input exceeds the ceiling, including when the next peak would need less attenuation."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "processFrame"
+doc = "Process a stereo frame and return audio from 64 frames earlier. Pass the same sample twice for mono."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "reductionDb"
+doc = "Largest attenuation since beginBlock, reported as positive dB."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "reset"
+doc = "Discard delay, sidechain and envelope memories after a seek or reset. Keep the last control targets and bypass choice."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "resetFollower"
+doc = "Restore a pedal channel to unity without changing its parameters."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "setBypassed"
+doc = "Crossfade to delayed dry audio. Keep detection running so re-entry always sees the peaks currently in the lookahead buffer."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "setParams"
+doc = "Publish new controls at a frame boundary without changing the delay or envelope."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "studio"
+doc = "Prepare linear studio targets. Ceiling and input drive glide in linear gain. The release time changes at the edit frame."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "studioControl"
+doc = "Studio parameters in preset and automation order."
+
+[[members]]
+type = "RealtimeLimiter"
+name = "truePeak"
+doc = "Advance a meter by one sample. The two measured endpoints straddle three interpolated phases on the interval from n-6 to n-5."
+
+[[members]]
+type = "RealtimeModulation"
+name = "bind"
+doc = "Borrow two disjoint planes of equal length. They must remain live until processing ends. Invalid bindings leave the old voice intact."
+
+[[members]]
+type = "RealtimeModulation"
+name = "pedalFlanger"
+doc = "Prepare an opposing sweep with a rounded 1 ms base plus one frame and up to 4 ms of travel. Feedback reaches 0.9 at 1000 per mille."
+
+[[members]]
+type = "RealtimeModulation"
+name = "processBlock"
+doc = "Render interleaved audio in place. Mono feeds both taps and returns the left output. The block must not overlap the delay planes."
+
+[[members]]
+type = "RealtimeModulation"
+name = "processFrame"
+doc = "Render both channels and advance the oscillator and delay exactly once."
+
+[[members]]
+type = "RealtimeModulation"
+name = "requiredFrames"
+doc = "Minimum capacity of each plane. Studio reserves the whole sweep for automation. Pedal reserves the prepared depth. Invalid plans return zero."
+
+[[members]]
+type = "RealtimeModulation"
+name = "reset"
+doc = "Invalidate the tail in constant time and restart the oscillator at zero."
+
+[[members]]
+type = "RealtimeModulation"
+name = "setBypassed"
+doc = "Fade to dry or back into the effect. Full bypass discards hidden audio."
+
+[[members]]
+type = "RealtimeModulation"
+name = "setParams"
+doc = "Studio modes share phase and control history. Phaser freezes the ring, and delay modes freeze the all-pass histories. Rebind to switch between pedal and studio or to supply a larger storage allocation."
+
+[[members]]
+type = "RealtimeModulation"
+name = "studio"
+doc = "Prepare three-voice chorus (0), cubic flanger (1) or four-stage phaser (2). The fast path uses the live studio phase and gain math. A nonzero host limit caps the longest delay in frames."
+
+[[members]]
+type = "RealtimeModulation"
+name = "studioControl"
+doc = "Studio modulation controls in preset order. Mode 1 selects the flanger."
+
+[[members]]
+type = "RealtimeModulation"
+name = "studioFlanger"
+doc = "Prepare a 0.8 to 6.3 ms cubic sweep. A nonzero host limit caps both taps in frames. Depth, feedback and mix track edits over 12 ms."
 
 [[members]]
 type = "RealtimePlaybackLoop"
@@ -35740,6 +36925,81 @@ doc = "The volume in thousandths."
 type = "RealtimePlaybackVolume"
 name = "unity"
 doc = "The clip's own level."
+
+[[members]]
+type = "RealtimeReverb"
+name = "ambience"
+doc = "Prepare compact stereo ambience. The two pairs of allpasses cross-feed the input, and one quadrature oscillator moves the eight linear taps."
+
+[[members]]
+type = "RealtimeReverb"
+name = "ambienceControl"
+doc = "Compact ambience controls. Presets use normalized room, damping and mix."
+
+[[members]]
+type = "RealtimeReverb"
+name = "bind"
+doc = "Attach an exclusive preallocated slice. A failed bind leaves the old state untouched. The memory need not be zeroed."
+
+[[members]]
+type = "RealtimeReverb"
+name = "fromParams"
+doc = "Use the same coefficient packer, delay layout and stereo output taps as IDSP.fdnReverbBatch. No batch jobs run in the audio callback."
+
+[[members]]
+type = "RealtimeReverb"
+name = "processBlock"
+doc = "Process mono or stereo interleaved samples in place. A mono channel feeds both sides of the tank and receives the left return, as in IDSP."
+
+[[members]]
+type = "RealtimeReverb"
+name = "processFrame"
+doc = "Render one stereo pair. Feed silence to let a released voice decay."
+
+[[members]]
+type = "RealtimeReverb"
+name = "requiredSamples"
+doc = "Required ring capacity in floats. Zero indicates a malformed layout."
+
+[[members]]
+type = "RealtimeReverb"
+name = "reset"
+doc = "Drop history in constant time. Delay reads remain silent until the corresponding positions have been overwritten in this generation."
+
+[[members]]
+type = "RealtimeReverb"
+name = "setBypassed"
+doc = "Reach exact dry at the requested frame and discard any hidden tail. For spillover, render zero input through processFrame instead."
+
+[[members]]
+type = "RealtimeReverb"
+name = "setMix"
+doc = "Automate wet level without interrupting the tail."
+
+[[members]]
+type = "RealtimeReverb"
+name = "setParams"
+doc = "Apply coefficients at a sample boundary. A change in tank geometry fades to dry, replaces the delay layout, then fades in. Each leg takes fadeFrames. The latest pending preset wins."
+
+[[members]]
+type = "RealtimeReverb"
+name = "studio"
+doc = "Prepare a stereo hall, plate or room with independent oscillators, a high-pass in each feedback loop and cubic interpolation. Hosts with fixed rings may limit each delay in samples. Zero leaves the corresponding duration sample-rate invariant."
+
+[[members]]
+type = "RealtimeReverb"
+name = "studioControl"
+doc = "Six studio controls in saved parameter order. Hosts that offer convolution supply the impulse response for mode 3 and interpret its preset index."
+
+[[members]]
+type = "RealtimeReverb"
+name = "studioFrequency"
+doc = "Frequency of a studio delay-line oscillator in Hz. Invalid lines return zero."
+
+[[members]]
+type = "RealtimeReverbProcessor"
+name = "view"
+doc = "Borrow the state from a prepared owner."
 
 [[members]]
 type = "RealtimeTaskGraph"
@@ -39499,7 +40759,7 @@ doc = "Clears the search text, hides the clear button, cancels pending debounce 
 [[members]]
 type = "SearchField"
 name = "clearButton"
-doc = "Returns the overlay clear `IButton`."
+doc = "Requests a separately configurable clear button in place of any built-in cancel affordance. Use clear() to clear without restyling."
 
 [[members]]
 type = "SearchField"
@@ -39513,8 +40773,23 @@ doc = "Delivers a scheduled debounced query if `token` is still current."
 
 [[members]]
 type = "SearchField"
+name = "fittingHeight"
+doc = "Returns the height required by the platform editor and its hit target."
+
+[[members]]
+type = "SearchField"
+name = "fittingWidth"
+doc = "Returns the editor's measured width with enough room to type and clear."
+
+[[members]]
+type = "SearchField"
 name = "focus"
 doc = "Requests keyboard focus for the embedded text field."
+
+[[members]]
+type = "SearchField"
+name = "handleClear"
+doc = "Accepts the editor's clear action without replacing a newer live draft."
 
 [[members]]
 type = "SearchField"
@@ -39540,6 +40815,11 @@ doc = "Reports whether the clear button is currently visible."
 type = "SearchField"
 name = "layout"
 doc = "Arranges the search bar's children inside a `(width, height)` box in logical points."
+
+[[members]]
+type = "SearchField"
+name = "minimumWidth"
+doc = "Reserves one target each for the search and clear affordances, plus three targets of editable text. Safe to use before GUI initialization."
 
 [[members]]
 type = "SearchField"
@@ -39594,7 +40874,7 @@ doc = "Immediately submits the current query, cancelling any pending debounce ti
 [[members]]
 type = "SearchField"
 name = "textField"
-doc = "Returns the underlying borderless native `ITextField`."
+doc = "Returns the underlying native `ITextField`."
 
 [[members]]
 type = "SearchFieldClearAdapter"
@@ -42537,9 +43817,39 @@ name = "read"
 doc = "Every command's state."
 
 [[members]]
+type = "StereoDelayLines"
+name = "bind"
+doc = "Attach two separate planes with equal capacity. No clearing is necessary. Invalid storage leaves an existing binding intact."
+
+[[members]]
+type = "StereoDelayLines"
+name = "cubic"
+doc = "Independent four-point Catmull-Rom reads in [2, capacity - 2]. Repeated calls can share one ring across multiple modulation voices."
+
+[[members]]
+type = "StereoDelayLines"
+name = "linear"
+doc = "Independent linear reads in [1, capacity). Each interpolation point outside the live window contributes zero."
+
+[[members]]
+type = "StereoDelayLines"
+name = "read"
+doc = "Read a stereo pair from one to capacity frames ago."
+
+[[members]]
+type = "StereoDelayLines"
+name = "reset"
+doc = "Invalidate all history in constant time, including after a transport seek."
+
+[[members]]
+type = "StereoDelayLines"
+name = "write"
+doc = "Append one frame to both planes. Nonfinite samples and magnitudes below 1e-20 become zero."
+
+[[members]]
 type = "StreamingCache"
 name = "close"
-doc = "Joins the workers and frees the cache. Stop all audio callbacks first."
+doc = "Joins the workers and frees the cache. Finish all edits and stop audio callbacks first."
 
 [[members]]
 type = "StreamingCache"
@@ -42560,6 +43870,11 @@ doc = "Opens one arrangement in this cache."
 type = "StreamingCache"
 name = "pcmSource"
 doc = "Registers a PCM region by file identity, format and selected channels."
+
+[[members]]
+type = "StreamingCache"
+name = "playbackSource"
+doc = "Follow compatible replacements on the I/O lane during playback. Keep the immutable PCM region for revision-specific waveform sidecars."
 
 [[members]]
 type = "StreamingCache"
@@ -42693,6 +44008,11 @@ doc = "Whether all stems were registered."
 
 [[members]]
 type = "StreamingCoordinator"
+name = "blockFrames"
+doc = "The immutable block width selected when the cache was opened."
+
+[[members]]
+type = "StreamingCoordinator"
 name = "cache"
 doc = "Native storage, or null once all workers have stopped."
 
@@ -42733,6 +44053,16 @@ doc = "Collects completions and schedules missing blocks until shutdown."
 
 [[members]]
 type = "StreamingDecoderSlot"
+name = "checkPlayback"
+doc = "Serializes a background revision check with source reads."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "checking"
+doc = "A file check is already queued or running."
+
+[[members]]
+type = "StreamingDecoderSlot"
 name = "decode"
 doc = "Serializes access to this decoder without holding the planner lock."
 
@@ -42753,8 +44083,33 @@ doc = "Lets the next registration reuse this slot after the last job."
 
 [[members]]
 type = "StreamingDecoderSlot"
+name = "isCurrent"
+doc = "Inspect the file outside the decoder lock. Custom decoders use the registration key to identify the current revision."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "nextCheck"
+doc = "Next background file check, in monotonic milliseconds."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "playback"
+doc = "Optional playback-only revision policy."
+
+[[members]]
+type = "StreamingDecoderSlot"
 name = "references"
 doc = "Live registrations plus queued or running jobs."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "registrations"
+doc = "Number of open registrations, excluding scheduled work."
+
+[[members]]
+type = "StreamingGroup"
+name = "addClipWindow"
+doc = "Registers the audible interval [start, end) of a trimmed clip. Its source offset is measured at clipStart, which may precede song zero. A fractional advance can touch one more sample on either side of a block boundary. Schedule both possible blocks without expanding the time window or losing a fractional frame when the window starts."
 
 [[members]]
 type = "StreamingGroup"
@@ -42769,7 +44124,17 @@ doc = "Places a source range on the timeline. The length is in song frames."
 [[members]]
 type = "StreamingGroup"
 name = "beginSpans"
-doc = "Begins a new arrangement without affecting current playback."
+doc = "Begins a new arrangement without affecting current playback. A prepared group returns false while its previous edit is pending."
+
+[[members]]
+type = "StreamingGroup"
+name = "canBeginSpans"
+doc = "Tests readiness without claiming a bank. Always claim with tryBeginSpans before changing the arrangement."
+
+[[members]]
+type = "StreamingGroup"
+name = "cancelSpans"
+doc = "Returns a claimed bank to the planner without replacing its active spans."
 
 [[members]]
 type = "StreamingGroup"
@@ -42808,6 +44173,16 @@ doc = "Creates a reader independent of arrangement edits."
 
 [[members]]
 type = "StreamingGroup"
+name = "requestPrefetch"
+doc = "Requests [start, end) for an interactive seek without waiting or moving the playback cursor. The latest accepted request replaces the earlier one. The planner releases it once ready or played past. An empty range cancels it. Keep the group open during publication. Returns false for an invalid range, a closed group or a concurrent publisher."
+
+[[members]]
+type = "StreamingGroup"
+name = "reserveSpans"
+doc = "Grows a prepared group's banks on the control thread without changing its readers or active arrangement. Returns false during an edit."
+
+[[members]]
+type = "StreamingGroup"
 name = "setWindow"
 doc = "Changes the duration of read-ahead and retained audio."
 
@@ -42815,6 +44190,26 @@ doc = "Changes the duration of read-ahead and retained audio."
 type = "StreamingGroup"
 name = "telemetry"
 doc = "Reads the current counters without blocking the worker threads."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryAddClipWindow"
+doc = "Adds a trimmed clip to the claimed bank without blocking or growing it."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryAddSpan"
+doc = "Adds one span to a claimed bank. Keep the registration open through this call. A rejected span invalidates the whole edit."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryBeginSpans"
+doc = "Claims a preallocated bank for a single editor without waiting. Returns false without changing state if busy or no capacity was reserved. Keep the group open through this call. Only the editor calls add, commit and cancel. Finish every claimed edit, including when the group was closed meanwhile."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryCommitSpans"
+doc = "Publishes the complete bank for adoption on the next planner pass. An unsuccessful commit also releases the editor's claim."
 
 [[members]]
 type = "StreamingGroup"
@@ -42837,9 +44232,29 @@ name = "rate"
 doc = "Timeline frames per second."
 
 [[members]]
+type = "StreamingGroupOptions"
+name = "spanCapacity"
+doc = "Reserve two banks for nonblocking edits. A fractional clip may need two spans. Zero keeps the synchronous, growable arrangement."
+
+[[members]]
 type = "StreamingGroups"
 name = "setPlayhead"
 doc = "Publishes the frame and signed playback speed once per period."
+
+[[members]]
+type = "StreamingPcmPlayback"
+name = "detach"
+doc = "Releases the native handle under the planner gate before retirement."
+
+[[members]]
+type = "StreamingPcmPlayback"
+name = "region"
+doc = "Reparse at most once per retry interval, independent of the number of missing blocks. A wrong layout stays offline until the next replacement."
+
+[[members]]
+type = "StreamingPcmPlayback"
+name = "validate"
+doc = "Retire a changed revision even when every requested block was resident."
 
 [[members]]
 type = "StreamingReader"
@@ -42888,6 +44303,11 @@ doc = "Copies the resident prefix into stereo spans and clears the rest."
 
 [[members]]
 type = "StreamingReaders"
+name = "readRange"
+doc = "Reads the common length of two mixer spans. Preroll and frames past the end are silent. A missing block silences only its own samples so a resident block later in the same callback still plays."
+
+[[members]]
+type = "StreamingReaders"
 name = "scale"
 doc = "Converts a frame number between sample rates without floating-point rounding. Saturates on overflow and returns zero for invalid rates."
 
@@ -42925,6 +44345,16 @@ doc = "Length in source frames."
 type = "StreamingSource"
 name = "invalidate"
 doc = "Releases all blocks and rejects old decodes still in flight."
+
+[[members]]
+type = "StreamingSource"
+name = "isCurrent"
+doc = "Checks the registration and, for PCM, the underlying file revision."
+
+[[members]]
+type = "StreamingSource"
+name = "key"
+doc = "Identity supplied at registration, including the revision for a PCM region."
 
 [[members]]
 type = "StreamingSource"
@@ -43228,6 +44658,16 @@ doc = "Whether `left` sorts before `right` in byte order."
 
 [[members]]
 type = "Strings"
+name = "parseInt64"
+doc = "Parses a complete signed 64-bit decimal on every target."
+
+[[members]]
+type = "Strings"
+name = "parseUInt64"
+doc = "Parses a complete unsigned 64-bit decimal on every target."
+
+[[members]]
+type = "Strings"
 name = "repeat"
 doc = "Repeats the text `count` times. Null text or a nonpositive count gives an empty string."
 
@@ -43250,6 +44690,76 @@ doc = "Splits a string at every occurrence of a delimiter."
 type = "Strings"
 name = "toInt"
 doc = "Parses a decimal integer from the start of a string, stopping at the first byte that is not a digit."
+
+[[members]]
+type = "StudioDelay"
+name = "bind"
+doc = "Supply two independent planes with room for the longest tap plus two interpolation samples. Invalid storage leaves the old voice intact."
+
+[[members]]
+type = "StudioDelay"
+name = "control"
+doc = "Controls in stable preset order. The host resolves tempo divisions."
+
+[[members]]
+type = "StudioDelay"
+name = "prepare"
+doc = "Compute the four one-pole filters and two smoothing poles outside the callback. A zero smoothing time selects immediate changes."
+
+[[members]]
+type = "StudioDelay"
+name = "processBlock"
+doc = "Render interleaved audio in place. Mono feeds both channels and returns the left output. Use processFrame for an external sidechain."
+
+[[members]]
+type = "StudioDelay"
+name = "processFrame"
+doc = "Render one sample pair. A negative detector level uses the stereo input peak. Supply zero after the end of a shorter external sidechain."
+
+[[members]]
+type = "StudioDelay"
+name = "reset"
+doc = "Discard the tail and both filters in constant time after a seek."
+
+[[members]]
+type = "StudioDelay"
+name = "setBypassed"
+doc = "Ramp to dry or back into the return. Full bypass discards hidden audio."
+
+[[members]]
+type = "StudioDelay"
+name = "setParams"
+doc = "Change the targets without discarding the ring or restarting a glide."
+
+[[members]]
+type = "StudioReverb"
+name = "bind"
+doc = "Borrow one pool slice in floats, ordered as two pre-delay planes, four left then four right diffuser rings, and eight feedback lines. Pre-delay and feedback capacities must be powers of two. Prepare the tank with setParams before rendering a wet signal."
+
+[[members]]
+type = "StudioReverb"
+name = "preDelay"
+doc = "Advance only the stereo pre-delay, including at zero delay. A convolution path can share its history without ticking the tank."
+
+[[members]]
+type = "StudioReverb"
+name = "processBlock"
+doc = "Render an interleaved mono or stereo block in place. Split at parameter edits. Block motion follows this exact block duration."
+
+[[members]]
+type = "StudioReverb"
+name = "processWet"
+doc = "Return an unmixed stereo frame, including pre-delay. Use this for sample-clock rendering with host automation and tail metering."
+
+[[members]]
+type = "StudioReverb"
+name = "reset"
+doc = "Reset all clocks and invalidate the previous contents in constant time. Keep the ring binding, control targets and motion mode."
+
+[[members]]
+type = "StudioReverb"
+name = "setParams"
+doc = "Install a prepared studio preset. No state changes on failure. Fixed rings keep their history across edits to the sample rate or topology."
 
 [[members]]
 type = "Surface"
@@ -48128,6 +49638,11 @@ doc = "The color of a cell with nothing resident, RGBA 0 to 1."
 
 [[members]]
 type = "ThumbnailGrid"
+name = "readyForFormat"
+doc = "Polls the pipeline without drawing or waiting for an outstanding compile."
+
+[[members]]
+type = "ThumbnailGrid"
 name = "residentAspect"
 doc = "Width over height of a resident thumbnail, or zero for a placeholder."
 
@@ -48745,6 +50260,106 @@ doc = "Which of the toolbar's events this is."
 type = "ToolbarEvent"
 name = "text"
 doc = "For a search item, its text now."
+
+[[members]]
+type = "ToolbarGroup"
+name = "add"
+doc = "Attaches an existing action with its localized accessible name. Its title, symbol, tooltip, role, selection and callback stay intact. Only call setSelected on controls that should toggle."
+
+[[members]]
+type = "ToolbarGroup"
+name = "addContent"
+doc = "Mounts a prefab's content without replacing its reactive labels or callbacks."
+
+[[members]]
+type = "ToolbarGroup"
+name = "append"
+doc = "Adds an existing action with a fixed width chosen by its owner."
+
+[[members]]
+type = "ToolbarGroup"
+name = "appendAction"
+doc = "Creates a measured, momentary action with a scoped callback. Use setSelected only for toggles. A visible title is independent of the accessible label. Pass reserveTitle for the widest alternate title."
+
+[[members]]
+type = "ToolbarGroup"
+name = "appendButton"
+doc = "Adds a prebound button without changing its role, selection or callback. Try symbol, then fallbackSymbol. When neither is available, show title, fallbackTitle or the accessible label, in that order."
+
+[[members]]
+type = "ToolbarGroup"
+name = "arrange"
+doc = "Positions the group at x, keeping the buttons at y with their full height. Pass the complete group width returned by width()."
+
+[[members]]
+type = "ToolbarGroup"
+name = "buttonX"
+doc = "Left edge of the button in the group's parent coordinates."
+
+[[members]]
+type = "ToolbarGroup"
+name = "create"
+doc = "Creates a group with manual frames. Arrange its buttons in local coordinates."
+
+[[members]]
+type = "ToolbarGroup"
+name = "fittingHeight"
+doc = "Button height measured from the y coordinate passed to move()."
+
+[[members]]
+type = "ToolbarGroup"
+name = "fittingWidth"
+doc = "Width of visible actions including the group's outer padding."
+
+[[members]]
+type = "ToolbarGroup"
+name = "isOpen"
+doc = "Whether the owning container still has this group open."
+
+[[members]]
+type = "ToolbarGroup"
+name = "move"
+doc = "Places visible actions in declaration order. Call after changing visibility. The buttons begin at y and the group's material extends by padding() on each side."
+
+[[members]]
+type = "ToolbarGroup"
+name = "offsetFor"
+doc = "Left edge inside the group including its padding, or -1 when hidden."
+
+[[members]]
+type = "ToolbarGroup"
+name = "padding"
+doc = "Inset between the group's edge and each outer button's full hit target."
+
+[[members]]
+type = "ToolbarGroup"
+name = "place"
+doc = "Positions a button and returns the offset for the next one. Start at zero."
+
+[[members]]
+type = "ToolbarGroup"
+name = "row"
+doc = "A toolbar row sized by the native stack and its controls."
+
+[[members]]
+type = "ToolbarGroup"
+name = "spacing"
+doc = "Gap between adjacent hit targets, in logical points."
+
+[[members]]
+type = "ToolbarGroup"
+name = "updateAction"
+doc = "Updates presentation in place. Wider content grows its slot and moves its neighbours. Shorter content keeps the reserved hit target."
+
+[[members]]
+type = "ToolbarGroup"
+name = "width"
+doc = "Width of the group given the sum of visible button widths and their count."
+
+[[members]]
+type = "ToolbarGroup"
+name = "widthFor"
+doc = "The reserved width, even when hidden. Use width(sum, count) to compare alternate arrangements without changing visibility."
 
 [[members]]
 type = "ToolbarPrefab"
@@ -49988,6 +51603,11 @@ doc = "Mounts one native `IButton` and connects its scoped action callback."
 
 [[members]]
 type = "UIButton"
+name = "mountAction"
+doc = "Shares the live action receiver without making another subscription."
+
+[[members]]
+type = "UIButton"
 name = "pad"
 doc = "Adds uniform logical padding around the button."
 
@@ -49995,6 +51615,11 @@ doc = "Adds uniform logical padding around the button."
 type = "UIButton"
 name = "primary"
 doc = "Styles the button with primary semantic prominence."
+
+[[members]]
+type = "UIButton"
+name = "record"
+doc = "Identifies a recording control. Selection indicates active recording."
 
 [[members]]
 type = "UIButton"
@@ -50649,12 +52274,17 @@ doc = "Configured toolbar items in declaration order."
 [[members]]
 type = "UIFlowBar"
 name = "mount"
-doc = "Mounts one native `IContainer`, mounts every item view and an automatic `...` overflow button."
+doc = "Mounts the native group, its controls and the keyboard-accessible overflow button."
 
 [[members]]
 type = "UIFlowBar"
 name = "padX"
 doc = "Sets horizontal inner bar padding."
+
+[[members]]
+type = "UIFlowBar"
+name = "replayOverflow"
+doc = "Routes a recorded menu choice by one-based declaration position."
 
 [[members]]
 type = "UIFlowBar"
@@ -50735,6 +52365,56 @@ doc = "Overflow priority (`1` = highest/pinned, `2` = medium, `3` = lowest/overf
 type = "UIFlowBarItem"
 name = "resolveNode"
 doc = "Builds a fallback declarative `IUINode` when none was attached explicitly."
+
+[[members]]
+type = "UIFlowCommand"
+name = "appendTo"
+doc = "Reads current titles, eligibility and checked state at presentation."
+
+[[members]]
+type = "UIFlowCommand"
+name = "bindAction"
+doc = "Native clicks and menu choices share the original binding."
+
+[[members]]
+type = "UIFlowCommand"
+name = "bound"
+doc = "A displayed label or a button without a handler is not a command."
+
+[[members]]
+type = "UIFlowCommand"
+name = "choose"
+doc = "Recheck the model at delivery. Activating the hidden control itself would be rejected by the native provider's eligibility check."
+
+[[members]]
+type = "UIFlowOverflow"
+name = "arrange"
+doc = "An unchanged layout must preserve a queued press and an open menu. A different placement or set of commands invalidates both."
+
+[[members]]
+type = "UIFlowOverflow"
+name = "displace"
+doc = "Use the same solved rectangle as the mounted view, including when its node wraps the button in another container."
+
+[[members]]
+type = "UIFlowOverflow"
+name = "dispose"
+doc = "Discards pending menu deliveries before bindings are released."
+
+[[members]]
+type = "UIFlowOverflow"
+name = "invoke"
+doc = "Presents the current displaced actions below the native button."
+
+[[members]]
+type = "UIFlowOverflow"
+name = "menuItemChosen"
+doc = "Receives the selection on the UI executor after native tracking."
+
+[[members]]
+type = "UIFlowOverflow"
+name = "replay"
+doc = "Routes recorded choices through the same menu and mounted receivers."
 
 [[members]]
 type = "UIFontLoad"
@@ -55839,12 +57519,17 @@ doc = "Default logical window width."
 [[members]]
 type = "UITOMLFieldSpec"
 name = "actionName"
-doc = "Optional action name for button fields."
+doc = "Optional action name (`action`, `command` or `on_click` for buttons)."
 
 [[members]]
 type = "UITOMLFieldSpec"
 name = "bind"
 doc = "Reactive state cell binding name."
+
+[[members]]
+type = "UITOMLFieldSpec"
+name = "icon"
+doc = "Portable button icon (`icon` or `symbol`), displayed alongside the field label."
 
 [[members]]
 type = "UITOMLFieldSpec"
@@ -55875,6 +57560,16 @@ doc = "Slider minimum value."
 type = "UITOMLFieldSpec"
 name = "options"
 doc = "Optional option labels for `select` or `segmented`."
+
+[[members]]
+type = "UITOMLFieldSpec"
+name = "primary"
+doc = "Whether to give the action primary prominence regardless of role."
+
+[[members]]
+type = "UITOMLFieldSpec"
+name = "role"
+doc = "Semantic button role (`primary`, `destructive` or `subtle`)."
 
 [[members]]
 type = "UITOMLModalSpec"
@@ -56019,7 +57714,7 @@ doc = "Responsive width specification (for drawers and inspectors)."
 [[members]]
 type = "UITOMLWidgetSpec"
 name = "actionName"
-doc = "Action callback name (`action` or `on_click`)."
+doc = "Action callback name (`action`, `command` or `on_click`)."
 
 [[members]]
 type = "UITOMLWidgetSpec"
@@ -57758,6 +59453,11 @@ doc = "Mounts one native `IButton` with two-way `UIToggleBinding` synchronizatio
 
 [[members]]
 type = "UIToggle"
+name = "mountAction"
+doc = "Shares the live action receiver without making another subscription."
+
+[[members]]
+type = "UIToggle"
 name = "onToggle"
 doc = "Registers a callback invoked after the toggle changes state."
 
@@ -57780,6 +59480,11 @@ doc = "Formats the rendered button title for boolean `state`."
 type = "UIToggleBinding"
 name = "invoke"
 doc = "Toggles the boolean state on user button activation."
+
+[[members]]
+type = "UIToggleBinding"
+name = "isChecked"
+doc = "Current checked state for another native presentation of this toggle."
 
 [[members]]
 type = "UIToggleBinding"
@@ -59717,6 +61422,56 @@ name = "undoTitle"
 doc = "The name of the step `undo` would undo, or \"\"."
 
 [[members]]
+type = "Unicode"
+name = "nfc"
+doc = "Returns the canonically composed spelling of the input (NFC)."
+
+[[members]]
+type = "Unicode"
+name = "nfd"
+doc = "Returns the canonically decomposed spelling of the input (NFD)."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "attribute"
+doc = "Reads a binary attribute from a held file or directory."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "clone"
+doc = "Clones the source into a writable destination without resolving either name."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "punchHole"
+doc = "Releases storage without changing file length."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "removeAttribute"
+doc = "Removes a binary attribute from a held file or directory."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "seekData"
+doc = "Finds data without consuming the caller's file position."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "seekHole"
+doc = "Finds a hole without consuming the caller's file position."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "setAttribute"
+doc = "Creates or replaces a binary attribute on a held file or directory."
+
+[[members]]
+type = "UnixFileDescriptors"
+name = "trySharedLease"
+doc = "Tries a shared advisory lease without waiting. Other readers can hold the same lease. An exclusive lease on a separate open conflicts. The caller keeps ownership. Closing the last descriptor for this open file description releases the lease, even after a rename."
+
+[[members]]
 type = "UnixShell"
 name = "logError"
 doc = "Writes a line to the process's stderr."
@@ -59900,6 +61655,16 @@ doc = "The id of the calling process, or 0 when it runs where this process canno
 type = "UserspaceCaller"
 name = "user"
 doc = "The user id of the calling process."
+
+[[members]]
+type = "UserspaceChangeResult"
+name = "error"
+doc = "The first failure, or null if all requested changes succeeded."
+
+[[members]]
+type = "UserspaceChangeResult"
+name = "resized"
+doc = "True once the requested size was set, even if a later timestamp change failed."
 
 [[members]]
 type = "UserspaceChanges"
@@ -60184,7 +61949,7 @@ doc = "The error for an operation the file system does not do: `ENOSYS`."
 [[members]]
 type = "UserspaceForwardedNode"
 name = "descriptor"
-doc = "An `O_PATH` descriptor that names the file; it cannot be read or written."
+doc = "A descriptor that holds the node without opening its data for reading or writing."
 
 [[members]]
 type = "UserspaceForwardedNode"
@@ -60204,7 +61969,12 @@ doc = "How many lookups of the node the kernel holds; at 0 the descriptor is clo
 [[members]]
 type = "UserspaceForwarding"
 name = "allocate"
-doc = "Calls `fallocate` on the open file with the caller's mode."
+doc = "Allocates storage or punches a hole when the backing file system supports it."
+
+[[members]]
+type = "UserspaceForwarding"
+name = "applyChanges"
+doc = "Applies permissions, ownership, size and times in order, stopping at the first failure."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60239,7 +62009,7 @@ doc = "How many descriptors this process may hold at once, which bounds the node
 [[members]]
 type = "UserspaceForwarding"
 name = "change"
-doc = "Changes the real file's permissions, owner, size and times as `changes` says, then answers with its new attributes."
+doc = "Applies the requested changes and replies with the file's new attributes or the first failure. Changes made before a failure stay in effect."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60259,7 +62029,7 @@ doc = "Creates and opens the real file with the caller's flags and permissions, 
 [[members]]
 type = "UserspaceForwarding"
 name = "descriptor"
-doc = "The `O_PATH` descriptor that names a node's file."
+doc = "The descriptor that names a node's file."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60279,7 +62049,7 @@ doc = "Gives back lookups; a node with none left has its descriptor closed. The 
 [[members]]
 type = "UserspaceForwarding"
 name = "link"
-doc = "Makes another real name for the node's file: a hard link."
+doc = "Makes a hard link to the held node. Darwin returns ENOTSUP."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60305,6 +62075,11 @@ doc = "How long the kernel may remember a name, in milliseconds: one second unle
 type = "UserspaceForwarding"
 name = "nodeCount"
 doc = "How many nodes the file system holds."
+
+[[members]]
+type = "UserspaceForwarding"
+name = "nodePath"
+doc = "The name currently associated with a node, for display and path mapping."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60349,7 +62124,12 @@ doc = "Removes the real directory with `unlinkat` and `AT_REMOVEDIR`."
 [[members]]
 type = "UserspaceForwarding"
 name = "rename"
-doc = "Renames the real name with `renameat2`, so `exclusive` and `exchange` are the system's `RENAME_NOREPLACE` and `RENAME_EXCHANGE`."
+doc = "Renames with the native exclusive and exchange flags."
+
+[[members]]
+type = "UserspaceForwarding"
+name = "reopen"
+doc = "Opens a held node for data access after checking its identity."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -63262,6 +65042,46 @@ name = "isApplicationQuit"
 doc = "Checks the current reason, including a quit that arrived during a save. Providers without a reason retain ordinary window-close behavior."
 
 [[members]]
+type = "WindowCommandAction"
+name = "invoke"
+doc = "The native button has already checked eligibility and left native dispatch."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "addButton"
+doc = "Adds a command in display and focus order. The label is also the accessible name and replaces the symbol if the provider lacks it."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "arrange"
+doc = "Places any inline buttons in the safe area, wrapping before a full hit target would cross the right edge. Returns the top inset to leave free in window content coordinates. Native title bars reserve zero."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "close"
+doc = "Removes the commands and cancels their subscriptions before closing the views."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "isOpen"
+doc = "Whether the window still owns an active group."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "onItemPressed"
+doc = "Reports button presses until the registration, its owner or the group closes."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "pollClose"
+doc = "Checks for completion after close reports pending."
+
+[[members]]
+type = "WindowCommandGroup"
+name = "setItemEnabled"
+doc = "Sets whether the command accepts user actions. Produces no event."
+
+[[members]]
 type = "WindowModeEvent"
 name = "active"
 doc = "Whether the mode is on after the change."
@@ -63394,7 +65214,7 @@ doc = "Monotonic revision of this state snapshot."
 [[members]]
 type = "WindowState"
 name = "viewportMetrics"
-doc = "Computes deterministic responsive size-class, orientation, safe-area, and hit-target metrics for this window snapshot."
+doc = "Computes responsive metrics for the content below a reserved top band. Pass a toolbar's inset to count any overlapping safe area only once. With no inset the metrics describe the whole window content."
 
 [[members]]
 type = "WindowState"

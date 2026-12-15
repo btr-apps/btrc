@@ -28,11 +28,12 @@ _BUILD_TIMEOUT = max(TOOL_TIMEOUT, 300.0)
 
 @dataclass(frozen=True)
 class _Build:
-    """One build's emitted C files, its diagnostics and how many groups it lowered."""
+    """One build's emitted C files, headers, diagnostics and how many groups it lowered."""
 
     units: dict[str, str]
     diagnostics: list[str]
     lowered: int
+    headers: dict[str, str] = None  # type: ignore[assignment]
 
 
 def _command(compiler: str, request) -> list[str]:
@@ -64,6 +65,8 @@ def _build(
 ) -> _Build:
     output.mkdir(parents=True, exist_ok=True)
     for stale in output.glob("p*.c"):
+        stale.unlink()
+    for stale in output.glob("*.h"):
         stale.unlink()
     before = _records(cache)
     completed = subprocess.run(
@@ -101,7 +104,8 @@ def _build(
         # btrcpy stores a record for each group it lowers.
         lowered = sum(1 for path, written in _records(cache).items() if before.get(path) != written)
     units = {path.name: path.read_text() for path in sorted(output.glob("p*.c"))}
-    return _Build(units, diagnostics, lowered)
+    headers = {path.name: path.read_text() for path in sorted(output.glob("*.h"))}
+    return _Build(units, diagnostics, lowered, headers)
 
 
 def _incremental_matches_clean(
@@ -132,6 +136,7 @@ def _incremental_matches_clean(
     assert incremental.units.keys() == clean.units.keys()
     for name in clean.units:
         assert incremental.units[name] == clean.units[name], name
+    assert incremental.headers == clean.headers
     return cold, incremental, clean
 
 
@@ -645,12 +650,19 @@ def _run_tuple_units(build: _Build, tmp_path: Path, monkeypatch, expected: int) 
     golden = source.parent / "expected" / "Main.stdout"
     golden.parent.mkdir(exist_ok=True)
     golden.write_text(f"PASS {expected}\n")
+    hdr_dir = tmp_path / "tuple-headers"
+    hdr_dir.mkdir(exist_ok=True)
+    for stale in hdr_dir.glob("*.h"):
+        stale.unlink()
+    for name, text in (build.headers or {}).items():
+        (hdr_dir / name).write_text(text)
     with monkeypatch.context() as native:
         native.setattr(
             runner,
             "BTRC_CFLAGS",
             [
                 *runner.BTRC_CFLAGS,
+                f"-I{hdr_dir}",
                 "-std=c11",
                 "-pedantic-errors",
                 "-Wall",
@@ -707,8 +719,8 @@ def test_a_new_tuple_shape_reuses_units_with_unchanged_declarations(
         *(["--debug"] if debug else []),
     )
     shape = "struct btrc_Tuple_int_int {"
-    assert not any(shape in text for text in cold.units.values())
-    assert any(shape in text for text in incremental.units.values())
+    assert not any(shape in text for text in (*cold.units.values(), *cold.headers.values()))
+    assert any(shape in text for text in incremental.headers.values())
     changed = {name for name, text in incremental.units.items() if text != cold.units[name]}
     assert len(changed) == 1 and next(iter(changed)).startswith("p.unit-Lib-"), changed
     _lowered(incremental, 1)
@@ -814,8 +826,11 @@ def test_swapped_shared_declarations_keep_other_units_exact(compiler: str, tmp_p
         },
     )
     (use,) = (name for name in cold.units if name.startswith("p.unit-Use-"))
-    text = cold.units[use]
-    assert -1 < text.find("extern int alpha;") < text.find("extern int zeta;"), text
+    (lib_hdr,) = (name for name in cold.headers if name.startswith("unit-Lib-"))
+    (use_hdr,) = (name for name in cold.headers if name.startswith("unit-Use-"))
+    assert "extern int alpha;" in cold.headers[lib_hdr] and "extern int zeta;" in cold.headers[lib_hdr]
+    assert f'#include "{lib_hdr}"' in cold.headers[use_hdr]
+    assert "extern int alpha;" not in cold.units[use] and "extern int zeta;" not in cold.units[use]
     changed = {name for name, text in incremental.units.items() if text != cold.units.get(name)}
     assert changed and all(name.startswith("p.unit-Lib-") for name in changed), changed
 
@@ -974,10 +989,12 @@ def test_canonical_instance_order_preserves_by_value_dependencies(compiler: str,
     templates = [name for name in cold.units if name.startswith("p.unit-Lib-")]
     assert len(templates) == 1
     assert incremental.units[templates[0]] == cold.units[templates[0]]
-    definitions = [text for text in incremental.units.values() if "struct btrc_ABox_ZRecord {" in text]
-    assert definitions
-    for text in definitions:
-        assert text.index("struct ZRecord {") < text.index("struct btrc_ABox_ZRecord {")
+    inst_hdrs = [(name, text) for name, text in incremental.headers.items() if "struct btrc_ABox_ZRecord {" in text]
+    assert len(inst_hdrs) == 1, incremental.headers.keys()
+    (lib_hdr,) = (name for name in incremental.headers if name.startswith("unit-Lib-"))
+    assert "struct ZRecord {" in incremental.headers[lib_hdr]
+    assert f'#include "{lib_hdr}"' in inst_hdrs[0][1]
+    assert inst_hdrs[0][1].index(f'#include "{lib_hdr}"') < inst_hdrs[0][1].index("struct btrc_ABox_ZRecord {")
 
 
 @pytest.mark.parametrize("debug", [False, True], ids=["release", "debug"])
@@ -1061,31 +1078,66 @@ int main() { try { middle(1); } catch (string e) { print(e); } return independen
     _lowered(incremental, 3)
 
 
-def test_external_function_values_share_a_thunk_after_its_first_owner_changes(compiler, request, tmp_path, monkeypatch):
-    files = {
+def _thunk_program(owner: str) -> dict[str, str]:
+    pick_a = "target" if owner == "A" else "null"
+    return {
         "Target.btrc": 'int target(int x) { if (x > 0) { throw "target"; } return x; }',
-        "A.btrc": "import ./Target.btrc;\nCFunction<int, int>? pickA() { return target; }",
+        "A.btrc": f"import ./Target.btrc;\nCFunction<int, int>? pickA() {{ return {pick_a}; }}",
         "B.btrc": "import ./Target.btrc;\nCFunction<int, int>? pickB() { return target; }",
         "Main.btrc": """import ./A.btrc;
 import ./B.btrc;
 int main() { CFunction<int, int>? a = pickA(); CFunction<int, int>? b = pickB(); return a != b ? 1 : 0; }""",
     }
+
+
+def _assert_thunk_owner(build: _Build, owner: str) -> None:
+    definitions = [
+        name
+        for name, text in build.units.items()
+        if any("__btrc_entry_target(" in line and line.rstrip().endswith("{") for line in text.splitlines())
+    ]
+    assert len(definitions) == 1 and f".unit-{owner}-" in definitions[0], definitions
+
+
+def test_external_function_values_share_a_thunk_after_its_first_owner_changes(compiler, request, tmp_path):
     cold, edited, _ = _incremental_matches_clean(
         compiler,
         request,
         tmp_path,
-        files,
+        _thunk_program("A"),
         {"A.btrc": ("return target;", "return null;")},
         "--no-stdlib",
     )
-    for build in (cold, edited):
-        definitions = [
-            name
-            for name, text in build.units.items()
-            if any("__btrc_entry_target(" in line and line.rstrip().endswith("{") for line in text.splitlines())
-        ]
-        assert len(definitions) == 1, definitions
-    assert any("__btrc_entry_target(" in text for name, text in edited.units.items() if ".unit-B-" in name)
+    _assert_thunk_owner(cold, "A")
+    _assert_thunk_owner(edited, "B")
+
+
+@pytest.mark.parametrize(("before", "after"), [("B", "A"), ("A", "B")])
+def test_reverting_a_unit_does_not_restore_its_old_thunk_ownership(compiler, request, tmp_path, before, after):
+    """Changing B's source keeps its old cache key available as the thunk moves between A and B."""
+    root = tmp_path.resolve()
+    source = root / "program"
+    source.mkdir()
+    files = _thunk_program(before)
+    for name, text in files.items():
+        (source / name).write_text(text)
+    command = _command(compiler, request)
+    output = root / "out"
+    cache = root / "cache"
+    flags = ("--no-stdlib", "--strict-imports")
+    _assert_thunk_owner(_build(command, source, output, cache, *flags), before)
+
+    (source / "A.btrc").write_text(_thunk_program(after)["A.btrc"])
+    (source / "B.btrc").write_text(files["B.btrc"] + "\n// New revision of B.\n")
+    _assert_thunk_owner(_build(command, source, output, cache, *flags), after)
+
+    (source / "B.btrc").write_text(files["B.btrc"])
+    reverted = _build(command, source, output, cache, *flags)
+    _assert_thunk_owner(reverted, after)
+    clean = _build(command, source, output, root / "fresh-cache", *flags)
+    assert reverted.units == clean.units
+    assert reverted.headers == clean.headers
+    assert reverted.diagnostics == clean.diagnostics
 
 
 # One program for the edit kinds an incremental build must get exactly right.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import platform
+import statistics
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,11 +29,8 @@ SCHEMA_VERSION = 1
 # above its median, and five runs of one compiler on one machine spread 0.62
 # MiB, so a peak's slack is never under PEAK_FLOOR bytes, twice that.
 #
-# A hosted runner pool is not one machine, but a slow runner is slow at
-# everything: in those runs a timing stood up to 1.76x above its median, and no
-# more than 1.27x once each run was divided by its own machine factor, the
-# median of its timings' ratios to the baseline. RELATIVE_TOLERANCE is the slack
-# for timings compared that way.
+# Hosted runners vary in speed. RELATIVE_TOLERANCE applies after dividing
+# each timing by the run's machine factor.
 TOLERANCES: dict[str, float] = {
     "ms": 0.35,
     "bytes": 0.03,
@@ -121,20 +119,27 @@ class Baseline:
 
     @classmethod
     def machine_factor(cls, current: dict[str, float], baseline: dict[str, float] | None) -> float:
-        """Estimate the machine slowdown from the median of comparable timing ratios."""
+        """Estimate host speed without letting a change in btrcc set its own scale.
 
-        ratios = sorted(
-            float(value) / float(baseline[name])
-            for name, value in current.items()
-            if baseline
-            and cls._comparison_kind(name, baseline) == "ms"
-            and float(baseline.get(name) or 0) > 0
-            and float(value) > 0
-        )
-        if not ratios:
+        Reference compilation, native compilation and program execution each
+        contribute one median, regardless of how many timings they report.
+        The middle estimate tolerates a change confined to one of those tools.
+        Partial suites keep the median of all comparable timings.
+        """
+        if not baseline:
             return 1.0
-        middle = len(ratios) // 2
-        return ratios[middle] if len(ratios) % 2 else (ratios[middle - 1] + ratios[middle]) / 2
+        ratios = {
+            name: float(value) / float(baseline[name])
+            for name, value in current.items()
+            if cls._comparison_kind(name, baseline) == "ms" and float(baseline.get(name) or 0) > 0 and float(value) > 0
+        }
+        families = [
+            [ratio for name, ratio in ratios.items() if name.startswith(prefix)]
+            for prefix in ("reference.compile.", "cc.", "run.")
+        ]
+        if all(families):
+            return statistics.median(statistics.median(family) for family in families)
+        return statistics.median(ratios.values()) if ratios else 1.0
 
     @classmethod
     def median_of(cls, runs: list[dict[str, float]]) -> dict[str, float]:

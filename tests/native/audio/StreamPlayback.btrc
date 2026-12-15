@@ -1,8 +1,111 @@
+import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Transport.RealtimeClipTransport;
 import Library.Media.Transport.StreamingCache;
 import Library.Media.Transport.StreamingClip;
+import Library.System.Concurrency.NativeWorker;
+import Library.System.FileSystem;
+
+class EditOnWorker implements INativeWorkerBody {
+	private StreamingGroup _group;
+	private StreamingSource _source;
+
+	public EditOnWorker(StreamingGroup group, StreamingSource source) {
+		self._group = group;
+		self._source = source;
+	}
+
+	@ui
+	public int workLoop() {
+		var group = self._group;
+		if (!group.canBeginSpans() || !group.tryBeginSpans() || group.canBeginSpans() || group.tryBeginSpans()) { return 1; }
+		if (!group.tryAddClipWindow(self._source, 0LL, 16LL, 0LL, 16LL, 1.0)) { return 2; }
+		if (!group.tryCommitSpans() || group.canBeginSpans() || group.tryBeginSpans()) { return 3; }
+		if (!group.requestPrefetch(0LL, 16LL) || group.requestPrefetch(16LL, 0LL)) { return 4; }
+		return 0;
+	}
+}
+
+int testPreparedEdits() {
+	var owner = StreamingCoordinator(btrcStreamOpen(256LL, 256LL, 16, 0.0), 1, null, 16);
+	var source = owner.registerSource("edit", PureSpanToneDecoder());
+	var options = StreamingGroupOptions(48000);
+	options.spanCapacity = 1;
+	owner.gate.lock();
+	var group = StreamingGroup(owner, options);
+	var worker = NativeWorker();
+	// No coordinator pass can run, and a blocking edit or seek would deadlock.
+	bool ok = worker.start(EditOnWorker(group, source)) == NATIVE_WORKER_STARTED && worker.join() && !worker.workerFailed();
+	owner.gate.unlock();
+	if (!ok || !group.prefetch(0LL, 16LL, 3000)) { return 60; }
+	var reader = group.reader(source);
+	if (!group.tryBeginSpans() || group.addClipWindow(source, 0LL, 16LL, -1LL, 0LL, 0.5) || group.commitSpans()) { return 61; }
+	if (!group.reserveSpans(2) || !group.tryBeginSpans() || group.reserveSpans(3)) { return 62; }
+	if (!group.tryAddClipWindow(source, 0LL, 16LL, -1LL, 0LL, 0.5)) { return 67; }
+	group.cancelSpans();
+	source.invalidate();
+	if (!group.prefetch(0LL, 16LL, 3000)) { return 63; }
+	float left[16];
+	float right[16];
+	if (StreamingReaders.read(reader.view(), 16LL, left, right, 16) != 16 || left[0] != 0.16f) { return 64; }
+	if (!group.tryBeginSpans() || !group.addSpan(source, 0LL, 32LL, 16LL, 1.0)) { return 65; }
+	reader.close();
+	group.close();
+	source.close();
+	if (group.commitSpans() || group.requestPrefetch(0LL, 16LL)) { return 66; }
+	owner.close();
+	return 0;
+}
+
+class RestorePcm implements IPcmPlaybackProvider {
+	@blocking(io)
+	public PcmFileRegion? reopenPcm() {
+		if (!FileSystem.exists("restore.bin")) { return null; }
+		var bytes = FileSystem.readBytes("restore.bin");
+		int rate = bytes.get(0) == 1 ? 48000 : 44100;
+		return PcmFileRegion("restore.bin", 1LL, PCM_INT8, 2, rate, 32LL);
+	}
+}
+
+int testPlaybackRecovery(StreamingCache cache) {
+	var bytes = Bytes();
+	bytes.append(1);
+	for (int i = 0; i < 32; i++) {
+		bytes.append(192);
+		bytes.append(0);
+	}
+	if (!FileSystem.writeBytes("restore.bin", bytes)) { return 70; }
+	var original = PcmFileRegion("restore.bin", 1LL, PCM_INT8, 2, 48000, 32LL);
+	if (!FileSystem.removeIfExists("restore.bin")) { return 71; }
+	var source = cache.playbackSource(original, RestorePcm());
+	var group = cache.openGroup(StreamingGroupOptions(48000));
+	var reader = group.reader(source);
+	group.beginSpans();
+	if (!group.addSpan(source, 0LL, 0LL, 32LL, 1.0) || !group.commitSpans()) { return 72; }
+	float left[32];
+	float right[32];
+	if (group.prefetch(0LL, 32LL, 100) || group.telemetry().decodeErrors == 0LL || group.telemetry().residentBlocks != 0LL) { return 73; }
+	if (StreamingReaders.readRange(reader.view(), 0LL, Span(left), Span(right)) != 32 || right[0] != 0.0f) { return 74; }
+	if (!FileSystem.writeAtomicBytes("restore.bin", bytes) || !group.prefetch(0LL, 32LL, 3000)) { return 75; }
+	if (original.isCurrent() || original.decode(0LL, Span(left), Span(right)) >= 0 || source.isCurrent()) { return 76; }
+	if (StreamingReaders.readRange(reader.view(), 0LL, Span(left), Span(right)) != 0 || left[0] != 0.5f || right[31] != -1.0f) { return 77; }
+	// No decode requests remain. The background check must retire both blocks.
+	bytes.set(0, 2);
+	if (!FileSystem.writeAtomicBytes("restore.bin", bytes)) { return 78; }
+	long long deadline = MonotonicClock.deadlineAfter(3000LL);
+	while (group.telemetry().cacheResidentBlocks > 0LL && MonotonicClock.before(deadline)) { Timer.sleepMillis(2); }
+	if (group.prefetch(0LL, 32LL, 100) || StreamingReaders.readRange(reader.view(), 0LL, Span(left), Span(right)) != 32 || right[31] != 0.0f) { return 79; }
+	bytes.set(0, 1);
+	bytes.set(1, 64);
+	if (!FileSystem.writeAtomicBytes("restore.bin", bytes) || !group.prefetch(0LL, 32LL, 3000)) { return 80; }
+	if (reader.readBlockingInto(0LL, Span(left), Span(right)) != 32 || left[0] != -0.5f || group.telemetry().decodedBlocks < 4LL) { return 81; }
+	reader.close();
+	group.close();
+	source.close();
+	return 0;
+}
 
 class MissingAudio implements IAudioBlockDecoder {
 	public RealtimeAudioFormat format() { return RealtimeAudioFormat(48000, 1); }
@@ -88,6 +191,45 @@ int playGap(StreamingCache cache) {
 	return 0;
 }
 
+@realtime int checkMixerRange(struct StreamingReaderView reader) {
+	float left[70];
+	float right[71];
+	for (int i = 0; i < 70; i++) {
+		left[i] = -9.0f;
+		right[i] = -9.0f;
+	}
+	right[70] = 1.0f;
+	int missed = StreamingReaders.readRange(reader, -3LL, Span(left), Span(right));
+	if (missed != 32 || right[70] != 1.0f) { return 50; }
+	for (int i = 0; i < 70; i++) {
+		int frame = i - 3;
+		float expected = (frame >= 16 && frame < 32) || (frame >= 48 && frame < 64) ? (float)frame * 0.01f : 0.0f;
+		if (left[i] != expected || right[i] != -expected) { return 51; }
+	}
+	if (StreamingReaders.readRange(reader, 9223372036854775807LL, Span(left), Span(right)) != 0 || right[65] != 0.0f) { return 52; }
+	if (StreamingReaders.readRange(reader, -9223372036854775807LL - 1LL, Span(left), Span(right)) != 0) { return 53; }
+	return 0;
+}
+
+int playSparseMixer(StreamingCache cache) {
+	var source = cache.source("trimmed", PureSpanToneDecoder());
+	var song = cache.openGroup(StreamingGroupOptions(48000));
+	song.beginSpans();
+	if (!song.addClipWindow(source, 0LL, 16LL, -8LL, 8LL, 1.0)) { return 54; }
+	if (!song.addClipWindow(source, 16LL, 24LL, 12LL, 40LL, 2.0) || !song.commitSpans()) { return 55; }
+	song.beginSpans();
+	if (song.addClipWindow(source, 0LL, 2LL, -9223372036854775807LL - 1LL, 0LL, 1.0) || song.commitSpans()) { return 56; }
+	var reader = song.reader(source);
+	if (!song.prefetch(0LL, 24LL, 3000)) { return 57; }
+	int result = checkMixerRange(reader.view());
+	var metrics = song.telemetry();
+	if (metrics.misses != 32LL || metrics.reads != 64LL) { return 58; }
+	reader.close();
+	song.close();
+	source.close();
+	return result;
+}
+
 int playPureSpanDecoder(StreamingCache cache) {
 	var source = cache.source("pure-tone", PureSpanToneDecoder());
 	var song = cache.openGroup(StreamingGroupOptions(48000));
@@ -138,13 +280,58 @@ int playStems(StreamingCache cache, StreamingSource source) {
 	return clip.stagedToken() == 0ULL ? 0 : 17;
 }
 
+int interpolationWindow() {
+	// The last timeline frame (1919) reads samples on opposite sides of
+	// a block boundary. The active window alone covers just the first frame.
+	var bytes = Bytes();
+	for (int i = 0; i < 2048; i++) { bytes.append(i < 1024 ? 192 : 64); }
+	if (!FileSystem.writeBytes("half-rate.pcm", bytes)) { return 82; }
+	var options = StreamingCacheOptions();
+	options.blockFrames = 1024;
+	options.budgetBytes = 16384LL;
+	options.maximumBudgetBytes = 16384LL;
+	options.seekStartShare = 0.0;
+	var cache = StreamingCache.open(options).cache();
+	var source = cache.pcmSource(PcmFileRegion("half-rate.pcm", 0LL, PCM_INT8, 1, 24000, 2048LL));
+	var playback = StreamingGroupOptions(48000);
+	playback.aheadSeconds = 0.0;
+	playback.behindSeconds = 0.0;
+	playback.spanCapacity = 1;
+	var group = cache.openGroup(playback);
+	var reader = group.reader(source);
+	float left[2];
+	float right[2];
+	for (int trim = 0; trim <= 1; trim++) {
+		// A half-frame origin already uses a pair of spans. Its shifted
+		// span still needs a right tap, without a third span.
+		if (trim == 1 && !group.reserveSpans(2)) { return 83; }
+		source.invalidate();
+		if (!group.tryBeginSpans() || !group.tryAddClipWindow(source, 0LL, 1920LL, -(long long)trim, 64LL - trim, 0.5) || !group.tryCommitSpans()) { return 84; }
+		if (!group.prefetch(0LL, 1920LL, 3000)) { return 85; }
+		if (StreamingReaders.readRange(reader.view(), 1023LL, Span(left), Span(right)) != 0 || left[0] != 0.5f || right[1] != -0.5f) { return 86; }
+	}
+	reader.close();
+	group.close();
+	source.close();
+	cache.close();
+	return 0;
+}
+
 int main() {
+	int taps = interpolationWindow();
+	if (taps != 0) { return taps; }
+	int edits = testPreparedEdits();
+	if (edits != 0) { return edits; }
 	var options = StreamingCacheOptions();
 	options.budgetBytes = 256LL;
 	options.maximumBudgetBytes = 512LL;
 	options.blockFrames = 16;
 	options.seekStartShare = 0.0;
 	var cache = StreamingCache.open(options).cache();
+	int recovery = testPlaybackRecovery(cache);
+	if (recovery != 0) { return recovery; }
+	int sparse = playSparseMixer(cache);
+	if (sparse != 0) { return sparse; }
 	var region = PcmFileRegion("take.bin", 4LL, PCM_INT8, 3, 48000, 64LL);
 	var source = cache.pcmSource(region.channelPair(2, 0));
 	var song = cache.openGroup(StreamingGroupOptions(48000));

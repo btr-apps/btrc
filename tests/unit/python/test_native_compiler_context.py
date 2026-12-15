@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -113,9 +114,46 @@ def test_context_ignores_variables_no_tool_reads(context, variable):
     assert first["identity_sha256"] == changed["identity_sha256"]
 
 
+def test_object_cache_environment_digest_does_not_load_native_bindings(tmp_path):
+    """Probe in a fresh interpreter because compiler tests already imported the bindings."""
+    probe = """
+import json, os, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+from src.runtime.link_plan.native_plan import _ObjectCache
+
+cache = _ObjectCache(Path(sys.argv[1]), subprocess.run, target="host")
+with patch.dict(os.environ, {"CPATH": "include", "TMPDIR": "scratch"}, clear=True):
+    digest = cache._environment_digest(["cc"])
+print(json.dumps([digest, sorted(sys.modules)]))
+"""
+    repo = Path(__file__).resolve().parents[3]
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(tmp_path)],
+        cwd=repo,
+        env={**os.environ, "PYTHONPATH": str(repo)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    digest, loaded = json.loads(result.stdout)
+    assert digest == hashlib.sha256(b'{"CPATH":"include"}').hexdigest()
+    bindings = {
+        "src.compiler.python.frontend.native_imports",
+        "src.compiler.python.frontend.native.c",
+        "src.compiler.python.frontend.native.objc",
+        "src.compiler.python.abi.native_generated",
+    }
+    assert not bindings.intersection(loaded)
+
+
 def test_python_and_reader_share_one_environment_policy():
     """The native plan and the Python compiler key on the variables the reader does."""
-    from src.compiler.python.frontend.native_imports import NativeToolEnvironment
+    from src.compiler.python.frontend.native.environment import NativeToolEnvironment
+    from src.compiler.python.frontend.native_imports import NativeToolEnvironment as ReexportedEnvironment
+
+    assert ReexportedEnvironment is NativeToolEnvironment
 
     # Relevant too, though the reader refuses admission under any of them.
     refused = {"BASH_ENV", "ENV", "BASH_FUNC_fixture%%", "DYLD_LIBRARY_PATH", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD"}

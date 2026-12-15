@@ -1,35 +1,24 @@
-//! A userspace file system that passes every operation on to a real
-//! directory.
+//! A userspace file system backed by a real directory.
 //!
 //! What a program sees through the mount is what the directory holds, and
-//! every change lands there. The file system underneath does the work, so its
-//! rules for names, permissions, renames and links apply unchanged. With
+//! every change lands there. The underlying file system supplies names,
+//! permissions and rename semantics. With
 //! passthrough agreed (`UserspaceOptions.passthrough`), an open file is handed
 //! to the kernel, and its reads, writes and mappings never come back here.
 //!
 //! It is the base for a file system that changes a few answers: implement the
 //! interfaces, hold one of these, and pass on what is left alone.
 //!
-//! A node is held as an `O_PATH` descriptor, which names the file without
-//! opening it, so renames underneath do not confuse it. What such a
-//! descriptor cannot do itself (opening the file, changing its permissions or
-//! times, linking it, extended attributes) goes through its `/proc/self/fd`
-//! name. A file is known by its device
-//! and inode number, so its names all lead to one node. Nothing is
-//! synchronized: use it from the thread that serves the mount.
+//! A held descriptor identifies each node by device and inode, even across
+//! renames. Linux uses O_PATH. macOS uses an event-only descriptor and
+//! checks the identity of a reopened file before writing or truncating it.
+//! Serve the tree from a single thread.
 //!
-//! @platform macos unsupported Does not build: the binding to `Linux/Backing.h`,
-//! which holds nodes as `O_PATH` descriptors and reaches them through
-//! `/proc/self/fd`, is declared only for Linux.
-//! @platform windows unsupported Does not build: the binding to
-//! `Linux/Backing.h` is declared only for Linux, and Windows has no `Userspace`
-//! provider to mount it with.
-//! @platform ios unsupported Does not build: the binding to `Linux/Backing.h`
-//! is declared only for Linux, and iOS has no `Userspace` provider to mount it
-//! with.
-//! @platform android unsupported Does not build: the binding to
-//! `Linux/Backing.h` is declared only for Linux, and Android has no
-//! `Userspace` provider to mount it with.
+//! @platform macos partial Mounts through FSKit. Hard-link creation is unsupported because Darwin cannot link from a held descriptor. Symlink reads require macOS 13 or later.
+//! @platform windows unsupported ProjFS has no writable directory forwarding provider.
+//! @platform ios unsupported No userspace mount API.
+//! @platform android unsupported Applications lack the mount capability.
+//! @platform web unsupported Browsers provide no userspace mount API.
 
 import Library.Core.Bytes;
 import Library.System.FUSE.IUserspaceFileSystem;
@@ -37,6 +26,15 @@ import Library.System.FUSE.UserspaceRequest;
 import Library.Core.Collections.Map;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
+
+/// The outcome of applying an ordered set of changes to a backing file.
+class UserspaceChangeResult {
+	/// True once the requested size was set, even if a later timestamp change failed.
+	public bool resized = false;
+	/// The first failure, or null if all requested changes succeeded.
+	public UserspaceError? error = null;
+}
+
 /// One node of a `UserspaceForwarding`: the descriptor that names its file,
 /// and how many lookups of it the kernel holds.
 ///
@@ -44,7 +42,7 @@ import Library.Core.Collections.Vector;
 /// `UserspaceForwarding.descriptor` is how a program reaches a node's
 /// descriptor.
 class UserspaceForwardedNode {
-	/// An `O_PATH` descriptor that names the file; it cannot be read or written.
+	/// A descriptor that holds the node without opening its data for reading or writing.
 	public int descriptor;
 	/// The inode number, including every bit reported by the file system.
 	public long key;
@@ -62,8 +60,7 @@ class UserspaceForwardedNode {
 	}
 }
 
-/// A file system that forwards every operation to a real directory, Linux
-/// only.
+/// A file system that forwards requests to a real directory on Linux and macOS.
 ///
 /// It implements every interface a file system can: `IUserspaceFileSystem`,
 /// `IUserspaceWriter`, `IUserspaceLinker`, `IUserspaceAttributeStore` and
@@ -93,7 +90,7 @@ class UserspaceForwardedNode {
 class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, IUserspaceAttributeStore, IUserspaceSeeker {
 	private Map<long, UserspaceForwardedNode> nodes = {};
 	private Map<string, long> known = {};
-	private Map<long, int> listings = {};
+	private Map<long, long> listings = {};  // public descriptor to private platform listing
 	private Map<string, string> shown = {};
 	private Map<string, unsigned long> shownDevice = {};
 	private long next = 2L;
@@ -113,7 +110,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 
 	/// Forwards to `directory`, which becomes the root node.
 	///
-	/// Every node the kernel remembers holds a descriptor, so this also raises
+	/// Every node the kernel remembers holds a descriptor. Linux also raises
 	/// the process's soft limit on open files to its hard limit.
 	///
 	/// @param directory the real directory
@@ -121,7 +118,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// as a directory
 	/// @throws "Cannot inspect <directory>" when `fstat` fails on it
 	public UserspaceForwarding(string directory) {
-		int descriptor = open(directory, (int)O_PATH | (int)O_DIRECTORY | (int)O_CLOEXEC);
+		int descriptor = btrcBackingRoot(directory, 0);
 		if (descriptor < 0) { throw f"Cannot forward to {directory}: {Strings.copy(strerror(errno))}"; }
 		struct BtrcBackingStatus status;
 		if (btrcBackingInspect(descriptor, &status) != 0) {
@@ -151,7 +148,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// @returns false when `stand` is not a folder that can be opened and
 	/// inspected
 	public bool redirect(string stand, string directory) {
-		int descriptor = open(stand, (int)O_PATH | (int)O_DIRECTORY | (int)O_NOFOLLOW | (int)O_CLOEXEC);
+		int descriptor = btrcBackingRoot(stand, 1);
 		if (descriptor < 0) { return false; }
 		struct BtrcBackingStatus status;
 		bool inspected = btrcBackingInspect(descriptor, &status) == 0;
@@ -172,7 +169,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// @param stand the folder given to `redirect`
 	/// @returns how many nodes were let go; 0 also when `stand` cannot be opened
 	public int drop(string stand) {
-		int descriptor = open(stand, (int)O_PATH | (int)O_DIRECTORY | (int)O_NOFOLLOW | (int)O_CLOEXEC);
+		int descriptor = btrcBackingRoot(stand, 1);
 		if (descriptor < 0) { return 0; }
 		struct BtrcBackingStatus status;
 		bool inspected = btrcBackingInspect(descriptor, &status) == 0;
@@ -194,22 +191,45 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		}
 		Vector<long> listed = [];
 		for handle in self.listings.keys() {
-			if (btrcBackingInspect(self.listings.get(handle), &status) != 0 || status.device == device) { listed.push(handle); }
+			if (btrcBackingInspect((int)handle, &status) != 0 || status.device == device) { listed.push(handle); }
 		}
 		for handle in listed {
-			close(self.listings.get(handle));
+			btrcBackingCloseList(self.listings.get(handle));
 			self.listings.remove(handle);
 		}
 		return gone.length;
 	}
 
-	/// The `O_PATH` descriptor that names a node's file.
+	/// The descriptor that names a node's file.
 	///
-	/// It cannot be read or written; use it with the `*at` calls or open its
-	/// `/proc/self/fd` name. It stays the file system's: do not close it.
+	/// Use it with directory-relative operations or call `reopen` for data.
+	/// The file system owns this descriptor. Do not close it.
 	///
 	/// @returns the descriptor, or -1 for a node the file system does not hold
 	public int descriptor(long node) { return self.nodes.has(node) ? self.nodes.get(node).descriptor : -1; }
+
+	/// Opens a held node for data access after checking its identity.
+	///
+	/// @param flags native open flags, without creation
+	/// @returns a new descriptor the caller must close, or -1 with errno set
+	public int reopen(long node, int flags) {
+		if (!self.nodes.has(node)) { errno = ESTALE; return -1; }
+		return btrcBackingOpen(self.nodes.get(node).descriptor, flags);
+	}
+
+	/// The name currently associated with a node, for display and path mapping.
+	///
+	/// A rename can invalidate the result immediately. Use `reopen` for access.
+	///
+	/// @returns the path, or "" when it is not available
+	public string nodePath(long node) {
+		if (!self.nodes.has(node)) { return ""; }
+		char path[4097];
+		long length = btrcBackingPath(self.nodes.get(node).descriptor, path, 4096UL);
+		if (length <= 0L || length >= 4096L) { return ""; }
+		path[length] = 0;
+		return Strings.copy(path);
+	}
 
 	/// How many nodes the file system holds.
 	///
@@ -230,7 +250,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// handed out, stay open until each file's close arrives. The destructor calls
 	/// it.
 	public void shutdown() {
-		for descriptor in self.listings.values() { close(descriptor); }
+		for listing in self.listings.values() { btrcBackingCloseList(listing); }
 		self.listings.clear();
 		for node in self.nodes.values() { close(node.descriptor); }
 		self.nodes.clear();
@@ -264,7 +284,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/* The entry for `name` in the directory `parent` names, counted as one
 	 * lookup; null with errno set when there is none. */
 	private UserspaceEntry? enter(int parent, string name) {
-		int descriptor = openat(parent, name, (int)O_PATH | (int)O_NOFOLLOW | (int)O_CLOEXEC);
+		int descriptor = btrcBackingChild(parent, name);
 		if (descriptor < 0) { return null; }
 		struct BtrcBackingStatus status;
 		if (btrcBackingInspect(descriptor, &status) != 0) {
@@ -280,7 +300,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 			string directory = self.shown.get(stand);
 			close(descriptor);
 			descriptor = -1;
-			if (!directory.isEmpty()) { descriptor = open(directory, (int)O_PATH | (int)O_DIRECTORY | (int)O_CLOEXEC); }
+			if (!directory.isEmpty()) { descriptor = btrcBackingRoot(directory, 0); }
 			if (descriptor < 0 || btrcBackingInspect(descriptor, &status) != 0) {
 				if (descriptor >= 0) { close(descriptor); }
 				errno = ENXIO;
@@ -319,6 +339,10 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		return self.describe(&status);
 	}
 
+	// Requests always refer to a single child. Validate before *any* open or
+	// mutation so that a malformed request cannot leave the backing directory.
+	private class bool child(string name) { return !name.isEmpty() && name != "." && name != ".." && !name.contains("/"); }
+
 	/* ---- IUserspaceFileSystem ---- */
 
 	/// Looks `name` up in the real directory, without following a symbolic link.
@@ -328,6 +352,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// `ENXIO` when that cannot be opened. Other failures pass on the system's
 	/// errno.
 	public void lookup(UserspaceEntryReply reply, long parent, string name) {
+		if (!UserspaceForwarding.child(name)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent)) {
 			reply.fail(UserspaceError.stale());
 			return;
@@ -368,7 +393,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 			reply.fail(UserspaceError.stale());
 			return;
 		}
-		int descriptor = btrcBackingOpen(self.nodes.get(node).descriptor, flags);
+		int descriptor = self.reopen(node, flags);
 		if (descriptor < 0) {
 			reply.fail(UserspaceError.fromNative(errno));
 			return;
@@ -401,12 +426,19 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 			reply.fail(UserspaceError.stale());
 			return;
 		}
-		int descriptor = btrcBackingOpen(self.nodes.get(node).descriptor, (int)O_RDONLY | (int)O_DIRECTORY);
+		int descriptor = self.reopen(node, (int)O_RDONLY | (int)O_DIRECTORY);
 		if (descriptor < 0) {
 			reply.fail(UserspaceError.fromNative(errno));
 			return;
 		}
-		self.listings.put((long)descriptor, descriptor);
+		long listing = btrcBackingStartList(descriptor);
+		if (listing < 0L) {
+			int failure = errno;
+			close(descriptor);
+			reply.fail(UserspaceError.fromNative(failure));
+			return;
+		}
+		self.listings.put((long)descriptor, listing);
 		reply.opened((long)descriptor);
 	}
 
@@ -421,7 +453,8 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 			reply.fail(UserspaceError.stale());
 			return;
 		}
-		int descriptor = self.listings.get(handle);
+		int descriptor = (int)handle;
+		long listing = self.listings.get(handle);
 		unsigned long capacity = 32768UL;
 		unsigned char* packed = (unsigned char*)malloc((size_t)capacity);
 		if (packed == NULL) {
@@ -431,7 +464,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		long position = offset;
 		bool full = false;
 		while (!full) {
-			long filled = btrcBackingList(descriptor, position, packed, capacity);
+			long filled = btrcBackingList(listing, position, packed, capacity);
 			if (filled < 0L) {
 				free(packed);
 				reply.fail(UserspaceError.fromNative((int)(0L - filled)));
@@ -472,7 +505,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// Closes a directory listing's descriptor.
 	public void closeDirectory(UserspaceDoneReply reply, long node, long handle) {
 		if (self.listings.has(handle)) {
-			close(self.listings.get(handle));
+			btrcBackingCloseList(self.listings.get(handle));
 			self.listings.remove(handle);
 		}
 		reply.done();
@@ -504,12 +537,13 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 	/// Creates and opens the real file with the caller's flags and permissions,
 	/// and answers with it passed through, as `open` does.
 	public void create(UserspaceCreateReply reply, long parent, string name, int permissions, int flags) {
+		if (!UserspaceForwarding.child(name)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent)) {
 			reply.fail(UserspaceError.stale());
 			return;
 		}
 		int directory = self.nodes.get(parent).descriptor;
-		int descriptor = openat(directory, name, (flags | (int)O_CREAT | (int)O_CLOEXEC) & ~(int)O_NOFOLLOW, permissions);
+		int descriptor = btrcBackingCreate(directory, name, flags, permissions);
 		if (descriptor < 0) {
 			reply.fail(UserspaceError.fromNative(errno));
 			return;
@@ -519,6 +553,16 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 			int failure = errno;
 			close(descriptor);
 			reply.fail(UserspaceError.fromNative(failure));
+			return;
+		}
+		// A concurrent rename may have replaced the name between open and
+		// lookup. Never change ownership on that replacement or return a
+		// handle for one file paired with the attributes of another.
+		var held = self.nodes.get(entry.node);
+		if (btrcBackingMatches(descriptor, held.device, (unsigned long)held.key) == 0) {
+			self.forget(entry.node, 1L);
+			close(descriptor);
+			reply.fail(UserspaceError.stale());
 			return;
 		}
 		self.own(reply.caller(), entry.node);
@@ -545,42 +589,85 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		else { reply.written(length); }
 	}
 
-	/// Changes the real file's permissions, owner, size and times as `changes`
-	/// says, then answers with its new attributes.
+	/// Applies permissions, ownership, size and times in order, stopping at the first failure.
 	///
-	/// The changes are made in that order and stop at the first that fails, whose
-	/// errno is the answer; those made before it stay made. A size change without
-	/// an open file opens the file for writing to truncate it.
-	public void change(UserspaceAttributesReply reply, long node, long handle, UserspaceChanges changes) {
+	/// A size change checks the supplied descriptor against the held node before
+	/// any mutation. With no descriptor, the file is reopened at the resize step.
+	/// Explicit timestamp fractions must be in the range 0 through 999999999.
+	///
+	/// @param node the held file to change
+	/// @param handle the open file descriptor for a size change, or zero
+	/// @param changes the requested attributes
+	/// @returns whether the requested size took effect and the first error, if any
+	public UserspaceChangeResult applyChanges(long node, long handle, UserspaceChanges changes) {
+		var result = UserspaceChangeResult();
 		if (!self.nodes.has(node)) {
-			reply.fail(UserspaceError.stale());
-			return;
+			result.error = UserspaceError.stale();
+			return result;
 		}
-		int descriptor = self.nodes.get(node).descriptor;
-		bool failed = false;
-		if (changes.hasPermissions && btrcBackingPermit(descriptor, changes.permissions) != 0) { failed = true; }
-		if (!failed && changes.hasOwner && btrcBackingOwn(descriptor, changes.user, changes.group) != 0) { failed = true; }
-		if (!failed && changes.hasSize) {
+		var held = self.nodes.get(node);
+		int descriptor = held.descriptor;
+		if (changes.hasSize && handle != 0L) {
+			if (handle < 0L || handle > 2147483647L) {
+				result.error = UserspaceError.invalid();
+				return result;
+			}
+			struct BtrcBackingStatus status;
+			if (btrcBackingInspect((int)handle, &status) != 0) {
+				result.error = UserspaceError.fromNative(errno);
+				return result;
+			}
+			if (status.device != held.device || status.number != (unsigned long)held.key) {
+				result.error = UserspaceError.stale();
+				return result;
+			}
+		}
+		if (changes.hasPermissions && btrcBackingPermit(descriptor, changes.permissions) != 0) {
+			result.error = UserspaceError.fromNative(errno);
+			return result;
+		}
+		if (changes.hasOwner && btrcBackingOwn(descriptor, changes.user, changes.group) != 0) {
+			result.error = UserspaceError.fromNative(errno);
+			return result;
+		}
+		if (changes.hasSize) {
 			int writable = handle != 0L ? (int)handle : btrcBackingOpen(descriptor, (int)O_WRONLY);
-			if (writable < 0 || btrcBackingResize(writable, changes.size) != 0) { failed = true; }
+			result.resized = writable >= 0 && btrcBackingResize(writable, changes.size) == 0;
 			int kept = errno;
 			if (handle == 0L && writable >= 0) { close(writable); }
-			errno = kept;
+			if (!result.resized) {
+				result.error = UserspaceError.fromNative(kept);
+				return result;
+			}
 		}
-		if (!failed && (changes.hasAccessed || changes.hasModified)) {
+		if (changes.hasAccessed || changes.hasModified) {
+			// Keep explicit fractions separate from the backing provider's omit and now sentinels.
+			if ((changes.hasAccessed && !changes.accessedNow && (changes.accessedNanoseconds < 0L || changes.accessedNanoseconds >= 1000000000L))
+				|| (changes.hasModified && !changes.modifiedNow && (changes.modifiedNanoseconds < 0L || changes.modifiedNanoseconds >= 1000000000L))) {
+				result.error = UserspaceError.invalid();
+				return result;
+			}
 			long accessedNanoseconds = !changes.hasAccessed ? -1L : changes.accessedNow ? -2L : changes.accessedNanoseconds;
 			long modifiedNanoseconds = !changes.hasModified ? -1L : changes.modifiedNow ? -2L : changes.modifiedNanoseconds;
-			if (btrcBackingTimes(descriptor, changes.accessed, accessedNanoseconds, changes.modified, modifiedNanoseconds) != 0) { failed = true; }
+			if (btrcBackingTimes(descriptor, changes.accessed, accessedNanoseconds, changes.modified, modifiedNanoseconds) != 0) {
+				result.error = UserspaceError.fromNative(errno);
+			}
 		}
-		if (failed) {
-			reply.fail(UserspaceError.fromNative(errno));
-			return;
-		}
-		self.attributes(reply, node, handle);
+		return result;
+	}
+
+	/// Applies the requested changes and replies with the file's new attributes
+	/// or the first failure. Changes made before a failure stay in effect.
+	public void change(UserspaceAttributesReply reply, long node, long handle, UserspaceChanges changes) {
+		var result = self.applyChanges(node, handle, changes);
+		var error = result.error;
+		if (error != null) { reply.fail(error); }
+		else { self.attributes(reply, node, handle); }
 	}
 
 	/// Makes the real directory.
 	public void makeDirectory(UserspaceEntryReply reply, long parent, string name, int permissions) {
+		if (!UserspaceForwarding.child(name)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent)) {
 			reply.fail(UserspaceError.stale());
 			return;
@@ -608,6 +695,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 
 	/// Removes the real name with `unlinkat`.
 	public void remove(UserspaceDoneReply reply, long parent, string name) {
+		if (!UserspaceForwarding.child(name)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent)) { reply.fail(UserspaceError.stale()); }
 		else if (unlinkat(self.nodes.get(parent).descriptor, name, 0) != 0) { reply.fail(UserspaceError.fromNative(errno)); }
 		else { reply.done(); }
@@ -615,14 +703,15 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 
 	/// Removes the real directory with `unlinkat` and `AT_REMOVEDIR`.
 	public void removeDirectory(UserspaceDoneReply reply, long parent, string name) {
+		if (!UserspaceForwarding.child(name)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent)) { reply.fail(UserspaceError.stale()); }
 		else if (unlinkat(self.nodes.get(parent).descriptor, name, (int)AT_REMOVEDIR) != 0) { reply.fail(UserspaceError.fromNative(errno)); }
 		else { reply.done(); }
 	}
 
-	/// Renames the real name with `renameat2`, so `exclusive` and `exchange` are
-	/// the system's `RENAME_NOREPLACE` and `RENAME_EXCHANGE`.
+	/// Renames with the native exclusive and exchange flags.
 	public void rename(UserspaceDoneReply reply, long parent, string name, long newParent, string newName, bool exclusive, bool exchange) {
+		if (!UserspaceForwarding.child(name) || !UserspaceForwarding.child(newName)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent) || !self.nodes.has(newParent)) { reply.fail(UserspaceError.stale()); }
 		else if (btrcBackingRename(self.nodes.get(parent).descriptor, name, self.nodes.get(newParent).descriptor, newName, exclusive ? 1 : 0, exchange ? 1 : 0) != 0) { reply.fail(UserspaceError.fromNative(errno)); }
 		else { reply.done(); }
@@ -637,7 +726,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		else { reply.done(); }
 	}
 
-	/// Calls `fallocate` on the open file with the caller's mode.
+	/// Allocates storage or punches a hole when the backing file system supports it.
 	public void allocate(UserspaceDoneReply reply, long node, long handle, int mode, long offset, long length) {
 		if (btrcBackingAllocate((int)handle, mode, offset, length) != 0) { reply.fail(UserspaceError.fromNative(errno)); }
 		else { reply.done(); }
@@ -659,6 +748,7 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 
 	/// Makes the real symbolic link.
 	public void symbolicLink(UserspaceEntryReply reply, long parent, string name, string target) {
+		if (!UserspaceForwarding.child(name)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(parent)) {
 			reply.fail(UserspaceError.stale());
 			return;
@@ -671,8 +761,9 @@ class UserspaceForwarding implements IUserspaceFileSystem, IUserspaceWriter, IUs
 		self.answerMade(reply, directory, name);
 	}
 
-	/// Makes another real name for the node's file: a hard link.
+	/// Makes a hard link to the held node. Darwin returns ENOTSUP.
 	public void link(UserspaceEntryReply reply, long node, long newParent, string newName) {
+		if (!UserspaceForwarding.child(newName)) { reply.fail(UserspaceError.invalid()); return; }
 		if (!self.nodes.has(node) || !self.nodes.has(newParent)) {
 			reply.fail(UserspaceError.stale());
 			return;

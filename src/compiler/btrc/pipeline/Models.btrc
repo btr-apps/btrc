@@ -41,6 +41,9 @@ class BtrccModuleUnitPayload {
 	 * `textDigest` is the digest its receipt lists, checked when the text is
 	 * read for publication. */
 	public bool textDeferred = false;
+	/* Set only by the cache after verifying this write under its lease.
+	 * A worker can return this proof without reading the entry again. */
+	public string writtenRevision = "";
 
 	/// Creates a module-unit cache payload from its record, C text, and optional fragments.
 	public BtrccModuleUnitPayload(string record, string text, string interfaceHeader = "", string linkPlanFragment = "") {
@@ -154,6 +157,9 @@ class BtrccOptions {
 	 * with that digest leaves its text in the store; publication checks the
 	 * destination again under the generation lease. Set by the CLI. */
 	public Map<string, string> heldUnitOutputs = {};
+	/* Per modular header file name (`unit-*.h`, `inst-*.h`, `pkg-*.h`), the digest
+	 * its destination still holds from this compiler's last publication there. */
+	public Map<string, string> heldHeaderOutputs = {};
 	/* With unitsPrefix: lower and emit one unit per compilation group. */
 	public bool moduleUnits = false;
 	/* --jobs: worker processes for module units and for body analysis; 0 picks the host's suggestion. */
@@ -220,12 +226,21 @@ class BtrccCompilationResult {
 	public Vector<string> unitPaths = [];
 	/* Per unit, the module-unit identity whose stored text it is, or empty. */
 	public Vector<string> unitKeys = [];
+	/* Transient proofs from the processes that wrote this build's module files. */
+	public Map<string, string> workerRevisions = {};
 	/* Per unit, precomputed SHA-256 hex digest of `units`, if available. */
 	public Vector<string> unitDigests = [];
 	/* Per unit, whether its text was left in the module-unit store: `units`
 	 * holds "" and publication reads the text under `unitKeys` only if the
 	 * destination no longer holds it. */
 	public Vector<bool> unitDeferred = [];
+	/* Modular C headers written beside secondary units (<units dir>/<name>). */
+	public Vector<string> headers = [];
+	public Vector<string> headerPaths = [];
+	public Vector<string> headerNames = [];
+	public Vector<string> headerKeys = [];
+	public Vector<string> headerDigests = [];
+	public Vector<bool> headerDeferred = [];
 	/* Module units: groups lowered by this compile and those reused unchanged. */
 	public Vector<string> moduleUnitsLowered = [];
 	public Vector<string> moduleUnitsReused = [];

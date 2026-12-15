@@ -721,16 +721,25 @@ EM_JS(void, btrcJsInstallStyles, (void), {
 		"@media (prefers-color-scheme:dark){[data-btrc-theme=\"system\"]{--btrc-bg:#1c1c1e;--btrc-fg:#f5f5f7;--btrc-surface:#2c2c2e;--btrc-border:#48484a;}}" +
 		".btrc-menubar{position:fixed;top:0;left:0;right:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--btrc-surface,#f0f0f2);color:var(--btrc-fg,#1d1d1f);border-bottom:1px solid var(--btrc-border,#d2d2d7);font:13px system-ui,-apple-system,sans-serif;z-index:9000;user-select:none;}" +
 		".btrc-menubar-btn{position:relative;padding:3px 10px;border-radius:4px;cursor:default;}" +
-		".btrc-menubar-btn:hover,.btrc-menubar-btn[aria-expanded=\"true\"]{background:var(--btrc-accent,#0a84ff);color:#fff;}" +
+		".btrc-menubar-btn:hover,.btrc-menubar-btn:focus-visible,.btrc-menubar-btn[aria-expanded=\"true\"]{background:var(--btrc-accent,#0a84ff);color:#fff;}" +
 		".btrc-menu-popup,.btrc-context-menu{position:fixed;min-width:180px;padding:4px 0;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);border:1px solid var(--btrc-border,#c8c8cc);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,0.22);font:13px system-ui,-apple-system,sans-serif;z-index:10000;user-select:none;}" +
 		".btrc-menu-item{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:5px 12px;cursor:default;position:relative;white-space:nowrap;}" +
-		".btrc-menu-item:hover:not([aria-disabled=\"true\"]){background:var(--btrc-accent,#0a84ff);color:#fff;}" +
+		".btrc-menu-item:focus,.btrc-menu-item:hover:not([aria-disabled=\"true\"]){background:var(--btrc-accent,#0a84ff);color:#fff;}" +
 		".btrc-menu-item[aria-disabled=\"true\"]{opacity:0.42;pointer-events:none;}" +
 		".btrc-menu-check{display:inline-block;width:14px;text-align:center;}" +
 		".btrc-menu-shortcut{margin-left:auto;opacity:0.72;font-size:12px;}" +
 		".btrc-menu-sep{height:1px;margin:4px 8px;background:var(--btrc-border,#d2d2d7);}" +
 		"dialog.btrc-sheet{padding:0;border:none;border-radius:10px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 16px 40px rgba(0,0,0,0.35);overflow:hidden;}" +
 		"dialog.btrc-sheet::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);}" +
+		"[data-btrc-id][hidden]{display:none!important;}" +
+		/* Inline buttons retain their native hit area, font and focus ring.
+		 * Do not restyle an app's explicit borderless or transparent surface. */
+		"button[data-btrc-id]:enabled[data-btrc-role=subtle]:not(:hover,:focus-visible,[aria-pressed=true]){background-color:transparent;border-color:transparent;}" +
+		"button[data-btrc-id]:enabled[data-btrc-role=record]:not([aria-pressed=true]){background-color:Canvas;color:light-dark(#a72820,#ff8881);}" +
+		"button[data-btrc-id]:enabled:is([data-btrc-role=primary],[aria-pressed=true]):not(.btrc-borderless,.btrc-transparent){background-color:#0864c2;background-color:color-mix(in srgb,var(--btrc-accent,#0a84ff) 76%,black);color:#fff;}" +
+		"button[data-btrc-id]:enabled:is([data-btrc-role=destructive],[data-btrc-role=record][aria-pressed=true]):not(.btrc-borderless,.btrc-transparent){background-color:#bc3028;color:#fff;}" +
+		"button[data-btrc-id]:enabled[aria-pressed=true]:not(.btrc-borderless,.btrc-transparent){border-style:inset;box-shadow:inset 0 0 0 1px currentColor;}" +
+		"@media (forced-colors:active){button[data-btrc-id]:enabled[aria-pressed=true]:not(.btrc-borderless,.btrc-transparent){outline:2px solid Highlight;outline-offset:-4px;}button[data-btrc-id]:enabled[aria-pressed=true]:focus-visible{outline-offset:2px;}}" +
 		".btrc-borderless{border:none!important;background:transparent!important;outline:none!important;box-shadow:none!important;}" +
 		".btrc-progress{accent-color:var(--btrc-spinner-color,var(--btrc-accent,#0a84ff));}" +
 		".btrc-slider{appearance:none;-webkit-appearance:none;height:6px;border-radius:999px;background:var(--btrc-slider-bg,var(--btrc-border,#d2d2d7));}";
@@ -1115,10 +1124,10 @@ EM_JS(void, btrcJsInstallPickerDownloadHelper, (void), {
 	}
 });
 
-EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
+EM_JS(void, btrcJsInstallMenuNavigation, (void), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
 	var w = window.__btrcWebDom;
-	if (w.buildMenuPopup) return;
+	if (w.bindMenuKeys) return;
 	w.clampPopup = function(el, x, y) {
 		el.style.left = Math.max(0, x) + "px";
 		el.style.top = Math.max(0, y) + "px";
@@ -1137,25 +1146,66 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 			w.openTopMenu.setAttribute("aria-expanded", "false");
 			w.openTopMenu = null;
 		}
-		if (w.contextMenuEl) {
-			if (w.contextMenuEl.parentNode) w.contextMenuEl.parentNode.removeChild(w.contextMenuEl);
-			w.contextMenuEl = null;
-			var cid = w.contextMenuId;
-			w.contextMenuId = 0;
-			if (notifyContext && cid > 0 && typeof Module !== "undefined" && Module._btrcWebDomMenuDismissedFromJs) {
-				Module._btrcWebDomMenuDismissedFromJs(cid);
-			}
+		var cid = w.contextMenuId, back = w.menuReturnFocus;
+		if (w.contextMenuEl && w.contextMenuEl.parentNode) w.contextMenuEl.parentNode.removeChild(w.contextMenuEl);
+		w.contextMenuEl = null;
+		w.contextMenuId = 0;
+		w.menuReturnFocus = null;
+		if (back && back.isConnected && document.activeElement === document.body) back.focus({preventScroll:true});
+		if (notifyContext && cid > 0 && typeof Module !== "undefined" && Module._btrcWebDomMenuDismissedFromJs) {
+			Module._btrcWebDomMenuDismissedFromJs(cid);
 		}
 	};
-	w.buildMenuPopup = function(menuId, items, parentRow, isContext) {
+	w.bindMenuKeys = function(box, rows, opener) {
+		box.tabIndex = -1;
+		box.focusItem = function(last) {
+			(rows[last ? rows.length - 1 : 0] || box).focus();
+		};
+		box.addEventListener("keydown", function(ev) {
+			if (!box.isConnected) return;
+			var key = ev.key, row = document.activeElement, index = row.menuIndex;
+			if (key === "Tab") {
+				ev.stopPropagation();
+				w.closeAllPopups(true);
+				return;
+			}
+			if (key === "Escape" || (key === "ArrowLeft" && opener)) {
+				if (opener) {
+					opener.parentNode.closeChild();
+					opener.focus();
+				} else w.closeAllPopups(true);
+			} else if (key === "ArrowUp" || key === "ArrowDown") {
+				if (index === undefined) box.focusItem(key === "ArrowUp");
+				else rows[(index + (key === "ArrowUp" ? -1 : 1) + rows.length) % rows.length].focus();
+			} else if (key === "Home" || key === "End") {
+				box.focusItem(key === "End");
+			} else if (key === "Enter" || key === " " || key === "ArrowRight") {
+				if (index >= 0 && (key !== "ArrowRight" || row.getAttribute("aria-haspopup"))) row.click();
+			} else return;
+			ev.preventDefault();
+			ev.stopPropagation();
+		});
+	};
+});
+
+EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) return;
+	var w = window.__btrcWebDom;
+	if (w.buildMenuPopup) return;
+	w.buildMenuPopup = function(menuId, items, parentRow, isContext, opener) {
 		var box = document.createElement("div");
 		box.setAttribute("role", "menu");
 		box.className = isContext ? "btrc-context-menu" : "btrc-menu-popup";
-		var childPopup = null;
-		function closeChild() {
-			if (childPopup && childPopup.parentNode) childPopup.parentNode.removeChild(childPopup);
+		var rows = [], childPopup = null;
+		box.opener = opener;
+		w.bindMenuKeys(box, rows, opener);
+		box.closeChild = function() {
+			if (!childPopup) return;
+			childPopup.closeChild();
+			childPopup.opener.setAttribute("aria-expanded", "false");
+			if (childPopup.parentNode) childPopup.parentNode.removeChild(childPopup);
 			childPopup = null;
-		}
+		};
 		for (var i = 0; i < items.length; i++) {
 			var it = items[i];
 			if (it.parentRow !== parentRow) continue;
@@ -1170,7 +1220,19 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 				var row = document.createElement("div");
 				row.setAttribute("role", item.checked ? "menuitemcheckbox" : "menuitem");
 				row.className = "btrc-menu-item";
+				row.setAttribute("aria-label", item.title);
 				if (!item.enabled) row.setAttribute("aria-disabled", "true");
+				else {
+					row.tabIndex = -1;
+					row.menuIndex = rows.length;
+					rows.push(row);
+					row.addEventListener("focus", function() {
+						if (childPopup && childPopup.opener !== row) box.closeChild();
+					});
+					row.addEventListener("mousemove", function() {
+						if (document.activeElement !== row) row.focus();
+					});
+				}
 				if (item.checked) row.setAttribute("aria-checked", "true");
 				var chk = document.createElement("span");
 				chk.className = "btrc-menu-check";
@@ -1184,14 +1246,22 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 					arr.className = "btrc-menu-shortcut";
 					arr.textContent = String.fromCharCode(0x25B8);
 					row.appendChild(arr);
-					row.addEventListener("mouseenter", function() {
-						closeChild();
-						if (!item.enabled) return;
-						childPopup = w.buildMenuPopup(menuId, items, rowIndex + 1, false);
-						document.body.appendChild(childPopup);
-						var r = row.getBoundingClientRect();
-						w.clampPopup(childPopup, r.right - 2, r.top);
-					});
+					row.setAttribute("aria-haspopup", "menu");
+					row.setAttribute("aria-expanded", "false");
+					function openChild(ev) {
+						if (!item.enabled || !box.isConnected) return;
+						if (!childPopup || childPopup.opener !== row) {
+							box.closeChild();
+							childPopup = w.buildMenuPopup(menuId, items, rowIndex + 1, false, row);
+							row.setAttribute("aria-expanded", "true");
+							document.body.appendChild(childPopup);
+							var r = row.getBoundingClientRect();
+							w.clampPopup(childPopup, r.right - 2, r.top);
+						}
+						if (ev.type === "click") childPopup.focusItem();
+					}
+					row.addEventListener("mouseenter", openChild);
+					row.addEventListener("click", openChild);
 				} else {
 					if (item.shortcut) {
 						var sc = document.createElement("span");
@@ -1199,10 +1269,10 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 						sc.textContent = item.shortcut;
 						row.appendChild(sc);
 					}
-					row.addEventListener("mouseenter", closeChild);
+					row.addEventListener("mouseenter", box.closeChild);
 					row.addEventListener("click", function(ev) {
 						ev.stopPropagation();
-						if (!item.enabled) return;
+						if (!item.enabled || !box.isConnected) return;
 						w.closeAllPopups(false);
 						if (typeof Module !== "undefined" && Module._btrcWebDomMenuActivatedFromJs) {
 							Module._btrcWebDomMenuActivatedFromJs(menuId, rowIndex);
@@ -1238,15 +1308,28 @@ EM_JS(void, btrcJsInstallMenuPresenters, (void), {
 				btn.setAttribute("aria-expanded", "false");
 				btn.className = "btrc-menubar-btn";
 				btn.textContent = item.title;
-				function openDrop() {
-					w.closeAllPopups(false);
+				if (!item.enabled) btn.setAttribute("aria-disabled", "true");
+				else btn.tabIndex = 0;
+				function openDrop(last) {
+					if (!item.enabled) return;
+					w.closeAllPopups(true);
+					w.menuReturnFocus = document.activeElement === document.body ? btn : document.activeElement;
 					w.openTopMenu = btn;
 					btn.setAttribute("aria-expanded", "true");
 					var popup = w.buildMenuPopup(menuId, model.items, rowIndex + 1, false);
 					document.body.appendChild(popup);
 					var r = btn.getBoundingClientRect();
 					w.clampPopup(popup, r.left, r.bottom + 1);
+					popup.focusItem(last);
 				}
+				/* Mouse-opened Edit commands must return to the active editor. */
+				btn.addEventListener("mousedown", function(ev) { ev.preventDefault(); });
+				btn.addEventListener("keydown", function(ev) {
+					if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+					ev.preventDefault();
+					ev.stopPropagation();
+					openDrop(ev.key === "ArrowUp");
+				});
 				btn.addEventListener("click", function(ev) {
 					ev.stopPropagation();
 					if (w.openTopMenu === btn) w.closeAllPopups(false);
@@ -1278,6 +1361,8 @@ EM_JS(void, btrcJsInstallMenuPresenters, (void), {
 		w.clampPopup(box, ox + x, oy + y);
 		w.contextMenuEl = box;
 		w.contextMenuId = menuId;
+		w.menuReturnFocus = document.activeElement === document.body ? anchor : document.activeElement;
+		box.focusItem();
 	};
 });
 
@@ -1296,10 +1381,21 @@ EM_JS(void, btrcJsInstallElementBindings, (void), {
 		} else if (kind === 5) {
 			el.addEventListener("input", function() { w.pushEvent(13, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
 			el.addEventListener("keydown", function(ev) {
+				if (el.dataset.btrcSearch) {
+					if (ev.isComposing) return;
+					if (ev.key === "Escape") {
+						ev.preventDefault();
+						if (el.value) {
+							el.value = "";
+							w.pushEvent(13, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, "");
+						}
+						return;
+					}
+				}
 				if (ev.key === "Enter") w.pushEvent(14, id, 0, 0, 0, 0, 0, 13, w.modifiers, 0, 0, el.value);
 				else if (ev.key === "Escape") w.pushEvent(15, id, 0, 0, 0, 0, 0, 27, w.modifiers, 0, 0, "");
 			});
-			el.addEventListener("blur", function() { w.pushEvent(14, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
+			el.addEventListener("blur", function() { if (!el.dataset.btrcSearch) w.pushEvent(14, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
 		} else if (kind === 10) {
 			el.addEventListener("input", function() {
 				w.updateSliderTrack(el);
@@ -1467,7 +1563,7 @@ EM_JS(void, btrcJsInstallCapturePrimitives, (void), {
 	};
 	w.paintControlLeaf = function(ctx, el, cs, rx, ry, rw, rh) {
 		var tag = el.tagName;
-		if (tag === "BUTTON" || tag === "SPAN" || (tag === "INPUT" && el.type === "text") || tag === "SELECT") {
+		if (tag === "BUTTON" || tag === "SPAN" || (tag === "INPUT" && (el.type === "text" || el.type === "search")) || tag === "SELECT") {
 			var txt = tag === "INPUT" ? (el.value || el.placeholder || "") : (tag === "SELECT" && el.selectedIndex >= 0 && el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : (el.textContent || ""));
 			if (txt) {
 				ctx.save();
@@ -1685,6 +1781,7 @@ static void btrcJsDomInit(void) {
 	btrcJsInstallPickerFsHelpers();
 	btrcJsInstallPickerFileApis();
 	btrcJsInstallPickerDownloadHelper();
+	btrcJsInstallMenuNavigation();
 	btrcJsInstallMenuPopupBuilder();
 	btrcJsInstallMenuPresenters();
 	btrcJsInstallGestureBindings();
@@ -2042,6 +2139,33 @@ EM_JS(void, btrcJsElementSetText, (int elementId, int kind, const char* textPtr)
 	}
 });
 
+/* Measure a detached button too, without changing the live element's frame,
+ * focus or visibility. The caller caches both dimensions until its content changes. */
+EM_JS(int, btrcJsButtonSize, (int elementId, int* outW, int* outH), {
+	if (typeof document === "undefined" || !document.body || !window.__btrcWebDom) return 0;
+	var button = window.__btrcWebDom.nodes[elementId];
+	if (!button) return 0;
+	var sample = button.cloneNode(true);
+	sample.removeAttribute("id");
+	sample.hidden = false;
+	sample.setAttribute("aria-hidden", "true");
+	sample.tabIndex = -1;
+	Object.assign(sample.style, {
+		position: "absolute", visibility: "hidden", pointerEvents: "none",
+		left: "0", top: "0", transform: "none", whiteSpace: "nowrap",
+		width: "max-content", height: "max-content"
+	});
+	document.body.appendChild(sample);
+	try {
+		var rect = sample.getBoundingClientRect();
+		HEAP32[outW >> 2] = Math.ceil(rect.width);
+		HEAP32[outH >> 2] = Math.ceil(rect.height);
+		return 1;
+	} finally {
+		sample.remove();
+	}
+});
+
 EM_JS(void, btrcJsElementSetButtonSymbol, (int elementId, const char* namePtr, const char* svgPtr, const char* titlePtr), {
 	if (typeof window === "undefined" || typeof document === "undefined" || !window.__btrcWebDom) return;
 	var el = window.__btrcWebDom.nodes[elementId];
@@ -2075,6 +2199,16 @@ EM_JS(void, btrcJsElementSetButtonSymbol, (int elementId, const char* namePtr, c
 		lbl.textContent = title;
 		el.appendChild(lbl);
 	}
+});
+
+EM_JS(void, btrcJsElementSetSearch, (int elementId, int decorated), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) return;
+	var el = window.__btrcWebDom.nodes[elementId];
+	if (!el) return;
+	el.dataset.btrcSearch = "1";
+	el.type = decorated ? "search" : "text";
+	if (!decorated) el.setAttribute("role", "searchbox");
+	el.setAttribute("enterkeyhint", "search");
 });
 
 EM_JS(void, btrcJsElementSetPlaceholder, (int elementId, const char* textPtr), {
@@ -2133,7 +2267,7 @@ EM_JS(void, btrcJsElementSetButtonRole, (int elementId, int role), {
 	if (!el) {
 		return;
 	}
-	el.dataset.btrcRole = role === 1 ? "primary" : (role === 2 ? "destructive" : (role === 3 ? "subtle" : "default"));
+	el.dataset.btrcRole = ["default", "primary", "destructive", "subtle", "record"][role];
 	el.style.overflow = "hidden";
 	el.style.textOverflow = "ellipsis";
 	el.style.whiteSpace = "nowrap";
@@ -2188,6 +2322,7 @@ EM_JS(void, btrcJsElementSetTransparent, (int elementId, int transparent), {
 	}
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (el) {
+		el.classList.toggle("btrc-transparent", !!transparent);
 		el.style.background = transparent ? "transparent" : "";
 	}
 });
@@ -2382,7 +2517,8 @@ EM_JS(void, btrcJsElementSetGridCell, (int elementId, int column, int row, int h
 	el.style.top = "";
 	el.style.gridColumn = String(column + 1);
 	el.style.gridRow = String(row + 1);
-	el.style.display = hidden ? "none" : "";
+	/* Grid visibility is independent of a button, grid or flex layout. */
+	el.hidden = !!hidden;
 });
 
 EM_JS(void, btrcJsElementSetSliderDefault, (int elementId, int hasDefault, double defaultValue), {
@@ -3939,20 +4075,24 @@ static void btrcHostCompositeSubtree(
 			btrcHostFillRect(dst, dstW, dstH, sx0, ry + 2, sw, rh > 4 ? rh - 4 : rh, pr, pr, nodeDark ? 92 : 255, 255);
 		}
 	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_BUTTON && rw > 0 && rh > 0) {
-		if (!node->transparent) {
+		bool subtle = node->enabled && node->buttonRole == 3 && !node->selected;
+		if (!node->transparent && !subtle) {
 			int br = 224, bg = 224, bb = 228;
-			if (node->buttonRole == 1) {
-				br = 10; bg = 132; bb = 255;
+			if (node->enabled && (node->buttonRole == 2 || (node->buttonRole == 4 && node->selected))) {
+				br = 188; bg = 48; bb = 40;
 				fgR = 255; fgG = 255; fgB = 255;
-			} else if (node->buttonRole == 2) {
-				br = 255; bg = 69; bb = 58;
+			} else if (node->enabled && (node->buttonRole == 1 || node->selected)) {
+				br = 8; bg = 100; bb = 194;
 				fgR = 255; fgG = 255; fgB = 255;
+			} else if (node->enabled && node->buttonRole == 4) {
+				br = bg = bb = nodeDark ? 18 : 255;
+				fgR = nodeDark ? 255 : 167; fgG = nodeDark ? 136 : 40; fgB = nodeDark ? 129 : 32;
 			} else if (nodeDark) {
 				br = 58; bg = 58; bb = 62;
 			}
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, br, bg, bb, 255);
 		}
-		if (node->bordered) {
+		if (node->bordered && !subtle) {
 			btrcHostStrokeRect(dst, dstW, dstH, rx, ry, rw, rh, 1, 120, 120, 128, 255);
 		}
 		btrcHostDrawText(dst, dstW, dstH, node->text, rx + 2, ry, rw > 4 ? rw - 4 : rw, rh, node->fontSize * scale, node->bold, 1, fgR, fgG, fgB, fgA);
@@ -5139,6 +5279,15 @@ const char* btrcWebDomElementText(int elementId) {
 	return node != NULL ? node->text : "";
 }
 
+void btrcWebDomElementSetSearch(int elementId, bool decorated) {
+#ifdef __EMSCRIPTEN__
+	btrcJsElementSetSearch(elementId, decorated ? 1 : 0);
+#else
+	(void)elementId;
+	(void)decorated;
+#endif
+}
+
 void btrcWebDomElementSetPlaceholder(int elementId, const char* placeholder) {
 	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
 	if (node == NULL) {
@@ -5187,9 +5336,28 @@ void btrcWebDomElementSetButtonRole(int elementId, int role) {
 	if (node == NULL) {
 		return;
 	}
-	node->buttonRole = (role >= 0 && role <= 3) ? role : 0;
+	node->buttonRole = (role >= 0 && role <= 4) ? role : 0;
 #ifdef __EMSCRIPTEN__
 	btrcJsElementSetButtonRole(elementId, node->buttonRole);
+#endif
+}
+
+bool btrcWebDomElementButtonSize(int elementId, int* width, int* height) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == NULL || node->kind != BTRC_WEB_DOM_ELEMENT_BUTTON || width == NULL || height == NULL) { return false; }
+#ifdef __EMSCRIPTEN__
+	return btrcJsButtonSize(elementId, width, height) != 0;
+#else
+	/* Match the fixed glyph advance used by btrcHostDrawText. */
+	int glyphH = btrcWebDomCeilPositive(node->fontSize > 7.0 ? node->fontSize * 0.72 : 7.0);
+	if (glyphH < 7) glyphH = 7;
+	int glyphW = btrcWebDomCeilPositive((double)glyphH * 5.0 / 7.0);
+	int count = btrcHostCountUtf8Codepoints(node->text);
+	int gap = glyphW / 4;
+	*width = 4 + count * glyphW + (count > 0 ? (count - 1) * gap : 0);
+	if (node->symbolName[0] != 0) { *width += count > 0 ? 19 : 14; }
+	*height = glyphH < 14 ? 14 : glyphH;
+	return true;
 #endif
 }
 

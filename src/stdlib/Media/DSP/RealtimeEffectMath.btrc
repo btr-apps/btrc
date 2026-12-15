@@ -1,0 +1,107 @@
+//! Internal float32 transfer functions for the low-latency effect models.
+//! Keep their polynomial coefficients and rounding stable across effects.
+
+import Library.Media.DSP.DspKernelMath;
+
+class RealtimeEffectMath {
+	/// Log of a positive normal sample, with a floor for silent power.
+	@realtime
+	class float fastLog2(float x) {
+		if (!(x > 1.0e-12f)) { return -40.0f; }
+		uint bits = floatBitsToUint(x);
+		float exponent = (float)((int)(bits >> 23) - 127);
+		float t = (float)(bits & 8388607u) * 1.1920928955078125e-7f;
+		float poly = t * (1.442695f + t * (-0.721347f + t * (0.480898f + t * (-0.3150f + t * 0.11275f))));
+		return exponent + poly;
+	}
+
+	/// The input is an amplitude, never a signed sample.
+	@realtime
+	class float levelDb(float peak, bool fast) {
+		if (!(peak > 1.0e-6f)) { return -120.0f; }
+		return fast ? DSP_LOG2_TO_DB * RealtimeEffectMath.fastLog2(peak) : 20.0f * log10f(peak);
+	}
+
+	/// Multiplication by a normal binary power is exact over this range.
+	@realtime
+	class float fastExp2(float x) {
+		if (!(x >= -24.0f)) { return 0.0f; }
+		if (x > 12.0f) { x = 12.0f; }
+		int power = (int)x;
+		if ((float)power > x) { power--; }
+		float f = x - (float)power;
+		float p = 1.0f + f * (0.693147f + f * (0.240226f + f * (0.055504f + f * 0.011123f)));
+		return p * uintBitsToFloat((uint)(power + 127) << 23);
+	}
+
+	/// Match the pedal dynamics reciprocal over [0.001, 4]. Extracting
+	/// the power of two places the mantissa in [0.5, 1) in one step.
+	@realtime
+	class float pedalReciprocal(float value) {
+		if (!(value >= 0.001f && value <= 4.0f)) { return 0.0f; }
+		uint bits = floatBitsToUint(value);
+		float normalized = uintBitsToFloat((bits & 8388607u) | 1056964608u);
+		float scale = uintBitsToFloat((253u - (bits >> 23)) << 23);
+		float reciprocal = 1.0f;
+		for (int i = 0; i < 6; i++) { reciprocal *= 2.0f - normalized * reciprocal; }
+		return reciprocal * scale;
+	}
+
+	/// Preserve the calibrated saturation and positive exponent cap.
+	@realtime
+	class float fastTanh(float x) {
+		if (x != x) { return 0.0f; }
+		if (x > 6.0f) { return 1.0f; }
+		if (x < -6.0f) { return -1.0f; }
+		float e = RealtimeEffectMath.fastExp2(x * 2.88539008f);
+		return (e - 1.0f) * (1.0f / (e + 1.0f));
+	}
+
+	// The live studio path wraps in double precision before reducing to a
+	// quarter turn. All inputs are nonnegative and less than two turns.
+	@realtime
+	class double liveSine(double x) {
+		double k = (double)(int)(x * 0.15915494309189533577 + 0.5);
+		double r = x - k * 6.28318530717958647692;
+		if (r > 1.57079632679489661923) { r = 3.14159265358979323846 - r; }
+		else if (r < -1.57079632679489661923) { r = -3.14159265358979323846 - r; }
+		double r2 = r * r;
+		return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984 + r2 * (0.0000027557319223985893 + r2 * (-0.00000002505210838544172 + r2 * 0.00000000016059043836821613))))));
+	}
+
+	@realtime
+	class float studioSample(float x, bool fast) {
+		if (x != x || (x > -1.0e-20f && x < 1.0e-20f)) { return 0.0f; }
+		if (!fast && (x > 3.402823466e38f || x < -3.402823466e38f)) { return 0.0f; }
+		return x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x);
+	}
+
+	/// Four-point Catmull-Rom interpolation in forward time.
+	@realtime
+	class float catmullRom(float y0, float y1, float y2, float y3, float t) {
+		float t2 = t * t;
+		float t3 = t2 * t;
+		return 0.5f * ((2.0f * y1) + (-y0 + y2) * t + (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3) * t2 + (-y0 + 3.0f * y1 - 3.0f * y2 + y3) * t3);
+	}
+
+	/// Unnormalized eight-point Walsh-Hadamard transform.
+	@realtime
+	class void butterfly8(float* x, float* h) {
+		float a = x[0] + x[1];
+		float b = x[0] - x[1];
+		float c = x[2] + x[3];
+		float d = x[2] - x[3];
+		float e = x[4] + x[5];
+		float f = x[4] - x[5];
+		float g = x[6] + x[7];
+		float j = x[6] - x[7];
+		h[0] = (a + c) + (e + g);
+		h[1] = (b + d) + (f + j);
+		h[2] = (a - c) + (e - g);
+		h[3] = (b - d) + (f - j);
+		h[4] = (a + c) - (e + g);
+		h[5] = (b + d) - (f + j);
+		h[6] = (a - c) - (e - g);
+		h[7] = (b - d) - (f - j);
+	}
+}

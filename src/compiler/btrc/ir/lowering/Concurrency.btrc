@@ -50,7 +50,8 @@ class ConcurrencyLowerer {
 		string envType = envName + "*";
 		Vector<IRNode> body = [];
 		body.push(IRNode.variableDeclaration(envType, "__env", IRNode.cast(envType, IRNode.variable("__raw"))));
-		IRNode field = IRNode.fieldAccess(IRNode.variable("__env"), self.hostedAbi.lexicalBindingCName(fieldName, false), true);
+		bool conflict = self.hostedAbi.typedefName(fieldName) || self.analyzed.lexicalBindingConflictsDeclaration(fieldName);
+		IRNode field = IRNode.fieldAccess(IRNode.variable("__env"), self.hostedAbi.lexicalBindingCName(fieldName, conflict), true);
 		Node resolvedCapture = self.cTypes.resolveBodyType(captureType, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0);
 		body.push(IRNode.variableDeclaration(self.cTypes.lower(resolvedCapture), "__value", field));
 		body.push(IRNode.assignment(field, IRNode.literal("NULL")));

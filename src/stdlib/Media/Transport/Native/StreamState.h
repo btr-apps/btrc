@@ -10,6 +10,8 @@
 #define STREAM_WRITER (1u << 31)
 #define STREAM_MAX_TASKS 8192
 
+enum { SPANS_IDLE, SPANS_WRITING, SPANS_READY, SPANS_CANCELLED, SPANS_RESIZING };
+
 /* The hash index contains only budgeted slots. A multi-hour source has no
  * per-frame or per-block table of its own. Readers never chase more than
  * STREAM_PROBES links, even during a concurrent unlink and reuse. */
@@ -32,6 +34,7 @@ typedef struct StreamBlock {
     uint64_t window;
     uint64_t wanted;
     uint64_t pinned;
+    uint64_t seek;
     uint64_t counted;
     BtrcStreamSourceRef source;
     BtrcStreamGroupRef owner;
@@ -54,6 +57,9 @@ struct BtrcStreamCache {
     double share;
     _Atomic int budget;
     _Atomic int resident;
+    _Atomic int current;
+    int stale;
+    int sweep;
     int loading;
     int freeHead;
     int oldest;
@@ -80,6 +86,9 @@ struct BtrcStreamSource {
     int references;
     int readers;
     int loading;
+    int resident;
+    int stale;
+    _Atomic unsigned staged;
     _Atomic uint64_t identity;
 };
 
@@ -105,9 +114,22 @@ struct BtrcStreamGroup {
     int capacity;
     int pendingCapacity;
     int failed;
+    int prepared;
+    int seekCount;
+    _Atomic int edit;
     _Atomic unsigned loopPublication;
     _Atomic long long loopStart;
     _Atomic long long loopEnd;
+    /* Only the planner changes the active hint. A publisher can replace
+     * the request while the previous one is being scheduled or retired. */
+    _Atomic uint64_t requestGeneration;
+    _Atomic long long requestStart;
+    _Atomic long long requestEnd;
+    _Atomic long long requestPosition;
+    uint64_t observedRequest;
+    long long hintStart;
+    long long hintEnd;
+    long long hintPosition;
     long long prefetchStart;
     long long prefetchEnd;
     long long *cues;
@@ -119,7 +141,7 @@ struct BtrcStreamGroup {
     uint64_t retired;
     _Atomic long long playhead;
     _Atomic double velocity;
-    _Atomic long long metrics[6];
+    _Atomic long long metrics[BTRC_STREAM_METRICS];
     /* Snapshot for the current pass. */
     long long position;
     double speed;
@@ -131,6 +153,7 @@ struct BtrcStreamGroup {
 };
 
 void btrcStreamCollect(BtrcStreamCacheRef cache);
+int btrcStreamAdoptSpans(BtrcStreamGroupRef group);
 int btrcStreamLookup(BtrcStreamSourceRef source, long long index);
 int btrcStreamReserve(BtrcStreamGroupRef group, BtrcStreamSourceRef source, long long index);
 void btrcStreamTouch(BtrcStreamCacheRef cache, int slot);

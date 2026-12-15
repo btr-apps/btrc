@@ -111,9 +111,47 @@ def test_minimal_string_helper_root_is_warning_clean(tmp_path: Path, c_compiler:
         assert "__btrc_string_registry_count" not in names
 
     runtime = "\n\n".join(helper.c_source for helper in helpers)
-    source = tmp_path / f"{root.removeprefix('__btrc_')}.c"
+    _compile_and_run(tmp_path, c_compiler, runtime, ROOT_PROGRAMS[root], root.removeprefix("__btrc_"))
+
+
+@pytest.mark.skipif(NO_C11_COMPILER, reason="requires a C11 compiler")
+@pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda path: Path(path).name)
+def test_string_storage_survives_duplicate_adoption_and_rehash(tmp_path: Path, c_compiler: str):
+    roots = {
+        "__btrc_allocation_count",
+        "__btrc_string_alloc",
+        "__btrc_string_retain",
+        "__btrc_string_release",
+        "__btrc_string_live_count",
+    }
+    runtime = "\n\n".join(helper.c_source for helper in RUNTIME_CATALOG.definitions_for(roots))
+    program = r"""
+int main(void) {
+    unsigned long long before = __btrc_allocation_count();
+    char* text = __btrc_string_alloc(3);
+    if (__btrc_allocation_count() != before + 1 || text[3] != '\0') return 1;
+    memcpy(text, "abc", 3);
+    char* external = (char*)__btrc_safe_realloc(NULL, 4);
+    memcpy(external, "def", 4);
+    if (__btrc_string_adopt(external) != external || __btrc_string_adopt(text) != text) return 2;
+    if (__btrc_string_live_count() != 2) return 3;
+    __btrc_string_shard_resize(__btrc_string_shard_index(text), 16);
+    __btrc_string_shard_resize(__btrc_string_shard_index(external), 16);
+    __btrc_string_retain(text);
+    __btrc_string_release(text);
+    if (strcmp(text, "abc") || strcmp(external, "def")) return 4;
+    __btrc_string_release(text);
+    __btrc_string_release(external);
+    return __btrc_string_live_count() == 0 ? 0 : 5;
+}
+"""
+    _compile_and_run(tmp_path, c_compiler, runtime, program, "string_storage")
+
+
+def _compile_and_run(tmp_path: Path, c_compiler: str, runtime: str, program: str, name: str):
+    source = tmp_path / f"{name}.c"
     binary = source.with_suffix("")
-    source.write_text(f"{HEADERS}\n{runtime}\n{ROOT_PROGRAMS[root]}")
+    source.write_text(f"{HEADERS}\n{runtime}\n{program}")
     compiled = subprocess.run(
         [
             c_compiler,

@@ -30,7 +30,7 @@ class ButtonPrefab implements IUIPrefab {
 	/// The prefab.
 	public ButtonPrefab() {}
 
-	/// `title`, `command`, `role` (normal, primary or destructive) and
+	/// `title`, `command`, `role` (normal, primary, destructive or record) and
 	/// `symbol`.
 	///
 	/// @returns the schema
@@ -39,7 +39,7 @@ class ButtonPrefab implements IUIPrefab {
 		schema.summary = "A push button that runs a command.";
 		schema.prop(PrefabPropSpec.text("title", "Button").describe("The button's title."));
 		schema.prop(PrefabPropSpec.command("command", "").describe("The command a press runs."));
-		schema.prop(PrefabPropSpec.choice("role", ["normal", "primary", "destructive"], "normal").describe("How prominent the button is."));
+		schema.prop(PrefabPropSpec.choice("role", ["normal", "primary", "destructive", "record"], "normal").describe("The purpose or prominence of the button."));
 		schema.prop(PrefabPropSpec.symbol("symbol", "").describe("A system symbol shown before the title."));
 		return schema;
 	}
@@ -58,6 +58,7 @@ class ButtonPrefab implements IUIPrefab {
 		string role = props.text("role");
 		if (role == "primary") { button.primary(); }
 		if (role == "destructive") { button.destructive(); }
+		if (role == "record") { button.record(); }
 		string symbol = props.text("symbol");
 		if (!symbol.isEmpty()) { button.symbol(symbol); }
 		return button.mount(context);

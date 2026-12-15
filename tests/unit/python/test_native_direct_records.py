@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -210,12 +211,54 @@ def test_search_directory_created_after_the_build_misses(program):
     assert output == "2\n" and report.direct_hits == 0
 
 
-def test_computed_include_follows_its_macro(program):
+def test_cached_header_places_keep_spelling_and_search_context(tmp_path):
+    records = _DirectRecords(tmp_path, "host", lambda path: "")
+    first, second, system = (str(tmp_path / name) for name in ("first", "second", "system"))
+
+    def places(includer, kind, name, *angles):
+        search = {"quote": [], "angle": [[directory, False] for directory in angles]}
+        return records._mutable_places(includer, [(kind, name)], search, json.dumps(search))
+
+    assert places(first, "angle", "Map.h", system) == {os.path.join(system, "Map.h")}
+    assert places(first, "quote", "Map.h", system) == {os.path.join(d, "Map.h") for d in (first, system)}
+    assert places(second, "quote", "Map.h", system) == {os.path.join(d, "Map.h") for d in (second, system)}
+    assert places(second, "quote", "map.h", system) == {os.path.join(d, "map.h") for d in (second, system)}
+    assert places(first, "angle", "Map.h", second, system) == {os.path.join(d, "Map.h") for d in (second, system)}
+
+
+def test_computed_definitions_share_only_verified_immutable_inputs(tmp_path, monkeypatch):
+    records = _DirectRecords(tmp_path, "host", lambda path: "")
+    fixed, mutable = tmp_path / "sdk.h", tmp_path / "local.h"
+    text = b"#define PICK <one.h>\n"
+    digest = hashlib.sha256(text).hexdigest()
+    for header in (fixed, mutable):
+        header.write_bytes(text)
+    monkeypatch.setattr(records, "immutable", lambda path: path == str(fixed))
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def read(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    for _ in range(2):
+        assert records._definitions(str(fixed), digest, "PICK") == (("angle", "one.h"),)
+        assert records._definitions(str(fixed), digest, "OTHER") == ()
+    assert reads == [fixed, fixed]
+    assert records._definitions(str(fixed), "0" * 64, "PICK") is None
+    assert records._definitions(str(mutable), digest, "PICK") == (("angle", "one.h"),)
+    mutable.write_bytes(b"#define PICK <two.h>\n")
+    assert records._definitions(str(mutable), digest, "PICK") is None
+
+
+@pytest.mark.parametrize("splice", [b"", b"\\\n", b"\\\r\n"], ids=["plain", "lf", "crlf"])
+def test_computed_include_follows_its_macro(program, splice):
     early, late = program.tmp / "early", program.tmp / "late"
     early.mkdir()
     late.mkdir()
     (late / "config.h").write_text("#define VALUE 1\n")
-    (late / "select.h").write_text("#define CONFIG_HEADER <config.h>\n")
+    (late / "select.h").write_bytes(b"#define CONFIG_HEA" + splice + b"DER <config.h>\n")
     program.source.write_text(
         '#include <stdio.h>\n#include "select.h"\n#include CONFIG_HEADER\nint main(void) { printf("%d\\n", VALUE); }\n'
     )

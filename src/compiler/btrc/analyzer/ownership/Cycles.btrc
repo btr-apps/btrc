@@ -17,6 +17,7 @@ class CycleSemantics {
 	private Map<string, bool> runtimeTypeReachesKnown = {};
 	private Map<string, bool> runtimeTypeReachesCycleValues = {};
 	private Map<string, bool> classVisitorCache = {};
+	private Map<string, bool>? externalVisitorTypes;
 	private Map<string, bool> genericVisitorCache = {};
 	private Map<string, Vector<string>> refKeysCache = {};
 	private Map<string, bool> cyclableCache = {};
@@ -311,7 +312,8 @@ class CycleSemantics {
 	}
 
 	/// Seeds whole-program cyclability facts for scoped incremental lowering when the global type graph is unchanged.
-	public void seedExternalCycleFacts(Map<string, bool> cyclableRuntimeTypes) {
+	public void seedExternalCycleFacts(Map<string, bool> cyclableRuntimeTypes, Map<string, bool> inheritedVisitors) {
+		self.externalVisitorTypes = inheritedVisitors;
 		for cname in self.analyzed.classTable.keys() {
 			bool cyc = cyclableRuntimeTypes.has(cname);
 			self.runtimeTypeKnown.put(cname, true);
@@ -410,11 +412,29 @@ class CycleSemantics {
 		return true;
 	}
 
+	/// Runtime types whose own layout has no visitor but whose descendants can carry one.
+	public Map<string, string> inheritedVisitors(Map<string, bool> bases) {
+		Map<string, string> result = {};
+		for base in bases.keys() {
+			if (!self.analyzed.isClass(base) && !self.analyzed.isInterface(base)) { continue; }
+			if (self.analyzed.isInterface(base) && self.analyzed.interfaceTable.get(base).genericParams().length > 0) { continue; }
+			if (!self.classNeedsVisitor(base) && self.typeMayHaveVisitor(SemanticTypeSystem.primitive(base))) { result.put(base, base); }
+		}
+		for inst in self.analyzed.genericInstances {
+			if (bases.has(inst.base) && !self.genericInstanceNeedsVisitor(inst) && self.typeMayHaveVisitor(self.rootType(inst))) {
+				result.put(inst.mangled, inst.base);
+			}
+		}
+		return result;
+	}
+
 	public bool typeMayHaveVisitor(Node typeExpr) {
 		Node? canonical = self.canonical(typeExpr);
 		if (canonical == null) { return true; }
 		Node resolved = canonical;
 		if (self.values.isMutex(resolved)) { return true; }
+		Map<string, bool>? inherited = self.externalVisitorTypes;
+		if (inherited != null && inherited.has(self.values.runtimeType(resolved))) { return true; }
 		if (resolved.genericArgs().length == 0 && (self.analyzed.isClass(resolved.base) || self.analyzed.isInterface(resolved.base))) {
 			for genericClass in self.analyzed.genericClassTable.keys() {
 				if (self.analyzed.isSubclass(genericClass, resolved.base)) { return true; }

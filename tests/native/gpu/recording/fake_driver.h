@@ -91,6 +91,8 @@ uint32_t btrc_gpu_fake_last_damage_count(void);
 /* Artificial delay in milliseconds added inside `compute_pipeline_create`
  * (outside the fake lock) so tests can verify asynchronous preparation. */
 void btrc_gpu_fake_set_pipeline_delay_ms(uint32_t milliseconds);
+/* 0: compile normally. 1: wait for a mode change. 2: reject. 3: reject once. */
+void btrc_gpu_fake_set_render_mode(uint32_t mode);
 
 /* Sample count recorded into occlusion query slots by subsequent
  * `batch_occlusion_begin` calls (precise mode writes this value directly;

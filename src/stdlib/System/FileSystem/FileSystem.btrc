@@ -976,6 +976,46 @@ class FileSystem {
 	/// @returns 0 on success; -1 on failure, including a move to another file system
 	class int rename(string source, string destination) { return FileSystemHostProvider.renamePath(source, destination); }
 
+	/// Gives a file a second name on the same file system.
+	///
+	/// @returns 0 on success or -1 on failure, including when `created` already exists
+	/// @platform web unsupported Returns -1.
+	@blocking(io)
+	class int hardLink(string existing, string created) {
+		BlockingGuard.check("FileSystem.hardLink");
+		if (existing == null || existing.isEmpty() || created == null || created.isEmpty()) { return -1; }
+		return FileSystemHostProvider.hardLinkPath(existing, created);
+	}
+
+	/// Space the caller can use on the volume containing a file or directory.
+	///
+	/// @returns the available byte count or -1 on failure
+	/// @platform web unsupported Returns -1.
+	@blocking(io)
+	class long long freeBytes(string path) {
+		BlockingGuard.check("FileSystem.freeBytes");
+		if (path == null || path.isEmpty()) { return -1LL; }
+		return FileSystemHostProvider.freeBytes(path);
+	}
+
+	/// Removes only an empty directory. A final symbolic link is refused even
+	/// when the path ends in a separator.
+	///
+	/// @returns 0 on success or -1 on failure, including for a missing directory
+	@blocking(io)
+	class int removeDirectory(string path) {
+		BlockingGuard.check("FileSystem.removeDirectory");
+		if (path == null || path.isEmpty()) { return -1; }
+		bool windows = Platform.isWindows();
+		int root = PathTools.rootLengthFor(path, windows);
+		int end = path.length;
+		while (end > root && PathTools.isSeparatorFor(path[end - 1], windows)) { end--; }
+		if (end <= root) { return -1; }
+		string name = PathTools.basenameFor(path, windows);
+		if (name == "." || name == "..") { return -1; }
+		return FileSystemHostProvider.removeDirectoryPath(end == path.length ? path : path.substring(0, end));
+	}
+
 	/// Removes a file or a symbolic link, but not a directory.
 	///
 	/// @returns 0 on success; -1 on failure and for a null or empty path

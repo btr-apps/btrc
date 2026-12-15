@@ -686,7 +686,7 @@ HOSTED_FUNCTION_ROWS: tuple[GeneratedHostedFunctionRow, ...] = (
         name='__btrc_win_bg_start',
         origin='runtime',
         result=GeneratedAbiTypeRow('int', 0, False, ()),
-        parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 2, False, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 2, False, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 2, False, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 1, False, ()), 'mutate', None),),
+        parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 2, False, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 2, False, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 2, False, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('long long', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 1, False, ()), 'mutate', None),),
         realtime_effect='blocking',
     ),
     GeneratedHostedFunctionRow(
@@ -18547,7 +18547,7 @@ HOSTED_PLATFORM_TARGETS: MappingProxyType[str, GeneratedPlatformTargetRow] = Map
 HOSTED_STDLIB_SOURCE_MARKER = 'compiler:stdlib'
 HOSTED_USER_SOURCE_MARKER = 'compiler:user'
 HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT = 32
-HOSTED_ABI_FINGERPRINT = 'f28eecb1b86c016657429173e75e5fa6f919e73caa6dc57f7928a045042ade1f'
+HOSTED_ABI_FINGERPRINT = 'b257cdde6f0585312eebe4e6716133acabea66163073fb0a45a96525f0d90a7d'
 
 TARGET_ROWS: tuple[GeneratedTargetRow, ...] = (
     GeneratedTargetRow(

@@ -328,6 +328,31 @@ def test_run_cli_preserves_selectors_and_pytest_arguments(tmp_path, monkeypatch)
     assert seen == [(["one.py", "two.py::test_x"], ["-q", "-n", "4", "-m", "not e40_qualification"], 4)]
 
 
+def test_linux_conformance_checks_the_host_before_the_wayland_session():
+    from tests.harness.skips import ExpectedSkipManifest
+    from tests.unit.python import test_native_ui_conformance as suite
+
+    (platform,) = [mark for mark in suite.pytestmark if mark.name == "skipif"]
+    assert platform.args == (sys.platform != "linux",)
+    probes = {
+        "test_linux_toolkit_local_views[qt]": "the local views need the private Wayland session",
+        "test_linux_toolkit_wayland_frames[gtk]": "the compositor probe needs the private Wayland session",
+        "test_wayland_window_and_subtree_capture_without_gpu[python]": (
+            "software capture before GPU selection is a Wayland provider capability"
+        ),
+    }
+    for runner in ("macos", "macos-hosted", "windows", "linux-devcontainer"):
+        manifest = ExpectedSkipManifest.load(ExpectedSkipManifest.path_for(runner))
+        for probe, reason in probes.items():
+            node = f"tests/unit/python/test_native_ui_conformance.py::{probe}"
+            assert manifest.classify(node, reason) is None
+            rule = manifest.classify(node, platform.kwargs["reason"])
+            if runner == "linux-devcontainer":
+                assert rule is None
+            else:
+                assert rule and rule.category == "platform" and rule.covered_by == ("linux-devcontainer",)
+
+
 def test_linux_provider_groups_build_each_configuration_once_and_preserve_nodes(tmp_path):
     """Exercise the real provider marks with cheap build stand-ins on four workers."""
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    linux_gui: native GUI fixture\n")

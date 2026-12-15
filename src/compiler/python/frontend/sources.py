@@ -12,7 +12,9 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import pairwise
@@ -854,6 +856,18 @@ class SourceDirectiveScanner:
 
     def __init__(self, cache: SourceDirectiveCachePort | None = None) -> None:
         self._cache = cache
+        self._fragments: ContextVar[dict[str, tuple[str, object]] | None] = ContextVar(
+            "directive_fragments", default=None
+        )
+
+    @contextmanager
+    def resolution(self) -> Iterator[None]:
+        """Share isolated parses only within this graph and its canonical vocabulary."""
+        scope = self._fragments.set({})
+        try:
+            yield
+        finally:
+            self._fragments.reset(scope)
 
     def scan(self, source: str, *, cache_input: str | None = None) -> list[SourceDirective]:
         """Return directives that own their complete source line range."""
@@ -872,22 +886,41 @@ class SourceDirectiveScanner:
         return directives
 
     def _restore(self, source: str, ranges: tuple[tuple[int, int], ...]) -> list[SourceDirective] | None:
-        lines = source.split("\n")
-        previous = 0
+        previous = offset = 0
         directives = []
+        fragments = self._fragments.get()
         for start, end in ranges:
-            if not previous < start <= end <= len(lines):
+            if not previous < start <= end:
                 return None
+            # Only the prefix through the last directive needs inspecting.
+            # A trailing newline owns an empty line, so use -1 for exhaustion.
+            first = stop = offset
+            while previous < end:
+                if offset < 0:
+                    return None
+                previous += 1
+                if previous == start:
+                    first = offset
+                newline = source.find("\n", offset)
+                stop = len(source) if newline < 0 else newline
+                offset = -1 if newline < 0 else newline + 1
             # Use the same lexer/parser for the actual fragment. If it requires
             # surrounding multiline-comment context, rescan the complete file.
-            fragment = self._scan("\n".join(lines[start - 1 : end]))
+            text = source[first:stop]
+            if fragments is not None and text in fragments:
+                kind, payload = fragments[text]
+                directives.append(SourceDirective(kind, deepcopy(payload), start, end))
+                continue
+            fragment = self._scan(text)
             if fragment is None or len(fragment) != 1:
                 return None
             [item] = fragment
             if item.start != 1 or item.end != end - start + 1:
                 return None
+            if fragments is not None:
+                # Parsed specs can contain mutable lists of names or segments.
+                fragments[text] = item.kind, deepcopy(item.payload)
             directives.append(SourceDirective(item.kind, item.payload, start, end))
-            previous = end
         return directives
 
     def _scan(self, source: str) -> list[SourceDirective] | None:
@@ -2028,6 +2061,8 @@ class SourceConditionals:
     def candidate(text: str) -> bool:
         """Whether some line could spell a conditional directive (the slow path)."""
 
+        if "#" not in text and "%:" not in text and "??=" not in text:
+            return False
         return _CONDITIONAL_CANDIDATE.search(text) is not None
 
     @staticmethod

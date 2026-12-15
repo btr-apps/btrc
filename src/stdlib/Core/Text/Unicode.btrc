@@ -1,0 +1,175 @@
+//! Canonical Unicode normalization for UTF-8 text and filenames (UAX #15, Unicode 17.0.0).
+//!
+//! @example
+//!     import Library.Core.Text.Unicode;
+//!
+//!     if (Unicode.nfc("cafe\xcc\x81") != "café") { return 1; }
+//!     if (Unicode.nfd("café") != "cafe\xcc\x81") { return 1; }
+
+import Library.Core.Collections.Vector;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
+
+import ./Unicode/NormalizationData.btrc;
+
+/// Canonically equivalent spellings have the same normalized form.
+/// Case and compatibility distinctions such as width remain intact.
+/// Each malformed UTF-8 byte becomes U+FFFD, as in UTF8.decode.
+class Unicode {
+	private bool compose;
+	private StringBuilder output;
+	private int starter = -1;
+	private Vector<int> marks;
+	private bool unordered = false;
+
+	private Unicode(bool compose) {
+		self.compose = compose;
+		self.output = StringBuilder();
+		self.marks = [];
+	}
+
+	/// Returns the canonically composed spelling of the input (NFC).
+	/// @param text a UTF-8 string
+	/// @returns normalized text, reusing the input when the quick check succeeds
+	class string nfc(string text) { return Unicode.normalize(text, true); }
+
+	/// Returns the canonically decomposed spelling of the input (NFD).
+	/// @param text a UTF-8 string
+	/// @returns normalized text, reusing the input when the quick check succeeds
+	class string nfd(string text) { return Unicode.normalize(text, false); }
+
+	/* UTF8.width verifies the complete scalar before we unpack its payload. */
+	private class int scalar(string text, int start, int width) {
+		if (width == 0) { return 0xfffd; }
+		int first = (int)(unsigned char)text[start];
+		if (width == 1) { return first; }
+		int value = first & (0x7f >> width);
+		for (int i = 1; i < width; i++) {
+			value = (value << 6) | ((int)text[start + i] & 63);
+		}
+		return value;
+	}
+
+	/* A Yes quick check also requires canonical ordering, even in NFC. */
+	private class bool normalized(string text, int length, int mask) {
+		int previous = 0;
+		int at = 0;
+		while (at < length) {
+			if ((unsigned char)text[at] < 0x80) {
+				previous = 0;
+				at++;
+				continue;
+			}
+			int width = UTF8.width(text, length, at);
+			if (width == 0) { return false; }
+			int props = NormalizationData.properties(Unicode.scalar(text, at, width));
+			if ((props & mask) != 0) { return false; }
+			int order = props >> 2;
+			if (order != 0 && order < previous) { return false; }
+			previous = order;
+			at += width;
+		}
+		return true;
+	}
+
+	private class string normalize(string text, bool compose) {
+		int length = text.length;
+		if (Unicode.normalized(text, length, compose ? 1 : 2)) { return text; }
+		var state = Unicode(compose);
+		int at = 0;
+		while (at < length) {
+			int width = UTF8.width(text, length, at);
+			state.decompose(Unicode.scalar(text, at, width));
+			at += width == 0 ? 1 : width;
+		}
+		state.advance(-1);
+		return state.output.toString();
+	}
+
+	private void decompose(int cp) {
+		int props = NormalizationData.properties(cp);
+		if ((props & 2) != 0) {
+			/* Hangul syllables encode a leading consonant, vowel and optional final. */
+			if (cp >= 0xac00 && cp <= 0xd7a3) {
+				int index = cp - 0xac00;
+				self.advance(0x1100 + index / (21 * 28));
+				self.advance(0x1161 + (index / 28) % 21);
+				if (index % 28 != 0) { self.advance(0x11a7 + index % 28); }
+				return;
+			}
+			long long pair = NormalizationData.decomposition(cp);
+			self.decompose((int)(pair & 0x1fffffLL));
+			if ((pair >> 21) != 0) { self.decompose((int)(pair >> 21)); }
+			return;
+		}
+		int order = props >> 2;
+		if (order == 0) {
+			self.advance(cp);
+			return;
+		}
+		int count = self.marks.length;
+		if (count > 0 && (self.marks.get(count - 1) & 255) > order) { self.unordered = true; }
+		self.marks.push((cp << 8) | order);
+	}
+
+	private class int combine(int first, int second) {
+		if (first >= 0x1100 && first < 0x1100 + 19 && second >= 0x1161 && second < 0x1161 + 21) {
+			return 0xac00 + ((first - 0x1100) * 21 + second - 0x1161) * 28;
+		}
+		if (first >= 0xac00 && first <= 0xd7a3 && (first - 0xac00) % 28 == 0 && second > 0x11a7 && second < 0x11a7 + 28) {
+			return first + second - 0x11a7;
+		}
+		return NormalizationData.composition(first, second);
+	}
+
+	/* Hold only one starter and its marks. Equal classes retain input order.
+	 * Only marks that survived composition can block a later mark. */
+	private void advance(int nextStarter) {
+		if (self.unordered) {
+			self.marks.sortBy((int a, int b) => (a & 255) < (b & 255));
+			self.unordered = false;
+		}
+		int kept = 0;
+		int previous = 0;
+		for (int i = 0; i < self.marks.length; i++) {
+			int mark = self.marks.get(i);
+			int order = mark & 255;
+			if (self.compose && self.starter >= 0 && order > previous) {
+				int combined = Unicode.combine(self.starter, mark >> 8);
+				if (combined >= 0) {
+					self.starter = combined;
+					continue;
+				}
+			}
+			self.marks.set(kept, mark);
+			kept++;
+			previous = order;
+		}
+		if (self.compose && kept == 0 && self.starter >= 0 && nextStarter >= 0 && (NormalizationData.properties(nextStarter) & 1) != 0) {
+			int pair = Unicode.combine(self.starter, nextStarter);
+			if (pair >= 0) {
+				self.marks.clear();
+				self.starter = pair;
+				return;
+			}
+		}
+		if (self.starter >= 0) { self.emit(self.starter); }
+		for (int i = 0; i < kept; i++) { self.emit(self.marks.get(i) >> 8); }
+		self.marks.clear();
+		self.starter = nextStarter;
+	}
+
+	private void emit(int cp) {
+		if (cp < 0x80) {
+			self.output.appendChar((char)cp);
+			return;
+		}
+		int shift = cp < 0x800 ? 6 : (cp < 0x10000 ? 12 : 18);
+		int prefix = shift == 6 ? 0xc0 : (shift == 12 ? 0xe0 : 0xf0);
+		self.output.appendChar((char)(prefix | (cp >> shift)));
+		while (shift > 0) {
+			shift -= 6;
+			self.output.appendChar((char)(0x80 | ((cp >> shift) & 63)));
+		}
+	}
+}

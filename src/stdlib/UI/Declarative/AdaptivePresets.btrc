@@ -11,6 +11,7 @@ import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Core.Reactive.StateCell;
 import Library.Core.Text.Strings;
+import Library.Interop.Callback;
 import Library.Media.Image.Pixels;
 import Library.UI.Declarative.AdaptiveLayout;
 import Library.UI.Declarative.GalleryCards;
@@ -20,6 +21,9 @@ import Library.UI.Declarative.UINode;
 import Library.UI.Native;
 import Library.UI.Native.ContinuousGesture;
 import Library.UI.Native.IView;
+import Library.UI.Native.MaterialView;
+import Library.UI.Native.Menu;
+import Library.UI.Native.ToolbarGroup;
 import Library.UI.Native.ViewportMetrics;
 
 /// Declarative node capable of pure headless responsive solving and live viewport re-layout.
@@ -214,6 +218,168 @@ class UIFlowBarItem {
 	}
 }
 
+/// One button or toggle mounted in a flow bar. Its position is a stable
+/// menu id even when the set of displaced actions changes.
+class UIFlowCommand implements IUIActionSink {
+	public int index;
+	public bool displaced = false;
+	private string _label;
+	private IButton? _button;
+	private IButtonAction? _action;
+
+	/// Records the declaration, before mounting its view.
+	public UIFlowCommand(int index, string label) {
+		self.index = index;
+		self._label = label;
+	}
+
+	/// Native clicks and menu choices share the original binding.
+	public void bindAction(IButton button, IButtonAction action) {
+		self._button = button;
+		self._action = action;
+		MaterialView.toolbarAction(button);
+	}
+
+	/// A displayed label or a button without a handler is not a command.
+	public bool bound() { return self._button != null; }
+
+	/// Reads current titles, eligibility and checked state at presentation.
+	public void appendTo(Menu menu) {
+		var button = self._button;
+		if (!self.displaced || button == null || !button.isOpen()) { return; }
+		var toggle = (IUIActionState?)self._action;
+		string title = toggle == null ? button.title() : self._label;
+		if (title.isEmpty()) { title = button.accessibilityLabel(); }
+		if (title.isEmpty()) { title = self._label; }
+		menu.add(self.index + 1, title, button.isEnabled(), toggle != null && toggle.isChecked());
+	}
+
+	/// Recheck the model at delivery. Activating the hidden control itself
+	/// would be rejected by the native provider's eligibility check.
+	@ui
+	public void choose() {
+		var button = self._button;
+		var action = self._action;
+		if (self.displaced && action != null && button != null && button.isOpen() && button.isEnabled()) { action.invoke(); }
+	}
+}
+
+/// Owns a flow bar's native overflow presentation for one mount.
+class UIFlowOverflow implements IButtonAction, IMenuHandler, IUIDisposable {
+	private IButton _anchor;
+	private Vector<UIFlowCommand?> _commands;
+	private CallbackScope? _menuScope;
+	private bool _commandsChanged = false;
+	private bool _visible = false;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private double _offsetX = 0.0;
+	private double _offsetY = 0.0;
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private bool _disposed = false;
+
+	/// Presents the commands displaced from the bar at this native button.
+	public UIFlowOverflow(IButton anchor, Vector<UIFlowCommand?> commands) {
+		self._commands = commands;
+		self._anchor = anchor;
+		self._anchor.setVisible(false);
+	}
+
+	private void dismiss() {
+		var scope = self._menuScope;
+		self._menuScope = null;
+		if (scope != null) { scope.cancel(); }
+	}
+
+	/// Use the same solved rectangle as the mounted view, including when
+	/// its node wraps the button in another container.
+	public bool displace(int index, AdaptiveRect? item) {
+		if (self._disposed) { return false; }
+		var command = self._commands.get(index);
+		if (command == null) { return false; }
+		bool displaced = item != null && !item.visible && item.presentationMode == ADAPTIVE_PRESENTATION_OVERFLOW_MENU;
+		if (command.displaced != displaced) {
+			command.displaced = displaced;
+			self._commandsChanged = true;
+		}
+		return displaced;
+	}
+
+	/// An unchanged layout must preserve a queued press and an open menu.
+	/// A different placement or set of commands invalidates both.
+	public void arrange(AdaptiveRect? rect, bool hasAction, double offsetX, double offsetY) {
+		if (self._disposed || !self._anchor.isOpen()) { return; }
+		bool visible = rect != null && rect.visible && hasAction;
+		bool changed = self._commandsChanged;
+		self._commandsChanged = false;
+		if (self._visible == visible && !changed) {
+			if (!visible) { return; }
+			if (rect != null && self._x == rect.x && self._y == rect.y && self._width == rect.width && self._height == rect.height && self._offsetX == offsetX && self._offsetY == offsetY) { return; }
+		}
+		if (self._visible) {
+			self.dismiss();
+			self._anchor.cancelPendingActions();
+		}
+		self._visible = visible;
+		self._anchor.setVisible(visible);
+		if (rect != null && visible) {
+			self._x = rect.x;
+			self._y = rect.y;
+			self._offsetX = offsetX;
+			self._offsetY = offsetY;
+			self._width = rect.width;
+			self._height = rect.height;
+			self._anchor.arrange(rect.x - offsetX, rect.y - offsetY, rect.width, rect.height);
+		}
+	}
+
+	private Menu menu() {
+		var menu = Menu("More actions");
+		for command in self._commands { if (command != null) { command.appendTo(menu); } }
+		return menu;
+	}
+
+	/// Presents the current displaced actions below the native button.
+	@ui
+	public void invoke() {
+		if (self._disposed || !self._anchor.isOpen() || !self._anchor.isVisible()) { return; }
+		self.dismiss();
+		var menu = self.menu();
+		if (menu.items.isEmpty()) { return; }
+		var scope = CallbackScope();
+		self._menuScope = scope;
+		try { GUI.showContextMenu(self._anchor, 0.0, self._height, menu, self, scope); }
+		catch (string error) { self.dismiss(); throw error; }
+	}
+
+	/// Receives the selection on the UI executor after native tracking.
+	@ui
+	public void menuItemChosen(int id) {
+		if (self._disposed || self._menuScope == null || !self._anchor.isOpen() || !self._anchor.isVisible()) { return; }
+		self.dismiss();
+		if (id < 1 || id > self._commands.length) { return; }
+		var command = self._commands.get(id - 1);
+		if (command != null) { command.choose(); }
+	}
+
+	/// Routes recorded choices through the same menu and mounted receivers.
+	public int replay(MenuRecording recording) {
+		if (self._disposed || !self._anchor.isOpen() || !self._anchor.isVisible()) { return 0; }
+		self.dismiss();
+		self._menuScope = CallbackScope();
+		try { return recording.replay(self.menu(), self); }
+		finally { self.dismiss(); }
+	}
+
+	/// Discards pending menu deliveries before bindings are released.
+	public void dispose() {
+		self._disposed = true;
+		self.dismiss();
+		self._commands = [];
+	}
+}
+
 /// Priority-aware adaptive horizontal toolbar that never clips labels and overflows lower-priority items into `...`.
 class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private Vector<UIFlowBarItem> _items = [];
@@ -225,7 +391,7 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedContainer = null;
 	private Vector<IView> _mountedItemViews = [];
-	private IButton? _mountedOverflowButton = null;
+	private UIFlowOverflow? _overflow;
 
 	/// Creates a priority-aware adaptive toolbar with optional initial items.
 	public UIFlowBar(Vector<UIFlowBarItem>? items = null) {
@@ -359,22 +525,43 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 		return self.solveInBounds(metrics, metrics.safeAreaLeft, metrics.safeAreaTop, metrics.usableWidth(), barH, "flow_bar");
 	}
 
-	/// Mounts one native `IContainer`, mounts every item view and an automatic `...` overflow button.
+	/// Routes a recorded menu choice by one-based declaration position.
+	public int replayOverflow(MenuRecording recording) {
+		var overflow = self._overflow;
+		return overflow == null ? 0 : overflow.replay(recording);
+	}
+
+	/// Mounts the native group, its controls and the keyboard-accessible overflow button.
 	public IView mount(UIMountContext context) {
-		IContainer box = GUI.createContainer();
+		IContainer box = ToolbarGroup.create();
 		context.stats().recordNativeControl();
 		self._mountedContainer = box;
 		self._mountedItemViews = [];
+		Vector<UIFlowCommand?> commands = [];
 		for (int i = 0; i < self._items.length; i++) {
-			IView childView = self._items.get(i).resolveNode().mount(context);
+			var entry = self._items.get(i);
+			var node = entry.resolveNode();
+			var action = (IUIActionNode?)node;
+			IView childView;
+			if (action != null) {
+				var command = UIFlowCommand(i, entry.label.isEmpty() ? entry.id : entry.label);
+				childView = action.mountAction(context, command);
+				commands.push(command.bound() ? command : null);
+			} else {
+				childView = node.mount(context);
+				commands.push(null);
+			}
 			box.attach(childView);
 			self._mountedItemViews.push(childView);
 		}
-		IButton overflowBtn = GUI.createButton("...");
+		var anchor = GUI.createButton("…");
 		context.stats().recordNativeControl();
-		overflowBtn.setVisible(false);
-		box.attach(overflowBtn);
-		self._mountedOverflowButton = overflowBtn;
+		anchor.setToolTip("More actions");
+		ToolbarGroup.add(box, anchor, "More actions");
+		var overflow = UIFlowOverflow(anchor, commands);
+		anchor.onAction(overflow, context.scope());
+		context.track(overflow);
+		self._overflow = overflow;
 		context.registerAdaptiveTarget(self);
 		return self._style.apply(box, context);
 	}
@@ -383,10 +570,14 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	public void applySnapshot(AdaptiveLayoutSnapshot snap, double offsetX = 0.0, double offsetY = 0.0) {
 		IContainer? container = self._mountedContainer;
 		if (container == null || !container.isOpen()) { return; }
+		var overflow = self._overflow;
+		bool hasAction = false;
 		for (int i = 0; i < self._mountedItemViews.length && i < self._items.length; i++) {
 			IView view = self._mountedItemViews.get(i);
-			if (!view.isOpen()) { continue; }
-			AdaptiveRect? rect = snap.findRect(self._items.get(i).id);
+			bool open = view.isOpen();
+			AdaptiveRect? rect = open ? snap.findRect(self._items.get(i).id) : null;
+			if (overflow != null && overflow.displace(i, rect)) { hasAction = true; }
+			if (!open) { continue; }
 			if (rect == null || !rect.visible) {
 				view.setVisible(false);
 			} else {
@@ -394,16 +585,7 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 				view.arrange(rect.x - offsetX, rect.y - offsetY, rect.width, rect.height);
 			}
 		}
-		IButton? ov = self._mountedOverflowButton;
-		if (ov != null && ov.isOpen()) {
-			AdaptiveRect? ovRect = snap.findRect("flow_bar_overflow");
-			if (ovRect != null && ovRect.visible) {
-				ov.setVisible(true);
-				ov.arrange(ovRect.x - offsetX, ovRect.y - offsetY, ovRect.width, ovRect.height);
-			} else {
-				ov.setVisible(false);
-			}
-		}
+		if (overflow != null) { overflow.arrange(snap.findRect("flow_bar_overflow"), hasAction, offsetX, offsetY); }
 	}
 
 	/// Re-solves and arranges mounted toolbar controls when `metrics` changes.
@@ -2025,7 +2207,7 @@ class UIInspectorForm implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			AdaptiveRect? r = snap.findRect(self._mountedRectIds.get(i));
 			if (r != null && r.visible) {
 				view.setVisible(true);
-				view.arrange(r.x, r.y, r.width, r.height);
+				GUI.arrangeFormControl(view, r.x, r.y, r.width, r.height);
 				maxBottom = Math.maxDouble(maxBottom, r.bottom() + self._pad);
 			}
 		}

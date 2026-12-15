@@ -42,6 +42,16 @@ def test_constant_modulo_by_zero_is_error():
     assert _has(errors("int main() { int x = 5 % 0; return x; }"), "division by zero")
 
 
+def test_zero_literal_uses_arithmetic_type_before_assignment():
+    assert errors("double ratio(double x) { return x / 0; }") == []
+    assert _has(errors("double ratio(int x) { return x / 0; }"), "division by zero")
+
+
+def test_floating_remainder_keeps_literal_zero_check():
+    assert _has(errors("float wrap(float x) { return x % 0.0f; }"), "division by zero")
+    assert _has(errors("float wrap(float x) { x %= 0; return x; }"), "division by zero")
+
+
 def test_sizeof_expression_operand_analyzes():
     src = "int main() { int x = 3; int n = sizeof(x); return n; }"
     # sizeof over an expression operand must analyze its inner expression

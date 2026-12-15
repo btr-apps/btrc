@@ -83,6 +83,7 @@ class LinuxAppDir {
 		}
 		BundleFiles.write(PathTools.join(work, "AppRun"), f"#!/bin/sh\nhere=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$here/usr/bin/{executable}\" \"$@\"\n", 0o755);
 
+		BundleFiles.copyResourceFiles(self.config.resourceFiles, self.config.linux.resourceFiles, self.rootDir, PathTools.join(PathTools.join(usr, "share"), executable));
 		string lib = PathTools.join(usr, "lib");
 		for program in programs { self.bundleLibraries(program, lib); }
 		for program in programs {

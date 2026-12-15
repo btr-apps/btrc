@@ -5,6 +5,19 @@
   "description": "A physical Linux desktop outside any container (NixOS, x86_64): `.github/ci/headless-gate.sh nix develop --command make NIX= test`. That script runs the gate headless, so that no test reaches the desktop session it is started from: DISPLAY and WAYLAND_DISPLAY unset, a private XDG_RUNTIME_DIR, and none of the caller's environment (started from inside another Nix shell, a build would compile against that shell's CPATH). Classified on 2026-11-17 from this host's runs at 7463a68e. The parallel suite skips 4,535: 4,344 are the platform, SDK and provider skips of a Linux host, which linux-devcontainer.json documents and whose rules are repeated here unchanged; 186 are Linux GUI cases that have no display; four are audio cases that have no sound device; one is the real-desktop session check. The E40 burst stage skips 48, all macOS-only, and the bootstrap none. This qualifies the headless gate only. The check of a real X11 and Wayland session, which this runner alone can run and which linux-devcontainer.json expects of it, is not run by that gate and has no covering runner here: it stays awaiting (.github/ci/tiers.toml, hardware entry linux-desktop).",
   "rules": [
     {
+      "id": "digest-reader-windows-x64",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "nodes": [
+        "*::test_digest_*windows-x64*"
+      ],
+      "reason": "^windows-x64 needs a header reader configured for x86_64-w64-windows-gnu$",
+      "category": "platform",
+      "covered_by": [],
+      "note": "The windows-x64 SHA provider uses its target's instruction headers. This host has a different native reader."
+    },
+    {
       "id": "macos-bundle-codesign",
       "files": [
         "tests/unit/python/test_btrc_build_packaging.py"
@@ -763,12 +776,105 @@
       "note": "This desktop has a GPU render node, so its headless gate runs these cases: the receiver's release point on the node itself, the others each in a private labwc session that renders with GLES2 or Vulkan (.github/ci/headless-session.sh --renderer). The rule is the container's, repeated unchanged; it would explain the skip on a desktop without a GPU."
     },
     {
+      "id": "darwin-audio-block-sanitizers",
+      "files": [
+        "tests/unit/python/test_audio_blocks.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_audio_blocks.py::test_capture_and_playback_blocks_sanitized_darwin"
+      ],
+      "reason": "^macOS ASan/UBSan uses Apple clang outside Nix wrappers$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The capture and playback sanitizer check invokes Apple clang on macOS."
+    },
+    {
+      "id": "darwin-stdlib-posix-guard",
+      "files": [
+        "tests/unit/python/test_background_jobs_drop_and_posix_spawn.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_background_jobs_drop_and_posix_spawn.py::test_apple_stdlib_c_units_compile_under_posix_c_source[[]*]"
+      ],
+      "reason": "^tests macOS _DARWIN_C_SOURCE guard under -D_POSIX_C_SOURCE$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "These provider checks need the Darwin SDK with POSIX feature macros enabled."
+    },
+    {
+      "id": "darwin-imageio-decode",
+      "files": [
+        "tests/unit/python/test_image_decode_c_abi.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_image_decode_c_abi.py::test_image_decode_c_abi_apple_imageio_fast_path"
+      ],
+      "reason": "^Apple ImageIO fast path runs on macOS$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The ImageIO provider uses Apple frameworks. The portable decode checks still run here."
+    },
+    {
+      "id": "darwin-modular-objc-bindings",
+      "files": [
+        "tests/unit/python/test_modular_headers.py"
+      ],
+      "nodes": [
+        "tests/unit/python/test_modular_headers.py::test_native_binding_consumers_share_adapters_and_forward_opaque_parameters[[]*]",
+        "tests/unit/python/test_modular_headers.py::test_shared_native_owner_follows_sibling_binding_and_body_edits[[]python]",
+        "tests/unit/python/test_modular_headers.py::test_shared_native_owner_follows_sibling_binding_and_body_edits[[]btrcc]"
+      ],
+      "reason": "^requires the Objective-C Foundation SDK$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "Sibling Objective-C bindings need the Foundation SDK to compile and link."
+    },
+    {
+      "id": "darwin-forwarding-callbacks",
+      "files": [
+        "tests/unit/python/test_userspace_filesystem_runtime.py"
+      ],
+      "nodes": [
+        "*::test_native_provider_falls_back_to_file_callbacks[[]*]"
+      ],
+      "reason": "^requires the native provider and Darwin forwarding together$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The fallback fixture links the Darwin backing store to the native request queue without mounting a volume."
+    },
+    {
+      "id": "darwin-cgl-worker-context",
+      "files": [
+        "tests/unit/btrc/test_gpu_worker_context.py"
+      ],
+      "nodes": [
+        "*::test_shared_context_upload_and_frame_readback"
+      ],
+      "reason": "^requires macOS CGL$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The worker shares an OpenGL context with the host through macOS CGL."
+    },
+    {
       "id": "gpu-metal-device",
       "files": [
         "tests/unit/python/test_gpu_metal_driver.py",
         "tests/unit/python/test_gpu_fused_pipeline_safety.py",
         "tests/unit/python/test_gpu_blas_metal.py",
         "tests/unit/python/test_gpu_metallib.py",
+        "tests/unit/python/test_metal_division_repro.py",
         "tests/unit/python/test_msl_emitter.py",
         "tests/unit/python/test_msl_struct_layout.py",
         "tests/unit/python/test_ml_numerical_parity.py",
@@ -908,6 +1014,7 @@
       ],
       "nodes": [
         "*::test_toml_template_live_mount_reactive_and_resize_appkit",
+        "tests/unit/python/test_adaptive_ui_toml_presets.py::test_stage_hud_icon_buttons_and_reactive_overlay_drawer_appkit",
         "*::test_macos_live_viewport_metrics_and_context_action_subscription"
       ],
       "reason": "^(macOS AppKit live mount test runs on macOS|macOS AppKit live host verification)$",
@@ -935,8 +1042,10 @@
         "tests/unit/python/test_media_dsp_parity.py",
         "tests/unit/python/test_native_ui_material_web.py",
         "tests/unit/python/test_native_ui_theme_appearance_web.py",
+        "tests/unit/python/test_native_ui_web_sineater.py",
         "tests/unit/python/test_ui_surface_web.py",
         "tests/unit/python/test_ui_web_accessibility.py",
+        "tests/unit/python/test_ui_web_composites.py",
         "tests/unit/python/test_ui_web_views.py"
       ],
       "nodes": [
@@ -945,8 +1054,10 @@
         "tests/unit/python/test_media_dsp_parity.py::test_media_dsp_compiles_for_web_wasm32",
         "tests/unit/python/test_native_ui_material_web.py::test_a_backdrop_filter_material_shows_through_a_premultiplied_canvas",
         "tests/unit/python/test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[[]*]",
+        "tests/unit/python/test_native_ui_web_sineater.py::test_web_dom_menu_keyboard",
         "tests/unit/python/test_ui_surface_web.py::*",
         "tests/unit/python/test_ui_web_accessibility.py::*",
+        "tests/unit/python/test_ui_web_composites.py::test_web_composite_views_from_btrc_take_a_persons_input[[]*]",
         "tests/unit/python/test_ui_web_views.py::test_web_views_are_semantic_html_a_person_can_use"
       ],
       "reason": "^(?:a live Web run needs emcc with a built sysroot \\(EM_CACHE\\) and Chrome \\(BTRC_CHROME\\)|an Emscripten compile needs emcc with a built sysroot \\(EM_CACHE\\))$",

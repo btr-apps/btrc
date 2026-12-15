@@ -835,7 +835,8 @@ jobs:
       matrix: ${{ fromJSON(needs.scope.outputs.plan).matrix['target-corpus-build'] }}
     name: target-corpus-build (${{ matrix.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # The cold compiler build took 33 minutes before the ARM64 cross-build.
+    timeout-minutes: 180
     # Each program's run deadline, as the CI corpus shards give it. The bundle
     # pins it, and target-corpus admits the bundle only with the same value.
     env:

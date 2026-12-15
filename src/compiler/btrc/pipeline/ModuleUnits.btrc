@@ -1,10 +1,12 @@
 //! Module-unit compilation, per-group incremental reuse, and validation-record replay.
 
 import Library.System.Concurrency.WorkerPools;
+import Library.System.FileSystem;
 import Library.System.Platform;
 import Library.Core.Bytes.Base64;
 import Library.Core.Text.Strings;
 
+import ../analyzer/Exports.btrc;
 import ../frontend/Models.btrc;
 import ../frontend/Packages.btrc;
 import ../frontend/SourceIo.btrc;
@@ -12,6 +14,7 @@ import ../frontend/Timing.btrc;
 import ../syntax/AstBinary.btrc;
 import ../syntax/InterfaceFile.btrc;
 import ../syntax/Literals.btrc;
+import ../ir/gpu/Pipeline.btrc;
 import ../ir/gpu/Shaders.btrc;
 import ../ir/Stage.btrc;
 import ./Models.btrc;
@@ -194,6 +197,23 @@ class ModuleUnitGraph {
 	}
 }
 
+/// Reference to one modular C header emitted by a module unit, shard, or fragment.
+class ModuleHeaderRef {
+	public string name;
+	public string digest;
+	public string key;
+	public bool pure;
+	/* Write-time proof only, never serialized in the module record. */
+	public string writtenRevision = "";
+
+	public ModuleHeaderRef(string name, string digest, string key, bool pure) {
+		self.name = name;
+		self.digest = digest;
+		self.key = key;
+		self.pure = pure;
+	}
+}
+
 /* Everything later builds need from one group's finished unit. The emitted
  * text is final; the remaining fields are the program facts the unit
  * published or consulted, so a later build can decide whether reusing the
@@ -241,11 +261,18 @@ class ModuleUnitRecord {
 	 * copied, with that group's source digest when it was lowered: an
 	 * inherited `__del__`, a `#line`, `__LINE__` or `__FILE__` position. None of them is in the program interface. */
 	public Map<string, string> consultedSources = {};
+	/* Public data defined by this application unit, retained at the final link. */
 	public Vector<string> declarationRoots = [];
 	public string declarationDigest = "";
 	/* The digest of the whole shared-declaration table the record was made
 	 * against. While the table is unchanged, so is `declarationDigest`. */
 	public string declarationTable = "";
+	/* Modular headers emitted by this unit/shard/fragment. */
+	public Vector<ModuleHeaderRef> headers = [];
+	/* Upstream pure package headers included by this unit's `.c` prologue. */
+	public Vector<string> pkgHeaders = [];
+	/* Whether this unit's `.c` prologue includes `unit-program.h`. */
+	public bool usesProgramHeader = false;
 
 	/// Creates an empty module-unit metadata record.
 	public ModuleUnitRecord() {}
@@ -339,6 +366,18 @@ class ModuleUnitRecord {
 		lines.push(ModuleUnitRecord.listLine("declaration-roots", self.declarationRoots));
 		lines.push("declaration-digest\t" + self.declarationDigest);
 		lines.push("declaration-table\t" + self.declarationTable);
+		if (self.headers.length > 0 || self.pkgHeaders.length > 0 || self.usesProgramHeader) {
+			lines.push("@headers\t" + Strings.fromInt(self.headers.length));
+			for h in self.headers {
+				if (h.name.isEmpty() || h.digest.isEmpty() || h.key.isEmpty() || h.name.indexOf("\t") >= 0 || h.name.indexOf("\n") >= 0 || h.digest.indexOf("\t") >= 0 || h.digest.indexOf("\n") >= 0 || h.key.indexOf("\t") >= 0 || h.key.indexOf("\n") >= 0) { return ""; }
+				lines.push(h.name + "\t" + h.digest + "\t" + h.key + "\t" + (h.pure ? "1" : "0"));
+			}
+			for p in self.pkgHeaders {
+				if (p.isEmpty() || p.indexOf("\t") >= 0 || p.indexOf("\n") >= 0) { return ""; }
+			}
+			lines.push(ModuleUnitRecord.listLine("pkg-headers", self.pkgHeaders));
+			lines.push("program-header\t" + (self.usesProgramHeader ? "1" : "0"));
+		}
 		if (self.group.indexOf("\t") >= 0 || self.group.indexOf("\n") >= 0) { return ""; }
 		return Strings.join(lines, "\n");
 	}
@@ -484,7 +523,7 @@ class ModuleUnitRecord {
 			record.consultedSources.put(row.get(0), row.get(1));
 		}
 		int tail = cursor.get(0) + count;
-		if (tail + 3 != lines.length || !ModuleUnitRecord.listFrom(lines.get(tail), "declaration-roots", record.declarationRoots)) { return null; }
+		if (tail + 3 > lines.length || !ModuleUnitRecord.listFrom(lines.get(tail), "declaration-roots", record.declarationRoots)) { return null; }
 		Map<string, bool> declarationNames = {};
 		for name in record.declarationRoots {
 			if (declarationNames.has(name)) { return null; }
@@ -498,17 +537,35 @@ class ModuleUnitRecord {
 		if (tableRow.length != 2 || tableRow.get(0) != "declaration-table") { return null; }
 		record.declarationTable = tableRow.get(1);
 		if (!ModuleUnitRecord.optionalDigest(record.declarationTable)) { return null; }
+		int afterTail = tail + 3;
+		if (afterTail < lines.length) {
+			Vector<int> hcur = [afterTail];
+			int hcount = ModuleUnitRecord.sectionRows(lines, "headers", hcur);
+			if (hcount < 0 || hcur.get(0) + hcount + 2 != lines.length) { return null; }
+			for (int hi = 0; hi < hcount; hi++) {
+				Vector<string> parts = Strings.split(lines.get(hcur.get(0) + hi), "\t");
+				if (parts.length != 4 || (parts.get(3) != "0" && parts.get(3) != "1")) { return null; }
+				string hname = parts.get(0);
+				string hdigest = parts.get(1);
+				string hkey = parts.get(2);
+				if (hname.isEmpty() || hdigest.length != 64 || !ModuleUnitRecord.optionalDigest(hdigest) || hkey.isEmpty()) { return null; }
+				record.headers.push(ModuleHeaderRef(hname, hdigest, hkey, parts.get(3) == "1"));
+			}
+			int pkgLine = hcur.get(0) + hcount;
+			if (!ModuleUnitRecord.listFrom(lines.get(pkgLine), "pkg-headers", record.pkgHeaders)) { return null; }
+			Vector<string> progRow = Strings.split(lines.get(pkgLine + 1), "\t");
+			if (progRow.length != 2 || progRow.get(0) != "program-header" || (progRow.get(1) != "0" && progRow.get(1) != "1")) { return null; }
+			record.usesProgramHeader = progRow.get(1) == "1";
+		}
 		for name in instances { if (!record.graph.edges.has(name)) { return null; } }
 		return record;
 	}
 }
 
-/* The program's declaration-level IR, drawn from by every module unit. One
- * declarations-only lowering produces every type, prototype and extern global;
- * a unit lowers only what its group owns and then takes, by name closure, the
- * shared declarations its own IR references. Every unit lowers the program's
- * whole directive list itself, in source order. */
-/// Holds shared type, forward, and extern declarations and merges only referenced slices per unit.
+/* Legacy shared-declaration indexer kept for `ModuleRecordDriver` parity
+ * probes and static IR token-scanning helpers shared by `StdlibArchivePartition`
+ * and `ModularHeaderIndex`. */
+/// Indexes shared IR declarations and provides static IR reference-scanning helpers.
 class ModuleUnitDeclarations {
 	private IRModule shared;
 	/* Entry kinds: 0 forward, 1 enum, 2 function-pointer typedef, 3 typedef,
@@ -525,29 +582,18 @@ class ModuleUnitDeclarations {
 	private Vector<bool> preprocIsNative = [];
 	private Vector<Vector<string>> preprocNativeNames = [];
 	private Map<string, Vector<int>> providers = {};
-	/* Each entry's name for the canonical order: the declaration's own name,
-	 * or the smallest name it provides. */
 	private Vector<string> sortNames = [];
-	/* The entries in canonical order (by kind, then name, then shared
-	 * position), and each entry's rank in it. */
 	private Vector<int> rankedEntries = [];
 	private Vector<int> canonicalRanks = [];
-	private Vector<Map<string, bool>> providedByKind = [];
-	private Map<string, bool> sharedIncludesMap = {};
-	/* --gpu-metallib: the MSL compiler emission hands GpuShaderEmitters. */
-	public GpuMetallibCompiler? gpuMetallibCompiler = null;
+	private Map<string, Map<string, bool>> nativeHeaderNames = {};
+	private Map<int, string> entryDigestCache = {};
+	private string tableDigestCache = "";
 
 	/// Indexes all shared declarations from `shared` for fast per-unit name closure.
 	public ModuleUnitDeclarations(IRModule shared) {
 		self.shared = shared;
-		for (int k = 0; k < 8; k++) { Map<string, bool> empty = {}; self.providedByKind.push(empty); }
-		for decl in shared.preprocessorDecls {
-			if (decl.kind == IR_PREPROCESSOR_INCLUDE) {
-				self.sharedIncludesMap.put((decl.isSystem ? "1:" : "0:") + decl.header, true);
-			}
-		}
 		int index = 0;
-		while (index < shared.structForwards.length) { self.add(0, index, shared.structForwards.get(index).name, null, null); index++; }
+		while (index < shared.structForwards.length) { self.add(0, index, shared.structForwards.get(index).name, null); index++; }
 		index = 0;
 		while (index < shared.enumDefs.length) {
 			IREnumDef definition = shared.enumDefs.get(index);
@@ -567,7 +613,7 @@ class ModuleUnitDeclarations {
 			Map<string, bool> refs = {};
 			ModuleUnitDeclarations.collectText(alias.returnType, refs);
 			for parameter in alias.paramTypes { ModuleUnitDeclarations.collectText(parameter, refs); }
-			self.add(2, index, alias.name, refs, null);
+			self.add(2, index, alias.name, refs);
 			index++;
 		}
 		index = 0;
@@ -576,7 +622,7 @@ class ModuleUnitDeclarations {
 			Map<string, bool> refs = {};
 			ModuleUnitDeclarations.collectText(alias.targetType, refs);
 			ModuleUnitDeclarations.collectNode(alias.arraySize, refs);
-			self.add(3, index, alias.name, refs, null);
+			self.add(3, index, alias.name, refs);
 			index++;
 		}
 		index = 0;
@@ -598,7 +644,7 @@ class ModuleUnitDeclarations {
 			IRStructDef definition = shared.structDefs.get(index);
 			Map<string, bool> refs = {};
 			for field in definition.fields { ModuleUnitDeclarations.collectField(field, refs); }
-			self.add(5, index, definition.name, refs, null);
+			self.add(5, index, definition.name, refs);
 			index++;
 		}
 		index = 0;
@@ -607,7 +653,7 @@ class ModuleUnitDeclarations {
 			Map<string, bool> refs = {};
 			ModuleUnitDeclarations.collectText(declaration.returnType, refs);
 			for parameter in declaration.params { ModuleUnitDeclarations.collectText(parameter.cType, refs); }
-			self.add(6, index, declaration.name, refs, null);
+			self.add(6, index, declaration.name, refs);
 			index++;
 		}
 		index = 0;
@@ -617,17 +663,13 @@ class ModuleUnitDeclarations {
 				Map<string, bool> refs = {};
 				ModuleUnitDeclarations.collectText(global.cType, refs);
 				ModuleUnitDeclarations.collectNode(global.arraySize, refs);
-				self.add(7, index, global.name, refs, null);
+				self.add(7, index, global.name, refs);
 			}
 			index++;
 		}
 		self.rankEntries();
 	}
 
-	/* A unit takes its shared declarations, and its dependency digest reads
-	 * them, in canonical order: by kind, then name, then shared position.
-	 * What a unit emits then depends on the set it pulls in, not on the
-	 * program order other groups decide. Entries of one kind are contiguous. */
 	private void rankEntries() {
 		int start = 0;
 		while (start < self.kinds.length) {
@@ -662,7 +704,7 @@ class ModuleUnitDeclarations {
 		return ordered;
 	}
 
-	private void add(int kind, int position, string name, Map<string, bool>? refs, Map<string, bool>? unused) {
+	private void add(int kind, int position, string name, Map<string, bool>? refs) {
 		Map<string, bool> names = {};
 		names.put(name, true);
 		Map<string, bool> resolved = {};
@@ -685,88 +727,18 @@ class ModuleUnitDeclarations {
 		self.references.push(refs);
 		self.referenceLists.push(refs.keys());
 		self.includedMark.push(0);
-		Map<string, bool> kindMap = self.providedByKind.get(kind);
-		for name in names.keys() {
-			kindMap.put(name, true);
-			if (!self.providers.has(name)) {
+		for n in names.keys() {
+			if (!self.providers.has(n)) {
 				Vector<int> none = [];
-				self.providers.put(name, none);
+				self.providers.put(n, none);
 			}
-			self.providers.get(name).push(entry);
+			self.providers.get(n).push(entry);
 		}
-	}
-
-	public Vector<Map<string, bool>> providedNames() { return self.providedByKind; }
-
-	public Map<string, bool> sharedIncludes() { return self.sharedIncludesMap; }
-
-	public Vector<IRPreprocessorDecl> sharedPreprocessor() { return self.shared.preprocessorDecls; }
-
-	/* Populate an empty shard preamble with every shared declaration reachable
-	 * from `roots` (plus macro replacement identifiers). */
-	public void mergeRoots(IRModule preamble, Vector<string> roots) {
-		Map<int, bool> included = {};
-		Vector<string> pending = [];
-		Map<string, bool> seen = {};
-		for name in roots {
-			if (!seen.has(name)) { seen.put(name, true); pending.push(name); }
-		}
-		Map<string, bool> macroTokens = {};
-		for decl in self.shared.preprocessorDecls { ModuleUnitDeclarations.collectText(decl.replacement, macroTokens); }
-		for token in macroTokens.keys() {
-			if (!seen.has(token)) { seen.put(token, true); pending.push(token); }
-		}
-		while (pending.length > 0) {
-			string name = pending.pop();
-			if (!self.providers.has(name)) { continue; }
-			for entry in self.providers.get(name) {
-				if (included.has(entry)) { continue; }
-				included.put(entry, true);
-				Vector<string> refs = self.referenceLists.get(entry);
-				for (int i = 0; i < refs.length; i++) {
-					string reference = refs.get(i);
-					if (!seen.has(reference)) {
-						seen.put(reference, true);
-						pending.push(reference);
-					}
-				}
-			}
-		}
-		for entry in self.canonicalOrder(included.keys()) { self.appendEntry(preamble, entry); }
-	}
-
-	/* Emit a shard preamble while dropping native binding `#include` directives
-	 * whose declared symbols appear in neither the preamble nor `bodyText`. */
-	public string emitPreambleTrimmed(IRModule preamble, string bodyText, Map<string, bool> extraExported, CEmitter emitter) {
-		if (self.nativeHeaderNames.length == 0) { return emitter.emitModuleUnit(preamble, extraExported); }
-		Vector<IRPreprocessorDecl> all = preamble.preprocessorDecls;
-		Vector<IRPreprocessorDecl> others = [];
-		for declaration in all { if (!self.nativeInclude(declaration)) { others.push(declaration); } }
-		if (others.length == all.length) { return emitter.emitModuleUnit(preamble, extraExported); }
-		preamble.preprocessorDecls = others;
-		string draft = emitter.emitModuleUnit(preamble, extraExported);
-		Map<string, bool> used = {};
-		RuntimeReferenceCollector.collectIdentifiers(draft, used, self.allNativeNames);
-		RuntimeReferenceCollector.collectIdentifiers(bodyText, used, self.allNativeNames);
-		Vector<IRPreprocessorDecl> kept = [];
-		for declaration in all {
-			if (self.nativeInclude(declaration)) {
-				Map<string, bool> names = self.nativeHeaderNames.get(declaration.header);
-				bool needed = names.length == 0;
-				for name in names.keys() { if (used.has(name)) { needed = true; break; } }
-				if (!needed) { continue; }
-			}
-			kept.push(declaration);
-		}
-		preamble.preprocessorDecls = kept;
-		if (kept.length == others.length) { return draft; }
-		return emitter.emitModuleUnit(preamble, extraExported);
 	}
 
 	/// Reports whether `value` can appear in a C identifier.
 	class bool identifierCharacter(char value) { return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') || value == '_'; }
 
-	/* Every identifier token of C text. */
 	/// Extracts every C identifier token from `text` into `out`.
 	class void collectText(string text, Map<string, bool> out) {
 		int length = text.length;
@@ -789,7 +761,6 @@ class ModuleUnitDeclarations {
 		}
 	}
 
-	/* Referenced symbols and C types in an IR subtree. */
 	/// Collects referenced symbols and C type names across IR subtree `root`.
 	class void collectNode(IRNode? root, Map<string, bool> out) {
 		if (root == null) { return; }
@@ -806,122 +777,21 @@ class ModuleUnitDeclarations {
 		}
 	}
 
-	private Map<string, bool> unitProvided(IRModule unit, int kind) {
-		Map<string, bool> names = {};
-		if (kind == 0) { for item in unit.structForwards { names.put(item.name, true); } }
-		else if (kind == 1) { for item in unit.enumDefs { if (!item.name.isEmpty()) { names.put(item.name, true); } for value in item.values { names.put(value.name, true); } } }
-		else if (kind == 2) { for item in unit.functionPointerTypedefs { names.put(item.name, true); } }
-		else if (kind == 3) { for item in unit.typedefDefs { names.put(item.name, true); } }
-		else if (kind == 4) {
-			for item in unit.taggedUnionDefs {
-				names.put(item.name, true);
-				for variant in item.variants { if (variant.fields.length > 0) { names.put(item.name + "_" + variant.name + "_Data", true); } }
-			}
-		}
-		else if (kind == 5) { for item in unit.structDefs { names.put(item.name, true); } }
-		else if (kind == 6) { for item in unit.functionDecls { names.put(item.name, true); } }
-		else { for item in unit.globalDecls { names.put(item.name, true); } }
-		return names;
-	}
-
-	/* Add the shared declarations `unit` needs that it does not provide. */
-	/* Native binding headers and the C names each declares. A group unit
-	 * keeps only the headers whose names its final C mentions: every unit
-	 * otherwise includes every binding header of the program, and the SDK
-	 * headers behind them dominate each unit's preprocessing and compile. */
-	private Map<string, Map<string, bool>> nativeHeaderNames = {};
-	private Map<string, bool> allNativeNames = {};
-	private Map<int, string> entryDigestCache = {};
-	private string tableDigestCache = "";
-
-	/// Records which symbols each imported native header provides so unused includes can be trimmed.
-	public void configureNativeHeaders(Vector<FeNativeImportedDeclaration> imported) {
-		self.preprocDigestPrepared = false;
-		self.tableDigestCache = "";
-		for native in imported {
-			/* A Java class's adapters call JNI through Library.Java's JNI.h. */
-			if (native.language != "c" && native.language != "java") { continue; }
-			if (!self.nativeHeaderNames.has(native.header)) { self.nativeHeaderNames.put(native.header, {}); }
-			Map<string, bool> names = self.nativeHeaderNames.get(native.header);
-			Node declaration = native.declaration;
-			if (!declaration.name.isEmpty()) { names.put(declaration.name, true); self.allNativeNames.put(declaration.name, true); }
-			if (declaration.alias != null && !declaration.alias.isEmpty()) { names.put(declaration.alias, true); self.allNativeNames.put(declaration.alias, true); }
-			for value in declaration.values() { if (!value.name.isEmpty()) { names.put(value.name, true); self.allNativeNames.put(value.name, true); } }
-			/* A type spelling such as `struct AudioBuffer` names the type; its C
-			 * keywords and built-in types name nothing the header declares. */
-			Map<string, bool> spelled = {};
-			ModuleUnitDeclarations.collectText(native.typeSpelling, spelled);
-			for word in spelled.keys() { if (!ModuleUnitDeclarations.builtinWord(word)) { names.put(word, true); self.allNativeNames.put(word, true); } }
-		}
-	}
-
-	/// Exports the native-header-to-symbol table for M2 generation snapshots.
-	public Map<string, Vector<string>> exportNativeHeaders() {
-		Map<string, Vector<string>> out = {};
-		for header in self.nativeHeaderNames.keys() {
-			Vector<string> names = self.nativeHeaderNames.get(header).keys();
-			names.sort();
-			out.put(header, names);
-		}
-		return out;
-	}
-
-	/// Seeds native-header symbol mappings from a persisted M2 generation snapshot.
-	public void seedNativeHeaders(Map<string, Vector<string>> headers) {
-		self.preprocDigestPrepared = false;
-		self.tableDigestCache = "";
-		for header in headers.keys() {
-			if (!self.nativeHeaderNames.has(header)) { self.nativeHeaderNames.put(header, {}); }
-			Map<string, bool> names = self.nativeHeaderNames.get(header);
-			for sym in headers.get(header) {
-				names.put(sym, true);
-				self.allNativeNames.put(sym, true);
-			}
-		}
+	/// Encodes one preprocessor directive into length-prefixed digest fields.
+	class string preprocessorKey(IRPreprocessorDecl declaration) {
+		StringBuilder key = StringBuilder();
+		ModuleUnitCompiler.appendKeyField(key, Strings.fromInt(declaration.kind));
+		ModuleUnitCompiler.appendKeyField(key, declaration.kind == IR_PREPROCESSOR_INCLUDE ? (declaration.isSystem ? "1" : "0") : "1");
+		ModuleUnitCompiler.appendKeyField(key, declaration.header);
+		ModuleUnitCompiler.appendKeyField(key, declaration.name);
+		ModuleUnitCompiler.appendKeyField(key, declaration.replacement);
+		return key.toString();
 	}
 
 	/// Reports whether `word` is a C built-in type keyword or qualifier.
 	class bool builtinWord(string word) { return word == "struct" || word == "union" || word == "enum" || word == "const" || word == "volatile" || word == "restrict" || word == "signed" || word == "unsigned" || word == "char" || word == "short" || word == "int" || word == "long" || word == "float" || word == "double" || word == "void" || word == "bool" || word == "_Bool"; }
 
-	/* The runtime unit's module: `unit`'s helpers under its prologue, without
-	 * the native binding headers no helper reads. */
-	/// Builds the runtime-helper IR module from `unit` without unneeded native binding headers.
-	public IRModule runtimeModule(IRModule unit) {
-		IRModule runtime = IRModule();
-		for declaration in unit.preprocessorDecls { if (!self.nativeInclude(declaration)) { runtime.preprocessorDecls.push(declaration); } }
-		for helper in unit.helpers { runtime.helpers.push(helper); }
-		return runtime;
-	}
-
 	private bool nativeInclude(IRPreprocessorDecl declaration) { return declaration.kind == IR_PREPROCESSOR_INCLUDE && !declaration.isSystem && self.nativeHeaderNames.has(declaration.header); }
-
-	/* Emits `unit` to C while dropping native binding `#include` directives
-	 * whose symbols are never referenced. Reuses the single draft emission
-	 * whenever no native binding include is needed (~90% of units). */
-	public string emitModuleUnitTrimmed(IRModule unit, CEmitter emitter) {
-		if (self.nativeHeaderNames.length == 0) { return emitter.emitModuleUnit(unit); }
-		Vector<IRPreprocessorDecl> all = unit.preprocessorDecls;
-		Vector<IRPreprocessorDecl> others = [];
-		for declaration in all { if (!self.nativeInclude(declaration)) { others.push(declaration); } }
-		if (others.length == all.length) { return emitter.emitModuleUnit(unit); }
-		unit.preprocessorDecls = others;
-		string draft = emitter.emitModuleUnit(unit);
-		Map<string, bool> used = {};
-		RuntimeReferenceCollector.collectIdentifiers(draft, used, self.allNativeNames);
-		Vector<IRPreprocessorDecl> kept = [];
-		for declaration in all {
-			if (self.nativeInclude(declaration)) {
-				Map<string, bool> names = self.nativeHeaderNames.get(declaration.header);
-				bool needed = names.length == 0;
-				for name in names.keys() { if (used.has(name)) { needed = true; break; } }
-				if (!needed) { continue; }
-			}
-			kept.push(declaration);
-		}
-		unit.preprocessorDecls = kept;
-		if (kept.length == others.length) { return draft; }
-		return emitter.emitModuleUnit(unit);
-	}
 
 	private string entryDigest(int entry) {
 		if (self.entryDigestCache.has(entry)) { return self.entryDigestCache.get(entry); }
@@ -938,13 +808,7 @@ class ModuleUnitDeclarations {
 		self.preprocIsNative = [];
 		self.preprocNativeNames = [];
 		for declaration in self.shared.preprocessorDecls {
-			StringBuilder key = StringBuilder();
-			ModuleUnitCompiler.appendKeyField(key, Strings.fromInt(declaration.kind));
-			ModuleUnitCompiler.appendKeyField(key, declaration.isSystem ? "1" : "0");
-			ModuleUnitCompiler.appendKeyField(key, declaration.header);
-			ModuleUnitCompiler.appendKeyField(key, declaration.name);
-			ModuleUnitCompiler.appendKeyField(key, declaration.replacement);
-			self.preprocKeys.push(key.toString());
+			self.preprocKeys.push(ModuleUnitDeclarations.preprocessorKey(declaration));
 			bool isNative = self.nativeInclude(declaration);
 			self.preprocIsNative.push(isNative);
 			if (isNative) {
@@ -957,11 +821,6 @@ class ModuleUnitDeclarations {
 		self.preprocDigestPrepared = true;
 	}
 
-	/* The digest of the whole table: every directive, each native binding
-	 * header's names, and every entry's kind and digest in canonical order.
-	 * Any unit's dependency digest is a function of the table and its roots,
-	 * so a record made against an equal table needs no closure walk. btrcpy's
-	 * SharedDeclarations.table_digest computes the same bytes. */
 	public string tableDigest() {
 		if (!self.tableDigestCache.isEmpty()) { return self.tableDigestCache; }
 		self.preparePreprocDigest();
@@ -1045,98 +904,1365 @@ class ModuleUnitDeclarations {
 		else if (kind == 6) { unit.functionDecls.push(self.shared.functionDecls.get(position)); }
 		else { unit.globalDecls.push(self.shared.globalDecls.get(position)); }
 	}
+}
 
-	/// Merges referenced shared declarations into `unit` and returns the root symbol names.
-	public Vector<string> mergeInto(IRModule unit) {
-		Vector<Map<string, bool>> provided = [];
-		for (int kind = 0; kind < 8; kind++) { provided.push(self.unitProvided(unit, kind)); }
-		Map<string, bool> roots = {};
-		for item in unit.enumDefs { for value in item.values { ModuleUnitDeclarations.collectNode(value.value, roots); } }
-		for item in unit.functionPointerTypedefs {
-			ModuleUnitDeclarations.collectText(item.returnType, roots);
-			for parameter in item.paramTypes { ModuleUnitDeclarations.collectText(parameter, roots); }
+/// Public header IR extracted from one pre-Stage-5 lowered unit or fragment.
+class ModularExtractedHeader {
+	public IRModule module;
+	public Vector<Map<string, bool>> provided;
+	public Map<string, bool> exported;
+	public bool isEmpty;
+	public bool isPure;
+
+	public ModularExtractedHeader(IRModule module, Vector<Map<string, bool>> provided, Map<string, bool> exported, bool isEmpty, bool isPure = false) {
+		self.module = module;
+		self.provided = provided;
+		self.exported = exported;
+		self.isEmpty = isEmpty;
+		self.isPure = isPure;
+	}
+}
+
+/// Final emitted C text and `unit-program.h` dependency flag for one modular `.c` unit.
+class ModularUnitEmission {
+	public string text;
+	public bool usesProgramHeader;
+
+	public ModularUnitEmission(string text, bool usesProgramHeader) {
+		self.text = text;
+		self.usesProgramHeader = usesProgramHeader;
+	}
+}
+
+/// One upstream pure package aggregate header (`pkg-*.h`) and its member group headers.
+class ModularPackageHeaderEntry {
+	public string headerName;
+	public Vector<string> memberHeaders;
+
+	public ModularPackageHeaderEntry(string headerName, Vector<string> memberHeaders) {
+		self.headerName = headerName;
+		self.memberHeaders = memberHeaders;
+	}
+}
+
+/// Result of computing upstream pure package aggregate headers and per-group upstream lists.
+class ModularPackageHeadersResult {
+	public Map<string, ModularPackageHeaderEntry> pkgHeaders = {};
+	public Map<string, Vector<string>> upstreamByGroup = {};
+
+	public ModularPackageHeadersResult() {}
+}
+
+/// Program-wide modular header layout, symbol index, and 10-step prologue builder (Stage M4).
+class ModularHeaderIndex {
+	class string runtimeHeader() { return "unit-runtime.h"; }
+
+	class string programHeader() { return "unit-program.h"; }
+
+	class string headerBlobKind() { return "unit-header-v1"; }
+
+	class Vector<string> standardIncludeList() { return ["stdio.h", "stdlib.h", "string.h", "stdbool.h", "stdint.h", "ctype.h", "math.h", "assert.h", "limits.h"]; }
+
+	private RuntimeHelperCatalog runtimeHelpers;
+	public bool strictImports = false;
+	public StdlibArchivePartition? stdlibArchive;
+	public Vector<string> groupOrder = [];
+	public Map<string, int> groupRank = {};
+	public Map<string, string> groupHeaders = {};
+	public Map<string, string> groupByHeader = {};
+	public Map<string, Map<string, bool>> reached = {};
+	public Map<string, Vector<string>> directDeps = {};
+	public Map<string, string> groupPackage = {};
+	public Map<string, Map<string, bool>> nativeHeaderNames = {};
+	public Map<string, bool> allNativeNames = {};
+	public Vector<IRPreprocessorDecl> featureMacros = [];
+	private int prefixEnd = 0;
+	public Vector<IRPreprocessorDecl> nativeIncludes = [];
+	public Vector<IRPreprocessorDecl> userDirectives = [];
+	public Map<string, bool> userMacroNames = {};
+	public Map<string, bool> userDirectiveKeys = {};
+	private Map<string, bool> standardIncludeSet = {};
+	public bool hasProgramHeader = false;
+	public Map<string, bool> programHeaderSymbols = {};
+	public Map<string, bool> programHeaderStructs = {};
+	public Map<string, bool> allGenericClasses = {};
+	public Map<string, string> instHeaderByClass = {};
+	public Map<string, bool> instanceLayoutHeaders = {};
+	public Map<string, string> instClassHeaderBySymbol = {};
+	public Map<string, string> instMethodHeaderBySymbol = {};
+	public Map<string, Vector<string>> instArgGroups = {};
+	public Map<string, string> methodOwnerGenericClass = {};
+	public Map<string, string> groupBySymbol = {};
+	public Map<string, Map<string, bool>> groupSymbols = {};
+	public Map<string, bool> stdlibGroups = {};
+	public Map<string, bool> closedGroups = {};
+	public Map<string, string> classAndInterfaceOwner = {};
+	private Map<string, bool> nativeHandleTags = {};
+	private Map<string, string> nativeWrapperOwners = {};
+	private string prologueDigestCache = "";
+	private string closedDigest = "";
+
+	public ModularHeaderIndex(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>>? seededNatives = null) {
+		self.runtimeHelpers = runtimeHelpers;
+		self.strictImports = resolved.strictImports;
+		self.stdlibArchive = stdlibArchive;
+		for hdr in ModularHeaderIndex.standardIncludeList() { self.standardIncludeSet.put(hdr, true); }
+		self.groupOrder = groups.names();
+		for (int idx = 0; idx < self.groupOrder.length; idx++) {
+			string name = self.groupOrder.get(idx);
+			self.groupRank.put(name, idx);
+			string hdrName = ModularHeaderIndex.groupHeaderName(name);
+			self.groupHeaders.put(name, hdrName);
+			self.groupByHeader.put(hdrName, name);
+			if (reachedGroups.has(name)) {
+				self.reached.put(name, reachedGroups.get(name));
+			} else {
+				Map<string, bool> single = {};
+				single.put(name, true);
+				self.reached.put(name, single);
+			}
+			Map<string, bool> syms = {};
+			self.groupSymbols.put(name, syms);
 		}
-		for item in unit.typedefDefs {
-			ModuleUnitDeclarations.collectText(item.targetType, roots);
-			ModuleUnitDeclarations.collectNode(item.arraySize, roots);
-		}
-		for item in unit.taggedUnionDefs {
-			ModuleUnitDeclarations.collectText(item.tagType, roots);
-			for variant in item.variants { for field in variant.fields { ModuleUnitDeclarations.collectField(field, roots); } }
-		}
-		for item in unit.structDefs {
-			if (!item.name.isEmpty()) { roots.put(item.name, true); }
-			for field in item.fields { ModuleUnitDeclarations.collectField(field, roots); }
-		}
-		for check in unit.staticAsserts {
-			string rec = check.recordName();
-			if (!rec.isEmpty()) { roots.put(rec, true); }
-		}
-		for item in unit.functionDecls {
-			ModuleUnitDeclarations.collectText(item.returnType, roots);
-			for parameter in item.params { ModuleUnitDeclarations.collectText(parameter.cType, roots); }
-		}
-		for item in unit.globalDecls {
-			ModuleUnitDeclarations.collectText(item.cType, roots);
-			ModuleUnitDeclarations.collectNode(item.init, roots);
-			ModuleUnitDeclarations.collectNode(item.arraySize, roots);
-		}
-		for definition in unit.functions {
-			ModuleUnitDeclarations.collectText(definition.returnType, roots);
-			for parameter in definition.params { ModuleUnitDeclarations.collectText(parameter.cType, roots); }
-			ModuleUnitDeclarations.collectNode(definition.body, roots);
-		}
-		for declaration in unit.objectiveCClasses {
-			for field in declaration.fields { ModuleUnitDeclarations.collectField(field, roots); }
-			for method in declaration.methods {
-				ModuleUnitDeclarations.collectText(method.returnType, roots);
-				for parameter in method.params { ModuleUnitDeclarations.collectText(parameter.cType, roots); }
-				ModuleUnitDeclarations.collectNode(method.body, roots);
+		Map<string, Map<string, bool>> outgoing = {};
+		for name in self.groupOrder { Map<string, bool> empty = {}; outgoing.put(name, empty); }
+		for file in resolved.dependencies.sourceIdentities() {
+			string owner = groups.groupOfIdentity(file);
+			if (!outgoing.has(owner)) { continue; }
+			for edge in resolved.dependencies.outgoingFrom(file) {
+				string targetGroup = groups.groupOfIdentity(edge.target);
+				if (outgoing.has(targetGroup) && targetGroup != owner) { outgoing.get(owner).put(targetGroup, true); }
 			}
 		}
-		for helper in unit.helpers { ModuleUnitDeclarations.collectText(helper, roots); }
-		for declaration in self.shared.preprocessorDecls { ModuleUnitDeclarations.collectText(declaration.replacement, roots); }
-		for declaration in unit.preprocessorDecls { ModuleUnitDeclarations.collectText(declaration.replacement, roots); }
-		Map<int, bool> included = {};
-		Vector<string> pending = roots.keys();
-		Map<string, bool> seen = {};
-		for name in pending { seen.put(name, true); }
-		while (pending.length > 0) {
-			string name = pending.pop();
-			if (!self.providers.has(name)) { continue; }
-			for entry in self.providers.get(name) {
-				if (included.has(entry)) { continue; }
-				Map<string, bool> own = provided.get(self.kinds.get(entry));
-				bool alreadyOwned = own.length > 0;
-				for providedName in self.provides.get(entry).keys() {
-					if (!own.has(providedName)) { alreadyOwned = false; }
+		for name in self.groupOrder {
+			self.directDeps.put(name, self.sortGroupsByRank(outgoing.get(name).keys()));
+		}
+		/* Scope changes the set of declarations in memory, not the program's
+		 * native headers. Restore their complete symbol sets before deciding
+		 * which directives are user-authored and which headers are pure. */
+		if (seededNatives == null) {
+			self.configureNativeHeaders(analyzed.nativeDeclarations);
+		} else {
+			for hdr in seededNatives.keys() {
+				Map<string, bool> names = {};
+				for sym in seededNatives.get(hdr) {
+					names.put(sym, true);
+					self.allNativeNames.put(sym, true);
 				}
-				if (alreadyOwned) { continue; }
-				included.put(entry, true);
-				for reference in self.references.get(entry).keys() {
-					if (!seen.has(reference)) {
-						seen.put(reference, true);
-						pending.push(reference);
+				self.nativeHeaderNames.put(hdr, names);
+			}
+		}
+		Vector<string> noParams = [];
+		if (!nativeDefines.has("_DEFAULT_SOURCE")) { self.featureMacros.push(IRPreprocessorDecl.macro("_DEFAULT_SOURCE", false, noParams, "")); }
+		Vector<string> noParams2 = [];
+		if (!nativeDefines.has("_DARWIN_C_SOURCE")) { self.featureMacros.push(IRPreprocessorDecl.macro("_DARWIN_C_SOURCE", false, noParams2, "")); }
+		Vector<string> defNames = nativeDefines.keys();
+		defNames.sort();
+		for defName in defNames {
+			Vector<string> p = [];
+			self.featureMacros.push(IRPreprocessorDecl.macro(defName, false, p, nativeDefines.get(defName)));
+		}
+		self.prefixEnd = self.featureMacros.length + ModularHeaderIndex.standardIncludeList().length;
+
+		Map<string, FeNativeImportedDeclaration> nativeByDecl = {};
+		for imported in analyzed.nativeDeclarations {
+			string identity = AstIdentity.key(imported.declaration);
+			if (!nativeByDecl.has(identity)) { nativeByDecl.put(identity, imported); }
+		}
+		Map<string, bool> seenNatives = {};
+		if (seededNatives != null) {
+			/* The serialized symbol table is sorted by name. Include order
+			 * comes from the program preprocessor, including absent siblings. */
+			for inc in programUnitDirectives {
+				if (self.isNativeInclude(inc) && !seenNatives.has(inc.header)) {
+					seenNatives.put(inc.header, true);
+					self.nativeIncludes.push(inc);
+				}
+			}
+		} else {
+			for decl in program.declarations() {
+				string key = AstIdentity.key(decl);
+				if (!nativeByDecl.has(key)) { continue; }
+				FeNativeImportedDeclaration imp = nativeByDecl.get(key);
+				if ((imp.language == "c" || imp.language == "java") && !seenNatives.has(imp.header)) {
+					seenNatives.put(imp.header, true);
+					self.nativeIncludes.push(IRPreprocessorDecl.include(imp.header, false));
+				}
+			}
+		}
+		self.userDirectives = self.extractUserDirectives(programUnitDirectives);
+		for d in self.userDirectives {
+			if (d.kind == IR_PREPROCESSOR_MACRO || d.kind == IR_PREPROCESSOR_UNDEF) { self.userMacroNames.put(d.name, true); }
+			self.userDirectiveKeys.put(ModularHeaderIndex.directiveKey(d), true);
+		}
+		for plan in facts.classPlans { self.allGenericClasses.put(plan.instance.mangled, true); }
+		self.indexNativeBindings(resolved, groups);
+		self.indexProgramSymbols(analyzed, program, resolved, groups, groupOfFile, facts, hostedAbi, nativeByDecl);
+	}
+
+	/// Lightweight constructor for M2/M4 scoped lowering of a single analyzed subprogram.
+	class ModularHeaderIndex forScoped(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>> seededNatives, Vector<string> programHeaderSymbols, Vector<string> programHeaderStructs, bool hasProgramHeader, Map<string, string> groupPackages) {
+		ModularHeaderIndex idx = ModularHeaderIndex(analyzed, program, resolved, groups, groupOfFile, facts, reachedGroups, nativeDefines, stdlibArchive, programUnitDirectives, runtimeHelpers, hostedAbi, seededNatives);
+		for g in groupPackages.keys() { idx.groupPackage.put(g, groupPackages.get(g)); }
+		Map<string, bool> symMap = {};
+		for s in programHeaderSymbols { symMap.put(s, true); }
+		Map<string, bool> structMap = {};
+		for s in programHeaderStructs { structMap.put(s, true); }
+		idx.setProgramHeaderSymbols(symMap, hasProgramHeader, structMap);
+		return idx;
+	}
+
+	private Vector<string> sortGroupsByRank(Vector<string> items) {
+		Vector<string> ordered = [];
+		for item in items { ordered.push(item); }
+		for (int outer = 1; outer < ordered.length; outer++) {
+			int inner = outer;
+			while (inner > 0 && self.groupRank.get(ordered.get(inner - 1)) > self.groupRank.get(ordered.get(inner))) {
+				string swapped = ordered.get(inner - 1);
+				ordered.set(inner - 1, ordered.get(inner));
+				ordered.set(inner, swapped);
+				inner = inner - 1;
+			}
+		}
+		return ordered;
+	}
+
+	class string slugText(string value, string fallback, int maxLen = 32) {
+		StringBuilder buf = StringBuilder();
+		for (int i = 0; i < value.length; i++) {
+			char c = value[i];
+			bool alnum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+			buf.appendChar(alnum ? c : '-');
+		}
+		string raw = buf.toString();
+		int start = 0;
+		int end = raw.length;
+		while (start < end && raw[start] == '-') { start++; }
+		while (end > start && raw[end - 1] == '-') { end--; }
+		string slug = start == end ? "" : raw.substring(start, end - start);
+		if (slug.length > maxLen) {
+			slug = slug.substring(0, maxLen);
+			int s2 = 0;
+			int e2 = slug.length;
+			while (s2 < e2 && slug[s2] == '-') { s2++; }
+			while (e2 > s2 && slug[e2 - 1] == '-') { e2--; }
+			slug = s2 == e2 ? "" : slug.substring(s2, e2 - s2);
+		}
+		return slug.isEmpty() ? fallback : slug;
+	}
+
+	class string guardFromFilename(string filename) {
+		StringBuilder buf = StringBuilder();
+		buf.append("BTRC_HDR_");
+		for (int i = 0; i < filename.length; i++) {
+			char c = filename[i];
+			if (c >= 'a' && c <= 'z') { buf.appendChar((char)((int)c - 32)); }
+			else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { buf.appendChar(c); }
+			else { buf.appendChar('_'); }
+		}
+		return buf.toString();
+	}
+
+	class string groupHeaderName(string group) { return ModuleUnitCompiler.unitName(group) + ".h"; }
+
+	class string instanceHeaderName(string symbol) {
+		string h16 = BtrccFastDigest.digest(symbol).substring(0, 16);
+		return "inst-" + ModularHeaderIndex.slugText(symbol, "inst") + "-" + h16 + ".h";
+	}
+
+	class string packageHeaderName(string pkgRoot) {
+		string trimmed = pkgRoot;
+		while (trimmed.length > 0 && (trimmed[trimmed.length - 1] == '/' || trimmed[trimmed.length - 1] == '\\')) {
+			trimmed = trimmed.substring(0, trimmed.length - 1);
+		}
+		string base = trimmed;
+		int slash = base.lastIndexOf("/");
+		int backslash = base.lastIndexOf("\\");
+		if (backslash > slash) { slash = backslash; }
+		if (slash >= 0) { base = base.substring(slash + 1, base.length - slash - 1); }
+		string h16 = BtrccFastDigest.digest(pkgRoot).substring(0, 16);
+		return "pkg-" + ModularHeaderIndex.slugText(base, "pkg") + "-" + h16 + ".h";
+	}
+
+	class string discoverGroupPackage(string group, Map<string, string> cache) {
+		if (!group.contains("/") && !group.contains("\\")) { return ""; }
+		string cur = PathTools.dirname(group);
+		if (cur.isEmpty() || cur == "." || cur == group) { return ""; }
+		Vector<string> visited = [];
+		string found = "";
+		while (!cur.isEmpty() && cur != ".") {
+			if (cache.has(cur)) {
+				found = cache.get(cur);
+				break;
+			}
+			visited.push(cur);
+			if (FileSystem.isFile(PathTools.join(cur, "btrc.toml"))) {
+				found = cur;
+				break;
+			}
+			string parent = PathTools.dirname(cur);
+			if (parent == cur || parent == "." || parent.isEmpty()) { break; }
+			cur = parent;
+		}
+		for p in visited { cache.put(p, found); }
+		return found;
+	}
+
+	class string directiveKey(IRPreprocessorDecl decl) {
+		if (decl.kind == IR_PREPROCESSOR_INCLUDE) { return (decl.isSystem ? "1:" : "0:") + decl.header; }
+		if (decl.kind == IR_PREPROCESSOR_MACRO) { return "M:" + decl.name + ":" + decl.replacement; }
+		return "U:" + decl.name;
+	}
+
+	class Vector<IRPreprocessorDecl> sourceDirectives(IRModule module) {
+		if (module.generatedRuntimePreprocessor.length == 0) {
+			Vector<IRPreprocessorDecl> copy = [];
+			for d in module.preprocessorDecls { copy.push(d); }
+			return copy;
+		}
+		Vector<IRPreprocessorDecl> out = [];
+		for decl in module.preprocessorDecls {
+			bool isGen = false;
+			for gen in module.generatedRuntimePreprocessor {
+				if (decl == gen) { isGen = true; break; }
+			}
+			if (!isGen) { out.push(decl); }
+		}
+		return out;
+	}
+
+	private bool isNativeInclude(IRPreprocessorDecl decl) { return decl.kind == IR_PREPROCESSOR_INCLUDE && !decl.isSystem && self.nativeHeaderNames.has(decl.header); }
+
+	private Vector<IRPreprocessorDecl> extractUserDirectives(Vector<IRPreprocessorDecl> raw) {
+		Vector<IRPreprocessorDecl> tail = [];
+		for (int i = self.prefixEnd; i < raw.length; i++) { tail.push(raw.get(i)); }
+		Map<string, bool> nativeSet = {};
+		for inc in self.nativeIncludes { nativeSet.put(inc.header, true); }
+		int idx = 0;
+		while (idx < tail.length) {
+			IRPreprocessorDecl item = tail.get(idx);
+			if (item.kind == IR_PREPROCESSOR_INCLUDE && !item.isSystem && nativeSet.has(item.header)) { idx++; }
+			else { break; }
+		}
+		Vector<IRPreprocessorDecl> result = [];
+		for (int i = idx; i < tail.length; i++) {
+			IRPreprocessorDecl item = tail.get(i);
+			if (!self.isNativeInclude(item)) { result.push(item); }
+		}
+		return result;
+	}
+
+	private void configureNativeHeaders(Vector<FeNativeImportedDeclaration> imported) {
+		for native in imported {
+			if (native.language != "c" && native.language != "java") { continue; }
+			if (!self.nativeHeaderNames.has(native.header)) { self.nativeHeaderNames.put(native.header, {}); }
+			Map<string, bool> names = self.nativeHeaderNames.get(native.header);
+			Node declaration = native.declaration;
+			if (!declaration.name.isEmpty()) { names.put(declaration.name, true); self.allNativeNames.put(declaration.name, true); }
+			if (declaration.alias != null && !declaration.alias.isEmpty()) { names.put(declaration.alias, true); self.allNativeNames.put(declaration.alias, true); }
+			for value in declaration.values() { if (!value.name.isEmpty()) { names.put(value.name, true); self.allNativeNames.put(value.name, true); } }
+			Map<string, bool> spelled = {};
+			ModuleUnitDeclarations.collectText(native.typeSpelling, spelled);
+			for word in spelled.keys() { if (!ModuleUnitDeclarations.builtinWord(word)) { names.put(word, true); self.allNativeNames.put(word, true); } }
+		}
+	}
+
+	public Map<string, Vector<string>> exportNativeHeaders() {
+		Map<string, Vector<string>> out = {};
+		for header in self.nativeHeaderNames.keys() {
+			Vector<string> names = self.nativeHeaderNames.get(header).keys();
+			names.sort();
+			out.put(header, names);
+		}
+		return out;
+	}
+
+	/* Coalesced imports share one adapter owner, which can be outside a scoped program. */
+	private void indexNativeBindings(FeResolvedSource resolved, FeCompilationGroups groups) {
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		for imp in resolved.nativeDeclarations {
+			if (imp.coalesced || imp.generatedInput) { continue; }
+			string owner = imp.module.isEmpty() ? "" : groups.groupOfIdentity(paths.identity(imp.module));
+			Node decl = imp.declaration;
+			Vector<string> symbols = [];
+			if (decl.kind == NK_CLASS_DECL) {
+				self.nativeHandleTags.put("__btrc_native_" + decl.name, true);
+				string prefix = imp.language == "objective-c" ? "__btrc_objc_" : "__btrc_native_";
+				for op in ["retain", "release", "try_cast"] { symbols.push(prefix + decl.name + "_" + op); }
+				for m in decl.members() {
+					if (m.kind == NK_METHOD_DECL) { symbols.push(decl.name + "_" + m.name); }
+				}
+			} else if (decl.kind == NK_FUNCTION_DECL && imp.callContract != null) {
+				string adapter = imp.callContract.adapterSymbol(decl.name);
+				if (adapter != decl.name) { symbols.push(adapter); }
+			} else if (decl.kind == NK_VAR_DECL_STMT) {
+				for op in ["native_read", "objc_read", "objc_address"] { symbols.push("__btrc_" + op + "_" + decl.name); }
+			}
+			if (!self.groupSymbols.has(owner)) { continue; }
+			for symbol in symbols {
+				if (!self.nativeWrapperOwners.has(symbol)) { self.nativeWrapperOwners.put(symbol, owner); }
+				self.groupSymbols.get(owner).put(symbol, true);
+			}
+		}
+	}
+
+	private void regGroupSymbol(string owner, string symbol) {
+		if (!owner.isEmpty() && !symbol.isEmpty() && self.groupSymbols.has(owner)) {
+			if (!self.groupBySymbol.has(symbol)) { self.groupBySymbol.put(symbol, owner); }
+			self.groupSymbols.get(owner).put(symbol, true);
+		}
+	}
+
+	private Vector<string> collectArgGroups(Vector<Node> typeExprs, Vector<string> extraNames, Map<string, string> typeOwner, Analyzed analyzed) {
+		Vector<string> pending = [];
+		for extra in extraNames { pending.push(extra); }
+		ModuleUnitCompiler.collectTypeNames(typeExprs, pending);
+		Map<string, bool> foundGroups = {};
+		Map<string, bool> seenTypes = {};
+		while (pending.length > 0) {
+			string tname = pending.pop();
+			if (tname.isEmpty() || seenTypes.has(tname)) { continue; }
+			seenTypes.put(tname, true);
+			if (typeOwner.has(tname)) {
+				string ownerG = typeOwner.get(tname);
+				if (self.groupRank.has(ownerG)) { foundGroups.put(ownerG, true); }
+			}
+			Node? clsDecl = analyzed.classDecl(tname);
+			if (clsDecl != null) {
+				string par = DeclarationRegistry.parentName(clsDecl);
+				if (!par.isEmpty()) { pending.push(par); }
+				for iface in clsDecl.interfaces() { pending.push(iface); }
+			}
+		}
+		return self.sortGroupsByRank(foundGroups.keys());
+	}
+
+	private class bool plainDeclaration(Node decl) {
+		if (decl.kind == NK_IMPORT_DECL) { return true; }
+		if (decl.kind == NK_STRUCT_DECL || decl.kind == NK_ENUM_DECL) { return decl.decorators().length == 0; }
+		if (decl.kind == NK_FUNCTION_DECL) { return decl.bodyNode != null && decl.decorators().length == 0 && decl.gpu == null && decl.dspMode.isEmpty() && !decl.isUi; }
+		if (decl.kind != NK_CLASS_DECL || decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty()) { return false; }
+		for member in decl.members() {
+			if (member.kind == NK_METHOD_DECL && (member.genericParams().length > 0 || member.genericValueParams().length > 0 || member.decorators().length > 0 || member.gpu != null)) { return false; }
+		}
+		return true;
+	}
+
+	private void indexProgramSymbols(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, HostedAbiRepository hostedAbi, Map<string, FeNativeImportedDeclaration> nativeByDecl) {
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		Map<string, string> typeOwner = {};
+		Map<string, bool> ambient = {};
+		for path in resolved.nativeModuleDigests.keys() { ambient.put(groups.groupOfIdentity(paths.identity(path)), true); }
+		for decl in program.declarations() {
+			string key = AstIdentity.key(decl);
+			string owner = "";
+			FeNativeImportedDeclaration? nativeImp = nativeByDecl.has(key) ? nativeByDecl.get(key) : null;
+			if (nativeImp != null) {
+				if (!nativeImp.module.isEmpty()) { owner = groups.groupOfIdentity(paths.identity(nativeImp.module)); }
+			} else {
+				FeLine? srcLine = resolved.userLineForCombined(decl.line);
+				if (srcLine != null && groupOfFile.has(srcLine.sourceFile)) { owner = groupOfFile.get(srcLine.sourceFile); }
+			}
+			if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
+				if (nativeImp == null && !self.classAndInterfaceOwner.has(decl.name)) { self.classAndInterfaceOwner.put(decl.name, owner); }
+			} else if (decl.kind == NK_INTERFACE_DECL && decl.genericParams().length == 0) {
+				if (!self.classAndInterfaceOwner.has(decl.name)) { self.classAndInterfaceOwner.put(decl.name, owner); }
+			}
+			if (owner.isEmpty() || !self.groupSymbols.has(owner)) { continue; }
+			if (hostedAbi.compilerStdlibNode(decl)) {
+				self.stdlibGroups.put(owner, true);
+				if (nativeImp != null || !ModularHeaderIndex.plainDeclaration(decl)) { ambient.put(owner, true); }
+			} else { ambient.put(owner, true); }
+			/* A C header owns its raw declarations. The binding module only
+			 * emits adapters, already indexed by indexNativeBindings. A transitive
+			 * typedef can occur in code outside that module's scope. */
+			if (nativeImp != null && nativeImp.language == "c" && (decl.kind == NK_TYPEDEF_DECL || decl.kind == NK_STRUCT_DECL || decl.kind == NK_FUNCTION_DECL || decl.kind == NK_VAR_DECL_STMT)) { continue; }
+			if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
+				string name = decl.name;
+				if (!typeOwner.has(name)) { typeOwner.put(name, owner); }
+				self.regGroupSymbol(owner, name);
+				self.regGroupSymbol(owner, "__btrc_arc_type_" + name);
+				self.regGroupSymbol(owner, "__btrc_arc_visit_" + name);
+				self.regGroupSymbol(owner, name + "_new");
+				self.regGroupSymbol(owner, name + "_init");
+				self.regGroupSymbol(owner, name + "_destroy");
+				self.regGroupSymbol(owner, name + "___del__");
+				if (nativeImp != null) {
+					self.regGroupSymbol(owner, "__btrc_native_" + name);
+					self.regGroupSymbol(owner, "__btrc_objc_" + name);
+					self.regGroupSymbol(owner, "__btrc_view_" + name);
+					self.regGroupSymbol(owner, "__btrc_java_" + name);
+				}
+				Node? cur = analyzed.classDecl(name);
+				Map<string, bool> seenCls = {};
+				while (cur != null && !seenCls.has(cur.name)) {
+					seenCls.put(cur.name, true);
+					for mem in cur.members() {
+						if (mem.kind == NK_METHOD_DECL) { self.regGroupSymbol(owner, name + "_" + mem.name); }
+						else if (mem.kind == NK_PROPERTY_DECL) {
+							self.regGroupSymbol(owner, name + "_get_" + mem.name);
+							self.regGroupSymbol(owner, name + "_set_" + mem.name);
+						} else if (mem.kind == NK_FIELD_DECL) {
+							self.regGroupSymbol(owner, name + "_" + mem.name);
+						}
+					}
+					string par = DeclarationRegistry.parentName(cur);
+					cur = par.isEmpty() ? null : analyzed.classDecl(par);
+				}
+			} else if (decl.kind == NK_STRUCT_DECL) {
+				if (!typeOwner.has(decl.name)) { typeOwner.put(decl.name, owner); }
+				self.regGroupSymbol(owner, decl.name);
+				if (nativeImp != null && nativeImp.language == "objective-c") { self.regGroupSymbol(owner, "__btrc_value_" + decl.name); }
+			} else if (decl.kind == NK_INTERFACE_DECL && decl.genericParams().length == 0) {
+				if (!typeOwner.has(decl.name)) { typeOwner.put(decl.name, owner); }
+				self.regGroupSymbol(owner, decl.name);
+				self.regGroupSymbol(owner, "__btrc_interface_" + Strings.fromInt(decl.name.length) + "_" + decl.name);
+			} else if (decl.kind == NK_ENUM_DECL) {
+				if (!decl.name.isEmpty()) {
+					if (!typeOwner.has(decl.name)) { typeOwner.put(decl.name, owner); }
+					self.regGroupSymbol(owner, decl.name);
+					self.regGroupSymbol(owner, decl.name + "_toString");
+				}
+				for v in decl.values() {
+					self.regGroupSymbol(owner, decl.name.isEmpty() ? v.name : decl.name + "_" + v.name);
+				}
+			} else if (decl.kind == NK_RICH_ENUM_DECL) {
+				if (!typeOwner.has(decl.name)) { typeOwner.put(decl.name, owner); }
+				self.regGroupSymbol(owner, decl.name);
+				self.regGroupSymbol(owner, decl.name + "_Tag");
+				self.regGroupSymbol(owner, decl.name + "_toString");
+				for v in decl.variants() {
+					self.regGroupSymbol(owner, decl.name + "_" + v.name);
+					self.regGroupSymbol(owner, decl.name + "_" + v.name + "_TAG");
+					if (v.params().length > 0) { self.regGroupSymbol(owner, decl.name + "_" + v.name + "_Data"); }
+				}
+			} else if (decl.kind == NK_TYPEDEF_DECL && decl.alias != null && !decl.alias.isEmpty()) {
+				if (!typeOwner.has(decl.alias)) { typeOwner.put(decl.alias, owner); }
+				self.regGroupSymbol(owner, decl.alias);
+			} else if (decl.kind == NK_FUNCTION_DECL) {
+				self.regGroupSymbol(owner, decl.name);
+				if (nativeImp != null && nativeImp.callContract != null) {
+					self.regGroupSymbol(owner, nativeImp.callContract.adapterSymbol(decl.name));
+				} else {
+					string exp = ExportSymbols.symbol(decl);
+					if (!exp.isEmpty()) { self.regGroupSymbol(owner, exp); }
+					self.regGroupSymbol(owner, hostedAbi.sourceFunctionSymbol(decl.name));
+				}
+			} else if (decl.kind == NK_VAR_DECL_STMT) {
+				self.regGroupSymbol(owner, decl.name);
+				if (nativeImp != null) { self.regGroupSymbol(owner, "__btrc_native_read_" + decl.name); }
+			}
+		}
+
+		/* Groups are in dependency order. A mixed SCC, native binding, source
+		 * directive or unclassified dependency keeps the full program prologue. */
+		if (self.strictImports && self.stdlibArchive == null) {
+			for group in self.groupOrder {
+				if (!self.stdlibGroups.has(group) || ambient.has(group)) { continue; }
+				bool closed = true;
+				for dep in self.directDeps.get(group) {
+					if (!self.closedGroups.has(dep)) { closed = false; break; }
+				}
+				if (closed) { self.closedGroups.put(group, true); }
+			}
+		}
+
+		Vector<string> noExtra = [];
+		for plan in facts.classPlans {
+			string sym = plan.instance.mangled;
+			string hdr = ModularHeaderIndex.instanceHeaderName(sym);
+			self.instHeaderByClass.put(sym, hdr);
+			self.instanceLayoutHeaders.put(hdr, true);
+			self.instArgGroups.put(sym, self.collectArgGroups(plan.instance.args, noExtra, typeOwner, analyzed));
+			for s in [sym, "__btrc_arc_type_" + sym, "__btrc_arc_visit_" + sym, sym + "_new", sym + "_init", sym + "_destroy", sym + "___del__"] {
+				self.instClassHeaderBySymbol.put(s, hdr);
+			}
+			Node? cur = analyzed.classDecl(plan.instance.base);
+			Map<string, bool> seenCls = {};
+			while (cur != null && !seenCls.has(cur.name)) {
+				seenCls.put(cur.name, true);
+				for mem in cur.members() {
+					if (mem.kind == NK_METHOD_DECL) { self.instClassHeaderBySymbol.put(sym + "_" + mem.name, hdr); }
+					else if (mem.kind == NK_PROPERTY_DECL) {
+						self.instClassHeaderBySymbol.put(sym + "_get_" + mem.name, hdr);
+						self.instClassHeaderBySymbol.put(sym + "_set_" + mem.name, hdr);
+					} else if (mem.kind == NK_FIELD_DECL) {
+						self.instClassHeaderBySymbol.put(sym + "_" + mem.name, hdr);
+					}
+				}
+				string par = DeclarationRegistry.parentName(cur);
+				cur = par.isEmpty() ? null : analyzed.classDecl(par);
+			}
+		}
+
+		for plan in facts.methodPlans {
+			string sym = plan.symbol;
+			string hdr = ModularHeaderIndex.instanceHeaderName(sym);
+			self.instMethodHeaderBySymbol.put(sym, hdr);
+			Vector<Node> allArgs = [];
+			for a in plan.instance.classArgs { allArgs.push(a); }
+			for a in plan.instance.methodArgs { allArgs.push(a); }
+			Vector<string> extraOwner = [plan.instance.classBase];
+			self.instArgGroups.put(sym, self.collectArgGroups(allArgs, extraOwner, typeOwner, analyzed));
+			string ownerCName = plan.instance.classArgs.length > 0 ? TypeIdentity.mangleGenericType(plan.instance.classBase, plan.instance.classArgs) : plan.instance.classBase;
+			if (self.instHeaderByClass.has(ownerCName)) { self.methodOwnerGenericClass.put(sym, ownerCName); }
+		}
+	}
+
+	public void setProgramHeaderSymbols(Map<string, bool> symbols, bool hasHeader, Map<string, bool> structNames) {
+		self.programHeaderSymbols = symbols;
+		self.hasProgramHeader = hasHeader;
+		self.programHeaderStructs = structNames;
+		self.prologueDigestCache = "";
+		self.closedDigest = "";
+	}
+
+	/* Isolate before optimization. If a foreign include duplicates a required
+	 * runtime header, the optimizer must still generate its own. */
+	public void preparePrologue(IRModule unit, string group) {
+		if (!self.closedGroups.has(group)) { return; }
+		Vector<IRPreprocessorDecl> prefix = [];
+		for (int i = 0; i < self.prefixEnd && i < unit.preprocessorDecls.length; i++) { prefix.push(unit.preprocessorDecls.get(i)); }
+		prefix.extend(unit.generatedRuntimePreprocessor);
+		unit.preprocessorDecls = prefix;
+	}
+
+	public string groupPrologueDigest(string group, string programDigest = "") {
+		if (!self.closedGroups.has(group)) { return programDigest.isEmpty() ? self.prologueDigest() : programDigest; }
+		if (self.closedDigest.isEmpty()) {
+			StringBuilder buf = StringBuilder();
+			buf.append("btrc-m5-closed-prologue-v1\n");
+			buf.append(self.hasProgramHeader ? "1\n" : "0\n");
+			Vector<string> syms = self.programHeaderSymbols.keys();
+			syms.sort();
+			for sym in syms { ModuleUnitCompiler.appendKeyField(buf, sym); }
+			self.closedDigest = BtrccFastDigest.digest(buf.toString());
+		}
+		return self.closedDigest;
+	}
+
+	public string prologueDigest() {
+		if (!self.prologueDigestCache.isEmpty()) { return self.prologueDigestCache; }
+		StringBuilder buf = StringBuilder();
+		buf.append("btrc-m4-prologue-v1\n");
+		buf.append("0\n");
+		for decl in self.userDirectives { buf.append(ModuleUnitDeclarations.preprocessorKey(decl)); }
+		buf.append("\n");
+		Vector<string> headers = self.nativeHeaderNames.keys();
+		headers.sort();
+		for header in headers {
+			Vector<string> names = self.nativeHeaderNames.get(header).keys();
+			names.sort();
+			ModuleUnitCompiler.appendKeyField(buf, header);
+			ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(names.length));
+			for name in names { ModuleUnitCompiler.appendKeyField(buf, name); }
+		}
+		buf.append("\n");
+		Vector<string> adapters = self.nativeWrapperOwners.keys();
+		adapters.sort();
+		for symbol in adapters {
+			ModuleUnitCompiler.appendKeyField(buf, symbol);
+			ModuleUnitCompiler.appendKeyField(buf, self.nativeWrapperOwners.get(symbol));
+		}
+		buf.append("\n");
+		buf.append(self.hasProgramHeader ? "1\n" : "0\n");
+		Vector<string> syms = self.programHeaderSymbols.keys();
+		syms.sort();
+		for sym in syms { ModuleUnitCompiler.appendKeyField(buf, sym); }
+		self.prologueDigestCache = BtrccFastDigest.digest(buf.toString());
+		return self.prologueDigestCache;
+	}
+
+	class Map<string, bool> headerReferencedTokens(IRModule headerMod) {
+		Map<string, bool> tokens = {};
+		for item in headerMod.enumDefs { for v in item.values { ModuleUnitDeclarations.collectNode(v.value, tokens); } }
+		for item in headerMod.functionPointerTypedefs {
+			ModuleUnitDeclarations.collectText(item.returnType, tokens);
+			for p in item.paramTypes { ModuleUnitDeclarations.collectText(p, tokens); }
+		}
+		for item in headerMod.typedefDefs {
+			ModuleUnitDeclarations.collectText(item.targetType, tokens);
+			ModuleUnitDeclarations.collectNode(item.arraySize, tokens);
+		}
+		for item in headerMod.taggedUnionDefs {
+			ModuleUnitDeclarations.collectText(item.tagType, tokens);
+			for v in item.variants { for f in v.fields { ModuleUnitDeclarations.collectField(f, tokens); } }
+		}
+		for item in headerMod.structDefs {
+			for f in item.fields { ModuleUnitDeclarations.collectField(f, tokens); }
+		}
+		for item in headerMod.functionDecls {
+			ModuleUnitDeclarations.collectText(item.returnType, tokens);
+			for p in item.params { ModuleUnitDeclarations.collectText(p.cType, tokens); }
+		}
+		for item in headerMod.globalDecls {
+			ModuleUnitDeclarations.collectText(item.cType, tokens);
+			ModuleUnitDeclarations.collectNode(item.arraySize, tokens);
+		}
+		return tokens;
+	}
+
+	class bool headerModuleIsEmpty(IRModule headerMod) { return headerMod.structForwards.length == 0 && headerMod.enumDefs.length == 0 && headerMod.functionPointerTypedefs.length == 0 && headerMod.typedefDefs.length == 0 && headerMod.taggedUnionDefs.length == 0 && headerMod.structDefs.length == 0 && headerMod.functionDecls.length == 0 && headerMod.globalDecls.length == 0 && headerMod.gpuDescriptors.length == 0; }
+
+	/// Seeds the declarations supplied by imported headers, even on shards without a header.
+	class Vector<Map<string, bool>> importedDeclarations(IRModule unit) {
+		Vector<Map<string, bool>> provided = [];
+		for (int k = 0; k < 8; k++) { Map<string, bool> empty = {}; provided.push(empty); }
+		/* A typed GPU call packs arguments using a local copy of the layout.
+		 * Only the descriptor owner publishes the block and its ABI checks. */
+		if (unit.externalGpuEntries.length > 0) {
+			Map<string, bool> imported = {};
+			for entry in unit.externalGpuEntries.keys() { imported.put(entry + "__GpuUniforms", true); }
+			for sd in unit.structDefs {
+				if (sd.isGpuUniformBlock && imported.has(sd.name)) { provided.get(5).put(sd.name, true); }
+			}
+		}
+		return provided;
+	}
+
+	public ModularExtractedHeader extractHeaderIR(IRModule unit, string group = "") {
+		Map<string, bool> privateStructs = {};
+		for sd in unit.structDefs { if (sd.isPrivate) { privateStructs.put(sd.name, true); } }
+		IRModule headerMod = IRModule();
+		headerMod.batchRuntime = unit.batchRuntime;
+		Vector<Map<string, bool>> provided = ModularHeaderIndex.importedDeclarations(unit);
+
+		for fwd in unit.structForwards {
+			if (!privateStructs.has(fwd.name) && !provided.get(0).has(fwd.name)) {
+				IRStructForward copied = IRStructForward(fwd.name);
+				copied.isUnion = fwd.isUnion;
+				headerMod.structForwards.push(copied);
+				provided.get(0).put(fwd.name, true);
+			}
+		}
+		for ed in unit.enumDefs {
+			if (ed.isPrivate) { continue; }
+			headerMod.enumDefs.push(ed);
+			if (!ed.name.isEmpty()) { provided.get(1).put(ed.name, true); }
+			for v in ed.values { provided.get(1).put(v.name, true); }
+		}
+		for td in unit.typedefDefs {
+			if (!provided.get(3).has(td.name)) {
+				headerMod.typedefDefs.push(td);
+				provided.get(3).put(td.name, true);
+			}
+		}
+		for tu in unit.taggedUnionDefs {
+			if (!provided.get(4).has(tu.name)) {
+				headerMod.taggedUnionDefs.push(tu);
+				provided.get(4).put(tu.name, true);
+				for variant in tu.variants {
+					if (variant.fields.length > 0) { provided.get(4).put(tu.name + "_" + variant.name + "_Data", true); }
+				}
+			}
+		}
+		for sd in unit.structDefs {
+			if (sd.isPrivate) { continue; }
+			if (!provided.get(5).has(sd.name)) {
+				headerMod.structDefs.push(sd);
+				provided.get(5).put(sd.name, true);
+			}
+		}
+		if (unit.staticAsserts.length > 0) {
+			Map<string, bool> ownedStructs = {};
+			for sd in headerMod.structDefs { ownedStructs.put(sd.name, true); }
+			for check in unit.staticAsserts {
+				if (ownedStructs.has(check.recordName())) { headerMod.staticAsserts.push(check); }
+			}
+		}
+		for fd in unit.functionDecls {
+			if (fd.isStatic || fd.name == "main" || fd.name == "btrc_main" || fd.name.startsWith("__btrc_entry_") || fd.name.startsWith("__btrc_interface_impl_")) { continue; }
+			if (!provided.get(6).has(fd.name)) {
+				IRFunctionDecl copied = IRFunctionDecl(fd.name, fd.returnType, false);
+				for p in fd.params { copied.params.push(p); }
+				copied.cLinkage = fd.cLinkage;
+				headerMod.functionDecls.push(copied);
+				provided.get(6).put(fd.name, true);
+			}
+		}
+		for fn in unit.functions {
+			if (fn.isStatic || fn.name == "main" || fn.name == "btrc_main" || fn.name.startsWith("__btrc_entry_") || fn.name.startsWith("__btrc_interface_impl_")) { continue; }
+			if (!provided.get(6).has(fn.name)) {
+				IRFunctionDecl decl = IRFunctionDecl(fn.name, fn.returnType, false);
+				for p in fn.params { decl.params.push(p); }
+				decl.cLinkage = fn.cLinkage;
+				headerMod.functionDecls.push(decl);
+				provided.get(6).put(fn.name, true);
+			}
+		}
+		for gd in unit.globalDecls {
+			if (gd.isStatic) { continue; }
+			if (!provided.get(7).has(gd.name)) {
+				IRGlobalDecl copied = IRGlobalDecl(gd.cType, gd.name);
+				copied.arraySize = gd.arraySize;
+				copied.isUnsizedArray = gd.isUnsizedArray;
+				copied.isStatic = false;
+				copied.isExtern = gd.isExtern;
+				copied.isVolatile = gd.isVolatile;
+				copied.effectiveIsVolatile = gd.effectiveIsVolatile;
+				headerMod.globalDecls.push(copied);
+				provided.get(7).put(gd.name, true);
+			}
+		}
+		for desc in unit.gpuDescriptors { headerMod.gpuDescriptors.push(desc); }
+
+		if (unit.functionPointerTypedefs.length > 0) {
+			Vector<IRFunctionPointerTypedef> candidateFps = [];
+			for fp in unit.functionPointerTypedefs {
+				if (privateStructs.length > 0) {
+					Map<string, bool> fpRefs = {};
+					ModuleUnitDeclarations.collectText(fp.returnType, fpRefs);
+					for p in fp.paramTypes { ModuleUnitDeclarations.collectText(p, fpRefs); }
+					bool usesPrivate = false;
+					for tok in fpRefs.keys() { if (privateStructs.has(tok)) { usesPrivate = true; break; } }
+					if (usesPrivate) { continue; }
+				}
+				candidateFps.push(fp);
+			}
+			if (candidateFps.length > 0) {
+				Map<string, bool> neededFpTokens = ModularHeaderIndex.headerReferencedTokens(headerMod);
+				Map<string, bool> keptFpNames = {};
+				bool fpChanged = true;
+				while (fpChanged) {
+					fpChanged = false;
+					for fp in candidateFps {
+						if (keptFpNames.has(fp.name) || !neededFpTokens.has(fp.name)) { continue; }
+						keptFpNames.put(fp.name, true);
+						ModuleUnitDeclarations.collectText(fp.returnType, neededFpTokens);
+						for p in fp.paramTypes { ModuleUnitDeclarations.collectText(p, neededFpTokens); }
+						fpChanged = true;
+					}
+				}
+				for fp in candidateFps {
+					if (keptFpNames.has(fp.name) && !provided.get(2).has(fp.name)) {
+						headerMod.functionPointerTypedefs.push(fp);
+						provided.get(2).put(fp.name, true);
 					}
 				}
 			}
 		}
-		for entry in self.canonicalOrder(included.keys()) { self.appendEntry(unit, entry); }
-		/* The unit already lowered the program's whole directive list in source
-		 * order. A runtime header the shared declarations need is added once;
-		 * only identical includes are deduplicated, and macros never are. */
-		for declaration in self.shared.preprocessorDecls {
-			if (declaration.kind != IR_PREPROCESSOR_INCLUDE) { continue; }
-			bool present = false;
-			for existing in unit.preprocessorDecls {
-				if (existing.kind == declaration.kind && existing.header == declaration.header && existing.isSystem == declaration.isSystem && existing.name == declaration.name && existing.replacement == declaration.replacement) { present = true; }
-			}
-			if (!present) { unit.preprocessorDecls.push(declaration); }
+
+		Map<string, bool> headerRefs = ModularHeaderIndex.headerReferencedTokens(headerMod);
+		/* Managed classes and interfaces cross a header boundary by reference.
+		 * Their implementations need the layout only when dereferencing them. */
+		Vector<string> fwdNames = [];
+		for tok in headerRefs.keys() {
+			if (provided.get(0).has(tok)) { continue; }
+			bool needsFwd = self.allGenericClasses.has(tok) || self.programHeaderStructs.has(tok) || self.nativeHandleTags.has(tok);
+			if (self.classAndInterfaceOwner.has(tok) && self.classAndInterfaceOwner.get(tok) != group) { needsFwd = true; }
+			if (needsFwd) { fwdNames.push(tok); }
 		}
-		for names in provided { for name in names.keys() { if (!name.isEmpty()) { roots.put(name, true); } } }
-		Vector<string> result = roots.keys();
-		result.sort();
+		fwdNames.sort();
+		for sym in fwdNames {
+			headerMod.structForwards.push(IRStructForward(sym));
+			provided.get(0).put(sym, true);
+		}
+
+		Map<string, bool> headerExported = {};
+		for fn in unit.functions {
+			if (fn.cExport && provided.get(6).has(fn.name)) { headerExported.put(fn.name, true); }
+		}
+		bool isEmpty = ModularHeaderIndex.headerModuleIsEmpty(headerMod);
+		return ModularExtractedHeader(headerMod, provided, headerExported, isEmpty);
+	}
+
+	public bool headerIsPure(IRModule headerMod, bool isEmpty, string group) {
+		if (isEmpty || headerMod.gpuDescriptors.length > 0) { return false; }
+		Map<string, bool> tokens = ModularHeaderIndex.headerReferencedTokens(headerMod);
+		if (self.hasProgramHeader) {
+			for tok in tokens.keys() { if (self.programHeaderSymbols.has(tok)) { return false; } }
+		}
+		if (self.closedGroups.has(group)) { return true; }
+		if (self.userMacroNames.length > 0) {
+			for tok in tokens.keys() { if (self.userMacroNames.has(tok)) { return false; } }
+		}
+		for inc in self.nativeIncludes {
+			Map<string, bool> names = self.nativeHeaderNames.has(inc.header) ? self.nativeHeaderNames.get(inc.header) : {};
+			if (names.length == 0) { return false; }
+			for name in names.keys() { if (tokens.has(name)) { return false; } }
+		}
+		return true;
+	}
+
+	public Vector<string> resolveDepHeaders(string group, Map<string, bool> emptyGroups) {
+		Map<string, bool> found = {};
+		Map<string, bool> visited = {};
+		visited.put(group, true);
+		Vector<string> pending = [];
+		if (self.directDeps.has(group)) { for dep in self.directDeps.get(group) { pending.push(dep); } }
+		while (pending.length > 0) {
+			string dep = pending.pop();
+			if (visited.has(dep)) { continue; }
+			visited.put(dep, true);
+			if (!emptyGroups.has(dep)) { found.put(dep, true); }
+			else if (self.directDeps.has(dep)) { for next in self.directDeps.get(dep) { pending.push(next); } }
+		}
+		Vector<string> ordered = self.sortGroupsByRank(found.keys());
+		Vector<string> headers = [];
+		for g in ordered { headers.push(self.groupHeaders.get(g)); }
+		return headers;
+	}
+
+	/* Keep the actual owners of public types and constants in a group header.
+	 * Program and generic headers have their own dependency rules. */
+	private Vector<string> publicDependencies(string headerName, Vector<string> depHeaders, Map<string, bool> tokens) {
+		if (!self.groupByHeader.has(headerName) || depHeaders.length == 0) { return depHeaders; }
+		string group = self.groupByHeader.get(headerName);
+		Map<string, bool> reached = self.reached.get(group);
+		Map<string, bool> owners = {};
+		for tok in tokens.keys() {
+			if (self.classAndInterfaceOwner.has(tok) || self.nativeHandleTags.has(tok) || !self.groupBySymbol.has(tok)) { continue; }
+			string owner = self.groupBySymbol.get(tok);
+			if (owner != group && reached.has(owner)) { owners.put(owner, true); }
+		}
+		Vector<string> headers = [];
+		for g in self.sortGroupsByRank(owners.keys()) { headers.push(self.groupHeaders.get(g)); }
+		return headers;
+	}
+
+	private void addGroupOrDeps(string grp, Map<string, bool> emptyGroups, Map<string, bool> groupsNeeded) {
+		if (!self.groupRank.has(grp)) { return; }
+		if (!emptyGroups.has(grp)) { groupsNeeded.put(grp, true); return; }
+		Map<string, bool> visited = {};
+		visited.put(grp, true);
+		Vector<string> pending = [];
+		if (self.directDeps.has(grp)) { for dep in self.directDeps.get(grp) { pending.push(dep); } }
+		while (pending.length > 0) {
+			string dep = pending.pop();
+			if (visited.has(dep)) { continue; }
+			visited.put(dep, true);
+			if (!emptyGroups.has(dep)) { groupsNeeded.put(dep, true); }
+			else if (self.directDeps.has(dep)) { for next in self.directDeps.get(dep) { pending.push(next); } }
+		}
+	}
+
+	public Vector<string> resolveInstanceDepHeaders(string kind, string symbol, string ownerGroup, Map<string, bool> emptyGroups) {
+		Map<string, bool> groupsNeeded = {};
+		self.addGroupOrDeps(ownerGroup, emptyGroups, groupsNeeded);
+		if (self.instArgGroups.has(symbol)) {
+			for argGrp in self.instArgGroups.get(symbol) { self.addGroupOrDeps(argGrp, emptyGroups, groupsNeeded); }
+		}
+		Vector<string> headers = [];
+		for g in self.sortGroupsByRank(groupsNeeded.keys()) { headers.push(ModularHeaderIndex.groupHeaderName(g)); }
+		if (kind == "method" && self.methodOwnerGenericClass.has(symbol)) {
+			string ownerCls = self.methodOwnerGenericClass.get(symbol);
+			if (self.instHeaderByClass.has(ownerCls)) {
+				string hdr = self.instHeaderByClass.get(ownerCls);
+				if (!headers.contains(hdr)) { headers.push(hdr); }
+			}
+		}
+		return headers;
+	}
+
+	public ModularPackageHeadersResult computePackageHeaders(Map<string, bool> groupsWithHeader, Map<string, bool> groupHeaderPure) {
+		/* Only a whole-program build assembles packages. Scoped replay uses
+		 * the recorded membership and need not probe the filesystem. */
+		if (self.groupPackage.length == 0) {
+			Map<string, string> pkgCache = {};
+			for name in self.groupOrder {
+				self.groupPackage.put(name, ModularHeaderIndex.discoverGroupPackage(name, pkgCache));
+			}
+		}
+		ModularPackageHeadersResult result = ModularPackageHeadersResult();
+		Map<string, bool> transitivelyPure = {};
+		for g in self.groupOrder {
+			if (!groupsWithHeader.has(g) || !groupHeaderPure.has(g) || !groupHeaderPure.get(g)) { continue; }
+			bool allPure = true;
+			if (self.reached.has(g)) {
+				for dep in self.reached.get(g).keys() {
+					if (groupsWithHeader.has(dep) && (!groupHeaderPure.has(dep) || !groupHeaderPure.get(dep))) { allPure = false; break; }
+				}
+			}
+			if (allPure) { transitivelyPure.put(g, true); }
+		}
+		Map<string, Vector<string>> pkgMembers = {};
+		for g in self.groupOrder {
+			if (!transitivelyPure.has(g)) { continue; }
+			string pkg = self.groupPackage.has(g) ? self.groupPackage.get(g) : "";
+			if (!pkg.isEmpty()) {
+				if (!pkgMembers.has(pkg)) { Vector<string> empty = []; pkgMembers.put(pkg, empty); }
+				pkgMembers.get(pkg).push(g);
+			}
+		}
+		Map<string, Map<string, bool>> pkgMemberSets = {};
+		Map<string, int> pkgMaxRank = {};
+		Vector<string> pkgOrder = [];
+		Vector<string> sortedPkgs = pkgMembers.keys();
+		sortedPkgs.sort();
+		for pkg in sortedPkgs {
+			Vector<string> members = pkgMembers.get(pkg);
+			if (members.length < 2) { continue; }
+			string pkgHdr = ModularHeaderIndex.packageHeaderName(pkg);
+			Vector<string> memberHdrs = [];
+			Map<string, bool> memberSet = {};
+			int maxRank = -1;
+			for m in members {
+				memberHdrs.push(ModularHeaderIndex.groupHeaderName(m));
+				memberSet.put(m, true);
+				int r = self.groupRank.get(m);
+				if (r > maxRank) { maxRank = r; }
+			}
+			result.pkgHeaders.put(pkg, ModularPackageHeaderEntry(pkgHdr, memberHdrs));
+			pkgMemberSets.put(pkg, memberSet);
+			pkgMaxRank.put(pkg, maxRank);
+			pkgOrder.push(pkg);
+		}
+		for (int outer = 1; outer < pkgOrder.length; outer++) {
+			int inner = outer;
+			while (inner > 0) {
+				string left = pkgOrder.get(inner - 1);
+				string right = pkgOrder.get(inner);
+				int lr = pkgMaxRank.get(left);
+				int rr = pkgMaxRank.get(right);
+				bool swap = lr > rr || (lr == rr && Strings.lessThan(result.pkgHeaders.get(right).headerName, result.pkgHeaders.get(left).headerName));
+				if (!swap) { break; }
+				pkgOrder.set(inner - 1, right);
+				pkgOrder.set(inner, left);
+				inner = inner - 1;
+			}
+		}
+		for g in self.groupOrder {
+			string ownPkg = self.groupPackage.has(g) ? self.groupPackage.get(g) : "";
+			Map<string, bool> gReached = self.reached.has(g) ? self.reached.get(g) : {};
+			Vector<string> chosen = [];
+			for pkg in pkgOrder {
+				if (pkg == ownPkg) { continue; }
+				Map<string, bool> members = pkgMemberSets.get(pkg);
+				int hits = 0;
+				for m in members.keys() { if (gReached.has(m)) { hits++; } }
+				if (hits < 2) { continue; }
+				bool cycleBack = false;
+				for m in members.keys() {
+					if (self.reached.has(m) && self.reached.get(m).has(g)) { cycleBack = true; break; }
+				}
+				if (cycleBack) { continue; }
+				chosen.push(result.pkgHeaders.get(pkg).headerName);
+			}
+			result.upstreamByGroup.put(g, chosen);
+		}
 		return result;
+	}
+
+	public string emitHeader(IRModule headerMod, string headerName, Vector<string> depHeaders, Map<string, bool> extraExported) {
+		headerMod.preprocessorDecls = [];
+		RuntimeReferenceCollector refs = RuntimeReferenceCollector(self.runtimeHelpers);
+		refs.requiredBy(headerMod);
+		Map<string, bool> extraSysMap = {};
+		for hdr in refs.requiredHeaders().keys() {
+			if (!self.standardIncludeSet.has(hdr)) { extraSysMap.put(hdr, true); }
+		}
+		Map<string, bool> tokens = ModularHeaderIndex.headerReferencedTokens(headerMod);
+		for tok in ["pthread_t", "pthread_mutex_t", "pthread_cond_t", "pthread_rwlock_t", "pthread_once_t", "pthread_attr_t", "pthread_key_t"] {
+			if (tokens.has(tok)) { extraSysMap.put("pthread.h", true); break; }
+		}
+		for tok in ["atomic_flag", "memory_order", "atomic_bool", "atomic_int", "atomic_uint", "atomic_size_t"] {
+			if (tokens.has(tok)) { extraSysMap.put("stdatomic.h", true); break; }
+		}
+		if (tokens.has("jmp_buf") || tokens.has("sigjmp_buf")) { extraSysMap.put("setjmp.h", true); }
+		Vector<IRPreprocessorDecl> preproc = [IRPreprocessorDecl.include(ModularHeaderIndex.runtimeHeader(), false)];
+		if (headerMod.gpuDescriptors.length > 0) { preproc.push(IRPreprocessorDecl.include(GpuLowerer.driverHeader(), false)); }
+		Vector<string> sortedSys = extraSysMap.keys();
+		sortedSys.sort();
+		for hdr in sortedSys { preproc.push(IRPreprocessorDecl.include(hdr, true)); }
+		Map<string, bool> seenLocal = {};
+		seenLocal.put(ModularHeaderIndex.runtimeHeader(), true);
+		for hdr in self.publicDependencies(headerName, depHeaders, tokens) {
+			if (!hdr.isEmpty() && hdr != headerName && !seenLocal.has(hdr)) {
+				seenLocal.put(hdr, true);
+				preproc.push(IRPreprocessorDecl.include(hdr, false));
+			}
+		}
+		string guard = ModularHeaderIndex.guardFromFilename(headerName);
+		headerMod.preprocessorDecls = preproc;
+		string draft = CEmitter().emitUnitHeader(headerMod, guard, extraExported);
+		if (self.nativeIncludes.length == 0 || (self.groupByHeader.has(headerName) && self.closedGroups.has(self.groupByHeader.get(headerName)))) { return draft; }
+		Map<string, bool> used = {};
+		RuntimeReferenceCollector.collectIdentifiers(draft, used, self.allNativeNames);
+		Vector<IRPreprocessorDecl> keptNatives = [];
+		for inc in self.nativeIncludes {
+			Map<string, bool> names = self.nativeHeaderNames.has(inc.header) ? self.nativeHeaderNames.get(inc.header) : {};
+			bool needed = names.length == 0;
+			for name in names.keys() { if (used.has(name)) { needed = true; break; } }
+			if (needed) { keptNatives.push(inc); }
+		}
+		if (keptNatives.length == 0) { return draft; }
+		for inc in keptNatives { preproc.push(inc); }
+		headerMod.preprocessorDecls = preproc;
+		return CEmitter().emitUnitHeader(headerMod, guard, extraExported);
+	}
+
+	public string emitRuntimeHeader(IRModule programUnit) {
+		Vector<IRPreprocessorDecl> preproc = [];
+		Map<string, bool> seen = {};
+		for hdr in ModularHeaderIndex.standardIncludeList() {
+			preproc.push(IRPreprocessorDecl.include(hdr, true));
+			seen.put(hdr, true);
+		}
+		for hname in programUnit.runtimeHelperNames {
+			for hdr in self.runtimeHelpers.headers(hname) {
+				if (!seen.has(hdr)) {
+					seen.put(hdr, true);
+					preproc.push(IRPreprocessorDecl.include(hdr, true));
+				}
+			}
+		}
+		StdlibArchivePartition? archive = self.stdlibArchive;
+		if (archive != null) { preproc.push(IRPreprocessorDecl.include(archive.headerName, false)); }
+		IRModule mod = IRModule();
+		mod.preprocessorDecls = preproc;
+		mod.batchRuntime = programUnit.batchRuntime;
+		for helper in programUnit.helpers { mod.helpers.push(helper); }
+		return CEmitter().emitRuntimeHeader(mod, ModularHeaderIndex.guardFromFilename(ModularHeaderIndex.runtimeHeader()));
+	}
+
+	public IRModule runtimeModule(IRModule programUnit) {
+		Vector<IRPreprocessorDecl> preproc = [];
+		for m in self.featureMacros { preproc.push(m); }
+		Map<string, bool> seenSys = {};
+		for hdr in ModularHeaderIndex.standardIncludeList() {
+			preproc.push(IRPreprocessorDecl.include(hdr, true));
+			seenSys.put(hdr, true);
+		}
+		for decl in self.userDirectives {
+			if (decl.kind == IR_PREPROCESSOR_INCLUDE && !decl.isSystem && decl.header.endsWith(".c")) { continue; }
+			preproc.push(decl);
+			if (decl.kind == IR_PREPROCESSOR_INCLUDE && decl.isSystem) { seenSys.put(decl.header, true); }
+		}
+		for hname in programUnit.runtimeHelperNames {
+			for hdr in self.runtimeHelpers.headers(hname) {
+				if (!seenSys.has(hdr)) {
+					seenSys.put(hdr, true);
+					preproc.push(IRPreprocessorDecl.include(hdr, true));
+				}
+			}
+		}
+		StdlibArchivePartition? archive = self.stdlibArchive;
+		if (archive != null) {
+			bool hasArchive = false;
+			for decl in preproc {
+				if (decl.kind == IR_PREPROCESSOR_INCLUDE && !decl.isSystem && decl.header == archive.headerName) { hasArchive = true; break; }
+			}
+			if (!hasArchive) {
+				Vector<IRPreprocessorDecl> inserted = [];
+				int insertAt = self.featureMacros.length;
+				for (int i = 0; i < preproc.length; i++) {
+					if (i == insertAt) { inserted.push(IRPreprocessorDecl.include(archive.headerName, false)); }
+					inserted.push(preproc.get(i));
+				}
+				if (insertAt == preproc.length) { inserted.push(IRPreprocessorDecl.include(archive.headerName, false)); }
+				preproc = inserted;
+			}
+		}
+		IRModule mod = IRModule();
+		mod.preprocessorDecls = preproc;
+		mod.batchRuntime = programUnit.batchRuntime;
+		for helper in programUnit.helpers { mod.helpers.push(helper); }
+		return mod;
+	}
+
+	private void appendUniqueInclude(Vector<IRPreprocessorDecl> target, IRPreprocessorDecl inc) {
+		for existing in target {
+			if (existing.kind == IR_PREPROCESSOR_INCLUDE && existing.isSystem == inc.isSystem && existing.header == inc.header) { return; }
+		}
+		target.push(inc);
+	}
+
+	public ModularUnitEmission emitModularUnit(IRModule unit, string group, string ownHeader, Vector<string> depHeaders, Vector<string> pkgHeaders, Map<string, bool> emptyGroups, Vector<Map<string, bool>>? headerProvided, bool isProgramUnit, Vector<string> ownedInstHeaders, Map<string, bool>? extraExported, string bodyText, CEmitter emitter) {
+		Vector<Map<string, bool>>? provided = headerProvided;
+		if (provided == null && unit.externalGpuEntries.length > 0) { provided = ModularHeaderIndex.importedDeclarations(unit); }
+		bool closed = self.closedGroups.has(group);
+		Vector<IRPreprocessorDecl> rawPreproc = [];
+		for d in unit.preprocessorDecls { rawPreproc.push(d); }
+		Vector<IRPreprocessorDecl> unitUserDirectives = [];
+		Vector<IRPreprocessorDecl> extraSysIncludes = [];
+		if (!bodyText.isEmpty()) {
+			for d in self.userDirectives { unitUserDirectives.push(d); }
+			for item in rawPreproc {
+				if (item.kind == IR_PREPROCESSOR_INCLUDE && item.isSystem && !self.standardIncludeSet.has(item.header) && !self.userDirectiveKeys.has(ModularHeaderIndex.directiveKey(item))) {
+					self.appendUniqueInclude(extraSysIncludes, item);
+				} else if (item.kind == IR_PREPROCESSOR_INCLUDE && !item.isSystem && item.header.endsWith(".c")) {
+					unitUserDirectives.push(item);
+				}
+			}
+		} else {
+			Vector<IRPreprocessorDecl> sourceDirs = ModularHeaderIndex.sourceDirectives(unit);
+			unitUserDirectives = self.extractUserDirectives(sourceDirs);
+			Map<string, bool> unitUserKeys = {};
+			for d in unitUserDirectives { unitUserKeys.put(ModularHeaderIndex.directiveKey(d), true); }
+			for item in rawPreproc {
+				if (item.kind == IR_PREPROCESSOR_INCLUDE && item.isSystem && !self.standardIncludeSet.has(item.header) && !unitUserKeys.has(ModularHeaderIndex.directiveKey(item))) {
+					self.appendUniqueInclude(extraSysIncludes, item);
+				}
+			}
+		}
+
+		Vector<string> sortedExtraSysNames = [];
+		for inc in extraSysIncludes { sortedExtraSysNames.push(inc.header); }
+		sortedExtraSysNames.sort();
+		Vector<IRPreprocessorDecl> basePreproc = [];
+		for m in self.featureMacros { basePreproc.push(m); }
+		basePreproc.push(IRPreprocessorDecl.include(ModularHeaderIndex.runtimeHeader(), false));
+		for ph in pkgHeaders { basePreproc.push(IRPreprocessorDecl.include(ph, false)); }
+		for d in unitUserDirectives { basePreproc.push(d); }
+		for hdr in sortedExtraSysNames { self.appendUniqueInclude(basePreproc, IRPreprocessorDecl.include(hdr, true)); }
+
+		unit.preprocessorDecls = basePreproc;
+		string draftText = emitter.emitModuleUnit(unit, extraExported, provided, true, true);
+		Map<string, bool> used = {};
+		Map<string, bool> members = {};
+		RuntimeReferenceCollector.collectIdentifiers(draftText, used, null, members);
+		for sym in unit.requiredInstanceLayouts.keys() { used.put(sym, true); }
+		if (!bodyText.isEmpty()) { RuntimeReferenceCollector.collectIdentifiers(bodyText, used, null, members); }
+
+		Vector<IRPreprocessorDecl> finalPreproc = [];
+		for d in basePreproc { finalPreproc.push(d); }
+
+		Map<string, bool> addedHeaders = {};
+		if (isProgramUnit) {
+			for g in self.groupOrder {
+				if (emptyGroups.has(g) || !self.groupSymbols.has(g)) { continue; }
+				Map<string, bool> syms = self.groupSymbols.get(g);
+				bool hits = false;
+				for tok in used.keys() { if (syms.has(tok)) { hits = true; break; } }
+				if (hits) {
+					string hdr = ModularHeaderIndex.groupHeaderName(g);
+					if (!addedHeaders.has(hdr)) {
+						addedHeaders.put(hdr, true);
+						finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
+					}
+				}
+			}
+		} else {
+			/* Preserve the source's direct imports in its implementation.
+			 * Its header no longer imports those on behalf of every consumer. */
+			for hdr in depHeaders {
+				if (!hdr.isEmpty() && !addedHeaders.has(hdr)) {
+					addedHeaders.put(hdr, true);
+					finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
+				}
+			}
+			if (!ownHeader.isEmpty()) {
+				addedHeaders.put(ownHeader, true);
+				finalPreproc.push(IRPreprocessorDecl.include(ownHeader, false));
+			}
+			Map<string, bool> groupReached = self.reached.has(group) ? self.reached.get(group) : {};
+			Map<string, bool> extraGroups = {};
+			for tok in used.keys() {
+				if (!closed && self.nativeHandleTags.has(tok)) { continue; }
+				if (!closed && self.nativeWrapperOwners.has(tok)) {
+					string adapterOwner = self.nativeWrapperOwners.get(tok);
+					if (adapterOwner != group && !emptyGroups.has(adapterOwner)) { extraGroups.put(adapterOwner, true); }
+					continue;
+				}
+				if (self.groupBySymbol.has(tok)) {
+					string owner = self.groupBySymbol.get(tok);
+					if (owner != group && !emptyGroups.has(owner) && (groupReached.has(owner) || !self.strictImports || (!closed && self.stdlibGroups.has(owner)))) { extraGroups.put(owner, true); }
+				}
+			}
+			for g in self.sortGroupsByRank(extraGroups.keys()) {
+				string hdr = self.groupHeaders.get(g);
+				if (!addedHeaders.has(hdr)) {
+					addedHeaders.put(hdr, true);
+					finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
+				}
+			}
+		}
+
+		/* Native macros may still expand a member name. */
+		for tok in members.keys() { used.put(tok, true); }
+		Map<string, bool> classInstHdrs = {};
+		Map<string, bool> methodInstHdrs = {};
+		for hdr in ownedInstHeaders { if (!hdr.isEmpty()) { classInstHdrs.put(hdr, true); } }
+		for tok in used.keys() {
+			if (self.instClassHeaderBySymbol.has(tok)) { classInstHdrs.put(self.instClassHeaderBySymbol.get(tok), true); }
+			if (self.instMethodHeaderBySymbol.has(tok)) { methodInstHdrs.put(self.instMethodHeaderBySymbol.get(tok), true); }
+		}
+		Vector<string> sortedClassHdrs = classInstHdrs.keys();
+		sortedClassHdrs.sort();
+		Vector<string> sortedMethodHdrs = [];
+		for mh in methodInstHdrs.keys() { if (!classInstHdrs.has(mh)) { sortedMethodHdrs.push(mh); } }
+		sortedMethodHdrs.sort();
+		for hdr in sortedClassHdrs {
+			if (!addedHeaders.has(hdr)) {
+				addedHeaders.put(hdr, true);
+				finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
+			}
+		}
+		for hdr in sortedMethodHdrs {
+			if (!addedHeaders.has(hdr)) {
+				addedHeaders.put(hdr, true);
+				finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
+			}
+		}
+
+		bool progHits = isProgramUnit;
+		if (!progHits && self.hasProgramHeader) {
+			for tok in used.keys() { if (self.programHeaderSymbols.has(tok)) { progHits = true; break; } }
+		}
+		bool usesProgramHeader = self.hasProgramHeader && progHits;
+		if (usesProgramHeader && !addedHeaders.has(ModularHeaderIndex.programHeader())) {
+			addedHeaders.put(ModularHeaderIndex.programHeader(), true);
+			finalPreproc.push(IRPreprocessorDecl.include(ModularHeaderIndex.programHeader(), false));
+		}
+
+		if (!closed) {
+			for inc in self.nativeIncludes {
+				Map<string, bool> names = self.nativeHeaderNames.has(inc.header) ? self.nativeHeaderNames.get(inc.header) : {};
+				bool needed = names.length == 0;
+				for name in names.keys() { if (used.has(name)) { needed = true; break; } }
+				if (needed) { self.appendUniqueInclude(finalPreproc, inc); }
+			}
+		}
+
+		if (finalPreproc.length == basePreproc.length) {
+			return ModularUnitEmission(draftText, usesProgramHeader);
+		}
+		unit.preprocessorDecls = finalPreproc;
+		string finalText = emitter.emitModuleUnit(unit, extraExported, provided, true, true);
+		return ModularUnitEmission(finalText, usesProgramHeader);
+	}
+
+	/// Computes a header's identity without publishing the header to the cache.
+	class ModuleHeaderRef headerIdentity(string headerName, string headerText, bool pure = false) {
+		string digest = BtrccFastDigest.digest(headerText);
+		string key = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), headerName, digest);
+		return ModuleHeaderRef(headerName, digest, key, pure);
+	}
+
+	class ModuleHeaderRef storeHeaderBlob(IBtrccArtifactCache store, string headerName, string headerText, bool pure = false) {
+		var identity = ModularHeaderIndex.headerIdentity(headerName, headerText, pure);
+		BtrccModuleUnitPayload? existing = store.loadModuleUnitRecord(identity.key);
+		if (existing == null || existing.record != ModularHeaderIndex.headerBlobKind() || existing.textDigest != identity.digest) {
+			BtrccModuleUnitPayload payload = BtrccModuleUnitPayload(ModularHeaderIndex.headerBlobKind(), headerText);
+			payload.textDigest = identity.digest;
+			store.storeModuleUnit(identity.key, payload);
+			identity.writtenRevision = payload.writtenRevision;
+		}
+		return identity;
+	}
+
+	class bool loadCachedHeaders(ModuleUnitRecord record, IBtrccArtifactCache store, Map<string, string> heldHeaderOutputs, Map<string, string> outTexts, Map<string, string> outDigests, Map<string, string> outKeys, Map<string, bool> outDeferred) {
+		for h in record.headers {
+			if (outDigests.has(h.name) && outDigests.get(h.name) == h.digest) { continue; }
+			if (heldHeaderOutputs.has(h.name) && heldHeaderOutputs.get(h.name) == h.digest) {
+				BtrccModuleUnitPayload? recOnly = store.loadModuleUnitRecord(h.key);
+				if (recOnly != null && recOnly.record == ModularHeaderIndex.headerBlobKind() && recOnly.textDigest == h.digest) {
+					outTexts.put(h.name, "");
+					outDigests.put(h.name, h.digest);
+					outKeys.put(h.name, h.key);
+					outDeferred.put(h.name, true);
+					continue;
+				}
+			}
+			BtrccModuleUnitPayload? loaded = store.loadModuleUnit(h.key);
+			if (loaded == null || loaded.record != ModularHeaderIndex.headerBlobKind()) { return false; }
+			if (BtrccFastDigest.digest(loaded.text) != h.digest) { return false; }
+			outTexts.put(h.name, loaded.text);
+			outDigests.put(h.name, h.digest);
+			outKeys.put(h.name, h.key);
+			outDeferred.put(h.name, false);
+		}
+		return true;
 	}
 }
 
@@ -1365,6 +2491,9 @@ class ModuleUnitGroupState {
 	public Vector<string> helpers = [];
 	public ModuleUnitGraph graph = ModuleUnitGraph();
 	public Map<string, bool> keptInstances = {};
+	public bool hasHeader = false;
+	public bool headerPure = false;
+	public string requestedHeader = "";
 
 	/// Creates per-group compilation state for `name` and cache `key`.
 	public ModuleUnitGroupState(string name, string key, string baseGroup = "", int shardIndex = 0, int shardCount = 1) {
@@ -1379,6 +2508,7 @@ class ModuleUnitGroupState {
 
 /// Compact per-unit summary captured at the end of a module-unit compile for M2 incremental reuse.
 class ModularGenUnitRow {
+	public Vector<string> moduleRoots = [];
 	public string stateName;
 	public string baseGroup;
 	public string unitName;
@@ -1386,6 +2516,7 @@ class ModularGenUnitRow {
 	public string textDigest;
 	public bool kept;
 	public string scopedProgramIdentity;
+	public string shardProgramDigest;
 	public bool hasRaise;
 	public string clausesDigest;
 	public bool releasesCyclable;
@@ -1394,8 +2525,11 @@ class ModularGenUnitRow {
 	public Vector<string> instanceRefs = [];
 	public Vector<string> helpers = [];
 	public Vector<string> consultedSources = [];
+	public Vector<ModuleHeaderRef> headers = [];
+	public Vector<string> pkgHeaders = [];
+	public bool usesProgramHeader = false;
 
-	public ModularGenUnitRow(string stateName, string baseGroup, string unitName, string unitKey, string textDigest, bool kept, string scopedProgramIdentity) {
+	public ModularGenUnitRow(string stateName, string baseGroup, string unitName, string unitKey, string textDigest, bool kept, string scopedProgramIdentity, string shardProgramDigest = "") {
 		self.stateName = stateName;
 		self.baseGroup = baseGroup;
 		self.unitName = unitName;
@@ -1403,6 +2537,7 @@ class ModularGenUnitRow {
 		self.textDigest = textDigest;
 		self.kept = kept;
 		self.scopedProgramIdentity = scopedProgramIdentity;
+		self.shardProgramDigest = shardProgramDigest;
 		self.hasRaise = false;
 		self.clausesDigest = "";
 		self.releasesCyclable = false;
@@ -1413,6 +2548,8 @@ class ModularGenUnitRow {
 
 /// Whole-program lowering snapshot exported by `ModuleUnitCompiler.compile()` for M2 generation persistence.
 class ModularUnitSnapshot {
+	public Vector<string> programModuleRoots = [];
+	public Vector<string> typeArgumentGroups = [];
 	public Vector<IRPreprocessorDecl> sharedPreprocessor = [];
 	public Vector<IRPreprocessorDecl> unitPreprocessor = [];
 	public Vector<string> globalErrorAtoms = [];
@@ -1422,11 +2559,26 @@ class ModularUnitSnapshot {
 	public Vector<string> keptInstances = [];
 	public Map<string, int> helperCounts = {};
 	public Map<string, int> groupShards = {};
+	public Vector<string> shardFlags = [];
+	public Map<string, Vector<string>> cycleRows = {};
+	public Map<string, Vector<string>> nativeRows = {};
+	public Map<string, Vector<string>> reachRows = {};
+	public Map<string, string> interfaceDigests = {};
+	public Map<string, string> nativeDigests = {};
+	public string unownedNativesDigest = "";
+	public string othersDigest = "";
 	public Map<string, string> unstoredUnitTexts = {};
 	public Map<string, Vector<string>> programNativeHeaders = {};
 	public Vector<ModularGenUnitRow> unitRows = [];
 	public string runtimeUnitText = "";
 	public string programDeclarationTable = "";
+	public string runtimeHeaderText = "";
+	public string programHeaderText = "";
+	public Vector<string> programHeaderSymbols = [];
+	public Vector<string> programHeaderStructs = [];
+	public Map<string, Vector<string>> packageHeaders = {};
+	public Map<string, string> groupPackages = {};
+	public Map<string, string> headerTexts = {};
 
 	public ModularUnitSnapshot() {}
 }
@@ -1434,6 +2586,8 @@ class ModularUnitSnapshot {
 /* The finished units of one module-unit compile and how they were made. */
 /// Holds the final emitted primary unit, secondary units, paths, and reuse diagnostics.
 class ModuleUnitBuild {
+	public bool prebuiltMiss = false;
+	public Vector<string> moduleRoots = [];
 	public string primary = "";
 	public Vector<string> units = [];
 	public Vector<string> unitNames = [];
@@ -1441,8 +2595,14 @@ class ModuleUnitBuild {
 	public Vector<string> unitDigests = [];
 	/* Per unit, the module-unit identity its text is stored under, or empty. */
 	public Vector<string> unitKeys = [];
+	public Map<string, string> workerRevisions = {};
 	/* Per unit, whether its text stayed in the store (`units` holds ""). */
 	public Vector<bool> unitDeferred = [];
+	public Vector<string> headers = [];
+	public Vector<string> headerNames = [];
+	public Vector<string> headerDigests = [];
+	public Vector<string> headerKeys = [];
+	public Vector<bool> headerDeferred = [];
 	public Vector<string> lowered = [];
 	public Vector<string> reused = [];
 	public IRModule? program = null;
@@ -1640,6 +2800,7 @@ class StdlibArchivePartition {
 /* The analyzed program and services each module-unit lowering consumes. */
 /// Bundles the analyzed program and services shared by module-unit lowering and workers.
 class ModuleUnitProgram {
+	public Map<string, int> prebuiltShards = {};
 	public Node program;
 	public Analyzed analyzed;
 	public DeclarationRegistry declarations;
@@ -1665,6 +2826,10 @@ class ModuleUnitProgram {
 	 * computed it (per-group, cached); empty otherwise. */
 	public string interfaceDigest = "";
 	public Map<string, string> scopedInterfaces = {};
+	public Map<string, string> interfaceDigests = {};
+	public Map<string, string> nativeDigests = {};
+	public string unownedNativesDigest = "";
+	public string othersDigest = "";
 	public Map<string, string> interfaceHeaders = {};
 	public Map<string, Map<string, bool>> reachedGroups = {};
 	/* Source digests of groups already taken, by module-unit group name; a
@@ -1707,14 +2872,116 @@ class ShardFactTable {
 	public Map<string, string> classFactBySymbol = {};
 	public Map<string, string> methodFactBySymbol = {};
 	public Map<string, bool> weakDetachByBase = {};
+	public Map<string, Vector<string>> weakDetachByGroup = {};
 	public Map<string, Vector<string>> classTypeArgRows = {};
+	public Vector<string> typeArgumentGroups = [];
 	public Map<string, Vector<string>> methodTypeArgRows = {};
 	public Map<string, string> shardProgramDigests = {};
+	public Vector<string> flags = [];
 	public string realtimeFlag = "0";
 	public string stdlibFlag = "0";
 	public string archiveDigest = "";
 
 	public ShardFactTable() {}
+}
+
+/* Submit a wave only once the group's interfaces are final. Lowering can run
+ * anywhere. Later waves must visit the worker that owns each lowered unit.
+ * Queue zero holds unbound work and queue w+1 holds work pinned to worker w.
+ * On each reply only those two heads compete, in original submission order. */
+class ModuleUnitDispatch {
+	private IWorkerPool workers;
+	private Vector<Vector<int>> queues = [];
+	private Vector<int> fronts = [];
+	private Vector<int> serving = [];
+	private Vector<string> requests = [];
+	private Vector<WorkerReply?> replies = [];
+	private int firstIdle = 0;
+	private int remaining = 0;
+	private int cursor = 0;
+
+	public ModuleUnitDispatch(IWorkerPool workers) {
+		self.workers = workers;
+		for (int i = 0; i <= workers.size(); i++) {
+			Vector<int> empty = [];
+			self.queues.push(empty);
+			self.fronts.push(0);
+			if (i < workers.size()) { self.serving.push(-1); }
+		}
+	}
+
+	private void fail(string reason) {
+		self.workers.terminate();
+		fprintf(stderr, "error: module-unit worker failed: %s\n", reason);
+		exit(1);
+	}
+
+	private void send(int worker, int index) {
+		if (!self.workers.send(worker, self.requests.get(index))) { self.fail("a module-unit worker stopped accepting requests"); }
+		self.serving.set(worker, index);
+		self.requests.set(index, "");
+	}
+
+	/* Prime idle workers while the owner is still constructing the wave.
+	 * The owner finishes submitting before it begins to collect replies. */
+	public void submit(string request, int affinity) {
+		int count = self.serving.length;
+		if (affinity < -1 || affinity >= count) { self.fail("invalid module-unit worker affinity"); }
+		int index = self.requests.length;
+		self.requests.push(request);
+		self.replies.push(null);
+		self.remaining++;
+		int worker = affinity;
+		if (worker < 0) {
+			while (self.firstIdle < count && self.serving.get(self.firstIdle) >= 0) { self.firstIdle++; }
+			worker = self.firstIdle;
+		}
+		if (worker < count && self.serving.get(worker) < 0) { self.send(worker, index); }
+		else { self.queues.get(affinity + 1).push(index); }
+	}
+
+	private int head(int queue) {
+		int front = self.fronts.get(queue);
+		Vector<int> ready = self.queues.get(queue);
+		return front < ready.length ? ready.get(front) : self.requests.length;
+	}
+
+	private void refill(int worker) {
+		int queue = self.head(0) < self.head(worker + 1) ? 0 : worker + 1;
+		int index = self.head(queue);
+		if (index == self.requests.length) { return; }
+		self.fronts.set(queue, self.fronts.get(queue) + 1);
+		self.send(worker, index);
+	}
+
+	public bool drained() { return self.remaining == 0; }
+
+	/* Retire in submission order, independently of which worker answered.
+	 * Even when a reply is buffered, refill a ready worker before letting the
+	 * owner decode another record. Never wait on a later reply to do so. */
+	public WorkerReply nextReply() {
+		while (self.remaining > 0) {
+			bool waiting = self.replies.get(self.cursor) == null;
+			WorkerReply reply = waiting ? self.workers.awaitReply() : self.workers.pollReply();
+			if (!waiting && reply.kind == WorkerReplyKind.WORKER_REPLY_TIMEOUT) { break; }
+			if (reply.kind == WorkerReplyKind.WORKER_REPLY_RAISED) {
+				self.workers.terminate();
+				throw reply.error;
+			}
+			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
+				self.fail(reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY ? "no module-unit request could be delivered" : reply.error);
+			}
+			self.replies.set(self.serving.get(reply.worker), reply);
+			self.remaining--;
+			self.refill(reply.worker);
+			if (self.replies.get(self.cursor) != null) { break; }
+		}
+		WorkerReply? answer = self.replies.get(self.cursor);
+		if (answer == null) { throw "missing module-unit reply"; }
+		self.replies.set(self.cursor, null);
+		self.cursor++;
+		return answer;
+	}
 }
 
 /* Lower, optimize and emit one C unit per group, reusing unchanged units.
@@ -1787,6 +3054,17 @@ class ModuleUnitCompiler {
 	public string groupOfFileLookup(string file) { return self.groupOfFile.has(file) ? self.groupOfFile.get(file) : ""; }
 
 	public Map<string, string> groupSources = {};
+
+	/// Keeps externally visible app storage. Compiler-owned tables follow live references.
+	class Vector<string> moduleRoots(IRModule unit) {
+		Map<string, bool> roots = {};
+		for data in unit.globalDecls {
+			if (!data.isStatic && !data.isExtern && !data.name.startsWith("__btrc_")) { roots.put(data.name, true); }
+		}
+		Vector<string> names = roots.keys();
+		names.sort();
+		return names;
+	}
 
 	/* A stable output name for a group's unit: its file stem and path hash. */
 	/// Computes a stable `<stem>-<hash>` output unit name for compilation `group`.
@@ -1877,6 +3155,11 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v7");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-native-owners-v1");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-runtime-visitors-v1");
+		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
+		ModuleUnitCompiler.appendKeyField(digest, "m5-stdlib-groups-v5");
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
@@ -1888,7 +3171,7 @@ class ModuleUnitCompiler {
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
-	private IRLowerer lowerer(string ownedGroup, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
+	private IRLowerer lowerer(string ownedGroup, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "", bool modularHeaders = true) {
 		ModuleUnitProgram input = self.input;
 		Vector<FeLine> lines = self.facts.sourceConfigured ? self.noLines : input.resolved.userLines;
 		IRLowerer lowerer = IRLowerer(input.analyzed, input.hostedAbi, input.declarations, input.operators, input.expressionTypes, input.gpuProgram, input.managedValues, input.cycles, input.runtimeHelpers, input.sourcePath, input.resolved.stdlibLineCount, lines);
@@ -1899,13 +3182,12 @@ class ModuleUnitCompiler {
 		lowerer.setGpuUnchecked(self.options.gpuUnchecked);
 		GpuTargetSelection? payloads = input.gpuPayloads;
 		if (payloads != null) { lowerer.setGpuPayloads(payloads.targets, payloads.runtimeTargets, input.gpuMetallib); }
-		lowerer.configureModuleUnit(ownedGroup, self.groupOfFile, declarationsElsewhere, shardIndex, shardCount, fragmentKind, fragmentSymbol);
+		lowerer.configureModuleUnit(ownedGroup, self.groupOfFile, declarationsElsewhere, shardIndex, shardCount, fragmentKind, fragmentSymbol, modularHeaders);
 		return lowerer;
 	}
 
 	private Map<string, bool> lastInstances = {};
 	private Map<string, bool> lastConsulted = {};
-	public Vector<string> lastDeclarationRoots = [];
 	private Vector<IRPreprocessorDecl> lastUnitPreprocessor = [];
 
 	/* The generic-instance members the last lowered group defines. */
@@ -1954,10 +3236,10 @@ class ModuleUnitCompiler {
 		return probe.realtimeSafeExternals;
 	}
 
-	/// Lowers only the declarations owned by `name` (or its shard/fragment) and merges required shared declarations.
-	public IRModule lowerGroup(string name, ModuleUnitDeclarations shared, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
+	/// Lowers only the declarations owned by `name` (or its shard/fragment) in modular-header mode.
+	public IRModule lowerGroup(string name, int shardIndex = 0, int shardCount = 1, string fragmentKind = "", string fragmentSymbol = "") {
 		BtrccPhaseTimer.mark("u-between");
-		IRLowerer lowerer = self.lowerer(name, true, shardIndex, shardCount, fragmentKind, fragmentSymbol);
+		IRLowerer lowerer = self.lowerer(name, true, shardIndex, shardCount, fragmentKind, fragmentSymbol, true);
 		BtrccPhaseTimer.mark("u-construct");
 		IRModule unit = lowerer.lower(self.input.program);
 		self.lastInstances = lowerer.instanceDefinitions();
@@ -1967,7 +3249,6 @@ class ModuleUnitCompiler {
 		Vector<IRPreprocessorDecl> preMerge = [];
 		for decl in unit.preprocessorDecls { preMerge.push(decl); }
 		self.lastUnitPreprocessor = preMerge;
-		self.lastDeclarationRoots = shared.mergeInto(unit);
 		self.addNativeRealtimeExternals(unit);
 		BtrccPhaseTimer.mark("u-merge");
 		/* As in whole-program compiles, a session's object graph lives until the
@@ -2125,8 +3406,20 @@ class ModuleUnitCompiler {
 		return (!file.isEmpty() && self.groupOfFile.has(file)) ? self.groupOfFile.get(file) : "";
 	}
 
-	private bool classNeedsWeakDetach(string className) {
-		Analyzed analyzed = self.input.analyzed;
+	/// Inheritance can change dispatch in a group that does not import this declaration.
+	class string hierarchyRow(Node declaration) {
+		if (declaration.kind != NK_CLASS_DECL && declaration.kind != NK_INTERFACE_DECL) { return ""; }
+		string parent = DeclarationRegistry.parentName(declaration);
+		if (parent.isEmpty() && declaration.interfaces().length == 0) { return ""; }
+		Vector<string> fields = [declaration.name, parent, Strings.join(declaration.interfaces(), ",")];
+		if (declaration.kind == NK_CLASS_DECL && declaration.parentGenericArgs().length > 0) {
+			var renderer = AstCanonicalRenderer.positionFreeRenderer();
+			for arg in declaration.parentGenericArgs() { fields.push(renderer.render(arg)); }
+		}
+		return "@bases:" + ModuleUnitCompiler.factRow(fields);
+	}
+
+	private class bool classNeedsWeakDetach(Analyzed analyzed, string className) {
 		if (analyzed.weakTargetBases.length == 0) { return false; }
 		Map<string, bool> seen = {};
 		Vector<string> pending = [className];
@@ -2146,6 +3439,20 @@ class ModuleUnitCompiler {
 			}
 		}
 		return false;
+	}
+
+	private class string weakDetachRow(Analyzed analyzed, string name) { return name + (ModuleUnitCompiler.classNeedsWeakDetach(analyzed, name) ? ":1" : ":0"); }
+
+	/// Keys each concrete destructor by the weak references it must detach.
+	class Vector<string> weakDetachRows(Analyzed analyzed, Vector<Node> declarations) {
+		Vector<string> rows = [];
+		for decl in declarations {
+			if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
+				rows.push(ModuleUnitCompiler.weakDetachRow(analyzed, decl.name));
+			}
+		}
+		rows.sort();
+		return rows;
 	}
 
 	private void addGroupDeps(string owner, Map<string, bool> out) {
@@ -2290,26 +3597,56 @@ class ModuleUnitCompiler {
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
-	class string baseCacheKey(string context, string ownerGroup, int shardIndex, int shardCount, string ownerSource, string scopedInterface, string realtimeFlag, string stdlibFlag, string archiveDigest, Vector<string> reachRows, Vector<string> cycleRows, Vector<string> nativeRows) {
+	class string baseCacheKey(string context, string ownerGroup, int shardIndex, int shardCount, string ownerSource, string scopedInterface, string realtimeFlag, string stdlibFlag, string archiveDigest, Vector<string> reachRows, Vector<string> cycleRows, Vector<string> nativeRows, Vector<string> weakDetachRows) {
 		StringBuilder digest = StringBuilder();
 		digest.append("btrc-generic-base-v1\n");
 		for value in [context, ownerGroup, Strings.fromInt(shardIndex), Strings.fromInt(shardCount), ownerSource, scopedInterface, realtimeFlag, stdlibFlag, archiveDigest] {
 			ModuleUnitCompiler.appendKeyField(digest, value);
 		}
-		for section in [reachRows, cycleRows, nativeRows] {
+		for section in [reachRows, cycleRows, nativeRows, weakDetachRows] {
 			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(section.length));
 			for value in section { ModuleUnitCompiler.appendKeyField(digest, value); }
 		}
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
-	private ShardFactTable prepareShardFacts() {
+	private class Vector<string> scopedCycles(Map<string, bool> dependencies, Map<string, Vector<string>> cycleRows) {
+		Vector<string> rows = [];
+		for dep in dependencies.keys() {
+			if (cycleRows.has(dep)) { rows.extend(cycleRows.get(dep)); }
+		}
+		rows.sort();
+		return rows;
+	}
+
+	private class string shardProgramDigest(Vector<string> flags, Vector<string> reach, Vector<string> cycles, Vector<string> natives, Vector<string> classSymbols, Vector<string> methodSymbols, Vector<string> classes, Vector<string> methods, Vector<string> callables, Vector<string> weakDetach, Vector<string> typeArgs) {
+		var digest = StringBuilder();
+		digest.append("btrc-module-shard-program-v1\n");
+		for flag in flags { ModuleUnitCompiler.appendKeyField(digest, flag); }
+		for section in [classSymbols, methodSymbols, classes, methods, callables, weakDetach, reach, cycles, natives, typeArgs] {
+			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(section.length));
+			for value in section { ModuleUnitCompiler.appendKeyField(digest, value); }
+		}
+		return BtrccFastDigest.digest(digest.toString());
+	}
+
+	/// Rebuilds a shard's program digest when it owns no generic instances.
+	class string nonGenericShardDigest(string group, Map<string, bool> dependencies, Vector<string> shardFlags, Map<string, Vector<string>> reachRows, Map<string, Vector<string>> cycleRows, Map<string, Vector<string>> nativeRows, Vector<string> weakDetachRows) {
+		Vector<string> empty = [];
+		var reach = reachRows.has(group) ? reachRows.get(group) : empty;
+		var cycles = ModuleUnitCompiler.scopedCycles(dependencies, cycleRows);
+		var natives = nativeRows.has(group) ? nativeRows.get(group) : empty;
+		return ModuleUnitCompiler.shardProgramDigest(shardFlags, reach, cycles, natives, empty, empty, empty, empty, empty, weakDetachRows, empty);
+	}
+
+	private ShardFactTable prepareShardFacts(Map<string, bool> visitors) {
 		ModuleUnitProgram input = self.input;
 		if (input.interfaceDigest.isEmpty()) { throw "module units require a pre-analysis interface snapshot"; }
 		ShardFactTable table = ShardFactTable();
 		var renderer = AstCanonicalRenderer.positionFreeRenderer();
 		var interfaceRenderer = AstCanonicalRenderer.interfaceRenderer(ModuleUnitInterfaceSummary());
 		Map<string, Vector<Node>> typeDecls = {};
+		Map<string, bool> bases = {};
 		Map<string, bool> cyclableTypes = {};
 		Map<string, Map<string, Vector<string>>> groupHeaderMemo = {};
 		Map<string, string> typeDigestMemo = {};
@@ -2364,18 +3701,28 @@ class ModuleUnitCompiler {
 				table.typeGroups.put(declaration.alias, owner);
 			}
 			if (declaration.kind == NK_CLASS_DECL && declaration.genericParams().length == 0 && !declaration.isAspect) {
-				bool visited = input.cycles.classNeedsVisitor(declaration.name);
+				bool visited = visitors.has("__btrc_arc_visit_" + declaration.name);
 				if (visited) { cyclableTypes.put(declaration.name, true); }
 				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
 				table.cycles.get(owner).push(declaration.name + ":" + (visited ? "1" : "0"));
+				if (!table.weakDetachByGroup.has(owner)) { table.weakDetachByGroup.put(owner, []); }
+				table.weakDetachByGroup.get(owner).push(ModuleUnitCompiler.weakDetachRow(input.analyzed, declaration.name));
+			}
+			string hierarchy = ModuleUnitCompiler.hierarchyRow(declaration);
+			if (!hierarchy.isEmpty()) {
+				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
+				table.cycles.get(owner).push(hierarchy);
+				string parent = DeclarationRegistry.parentName(declaration);
+				if (!parent.isEmpty()) { bases.put(parent, true); }
+				for iface in declaration.interfaces() { bases.put(iface, true); }
 			}
 			if (declaration.kind == NK_PREPROCESSOR_DIRECTIVE) {
 				if (declaration.text.indexOf(".c") >= 0) { table.hasBase.put(owner, true); }
 			} else if (declaration.kind == NK_VAR_DECL_STMT) {
 				table.hasBase.put(owner, true);
-			} else if (declaration.kind == NK_ENUM_DECL || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_TYPEDEF_DECL) {
+			} else if (declaration.kind == NK_ENUM_DECL || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_TYPEDEF_DECL || declaration.kind == NK_STRUCT_DECL) {
 				if (reachability == null || reachability.reaches(declaration)) { table.hasBase.put(owner, true); }
-			} else if (declaration.kind == NK_CLASS_DECL && declaration.genericParams().length == 0 && !declaration.isAspect) {
+			} else if ((declaration.kind == NK_INTERFACE_DECL && declaration.genericParams().length == 0) || (declaration.kind == NK_CLASS_DECL && declaration.genericParams().length == 0 && !declaration.isAspect)) {
 				if (reachability == null || reachability.reaches(declaration)) { table.hasBase.put(owner, true); }
 			}
 			if (reachability != null && reachability.isPrunableDeclaration(declaration)) {
@@ -2409,6 +3756,21 @@ class ModuleUnitCompiler {
 			}
 		}
 
+		/* A downstream subclass changes the ARC helper selected by every
+		 * user of its base, including generic fragments lowered in other groups. */
+		if (bases.length > 0) {
+			Map<string, string> inherited = input.cycles.inheritedVisitors(bases);
+			Vector<string> names = inherited.keys();
+			names.sort();
+			for name in names {
+				string base = inherited.get(name);
+				if (!table.typeGroups.has(base)) { continue; }
+				string owner = table.typeGroups.get(base);
+				if (!table.cycles.has(owner)) { table.cycles.put(owner, []); }
+				table.cycles.get(owner).push("@visitor:" + name);
+			}
+		}
+
 		for instance in input.analyzed.classCallableInstances {
 			if (!input.analyzed.genericClassTable.has(instance.receiver.base)) { continue; }
 			string sym = TypeIdentity.mangleGenericType(instance.receiver.base, instance.receiver.genericArgs());
@@ -2432,7 +3794,7 @@ class ModuleUnitCompiler {
 			cVals.extend(ModuleUnitCompiler.factArguments(plan.instance.args, renderer));
 			table.classFactBySymbol.put(plan.instance.mangled, ModuleUnitCompiler.factRow(cVals));
 			if (!table.weakDetachByBase.has(plan.instance.base)) {
-				table.weakDetachByBase.put(plan.instance.base, self.classNeedsWeakDetach(plan.instance.base));
+				table.weakDetachByBase.put(plan.instance.base, ModuleUnitCompiler.classNeedsWeakDetach(input.analyzed, plan.instance.base));
 			}
 		}
 
@@ -2457,16 +3819,15 @@ class ModuleUnitCompiler {
 		StdlibArchivePartition? archive = input.stdlibArchive;
 		table.archiveDigest = archive != null ? archive.digest : "";
 
+		table.flags = [table.realtimeFlag, table.stdlibFlag, table.archiveDigest];
 		Vector<string> empty = [];
 		for group in self.groups.names() {
 			int shards = self.groupShards.has(group) ? self.groupShards.get(group) : 1;
 			Map<string, bool> baseDeps = {};
 			self.addGroupDeps(group, baseDeps);
-			Vector<string> cy = [];
-			for dep in baseDeps.keys() {
-				if (table.cycles.has(dep)) { cy.extend(table.cycles.get(dep)); }
-			}
-			cy.sort();
+			var cy = ModuleUnitCompiler.scopedCycles(baseDeps, table.cycles);
+			Vector<string> baseWeak = table.weakDetachByGroup.has(group) ? table.weakDetachByGroup.get(group) : empty;
+			baseWeak.sort();
 			for (int shard = 0; shard < shards; shard++) {
 				string shardKey = group + "\t" + Strings.fromInt(shard);
 				Vector<string> cv = [];
@@ -2509,22 +3870,20 @@ class ModuleUnitCompiler {
 				for b in wdBases.keys().sorted() {
 					wd.push(b + ":" + ((table.weakDetachByBase.has(b) && table.weakDetachByBase.get(b)) ? "1" : "0"));
 				}
+				wd.extend(baseWeak);
 				Vector<string> ta = taSet.keys();
 				ta.sort();
 				Vector<string> re = table.reachByGroup.has(group) ? table.reachByGroup.get(group) : empty;
 				Vector<string> na = table.natives.has(group) ? table.natives.get(group) : empty;
-				StringBuilder buf = StringBuilder();
-				buf.append("btrc-module-shard-program-v1\n");
-				ModuleUnitCompiler.appendKeyField(buf, table.realtimeFlag);
-				ModuleUnitCompiler.appendKeyField(buf, table.stdlibFlag);
-				ModuleUnitCompiler.appendKeyField(buf, table.archiveDigest);
-				for section in [cv, mv, cl, me, ca, wd, re, cy, na, ta] {
-					ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(section.length));
-					for item in section { ModuleUnitCompiler.appendKeyField(buf, item); }
-				}
-				table.shardProgramDigests.put(shardKey, BtrccFastDigest.digest(buf.toString()));
+				table.shardProgramDigests.put(shardKey, ModuleUnitCompiler.shardProgramDigest(table.flags, re, cy, na, cv, mv, cl, me, ca, wd, ta));
 			}
 		}
+		Map<string, bool> argumentGroups = {};
+		for name in typeDigestMemo.keys() {
+			if (table.typeGroups.has(name)) { argumentGroups.put(table.typeGroups.get(name), true); }
+		}
+		table.typeArgumentGroups = argumentGroups.keys();
+		table.typeArgumentGroups.sort();
 		return table;
 	}
 
@@ -2540,9 +3899,10 @@ class ModuleUnitCompiler {
 	private Map<string, int> groupShards = {};
 	private Map<string, int> groupClassPlans = {};
 
-	/* Deterministically partition giant compilation groups (e.g. a 1000-method
-	 * UI monolith or a heavily instantiated generic container) into balanced
-	 * shards independent of --jobs so worker pools and clang stay saturated. */
+	/// Upper bound on shards emitted for a single group.
+	class int maxGroupShards() { return 12; }
+
+	/* Partition groups independently of --jobs so clients share unit keys. */
 	private void planShards() {
 		Map<string, int> callables = {};
 		Map<string, int> stmtWeights = {};
@@ -2593,7 +3953,7 @@ class ModuleUnitCompiler {
 			if (count >= 120) {
 				shards = count / 45;
 				if (shards < 2) { shards = 2; }
-				if (shards > 12) { shards = 12; }
+				if (shards > ModuleUnitCompiler.maxGroupShards()) { shards = ModuleUnitCompiler.maxGroupShards(); }
 			} else if (count >= 8 && weight >= 1200) {
 				shards = weight / 650;
 				if (shards < 2) { shards = 2; }
@@ -2604,6 +3964,9 @@ class ModuleUnitCompiler {
 				if (shards < 2) { shards = 2; }
 				if (shards > 8) { shards = 8; }
 			}
+			/* Elided blocks have no statement weights. Use the producer's layout
+			 * and require a complete set of checked unit keys for that layout. */
+			if (self.input.prebuiltShards.has(group)) { shards = self.input.prebuiltShards.get(group); }
 			self.groupShards.put(group, shards);
 			self.groupClassPlans.put(group, plans);
 		}
@@ -2677,13 +4040,13 @@ class ModuleUnitCompiler {
 	 * takes summaries as values. */
 	private bool inlinePool = false;
 
-	private IWorkerPool pool(ModuleUnitWorker local, ModuleUnitDeclarations shared, int stale) {
+	private IWorkerPool pool(ModuleUnitWorker local, ModularHeaderIndex headerIndex, int stale) {
 		IWorkerPool? existing = self.workerPool;
 		if (existing != null) { return existing; }
 		int count = self.workers < stale ? self.workers : stale;
 		IWorkerPoolFactory? factory = self.pools;
 		IWorkerPool? opened = null;
-		if (count > 1 && factory != null) { opened = factory.open(count, ModuleUnitWorker(self, shared)); }
+		if (count > 1 && factory != null) { opened = factory.open(count, ModuleUnitWorker(self, headerIndex)); }
 		if (opened == null) {
 			opened = InlineWorkerPool(local);
 			self.inlinePool = true;
@@ -2694,65 +4057,16 @@ class ModuleUnitCompiler {
 		return started;
 	}
 
-	/* Deliver requests and collect their replies in request order. A request
-	 * with an affinity goes to that worker (which holds its group's unit);
-	 * the others go to whichever worker is idle, and `assigned` records which
-	 * one answered. A worker failure fails the compile. */
-	private Vector<string> exchange(IWorkerPool workers, Vector<string> requests, Vector<int> affinity, Vector<int> assigned) {
-		Vector<string> replies = [];
-		Vector<bool> sent = [];
-		for request in requests {
-			replies.push("");
-			sent.push(false);
-			assigned.push(-1);
-		}
-		Vector<int> serving = [];
-		for (int worker = 0; worker < workers.size(); worker++) { serving.push(-1); }
-		int done = 0;
-		int first = 0;
-		while (done < requests.length) {
-			for (int worker = 0; worker < workers.size(); worker++) {
-				if (serving.get(worker) >= 0) { continue; }
-				while (first < requests.length && sent.get(first)) { first = first + 1; }
-				for (int index = first; index < requests.length; index++) {
-					if (sent.get(index) || (affinity.get(index) >= 0 && affinity.get(index) != worker)) { continue; }
-					sent.set(index, true);
-					serving.set(worker, index);
-					if (!workers.send(worker, requests.get(index))) { self.workersFailed(workers, "a module-unit worker stopped accepting requests"); }
-					break;
-				}
-			}
-			WorkerReply reply = workers.awaitReply();
-			/* What a worker's request threw, such as a lowering diagnostic, is
-			 * thrown again here, whether the worker is a forked process or the
-			 * owner itself, so it surfaces as it would from one compile. */
-			if (reply.kind == WorkerReplyKind.WORKER_REPLY_RAISED) {
-				workers.terminate();
-				throw reply.error;
-			}
-			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
-				self.workersFailed(workers, reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY ? "no module-unit request could be delivered" : reply.error);
-			}
-			int index = serving.get(reply.worker);
-			replies.set(index, reply.payload);
-			assigned.set(index, reply.worker);
-			serving.set(reply.worker, -1);
-			done = done + 1;
-		}
-		return replies;
-	}
-
 	/* Each forked worker's own timing report, in worker order. Only the owner
 	 * writes to stderr, so lines from several workers never interleave. */
 	private Vector<string> workerTimings(IWorkerPool workers) {
-		Vector<string> requests = [];
-		Vector<int> affinity = [];
+		ModuleUnitDispatch wave = ModuleUnitDispatch(workers);
 		for (int worker = 0; worker < workers.size(); worker++) {
-			requests.push(self.request("timing", "").stringify());
-			affinity.push(worker);
+			wave.submit(self.request("timing", "").stringify(), worker);
 		}
-		Vector<int> assigned = [];
-		return self.exchange(workers, requests, affinity, assigned);
+		Vector<string> reports = [];
+		for (int worker = 0; worker < workers.size(); worker++) { reports.push(wave.nextReply().payload); }
+		return reports;
 	}
 
 	/* A worker's report with `usage=user:Nus,sys:Nus,maxrss:NKiB` appended:
@@ -2770,12 +4084,6 @@ class ModuleUnitCompiler {
 
 	private void relowered(string reason) { self.relowerReasons.put(reason, (self.relowerReasons.has(reason) ? self.relowerReasons.get(reason) : 0) + 1); }
 
-	private void workersFailed(IWorkerPool workers, string reason) {
-		workers.terminate();
-		fprintf(stderr, "error: module-unit worker failed: %s\n", reason);
-		exit(1);
-	}
-
 	private JSONValue request(string operation, string group) {
 		JSONValue message = JSONValue.makeObject();
 		message.set("op", JSONValue.makeString(operation));
@@ -2792,7 +4100,6 @@ class ModuleUnitCompiler {
 		return reply;
 	}
 
-	/* Lower every group in `toLower` on the workers, largest first. */
 	private void appendErrorRules(string owner, Vector<ErrorClause> rules, Vector<ErrorClause> all, Map<string, string> entryOwners) {
 		for rule in rules {
 			all.push(rule);
@@ -2803,21 +4110,13 @@ class ModuleUnitCompiler {
 		}
 	}
 
+	/* Lower every group in `toLower` on the workers, largest first. */
 	private void lowerGroups(IWorkerPool workers, Vector<ModuleUnitGroupState> toLower, Map<string, bool> lowered) {
 		Vector<ModuleUnitGroupState> order = [];
 		for state in toLower { order.push(state); }
-		/* Largest groups start first so one long group does not end the run alone. */
-		for (int outer = 1; outer < order.length; outer++) {
-			int inner = outer;
-			while (inner > 0 && order.get(inner - 1).lines < order.get(inner).lines) {
-				ModuleUnitGroupState swapped = order.get(inner - 1);
-				order.set(inner - 1, order.get(inner));
-				order.set(inner, swapped);
-				inner = inner - 1;
-			}
-		}
-		Vector<string> requests = [];
-		Vector<int> affinity = [];
+		/* Stable ties preserve group order for equal weights. */
+		order.sortBy((ModuleUnitGroupState left, ModuleUnitGroupState right) => left.lines > right.lines);
+		ModuleUnitDispatch wave = ModuleUnitDispatch(workers);
 		for state in order {
 			JSONValue message = self.request("lower", state.name);
 			message.set("base", JSONValue.makeString(state.baseGroup));
@@ -2826,16 +4125,13 @@ class ModuleUnitCompiler {
 			message.set("fragment-kind", JSONValue.makeString(state.fragmentKind));
 			message.set("fragment-symbol", JSONValue.makeString(state.fragmentSymbol));
 			message.set("error-group", JSONValue.makeString(state.errorGroup));
-			requests.push(message.stringify());
-			affinity.push(-1);
+			wave.submit(message.stringify(), -1);
 		}
-		Vector<int> assigned = [];
-		Vector<string> replies = self.exchange(workers, requests, affinity, assigned);
-		for (int index = 0; index < order.length; index++) {
-			ModuleUnitGroupState state = order.get(index);
-			JSONValue reply = self.parseReply(replies.get(index), state.name);
+		for state in order {
+			WorkerReply response = wave.nextReply();
+			JSONValue reply = self.parseReply(response.payload, state.name);
 			state.stale = true;
-			state.worker = assigned.get(index);
+			state.worker = response.worker;
 			state.exports = [];
 			state.realtimeRoots = [];
 			state.realtimeSafe = [];
@@ -2857,6 +4153,8 @@ class ModuleUnitCompiler {
 			for atom in mentions { inputs.mentions.put(atom, true); }
 			state.errorInputs = inputs;
 			state.releasesCyclable = reply.get("releases").asBool();
+			state.hasHeader = reply.get("has-header").isBool() && reply.get("has-header").asBool();
+			state.headerPure = reply.get("header-pure").isBool() && reply.get("header-pure").asBool();
 			lowered.put(state.name, true);
 		}
 	}
@@ -2973,20 +4271,15 @@ class ModuleUnitCompiler {
 					callPaths.push(proof.paths.get(index));
 				}
 			}
-			Vector<string> requests = [];
-			Vector<int> affinity = [];
+			ModuleUnitDispatch wave = ModuleUnitDispatch(workers);
 			for group in requested {
 				JSONValue message = self.request("realtime", group);
 				message.set("names", ModuleUnitRecord.stringsJson(groupNames.get(group)));
 				message.set("paths", ModuleUnitRecord.stringsJson(groupPaths.get(group)));
-				requests.push(message.stringify());
-				affinity.push(byName.get(group).worker);
+				wave.submit(message.stringify(), byName.get(group).worker);
 			}
-			Vector<int> assigned = [];
-			Vector<string> replies = self.exchange(workers, requests, affinity, assigned);
-			for (int index = 0; index < requested.length; index++) {
-				string group = requested.get(index);
-				JSONValue reply = self.parseReply(replies.get(index), group);
+			for group in requested {
+				JSONValue reply = self.parseReply(wave.nextReply().payload, group);
 				Vector<string> replyStarts = [];
 				Vector<string> replyCallees = [];
 				Vector<string> replyPaths = [];
@@ -3097,7 +4390,7 @@ class ModuleUnitCompiler {
 		return active;
 	}
 
-	private void loadFragmentRecord(ModuleUnitGroupState frag, ModuleUnitDeclarations shared, Map<string, string> sources) {
+	private void loadFragmentRecord(ModuleUnitGroupState frag, ModularHeaderIndex headerIndex, Map<string, string> sources, Map<string, string> headerTexts, Map<string, string> headerDigests, Map<string, string> headerKeys, Map<string, bool> headerDeferred) {
 		IBtrccArtifactCache? store = self.store;
 		if (store == null) { return; }
 		BtrccModuleUnitPayload? loaded = store.loadModuleUnit(frag.key);
@@ -3112,16 +4405,17 @@ class ModuleUnitCompiler {
 			decoded = FragmentPayload.decode(rec.text);
 			if (decoded == null) { return; }
 		}
-		if (rec.declarationTable != shared.tableDigest() && rec.declarationDigest != shared.dependencyDigest(rec.declarationRoots)) { return; }
+		if (rec.declarationTable != headerIndex.groupPrologueDigest(frag.baseGroup)) { return; }
 		for group in rec.consultedSources.keys() {
 			if (!sources.has(group) || sources.get(group) != rec.consultedSources.get(group)) { return; }
 		}
+		if (!ModularHeaderIndex.loadCachedHeaders(rec, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred)) { return; }
 		frag.record = rec;
 		frag.payload = decoded;
 		frag.stored = true;
 	}
 
-	private void expandShard(ModuleUnitGroupState shard, string context, ShardFactTable table, Map<string, string> sources, ModuleUnitDeclarations shared) {
+	private void expandShard(ModuleUnitGroupState shard, string context, ShardFactTable table, Map<string, string> sources, ModularHeaderIndex headerIndex, Map<string, string> headerTexts, Map<string, string> headerDigests, Map<string, string> headerKeys, Map<string, bool> headerDeferred) {
 		if (shard.expanded) { return; }
 		shard.expanded = true;
 		shard.record = null;
@@ -3132,9 +4426,7 @@ class ModuleUnitCompiler {
 		string ownerScopedInterface = self.input.scopedInterfaces.has(owner) ? self.input.scopedInterfaces.get(owner) : "";
 		Map<string, bool> baseDeps = {};
 		self.addGroupDeps(owner, baseDeps);
-		Vector<string> baseCycles = [];
-		for dep in baseDeps.keys() { if (table.cycles.has(dep)) { baseCycles.extend(table.cycles.get(dep)); } }
-		baseCycles.sort();
+		var baseCycles = ModuleUnitCompiler.scopedCycles(baseDeps, table.cycles);
 		Vector<string> empty = [];
 		Vector<ModuleUnitGroupState> fragments = [];
 
@@ -3142,7 +4434,8 @@ class ModuleUnitCompiler {
 			string fragName = shard.name + "#inst:base";
 			Vector<string> baseReach = table.reachByGroup.has(owner) ? table.reachByGroup.get(owner) : empty;
 			Vector<string> baseNatives = table.natives.has(owner) ? table.natives.get(owner) : empty;
-			string baseKey = ModuleUnitCompiler.baseCacheKey(context, owner, shard.shardIndex, shard.shardCount, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, baseReach, baseCycles, baseNatives);
+			Vector<string> baseWeak = table.weakDetachByGroup.has(owner) ? table.weakDetachByGroup.get(owner) : empty;
+			string baseKey = ModuleUnitCompiler.baseCacheKey(context, owner, shard.shardIndex, shard.shardCount, ownerSource, ownerScopedInterface, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, baseReach, baseCycles, baseNatives, baseWeak);
 			ModuleUnitGroupState frag = ModuleUnitGroupState(fragName, baseKey, owner, shard.shardIndex, shard.shardCount);
 			frag.lines = shard.lines;
 			frag.errorGroup = "inst-base-" + BtrccFastDigest.digest(shard.name).substring(0, 16);
@@ -3150,7 +4443,7 @@ class ModuleUnitCompiler {
 			frag.fragmentKind = "base";
 			frag.fragmentSymbol = "";
 			frag.fragmentTag = "base";
-			self.loadFragmentRecord(frag, shared, sources);
+			self.loadFragmentRecord(frag, headerIndex, sources, headerTexts, headerDigests, headerKeys, headerDeferred);
 			fragments.push(frag);
 		}
 
@@ -3171,7 +4464,7 @@ class ModuleUnitCompiler {
 				frag.fragmentKind = "class";
 				frag.fragmentSymbol = sym;
 				frag.fragmentTag = symHash.substring(0, 12);
-				self.loadFragmentRecord(frag, shared, sources);
+				self.loadFragmentRecord(frag, headerIndex, sources, headerTexts, headerDigests, headerKeys, headerDeferred);
 				fragments.push(frag);
 			}
 		}
@@ -3193,7 +4486,7 @@ class ModuleUnitCompiler {
 				frag.fragmentKind = "method";
 				frag.fragmentSymbol = sym;
 				frag.fragmentTag = symHash.substring(0, 12);
-				self.loadFragmentRecord(frag, shared, sources);
+				self.loadFragmentRecord(frag, headerIndex, sources, headerTexts, headerDigests, headerKeys, headerDeferred);
 				fragments.push(frag);
 			}
 		}
@@ -3201,9 +4494,9 @@ class ModuleUnitCompiler {
 		shard.fragments = fragments;
 	}
 
-	private void invalidateEntry(ModuleUnitGroupState entry, string context, ShardFactTable table, Map<string, string> sources, ModuleUnitDeclarations shared) {
+	private void invalidateEntry(ModuleUnitGroupState entry, string context, ShardFactTable table, Map<string, string> sources, ModularHeaderIndex headerIndex, Map<string, string> headerTexts, Map<string, string> headerDigests, Map<string, string> headerKeys, Map<string, bool> headerDeferred) {
 		if (!entry.isFragment && entry.hasFragments) {
-			self.expandShard(entry, context, table, sources, shared);
+			self.expandShard(entry, context, table, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
 		} else {
 			entry.record = null;
 			entry.payload = null;
@@ -3280,10 +4573,17 @@ class ModuleUnitCompiler {
 		return closed;
 	}
 
-	private ModuleUnitRecord assembleShard(ModuleUnitGroupState shard, ModuleUnitDeclarations shared, bool releases, StdlibArchivePartition? archive) {
+	private bool sameStrings(Vector<string> left, Vector<string> right) {
+		if (left.length != right.length) { return false; }
+		for (int i = 0; i < left.length; i++) { if (left.get(i) != right.get(i)) { return false; } }
+		return true;
+	}
+
+	private ModuleUnitRecord assembleShard(ModuleUnitGroupState shard, ModularHeaderIndex headerIndex, bool releases, StdlibArchivePartition? archive, string ownHeader, Vector<string> depHeaders, Vector<string> pkgHeaders, Map<string, bool> emptyGroups) {
 		Vector<ModuleUnitGroupState> fragments = shard.fragments;
 		Vector<ModuleUnitGroupState> keptFrags = [];
 		Map<string, bool> allExportsMap = {};
+		Map<string, bool> allModuleRoots = {};
 		bool allHasRaise = false;
 		Map<string, ErrorClause> allClausesMap = {};
 		Map<string, bool> allReads = {};
@@ -3292,9 +4592,10 @@ class ModuleUnitCompiler {
 		Map<string, bool> allRealtimeRootsMap = {};
 		Map<string, string> allConsulted = {};
 		Map<string, bool> allKeptInstancesMap = {};
-		Map<string, bool> allDeclRootsMap = {};
-		Map<string, bool> keptDeclRootsMap = {};
 		Map<string, bool> allHelpersMap = {};
+		Vector<ModuleHeaderRef> allHeaders = [];
+		Map<string, bool> seenHeaders = {};
+		Vector<string> ownedInstHeaders = [];
 
 		for frag in fragments {
 			ModuleUnitRecord? recOpt = frag.record;
@@ -3309,10 +4610,18 @@ class ModuleUnitCompiler {
 			for root in rec.realtimeRoots { allRealtimeRootsMap.put(root, true); }
 			for g in rec.consultedSources.keys() { allConsulted.put(g, rec.consultedSources.get(g)); }
 			for k in rec.keptInstances { allKeptInstancesMap.put(k, true); }
-			for r in rec.declarationRoots { allDeclRootsMap.put(r, true); }
+			for h in rec.headers {
+				if (!seenHeaders.has(h.name)) {
+					seenHeaders.put(h.name, true);
+					allHeaders.push(h);
+				}
+				if ((frag.fragmentKind == "class" || frag.fragmentKind == "method") && !ownedInstHeaders.contains(h.name)) {
+					ownedInstHeaders.push(h.name);
+				}
+			}
 			if (rec.kept) {
 				keptFrags.push(frag);
-				for r in rec.declarationRoots { keptDeclRootsMap.put(r, true); }
+				for name in rec.declarationRoots { allModuleRoots.put(name, true); }
 				for h in rec.helpers { allHelpersMap.put(h, true); }
 			}
 		}
@@ -3321,6 +4630,8 @@ class ModuleUnitCompiler {
 		assembled.group = shard.name;
 		assembled.exports = allExportsMap.keys();
 		assembled.exports.sort();
+		assembled.declarationRoots = allModuleRoots.keys();
+		assembled.declarationRoots.sort();
 		assembled.hasRaise = allHasRaise;
 		Vector<string> clauseRows = allClausesMap.keys();
 		clauseRows.sort();
@@ -3336,10 +4647,8 @@ class ModuleUnitCompiler {
 		assembled.graph = self.mergeFragmentGraphs(fragments);
 		assembled.keptInstances = allKeptInstancesMap.keys();
 		assembled.keptInstances.sort();
-		assembled.declarationRoots = allDeclRootsMap.keys();
-		assembled.declarationRoots.sort();
-		assembled.declarationDigest = shared.dependencyDigest(assembled.declarationRoots);
-		assembled.declarationTable = shared.tableDigest();
+		assembled.declarationTable = headerIndex.groupPrologueDigest(shard.baseGroup);
+		assembled.headers = allHeaders;
 
 		if (keptFrags.length == 0) {
 			assembled.kept = false;
@@ -3439,22 +4748,9 @@ class ModuleUnitCompiler {
 		for part in ownFunctionsParts { body.append(part); }
 		string bodyText = body.toString();
 
-		IRModule preamble = IRModule();
-		preamble.debug = self.options.debug;
-		preamble.batchRuntime = self.options.batchRuntime;
-		for decl in shared.sharedPreprocessor() { preamble.preprocessorDecls.push(decl); }
-		Map<string, bool> usedRoots = {};
-		RuntimeReferenceCollector.collectIdentifiers(bodyText, usedRoots, keptDeclRootsMap);
-		Vector<string> preambleRoots = usedRoots.keys();
-		preambleRoots.sort();
-		shared.mergeRoots(preamble, preambleRoots);
-
-		Map<string, bool> preambleHelpers = RuntimeReferenceCollector(self.input.runtimeHelpers).requiredBy(preamble);
-		for h in preambleHelpers.keys() { allHelpersMap.put(h, true); }
 		if (archive != null) {
 			for name in archive.archiveHelpers.keys() { allHelpersMap.remove(name); }
 		}
-		/* Transitive closure over helper catalog dependencies (matching Python definitions_for). */
 		Vector<string> pendingHelpers = allHelpersMap.keys();
 		while (pendingHelpers.length > 0) {
 			string hName = pendingHelpers.pop();
@@ -3469,24 +4765,32 @@ class ModuleUnitCompiler {
 		Vector<string> finalHelpers = [];
 		for hName in orderedHelpers {
 			if (archive != null && archive.archiveHelpers.has(hName)) { continue; }
-			preamble.helpers.push(self.input.runtimeHelpers.source(hName, preamble.batchRuntime));
-			preamble.runtimeHelperNames.push(hName);
 			finalHelpers.push(hName);
-			for hdr in self.input.runtimeHelpers.headers(hName) { extraIncludesMap.put("1:" + hdr, true); }
 		}
 		finalHelpers.sort();
 		assembled.helpers = finalHelpers;
 
+		IRModule preamble = IRModule();
+		preamble.debug = self.options.debug;
+		preamble.batchRuntime = self.options.batchRuntime;
 		Vector<string> extraIncs = extraIncludesMap.keys();
 		extraIncs.sort();
 		for entry in extraIncs {
 			bool isSys = entry.startsWith("1:");
 			string hdr = entry.substring(2, entry.length - 2);
+			if (!isSys && headerIndex.instanceLayoutHeaders.has(hdr)) {
+				ownedInstHeaders.push(hdr);
+				continue;
+			}
+			if (!isSys && headerIndex.groupByHeader.has(hdr)) {
+				if (hdr != ownHeader && !depHeaders.contains(hdr)) { depHeaders.push(hdr); }
+				continue;
+			}
 			if (!preamble.hasInclude(hdr, isSys)) { preamble.preprocessorDecls.push(IRPreprocessorDecl.include(hdr, isSys)); }
 		}
 
-		string preambleText = shared.emitPreambleTrimmed(preamble, bodyText, allExportedSymbols, self.emitter());
-		string fullText = preambleText + bodyText;
+		ModularUnitEmission emitted = headerIndex.emitModularUnit(preamble, shard.baseGroup, ownHeader, depHeaders, pkgHeaders, emptyGroups, null, false, ownedInstHeaders, allExportedSymbols, bodyText, self.emitter());
+		string fullText = emitted.text + bodyText;
 		if (self.options.debug) {
 			string debugCfile = FeNativeLinkPlan.outputPrefix(self.options.unitsPrefix) + "." + ModuleUnitCompiler.unitName(shard.name) + ".c";
 			fullText = CEmitter.fixFragmentLineResets(fullText, debugCfile);
@@ -3494,6 +4798,8 @@ class ModuleUnitCompiler {
 		assembled.kept = true;
 		assembled.text = fullText;
 		assembled.textDigest = BtrccFastDigest.digest(fullText);
+		assembled.pkgHeaders = pkgHeaders;
+		assembled.usesProgramHeader = emitted.usesProgramHeader;
 		return assembled;
 	}
 
@@ -3535,25 +4841,33 @@ class ModuleUnitCompiler {
 		ModuleUnitProgram input = self.input;
 		ModuleUnitBuild build = ModuleUnitBuild();
 		BtrccPhaseTimer.mark("u-start");
-		/* One declarations-only lowering produces every declaration without
-		 * bodies and computes the facts every later lowering shares. */
-		IRLowerer declarationsLowerer = self.lowerer("<declarations>", false);
-		IRModule declarations = declarationsLowerer.lower(input.program);
-		keep declarationsLowerer;
+		/* Compute shared program facts and native sidecars directly without a
+		 * whole-program `<declarations>` lowering session (Stage M4). */
+		IRLowerer factsLowerer = self.lowerer("", true, 0, 1, "", "", true);
+		factsLowerer.prepareProgramFacts(input.program, self.facts);
+		Map<string, bool> visitors = factsLowerer.collectVisitorNames(input.program);
+		Map<string, IRModule> nativeSidecars = factsLowerer.lowerNativeSidecars(input.program, self.facts);
+		keep factsLowerer;
 		StdlibArchivePartition? archive = input.stdlibArchive;
-		if (archive != null) { archive.partition(declarations); }
-		ModuleUnitDeclarations shared = ModuleUnitDeclarations(declarations);
-		shared.gpuMetallibCompiler = input.gpuMetallibCompiler;
-		shared.configureNativeHeaders(input.analyzed.nativeDeclarations);
 		BtrccPhaseTimer.mark("u-declarations");
 		/* The program unit is always lowered here: it owns native adapters and
 		 * gathers every helper any unit uses, which the runtime unit defines. */
-		IRModule programUnit = self.lowerGroup("", shared);
+		IRModule programUnit = self.lowerGroup("");
+		Vector<IRPreprocessorDecl> rawProgramPreproc = ModularHeaderIndex.sourceDirectives(programUnit);
 		Vector<IRPreprocessorDecl> baseUnitPreprocessor = self.lastUnitPreprocessor;
-		for nativeUnitName in declarations.nativeUnits.keys() {
-			programUnit.nativeUnits.put(nativeUnitName, declarations.nativeUnits.get(nativeUnitName));
+		for nativeUnitName in nativeSidecars.keys() {
+			programUnit.nativeUnits.put(nativeUnitName, nativeSidecars.get(nativeUnitName));
 		}
 		if (archive != null) { archive.partition(programUnit); }
+		ModularHeaderIndex headerIndex = ModularHeaderIndex(input.analyzed, input.program, input.resolved, self.groups, self.groupOfFile, self.facts, input.reachedGroups, input.nativeDefines, archive, rawProgramPreproc, input.runtimeHelpers, input.hostedAbi);
+		ModularExtractedHeader progHdr = headerIndex.extractHeaderIR(programUnit);
+		Map<string, bool> progHdrSyms = {};
+		for pset in progHdr.provided { for s in pset.keys() { progHdrSyms.put(s, true); } }
+		for desc in progHdr.module.gpuDescriptors { if (!desc.entry.isEmpty()) { progHdrSyms.put(desc.entry, true); } }
+		Map<string, bool> progHdrStructs = {};
+		for s in progHdr.provided.get(0).keys() { progHdrStructs.put(s, true); }
+		for s in progHdr.provided.get(5).keys() { progHdrStructs.put(s, true); }
+		headerIndex.setProgramHeaderSymbols(progHdrSyms, !progHdr.isEmpty, progHdrStructs);
 		ModuleUnitGraph programGraph = ModuleUnitGraph.fromUnit(programUnit, self.lastInstances);
 		self.addHostedRealtimeExternals(programUnit);
 		ErrorEffectAnalysis analysis = ErrorEffectAnalysis(input.hostedAbi, input.runtimeHelpers);
@@ -3569,7 +4883,12 @@ class ModuleUnitCompiler {
 		BtrccPhaseTimer.mark("u-sources");
 		string context = ModuleUnitCompiler.cacheContext(self.options, input.target, input.nativeDefines, archive != null ? archive.digest : "");
 		self.planShards();
-		ShardFactTable shardFacts = self.prepareShardFacts();
+		ShardFactTable shardFacts = self.prepareShardFacts(visitors);
+		string prologueDigest = headerIndex.prologueDigest();
+		Map<string, string> headerTexts = {};
+		Map<string, string> headerDigests = {};
+		Map<string, string> headerKeys = {};
+		Map<string, bool> headerDeferred = {};
 		BtrccPhaseTimer.mark("u-digest");
 		Vector<ModuleUnitGroupState> states = [];
 		for name in self.groups.names() {
@@ -3608,42 +4927,67 @@ class ModuleUnitCompiler {
 						state.record = null;
 					}
 					state.stored = state.record != null;
-					/* A unit that copied another group's bodies or positions is
-					 * exact only while that group's source is unchanged. */
 					ModuleUnitRecord? loaded = state.record;
-					if (loaded != null && loaded.declarationTable != shared.tableDigest() && loaded.declarationDigest != shared.dependencyDigest(loaded.declarationRoots)) {
+					if (loaded != null && loaded.declarationTable != headerIndex.groupPrologueDigest(name)) {
 						state.record = null;
 						state.stored = false;
+						loaded = null;
 					}
+					if (loaded != null && loaded.usesProgramHeader && !headerIndex.hasProgramHeader) {
+						state.record = null;
+						state.stored = false;
+						loaded = null;
+					}
+					/* A unit that copied another group's bodies or positions is
+					 * exact only while that group's source is unchanged. */
 					if (loaded != null) {
-						for group in loaded.consultedSources.keys() {
-							if (!sources.has(group) || sources.get(group) != loaded.consultedSources.get(group)) {
+						Map<string, string> consulted = loaded.consultedSources;
+						for group in consulted.keys() {
+							if (!sources.has(group) || sources.get(group) != consulted.get(group)) {
 								state.record = null;
 								state.stored = false;
+								loaded = null;
 								self.relowered("consulted-source");
 								break;
 							}
 						}
 					}
+					if (loaded != null && !ModularHeaderIndex.loadCachedHeaders(loaded, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred)) {
+						state.record = null;
+						state.stored = false;
+					}
 					BtrccPhaseTimer.mark("u-record-parse");
 				}
 				if (state.record == null && state.hasFragments) {
-					self.expandShard(state, context, shardFacts, sources, shared);
+					self.expandShard(state, context, shardFacts, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
 				}
 				states.push(state);
 			}
 		}
 		BtrccPhaseTimer.mark("u-plan");
 
-		ModuleUnitWorker local = ModuleUnitWorker(self, shared);
+		ModuleUnitWorker local = ModuleUnitWorker(self, headerIndex);
 		Map<string, bool> lowered = {};
 		Vector<ModuleUnitGroupState> stale = [];
 		bool releases = false;
+		Map<string, bool> groupsWithHeader = {};
+		Map<string, bool> emptyGroups = {};
+		ModularPackageHeadersResult pkgResult = ModularPackageHeadersResult();
 		while (true) {
 			Vector<ModuleUnitGroupState> active = self.activeStates(states);
 			Vector<ModuleUnitGroupState> toLower = [];
 			for state in active { if (state.record == null && !state.stale) { toLower.push(state); } }
-			if (toLower.length > 0) { self.lowerGroups(self.pool(local, shared, toLower.length), toLower, lowered); }
+			if (input.prebuiltShards.length > 0) {
+				for state in toLower {
+					if (input.prebuiltShards.has(state.baseGroup)) {
+						IWorkerPool? pool = self.workerPool;
+						if (pool != null) { pool.terminate(); self.workerPool = null; }
+						build.prebuiltMiss = true;
+						return build;
+					}
+				}
+			}
+			if (toLower.length > 0) { self.lowerGroups(self.pool(local, headerIndex, toLower.length), toLower, lowered); }
 			BtrccPhaseTimer.mark("u-lowered");
 			stale = [];
 			releases = programReleases;
@@ -3697,7 +5041,7 @@ class ModuleUnitCompiler {
 				for name in record.exports { if (name.startsWith("__btrc_entry_") && !expected.contains(name)) { changed = true; } }
 				for atom in record.effectReads.keys() { if (globalEffects.holds(atom) != record.effectReads.get(atom)) { changed = true; } }
 				if (changed) {
-					self.invalidateEntry(state, context, shardFacts, sources, shared);
+					self.invalidateEntry(state, context, shardFacts, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
 					again = true;
 					self.relowered("error-effects");
 				}
@@ -3705,20 +5049,20 @@ class ModuleUnitCompiler {
 			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (!state.stale && record != null && (record.definesEntry && record.programRelease != releases)) {
-					self.invalidateEntry(state, context, shardFacts, sources, shared);
+					self.invalidateEntry(state, context, shardFacts, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
 					again = true;
 					self.relowered("entry-release");
 				}
 			}
 			if (again) { continue; }
 			BtrccPhaseTimer.mark("u-error-effects");
-			Map<string, bool> needed = self.proveRealtime(self.pool(local, shared, stale.length), programUnit, active);
+			Map<string, bool> needed = self.proveRealtime(self.pool(local, headerIndex, stale.length), programUnit, active);
 			BtrccPhaseTimer.mark("u-realtime");
 			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (state.stale || record == null) { continue; }
 				if (needed.has(state.name)) {
-					self.invalidateEntry(state, context, shardFacts, sources, shared);
+					self.invalidateEntry(state, context, shardFacts, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
 					again = true;
 					self.relowered("realtime");
 				}
@@ -3730,9 +5074,51 @@ class ModuleUnitCompiler {
 			for state in active {
 				ModuleUnitRecord? record = state.record;
 				if (!state.stale && record != null && !self.sameInstances(state.keptInstances, record.keptInstances)) {
-					self.invalidateEntry(state, context, shardFacts, sources, shared);
+					self.invalidateEntry(state, context, shardFacts, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
 					again = true;
 					self.relowered("kept-instances");
+				}
+			}
+			if (again) { continue; }
+			/* Resolve program-wide modular header graph & upstream pure package headers. */
+			groupsWithHeader = {};
+			Map<string, bool> pureByGroup = {};
+			for state in active {
+				if (state.shardIndex != 0 || (state.isFragment && state.fragmentKind != "base")) { continue; }
+				string grp = state.baseGroup;
+				if (state.stale) {
+					if (state.hasHeader) {
+						groupsWithHeader.put(grp, true);
+						pureByGroup.put(grp, state.headerPure);
+					}
+				} else {
+					ModuleUnitRecord? rec = state.record;
+					if (rec != null) {
+						string expectedHdr = ModularHeaderIndex.groupHeaderName(grp);
+						for h in rec.headers {
+							if (h.name == expectedHdr) {
+								groupsWithHeader.put(grp, true);
+								pureByGroup.put(grp, h.pure);
+								break;
+							}
+						}
+					}
+				}
+			}
+			emptyGroups = {};
+			for g in headerIndex.groupOrder {
+				if (!groupsWithHeader.has(g)) { emptyGroups.put(g, true); }
+			}
+			pkgResult = headerIndex.computePackageHeaders(groupsWithHeader, pureByGroup);
+			Vector<string> noPkg = [];
+			for state in active {
+				ModuleUnitRecord? record = state.record;
+				if (state.stale || record == null || state.isFragment || !record.kept) { continue; }
+				Vector<string> expectedPkg = pkgResult.upstreamByGroup.has(state.baseGroup) ? pkgResult.upstreamByGroup.get(state.baseGroup) : noPkg;
+				if (!self.sameStrings(record.pkgHeaders, expectedPkg)) {
+					self.invalidateEntry(state, context, shardFacts, sources, headerIndex, headerTexts, headerDigests, headerKeys, headerDeferred);
+					again = true;
+					self.relowered("pkg-headers");
 				}
 			}
 			if (again) { continue; }
@@ -3742,9 +5128,25 @@ class ModuleUnitCompiler {
 
 		/* Every stale unit is optimized and emitted by the worker holding it. */
 		Map<string, bool> helperNames = {};
-		Vector<string> requests = [];
-		Vector<int> affinity = [];
+		Vector<string> emptyGroupsList = emptyGroups.keys();
+		emptyGroupsList.sort();
+		Vector<string> noStrings = [];
+		ModuleUnitDispatch? finished = null;
 		for state in stale {
+			if (finished == null) { finished = ModuleUnitDispatch(self.pool(local, headerIndex, stale.length)); }
+			string ownHdr = groupsWithHeader.has(state.baseGroup) ? ModularHeaderIndex.groupHeaderName(state.baseGroup) : "";
+			string hdrName = "";
+			Vector<string> depHdrs = [];
+			if (state.isFragment && (state.fragmentKind == "class" || state.fragmentKind == "method")) {
+				hdrName = ModularHeaderIndex.instanceHeaderName(state.fragmentSymbol);
+				depHdrs = headerIndex.resolveInstanceDepHeaders(state.fragmentKind, state.fragmentSymbol, state.baseGroup, emptyGroups);
+			} else if (state.shardIndex == 0 && (!state.isFragment || state.fragmentKind == "base")) {
+				hdrName = state.hasHeader ? ModularHeaderIndex.groupHeaderName(state.baseGroup) : "";
+				depHdrs = headerIndex.resolveDepHeaders(state.baseGroup, emptyGroups);
+			} else {
+				depHdrs = headerIndex.resolveDepHeaders(state.baseGroup, emptyGroups);
+			}
+			Vector<string> statePkg = pkgResult.upstreamByGroup.has(state.baseGroup) ? pkgResult.upstreamByGroup.get(state.baseGroup) : noStrings;
 			JSONValue message = self.request("finish", state.name);
 			message.set("releases", JSONValue.makeBool(releases));
 			message.set("key", JSONValue.makeString(state.key));
@@ -3766,38 +5168,47 @@ class ModuleUnitCompiler {
 			message.set("unneeded", ModuleUnitRecord.stringsJson(unneeded));
 			message.set("realtime-safe", ModuleUnitRecord.stringsJson(state.realtimeReached));
 			message.set("realtime-proofs", JSONValue.makeString(ModuleUnitRecord.encodeProofs(state.realtimeProofs)));
-			requests.push(message.stringify());
-			affinity.push(state.worker);
+			state.requestedHeader = hdrName;
+			message.set("header-name", JSONValue.makeString(hdrName));
+			message.set("own-header", JSONValue.makeString(ownHdr));
+			message.set("dep-headers", ModuleUnitRecord.stringsJson(depHdrs));
+			message.set("pkg-headers", ModuleUnitRecord.stringsJson(statePkg));
+			message.set("empty-groups", ModuleUnitRecord.stringsJson(emptyGroupsList));
+			finished.submit(message.stringify(), state.worker);
 		}
-		Vector<string> finished = [];
-		if (requests.length > 0) {
-			Vector<int> assigned = [];
-			finished = self.exchange(self.pool(local, shared, stale.length), requests, affinity, assigned);
-		}
-		BtrccPhaseTimer.mark("u-optimize");
+		/* The owner can store each complete, content-addressed record as soon
+		 * as its turn arrives. Shard assembly and generation publication still
+		 * wait for every worker to finish and close successfully. */
+		bool optimized = finished == null;
+		if (optimized) { BtrccPhaseTimer.mark("u-optimize"); }
 		Vector<string> hostedReferences = [];
-		for (int index = 0; index < stale.length; index++) {
-			ModuleUnitGroupState state = stale.get(index);
-			string reply = finished.get(index);
-			/* The local owns this reply until the record is complete; consumed
-			 * payloads must not stay in the batch beside their copied C text. */
-			finished.set(index, "");
+		for state in stale {
+			if (finished == null) { throw "missing module-unit finish wave"; }
+			string reply = finished.nextReply().payload;
+			if (!optimized && finished.drained()) {
+				BtrccPhaseTimer.mark("u-optimize");
+				optimized = true;
+			}
 			int newline = reply.indexOf("\n");
-			int headerLength = newline > 0 ? Strings.toInt(reply.substring(0, newline)) : -1;
-			if (headerLength <= 0 || newline + 1 + headerLength > reply.length) {
+			int tab = newline > 0 ? reply.indexOf("\t") : -1;
+			int headerLength = (tab > 0 && tab < newline) ? Strings.toInt(reply.substring(0, tab)) : -1;
+			int hdrTextLength = (tab > 0 && tab < newline) ? Strings.toInt(reply.substring(tab + 1, newline - tab - 1)) : -1;
+			if (headerLength <= 0 || hdrTextLength < 0 || newline + 1 + headerLength + hdrTextLength > reply.length) {
 				fprintf(stderr, "internal compiler error: malformed finish reply for group '%s'\n", state.name);
 				exit(1);
 			}
 			JSONValue header = self.parseReply(reply.substring(newline + 1, headerLength), state.name);
+			string rHdrText = hdrTextLength > 0 ? reply.substring(newline + 1 + headerLength, hdrTextLength) : "";
 			ModuleUnitRecord record = ModuleUnitRecord();
 			record.group = state.name;
 			Vector<string> hosted = [];
-			if (!header.get("kept").isBool() || !ModuleUnitRecord.stringsFrom(header.get("helpers"), record.helpers) || !header.get("dropped").isObject() || !ModuleUnitRecord.stringsFrom(header.get("hosted"), hosted)) {
+			if (!header.get("kept").isBool() || !ModuleUnitRecord.stringsFrom(header.get("helpers"), record.helpers) || !ModuleUnitRecord.stringsFrom(header.get("module-roots"), record.declarationRoots) || !header.get("dropped").isObject() || !ModuleUnitRecord.stringsFrom(header.get("hosted"), hosted)) {
 				fprintf(stderr, "internal compiler error: malformed finish reply for group '%s'\n", state.name);
 				exit(1);
 			}
 			record.kept = header.get("kept").asBool();
-			record.text = reply.substring(newline + 1 + headerLength, reply.length - newline - 1 - headerLength);
+			int textStart = newline + 1 + headerLength + hdrTextLength;
+			record.text = reply.substring(textStart, reply.length - textStart);
 			if (header.get("textDigest").isString()) { record.textDigest = header.get("textDigest").asString(); }
 			JSONValue dropped = header.get("dropped");
 			for name in dropped.keys() {
@@ -3809,8 +5220,44 @@ class ModuleUnitCompiler {
 			state.helpers = record.helpers;
 			if (!state.isFragment) { for helper in record.helpers { helperNames.put(helper, true); } }
 			hostedReferences.extend(hosted);
+			/* A worker only attests its own writes. The owner supplies the
+			 * unit key and derives the header key from its original request. */
+			string rHdrName = state.requestedHeader;
+			bool rHdrPure = header.get("header-pure").isBool() && header.get("header-pure").asBool();
+			bool rHdrStored = header.get("header-stored").isBool() && header.get("header-stored").asBool();
+			string rHdrDigest = header.get("header-digest").isString() ? header.get("header-digest").asString() : "";
+			string rHdrKey = "";
+			Vector<string> rPkgHeaders = [];
+			ModuleUnitRecord.stringsFrom(header.get("pkg-headers"), rPkgHeaders);
+			bool rUsesProgramHeader = header.get("uses-program-header").isBool() && header.get("uses-program-header").asBool();
+			if (!rHdrName.isEmpty() && !rHdrText.isEmpty()) {
+				IBtrccArtifactCache? hStore = self.store;
+				if (!rHdrStored && hStore != null && hosted.length == 0) {
+					ModuleHeaderRef storedRef = ModularHeaderIndex.storeHeaderBlob(hStore, rHdrName, rHdrText, rHdrPure);
+					rHdrDigest = storedRef.digest;
+					rHdrKey = storedRef.key;
+					rHdrStored = true;
+				} else {
+					if (rHdrDigest.isEmpty()) { rHdrDigest = BtrccFastDigest.digest(rHdrText); }
+					rHdrKey = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), rHdrName, rHdrDigest);
+					if (rHdrStored && header.get("header-revision").isString()) {
+						build.workerRevisions.put(rHdrKey, header.get("header-revision").asString());
+					}
+				}
+				headerTexts.put(rHdrName, rHdrText);
+				headerDigests.put(rHdrName, rHdrDigest);
+				headerKeys.put(rHdrName, rHdrStored ? rHdrKey : "");
+				headerDeferred.put(rHdrName, false);
+				record.headers.push(ModuleHeaderRef(rHdrName, rHdrDigest, rHdrKey, rHdrPure));
+			}
+			record.pkgHeaders = rPkgHeaders;
+			record.usesProgramHeader = rUsesProgramHeader;
+			record.declarationTable = headerIndex.groupPrologueDigest(state.baseGroup);
 			bool storedInWorker = header.get("stored").isBool() && header.get("stored").asBool();
 			if (storedInWorker) {
+				if (!state.isFragment && !state.key.isEmpty() && header.get("unit-revision").isString()) {
+					build.workerRevisions.put(state.key, header.get("unit-revision").asString());
+				}
 				state.stored = true;
 				record.hasRaise = state.errorInputs.hasRaise;
 				record.effectClauses = state.errorInputs.clauses;
@@ -3843,9 +5290,6 @@ class ModuleUnitCompiler {
 					if (!reads.get(atom).isBool()) { throw "invalid module effect read"; }
 					record.effectReads.put(atom, reads.get(atom).asBool());
 				}
-				if (!ModuleUnitRecord.stringsFrom(header.get("declarationRoots"), record.declarationRoots)) { throw "module unit lacks declaration roots"; }
-				record.declarationDigest = header.get("declarationDigest").isString() ? header.get("declarationDigest").asString() : shared.dependencyDigest(record.declarationRoots);
-				record.declarationTable = shared.tableDigest();
 				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept, record.textDigest);
 				record.releasesCyclable = state.isFragment ? state.releasesCyclable : header.get("releases").asBool();
 				record.definesEntry = header.get("entry").asBool();
@@ -3898,7 +5342,10 @@ class ModuleUnitCompiler {
 					if (frag.stale) { instLowered = instLowered + 1; }
 					else { instReused = instReused + 1; }
 				}
-				ModuleUnitRecord assembled = self.assembleShard(state, shared, releases, archive);
+				string ownHdr = groupsWithHeader.has(state.baseGroup) ? ModularHeaderIndex.groupHeaderName(state.baseGroup) : "";
+				Vector<string> depHdrs = headerIndex.resolveDepHeaders(state.baseGroup, emptyGroups);
+				Vector<string> statePkg = pkgResult.upstreamByGroup.has(state.baseGroup) ? pkgResult.upstreamByGroup.get(state.baseGroup) : noStrings;
+				ModuleUnitRecord assembled = self.assembleShard(state, headerIndex, releases, archive, ownHdr, depHdrs, statePkg, emptyGroups);
 				state.record = assembled;
 				IBtrccArtifactCache? store = self.store;
 				string recordText = hostedReferences.length == 0 ? assembled.toText() : "";
@@ -3930,14 +5377,20 @@ class ModuleUnitCompiler {
 		}
 		input.runtimeHelpers.materializeInto(programUnit, helperNames, references.requiredHeaders());
 		if (archive != null) { archive.partition(programUnit); }
+		string runtimeHeaderText = headerIndex.emitRuntimeHeader(programUnit);
+		string rtHdrDigest = BtrccFastDigest.digest(runtimeHeaderText);
+		string rtHdrKey = "";
+		IBtrccArtifactCache? outStore = self.store;
+		if (outStore != null && build.failure.isEmpty()) {
+			rtHdrKey = ModularHeaderIndex.storeHeaderBlob(outStore, ModularHeaderIndex.runtimeHeader(), runtimeHeaderText, false).key;
+		}
+		headerTexts.put(ModularHeaderIndex.runtimeHeader(), runtimeHeaderText);
+		headerDigests.put(ModularHeaderIndex.runtimeHeader(), rtHdrDigest);
+		headerKeys.put(ModularHeaderIndex.runtimeHeader(), rtHdrKey);
+		headerDeferred.put(ModularHeaderIndex.runtimeHeader(), false);
 		string emittedRuntimeText = "";
 		if (programUnit.helpers.length > 0) {
-			IRModule runtimeMod = shared.runtimeModule(programUnit);
-			if (archive != null && !runtimeMod.hasInclude(archive.headerName, false)) {
-				Vector<IRPreprocessorDecl> prep = [IRPreprocessorDecl.include(archive.headerName, false)];
-				for decl in runtimeMod.preprocessorDecls { prep.push(decl); }
-				runtimeMod.preprocessorDecls = prep;
-			}
+			IRModule runtimeMod = headerIndex.runtimeModule(programUnit);
 			emittedRuntimeText = CEmitter().emitRuntimeUnit(runtimeMod);
 			build.units.push(emittedRuntimeText);
 			build.unitNames.push(ModuleUnitCompiler.runtimeUnitName());
@@ -3945,17 +5398,78 @@ class ModuleUnitCompiler {
 			build.unitKeys.push("");
 			build.unitDeferred.push(false);
 		}
-		if (self.store != null && build.failure.isEmpty()) {
+		string programHeaderText = "";
+		if (!progHdr.isEmpty) {
+			Map<string, bool> progTokens = ModularHeaderIndex.headerReferencedTokens(progHdr.module);
+			Vector<string> progDepHdrs = [];
+			for g in headerIndex.groupOrder {
+				if (emptyGroups.has(g) || !headerIndex.groupSymbols.has(g)) { continue; }
+				Map<string, bool> syms = headerIndex.groupSymbols.get(g);
+				bool hits = false;
+				for tok in progTokens.keys() { if (syms.has(tok)) { hits = true; break; } }
+				if (hits) { progDepHdrs.push(ModularHeaderIndex.groupHeaderName(g)); }
+			}
+			Map<string, bool> progInstSet = {};
+			for tok in progTokens.keys() {
+				if (headerIndex.instClassHeaderBySymbol.has(tok)) { progInstSet.put(headerIndex.instClassHeaderBySymbol.get(tok), true); }
+			}
+			Vector<string> progInstHdrs = progInstSet.keys();
+			progInstHdrs.sort();
+			for h in progInstHdrs { if (!progDepHdrs.contains(h)) { progDepHdrs.push(h); } }
+			programHeaderText = headerIndex.emitHeader(progHdr.module, ModularHeaderIndex.programHeader(), progDepHdrs, progHdr.exported);
+			string progHdrDigest = BtrccFastDigest.digest(programHeaderText);
+			string progHdrKey = "";
+			if (outStore != null && build.failure.isEmpty()) {
+				progHdrKey = ModularHeaderIndex.storeHeaderBlob(outStore, ModularHeaderIndex.programHeader(), programHeaderText, false).key;
+			}
+			headerTexts.put(ModularHeaderIndex.programHeader(), programHeaderText);
+			headerDigests.put(ModularHeaderIndex.programHeader(), progHdrDigest);
+			headerKeys.put(ModularHeaderIndex.programHeader(), progHdrKey);
+			headerDeferred.put(ModularHeaderIndex.programHeader(), false);
+		}
+		Map<string, Vector<string>> packageHeadersSnapshot = {};
+		Vector<string> sortedPkgs = pkgResult.pkgHeaders.keys();
+		sortedPkgs.sort();
+		for pkg in sortedPkgs {
+			ModularPackageHeaderEntry entry = pkgResult.pkgHeaders.get(pkg);
+			string pkgText = CEmitter().emitPackageHeader(ModularHeaderIndex.guardFromFilename(entry.headerName), entry.memberHeaders);
+			headerTexts.put(entry.headerName, pkgText);
+			headerDigests.put(entry.headerName, BtrccFastDigest.digest(pkgText));
+			headerKeys.put(entry.headerName, "");
+			headerDeferred.put(entry.headerName, false);
+			packageHeadersSnapshot.put(entry.headerName, entry.memberHeaders);
+		}
+		Vector<string> programModuleRoots = ModuleUnitCompiler.moduleRoots(programUnit);
+		if (outStore != null && build.failure.isEmpty()) {
 			ModularUnitSnapshot snap = ModularUnitSnapshot();
-			for decl in declarations.preprocessorDecls { snap.sharedPreprocessor.push(decl); }
+			snap.programModuleRoots = programModuleRoots;
+			snap.shardFlags = shardFacts.flags;
+			snap.typeArgumentGroups = shardFacts.typeArgumentGroups;
+			snap.cycleRows = shardFacts.cycles;
+			snap.nativeRows = shardFacts.natives;
+			snap.reachRows = shardFacts.reachByGroup;
+			snap.interfaceDigests = input.interfaceDigests;
+			snap.nativeDigests = input.nativeDigests;
+			snap.unownedNativesDigest = input.unownedNativesDigest;
+			snap.othersDigest = input.othersDigest;
+			for decl in rawProgramPreproc { snap.sharedPreprocessor.push(decl); }
 			for decl in baseUnitPreprocessor { snap.unitPreprocessor.push(decl); }
-			snap.programNativeHeaders = shared.exportNativeHeaders();
-			snap.programDeclarationTable = shared.tableDigest();
+			snap.programNativeHeaders = headerIndex.exportNativeHeaders();
+			snap.programDeclarationTable = prologueDigest;
 			snap.globalErrorAtoms = globalEffects.allAtoms();
 			for ownerKey in ownedEntries.keys() { snap.ownedEntries.put(ownerKey, ownedEntries.get(ownerKey)); }
 			snap.programReleasesCyclable = releases;
 			snap.releasesCyclableCount = programReleases ? 1 : 0;
 			snap.runtimeUnitText = emittedRuntimeText;
+			snap.runtimeHeaderText = runtimeHeaderText;
+			snap.programHeaderText = programHeaderText;
+			snap.programHeaderSymbols = progHdrSyms.keys();
+			snap.programHeaderSymbols.sort();
+			snap.programHeaderStructs = progHdrStructs.keys();
+			snap.programHeaderStructs.sort();
+			snap.packageHeaders = packageHeadersSnapshot;
+			for g in headerIndex.groupPackage.keys() { snap.groupPackages.put(g, headerIndex.groupPackage.get(g)); }
+			snap.headerTexts = headerTexts;
 			Map<string, bool> allKeptInst = {};
 			for state in states {
 				ModuleUnitRecord? rec = state.record;
@@ -3976,7 +5490,8 @@ class ModuleUnitCompiler {
 			for state in states {
 				ModuleUnitRecord? rec = state.record;
 				if (rec == null) { continue; }
-				ModularGenUnitRow row = ModularGenUnitRow(state.name, state.baseGroup, ModuleUnitCompiler.unitName(state.name), state.stored ? state.key : "", rec.textDigest, rec.kept, state.scopedIdentity);
+				string shardKey = state.baseGroup + "\t" + Strings.fromInt(state.shardIndex);
+				ModularGenUnitRow row = ModularGenUnitRow(state.name, state.baseGroup, ModuleUnitCompiler.unitName(state.name), state.stored ? state.key : "", rec.textDigest, rec.kept, state.scopedIdentity, shardFacts.shardProgramDigests.get(shardKey));
 				row.hasRaise = rec.hasRaise;
 				row.clausesDigest = ModuleUnitCompiler.clausesDigest(rec.effectClauses);
 				row.releasesCyclable = rec.releasesCyclable;
@@ -3986,17 +5501,24 @@ class ModuleUnitCompiler {
 				for h in rec.helpers { row.helpers.push(h); }
 				row.consultedSources = rec.consultedSources.keys();
 				row.consultedSources.sort();
+				for h in rec.headers { row.headers.push(h); }
+				for p in rec.pkgHeaders { row.pkgHeaders.push(p); }
+				row.usesProgramHeader = rec.usesProgramHeader;
+				row.moduleRoots = rec.declarationRoots;
 				snap.unitRows.push(row);
 				if (rec.kept && !state.stored) { snap.unstoredUnitTexts.put(state.name, rec.text); }
 			}
 			build.generationSnapshot = snap;
 		}
+		Map<string, bool> moduleRootSet = {};
+		for root in programModuleRoots { moduleRootSet.put(root, true); }
 		Map<string, bool> loweredGroups = {};
 		Vector<string> seenBaseGroups = [];
 		Map<string, bool> seenBaseMap = {};
 		for state in states {
 			ModuleUnitRecord? finishedRecord = state.record;
 			if (finishedRecord != null && finishedRecord.kept) {
+				for root in finishedRecord.declarationRoots { moduleRootSet.put(root, true); }
 				build.units.push(finishedRecord.text);
 				build.unitNames.push(ModuleUnitCompiler.unitName(state.name));
 				build.unitDigests.push(finishedRecord.textDigest);
@@ -4009,16 +5531,27 @@ class ModuleUnitCompiler {
 			}
 			if (lowered.has(state.name)) { loweredGroups.put(state.baseGroup, true); }
 		}
+		build.moduleRoots = moduleRootSet.keys();
+		build.moduleRoots.sort();
 		for baseGroup in seenBaseGroups {
 			if (loweredGroups.has(baseGroup)) { build.lowered.push(baseGroup); }
 			else { build.reused.push(baseGroup); }
 		}
 		if (self.options.debug && !self.options.outputPath.isEmpty()) { programUnit.debugCfile = FeCanonicalPath.absolute(self.options.outputPath); }
-		build.primary = self.emitter().emitModuleUnit(programUnit);
+		Vector<Map<string, bool>>? progProvided = progHdr.isEmpty ? null : progHdr.provided;
+		build.primary = headerIndex.emitModularUnit(programUnit, "", "", noStrings, noStrings, emptyGroups, progProvided, true, noStrings, null, "", self.emitter()).text;
+		Vector<string> sortedHeaderNames = headerTexts.keys();
+		sortedHeaderNames.sort();
+		for hname in sortedHeaderNames {
+			build.headerNames.push(hname);
+			build.headers.push(headerTexts.get(hname));
+			build.headerDigests.push(headerDigests.get(hname));
+			build.headerKeys.push(headerKeys.get(hname));
+			build.headerDeferred.push(headerDeferred.get(hname));
+		}
 		build.program = programUnit;
 		keep states;
-		keep shared;
-		keep declarations;
+		keep headerIndex;
 		keep optimizer;
 		/* An in-process worker holds every unit it lowered: releasing that
 		 * graph would run a reverse-reachability proof over all of it. */
@@ -4034,13 +5567,13 @@ class ModuleUnitCompiler {
 /* The worker side of a module-unit compile. It lowers the groups it is given
  * and keeps their units, then answers the owner's realtime and finish
  * requests about them. It runs in a forked copy of the owner, which shares the
- * analyzed program and shared declarations, or in the owner itself. */
+ * analyzed program and modular header index, or in the owner itself. */
 /// Handles forked or in-process worker requests to lower, verify, and emit single groups.
 class ModuleUnitWorker implements IWorkerRequestHandler {
 	private ModuleUnitCompiler compiler;
-	private ModuleUnitDeclarations shared;
+	private ModularHeaderIndex headerIndex;
 	private Map<string, IRModule> units = {};
-	private Map<string, Vector<string>> declarationRoots = {};
+	private Map<string, ModularExtractedHeader> extractedHeaders = {};
 	private Map<string, ModuleUnitGraph> graphs = {};
 	private Map<string, Vector<string>> realtimeRootsByGroup = {};
 	private Map<string, ErrorUnitInputs> errorInputsByGroup = {};
@@ -4053,10 +5586,10 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 	private Map<string, int> requestCounts = {};
 	private Map<string, int> busyMicros = {};
 
-	/// Creates a worker handler bound to `compiler` and `shared` declarations.
-	public ModuleUnitWorker(ModuleUnitCompiler compiler, ModuleUnitDeclarations shared) {
+	/// Creates a worker handler bound to `compiler` and `headerIndex`.
+	public ModuleUnitWorker(ModuleUnitCompiler compiler, ModularHeaderIndex headerIndex) {
 		self.compiler = compiler;
-		self.shared = shared;
+		self.headerIndex = headerIndex;
 		self.ownerProcess = Platform.pid();
 	}
 
@@ -4129,13 +5662,29 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		string fragmentKind = message.get("fragment-kind").isString() ? message.get("fragment-kind").asString() : "";
 		string fragmentSymbol = message.get("fragment-symbol").isString() ? message.get("fragment-symbol").asString() : "";
 		string errorGroup = message.get("error-group").isString() && !message.get("error-group").asString().isEmpty() ? message.get("error-group").asString() : ModuleUnitCompiler.unitName(group);
-		IRModule unit = self.compiler.lowerGroup(baseGroup, self.shared, shardIndex, shardCount, fragmentKind, fragmentSymbol);
+		IRModule unit = self.compiler.lowerGroup(baseGroup, shardIndex, shardCount, fragmentKind, fragmentSymbol);
+		unit.nativeUnits = {};
+		self.headerIndex.preparePrologue(unit, baseGroup);
+		bool ownsHeader = (fragmentKind.isEmpty() && shardIndex == 0) || (fragmentKind == "base" && shardIndex == 0) || fragmentKind == "class" || fragmentKind == "method";
+		bool hasHeader = false;
+		bool headerPure = false;
+		if (ownsHeader) {
+			ModularExtractedHeader extracted = self.headerIndex.extractHeaderIR(unit, baseGroup);
+			StdlibArchivePartition? archive = self.compiler.stdlibArchive();
+			if (archive != null && !extracted.isEmpty) {
+				archive.partition(extracted.module);
+				extracted.isEmpty = ModularHeaderIndex.headerModuleIsEmpty(extracted.module);
+			}
+			hasHeader = !extracted.isEmpty;
+			headerPure = self.headerIndex.headerIsPure(extracted.module, extracted.isEmpty, baseGroup);
+			extracted.isPure = headerPure;
+			self.extractedHeaders.put(group, extracted);
+		}
 		ModuleUnitGraph graph = ModuleUnitGraph.fromUnit(unit, self.compiler.lastInstanceNames());
 		self.compiler.addHostedRealtimeExternals(unit);
 		self.units.put(group, unit);
 		self.graphs.put(group, graph);
 		self.consulted.put(group, self.compiler.lastConsultedSources());
-		self.declarationRoots.put(group, self.compiler.lastDeclarationRoots);
 		JSONValue reply = JSONValue.makeObject();
 		Vector<string> exports = [];
 		Vector<string> roots = [];
@@ -4162,6 +5711,8 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		reply.set("mentions", ModuleUnitRecord.stringsJson(inputs.mentions.keys().sorted()));
 		reply.set("raise", JSONValue.makeBool(inputs.hasRaise));
 		reply.set("releases", JSONValue.makeBool(boundaries.releasesCyclableValues(unit)));
+		reply.set("has-header", JSONValue.makeBool(hasHeader));
+		reply.set("header-pure", JSONValue.makeBool(headerPure));
 		graph.writeTo(reply);
 		return reply.stringify();
 	}
@@ -4182,9 +5733,8 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		return reply.stringify();
 	}
 
-	/* Optimize and emit the unit with the program facts the owner settled.
-	 * The reply is the decimal length of a JSON header, a newline, the header
-	 * and then the unit's C text. */
+	/* Optimize and emit the unit and its modular header with settled program facts.
+	 * Reply framing: "<jsonLen>\t<hdrTextLen>\n<json><headerText><unitText>". */
 	private string finish(string group, JSONValue message) {
 		IRModule unit = self.units.get(group);
 		Vector<string> unneededNames = [];
@@ -4225,6 +5775,27 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		}
 		helpers.sort();
 		if (isFragment) { FragmentLocalQualifier.qualify(unit, fragmentTag); }
+		string headerName = message.get("header-name").isString() ? message.get("header-name").asString() : "";
+		string ownHeader = message.get("own-header").isString() ? message.get("own-header").asString() : "";
+		Vector<string> depHeaders = [];
+		ModuleUnitRecord.stringsFrom(message.get("dep-headers"), depHeaders);
+		Vector<string> pkgHeaders = [];
+		ModuleUnitRecord.stringsFrom(message.get("pkg-headers"), pkgHeaders);
+		Vector<string> emptyGroupsList = [];
+		ModuleUnitRecord.stringsFrom(message.get("empty-groups"), emptyGroupsList);
+		Map<string, bool> emptyGroups = {};
+		for eg in emptyGroupsList { emptyGroups.put(eg, true); }
+		string headerText = "";
+		bool headerPure = false;
+		Vector<Map<string, bool>>? headerProvided = null;
+		if (self.extractedHeaders.has(group)) {
+			ModularExtractedHeader ext = self.extractedHeaders.get(group);
+			headerProvided = ext.provided;
+			headerPure = ext.isPure;
+			if (!headerName.isEmpty() && !ext.isEmpty) {
+				headerText = self.headerIndex.emitHeader(ext.module, headerName, depHeaders, ext.exported);
+			}
+		}
 		bool kept = false;
 		Vector<string> exports = [];
 		bool definesEntry = false;
@@ -4244,29 +5815,76 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			if (declaration.kind == IR_PREPROCESSOR_INCLUDE && declaration.header.endsWith(".c")) { kept = true; }
 		}
 		exports.sort();
+		string baseGroup = message.get("base").isString() ? message.get("base").asString() : group;
+		Vector<string> roots = [];
+		if (kept && !self.headerIndex.stdlibGroups.has(baseGroup)) { roots = ModuleUnitCompiler.moduleRoots(unit); }
 		string text = "";
-		if (kept) {
-			if (isFragment) {
-				text = self.compiler.emitter().emitFragment(unit, self.shared.providedNames(), self.shared.sharedIncludes()).encode();
-			} else {
+		bool usesProgramHeader = false;
+		if (isFragment) {
+			if (kept) {
+				Vector<Map<string, bool>> provSets = [];
+				if (headerProvided != null) { provSets = headerProvided; }
+				else { provSets = ModularHeaderIndex.importedDeclarations(unit); }
+				Map<string, bool> skipIncludes = {};
+				for hdr in ModularHeaderIndex.standardIncludeList() { skipIncludes.put("1:" + hdr, true); }
+				for d in self.headerIndex.userDirectives {
+					if (d.kind == IR_PREPROCESSOR_INCLUDE) { skipIncludes.put(ModularHeaderIndex.directiveKey(d), true); }
+				}
+				for inc in self.headerIndex.nativeIncludes { skipIncludes.put("0:" + inc.header, true); }
+				FragmentPayload payload = self.compiler.emitter().emitFragment(unit, provSets, skipIncludes, true);
+				/* Shard assembly sees the cached C sections, not the typed receiver. */
+				for sym in unit.requiredInstanceLayouts.keys() {
+					if (self.headerIndex.instHeaderByClass.has(sym)) {
+						payload.extraIncludes.push("0:" + self.headerIndex.instHeaderByClass.get(sym));
+					} else if (self.headerIndex.classAndInterfaceOwner.has(sym)) {
+						string layoutGroup = self.headerIndex.classAndInterfaceOwner.get(sym);
+						if (!layoutGroup.isEmpty() && !emptyGroups.has(layoutGroup)) {
+							payload.extraIncludes.push("0:" + self.headerIndex.groupHeaders.get(layoutGroup));
+						}
+					}
+				}
+				text = payload.encode();
+			}
+			pkgHeaders = [];
+		} else {
+			if (kept) {
 				self.compiler.prepareDebugPaths(unit, group);
-				text = self.shared.emitModuleUnitTrimmed(unit, self.compiler.emitter());
+				Vector<string> noInst = [];
+				ModularUnitEmission emitted = self.headerIndex.emitModularUnit(unit, baseGroup, ownHeader, depHeaders, pkgHeaders, emptyGroups, headerProvided, false, noInst, null, "", self.compiler.emitter());
+				text = emitted.text;
+				usesProgramHeader = emitted.usesProgramHeader;
+			} else {
+				pkgHeaders = [];
 			}
 		}
 		CycleReturnBoundaryLowerer boundaries = CycleReturnBoundaryLowerer();
 		bool releasesCyclable = boundaries.releasesCyclableValues(unit);
-		Vector<string> declRoots = self.declarationRoots.get(group);
-		string declDigest = self.shared.dependencyDigest(declRoots);
 		string textDigest = BtrccFastDigest.digest(text);
 		string linkPlanFragment = isFragment ? "" : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept, textDigest);
 		Map<string, bool> files = {};
 		if (self.consulted.has(group)) { for file in self.consulted.get(group).keys() { files.put(file, true); } }
 		Vector<string> sources = files.keys();
 		sources.sort();
-		bool storedInWorker = false;
 		IBtrccArtifactCache? store = self.compiler.artifactStore();
+		string headerDigest = "";
+		string headerKey = "";
+		bool headerStored = false;
+		string headerRevision = "";
+		string unitRevision = "";
+		if (!headerName.isEmpty() && !headerText.isEmpty()) {
+			if (store != null && hosted.length == 0) {
+				ModuleHeaderRef storedRef = ModularHeaderIndex.storeHeaderBlob(store, headerName, headerText, headerPure);
+				headerDigest = storedRef.digest;
+				headerKey = storedRef.key;
+				headerRevision = storedRef.writtenRevision;
+				headerStored = true;
+			} else {
+				headerDigest = BtrccFastDigest.digest(headerText);
+				headerKey = ModuleUnitInterfaces.cacheKey(ModularHeaderIndex.headerBlobKind(), headerName, headerDigest);
+			}
+		}
+		bool storedInWorker = false;
 		string cacheKey = message.get("key").isString() ? message.get("key").asString() : "";
-		string baseGroup = message.get("base").isString() ? message.get("base").asString() : group;
 		Vector<string> keptInstancesList = [];
 		bool hasKeptInstances = ModuleUnitRecord.stringsFrom(message.get("kept-instances"), keptInstancesList);
 		bool droppedKept = false;
@@ -4282,6 +5900,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			rec.textDigest = textDigest;
 			rec.kept = kept;
 			rec.exports = exports;
+			rec.declarationRoots = roots;
 			ErrorUnitInputs errIn = self.errorInputsByGroup.get(group);
 			rec.hasRaise = errIn.hasRaise;
 			rec.effectClauses = errIn.clauses;
@@ -4305,14 +5924,18 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 				string fg = self.compiler.groupOfFileLookup(file);
 				if (!fg.isEmpty() && fg != baseGroup && allSources.has(fg)) { rec.consultedSources.put(fg, allSources.get(fg)); }
 			}
-			rec.declarationRoots = declRoots;
-			rec.declarationDigest = declDigest;
-			rec.declarationTable = self.shared.tableDigest();
+			rec.declarationTable = self.headerIndex.groupPrologueDigest(baseGroup);
+			if (!headerName.isEmpty() && !headerText.isEmpty()) {
+				rec.headers.push(ModuleHeaderRef(headerName, headerDigest, headerKey, headerPure));
+			}
+			rec.pkgHeaders = pkgHeaders;
+			rec.usesProgramHeader = usesProgramHeader;
 			string recordText = proofsOk ? rec.toText() : "";
 			if (!recordText.isEmpty()) {
 				BtrccModuleUnitPayload stored = BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment);
 				stored.textDigest = textDigest;
 				store.storeModuleUnit(cacheKey, stored);
+				unitRevision = stored.writtenRevision;
 				storedInWorker = true;
 			}
 		}
@@ -4320,6 +5943,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		header.set("kept", JSONValue.makeBool(kept));
 		header.set("stored", JSONValue.makeBool(storedInWorker));
 		header.set("helpers", ModuleUnitRecord.stringsJson(helpers));
+		header.set("module-roots", ModuleUnitRecord.stringsJson(roots));
 		JSONValue invalid = JSONValue.makeObject();
 		for name in dropped.keys() { invalid.set(name, JSONValue.makeString(dropped.get(name))); }
 		header.set("dropped", invalid);
@@ -4328,17 +5952,24 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		header.set("releases", JSONValue.makeBool(releasesCyclable));
 		header.set("entry", JSONValue.makeBool(definesEntry));
 		header.set("sources", ModuleUnitRecord.stringsJson(sources));
+		if (Platform.pid() != self.ownerProcess) {
+			if (!unitRevision.isEmpty()) { header.set("unit-revision", JSONValue.makeString(unitRevision)); }
+			if (!headerRevision.isEmpty()) { header.set("header-revision", JSONValue.makeString(headerRevision)); }
+		}
+		header.set("header-pure", JSONValue.makeBool(headerPure));
+		header.set("header-stored", JSONValue.makeBool(headerStored));
+		header.set("header-digest", JSONValue.makeString(headerDigest));
+		header.set("pkg-headers", ModuleUnitRecord.stringsJson(pkgHeaders));
+		header.set("uses-program-header", JSONValue.makeBool(usesProgramHeader));
 		if (!storedInWorker) {
 			JSONValue reads = JSONValue.makeObject();
 			for atom in effectReads.keys() { reads.set(atom, JSONValue.makeBool(effectReads.get(atom))); }
 			header.set("effect-reads", reads);
 			header.set("exports", ModuleUnitRecord.stringsJson(exports));
-			header.set("declarationRoots", ModuleUnitRecord.stringsJson(declRoots));
-			header.set("declarationDigest", JSONValue.makeString(declDigest));
 			header.set("linkPlanFragment", JSONValue.makeString(linkPlanFragment));
 		}
 		string rendered = header.stringify();
-		return Strings.fromInt(rendered.length) + "\n" + rendered + text;
+		return Strings.fromInt(rendered.length) + "\t" + Strings.fromInt(headerText.length) + "\n" + rendered + headerText + text;
 	}
 }
 
@@ -4819,14 +6450,23 @@ class ValidationRecordCodec {
 class GroupLineNumbers implements IAstLineMap {
 	private Vector<int> lines = [];
 	private Map<string, GroupLineNumbers> groups = {};
+	private string currentGroup = "";
+	private Vector<int>? currentLines = null;
 
 	public GroupLineNumbers() {}
 
 	public void append(string group) {
-		if (!self.groups.has(group)) { self.groups.put(group, GroupLineNumbers()); }
-		var inverse = self.groups.get(group);
-		inverse.lines.push(self.lines.length + 1);
-		self.lines.push(inverse.lines.length);
+		/* An include may interrupt a group. Resume its existing inverse map
+		 * when that happens and hash the path only when the group changes. */
+		Vector<int>? inverse = self.currentLines;
+		if (inverse == null || group != self.currentGroup) {
+			if (!self.groups.has(group)) { self.groups.put(group, GroupLineNumbers()); }
+			inverse = self.groups.get(group).lines;
+			self.currentGroup = group;
+			self.currentLines = inverse;
+		}
+		inverse.push(self.lines.length + 1);
+		self.lines.push(inverse.length);
 	}
 
 	public GroupLineNumbers merged(string group) {
@@ -4952,12 +6592,7 @@ class ModuleUnitInterfaces {
 		}
 		Map<string, Vector<Node>> renderedDeclarations = {};
 		self.digest = self.programInterface(program, nativeIdentity, renderedDeclarations, summaryBuild, captureFiles);
-		Map<string, string> stdlibSelected = {};
-		for name in self.groupDigests.keys() {
-			if (!name.startsWith("group:")) { stdlibSelected.put(name, self.groupDigests.get(name)); }
-		}
-		Map<string, string> noNatives = {};
-		self.stdlibScopedDigest = ModuleUnitInterfaces.compose(stdlibSelected, ModuleUnitInterfaces.composeNatives(noNatives, self.unownedNativesDigest), self.othersDigest);
+		self.stdlibScopedDigest = ModuleUnitInterfaces.scopedInterface({}, self.groupDigests, self.groupNativeDigests, self.unownedNativesDigest, self.othersDigest);
 		Map<string, Map<string, bool>> outgoing = {};
 		for group in groups.names() { Map<string, bool> empty = {}; outgoing.put(group, empty); }
 		for file in resolved.dependencies.sourceIdentities() {
@@ -4978,15 +6613,7 @@ class ModuleUnitInterfaces {
 				}
 			}
 			self.reachedGroups.put(group, reached);
-			Map<string, string> selected = {};
-			for name in self.groupDigests.keys() {
-				if (!name.startsWith("group:") || reached.has(name.substring(6, name.length - 6))) { selected.put(name, self.groupDigests.get(name)); }
-			}
-			Map<string, string> selectedNatives = {};
-			for owner in reached.keys() {
-				if (self.groupNativeDigests.has(owner)) { selectedNatives.put(owner, self.groupNativeDigests.get(owner)); }
-			}
-			self.scopedDigests.put(group, ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(selectedNatives, self.unownedNativesDigest), self.othersDigest));
+			self.scopedDigests.put(group, ModuleUnitInterfaces.scopedInterface(reached, self.groupDigests, self.groupNativeDigests, self.unownedNativesDigest, self.othersDigest));
 		}
 		if (store != null && numbers != null) {
 			for group in renderedDeclarations.keys() {
@@ -4999,6 +6626,32 @@ class ModuleUnitInterfaces {
 			if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(f"group-interfaces-encoded:{self.pendingIndexes.length},reused:{self.interfaceHashes.length}"); }
 		}
 		if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(ModuleUnitInterfaces.closureSizes(self.reachedGroups, groups, resolved.dependencies.sourceIdentities())); }
+	}
+
+	/// Shares pre-analysis inputs with unit lowering and generation capture.
+	public void configureInput(ModuleUnitProgram input) {
+		input.interfaceDigest = self.digest;
+		input.scopedInterfaces = self.scopedDigests;
+		input.interfaceHeaders = self.groupHeaders;
+		input.reachedGroups = self.reachedGroups;
+		input.knownSourceDigests = self.groupSourceDigests;
+		input.interfaceDigests = self.groupDigests;
+		input.nativeDigests = self.groupNativeDigests;
+		input.unownedNativesDigest = self.unownedNativesDigest;
+		input.othersDigest = self.othersDigest;
+	}
+
+	/// Combines the declarations visible to a group's import closure.
+	class string scopedInterface(Map<string, bool> dependencies, Map<string, string> interfaceDigests, Map<string, string> nativeDigests, string unownedNativesDigest, string othersDigest) {
+		Map<string, string> selected = {};
+		Map<string, string> natives = {};
+		if (interfaceDigests.has("<stdlib>")) { selected.put("<stdlib>", interfaceDigests.get("<stdlib>")); }
+		for owner in dependencies.keys() {
+			string name = "group:" + owner;
+			if (interfaceDigests.has(name)) { selected.put(name, interfaceDigests.get(name)); }
+			if (nativeDigests.has(owner)) { natives.put(owner, nativeDigests.get(owner)); }
+		}
+		return ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(natives, unownedNativesDigest), othersDigest);
 	}
 
 	/* The timing note on dependency closures: per group, how many groups and
@@ -5229,6 +6882,9 @@ class ModuleUnitInterfaces {
 				string owner = self.nativeOwnerOfDecl.get(key);
 				if (!ownerDeclShapes.has(owner)) { ownerDeclShapes.put(owner, StringBuilder()); }
 				ownerDeclShapes.get(owner).append(Strings.fromInt((int)declaration.kind) + ":" + declaration.name + "\n");
+				/* Sibling bindings can change the merged methods without changing
+				 * this owner's own inputs or the name of the native class. */
+				if (declaration.kind == NK_CLASS_DECL) { ownerDeclShapes.get(owner).append(BtrccFastDigest.digest(renderer.render(declaration)) + "\n"); }
 			}
 		}
 		Map<string, string> ownerNativeCacheKeys = {};
@@ -5368,6 +7024,18 @@ class ParallelBodyWorker implements IWorkerRequestHandler {
 	}
 }
 
+/* Stable descending cost order for dispatch, with a separate source-order
+ * slot for the journal the owner will replay. */
+class WeightedBodySlice {
+	public int index;
+	public int weight;
+
+	public WeightedBodySlice(int index, int weight) {
+		self.index = index;
+		self.weight = weight;
+	}
+}
+
 /* Runs semantic body-validation slices across forked workers and decodes their
  * journals back into exact AST facts for deterministic source-order replay. */
 class ParallelBodyRunner implements IParallelBodyRunner {
@@ -5433,27 +7101,20 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 			return empty;
 		}
 		IWorkerPool workers = opened;
-		Vector<int> order = [];
-		for (int i = 0; i < declIndices.length; i++) { order.push(i); }
-		for (int outer = 1; outer < order.length; outer++) {
-			int inner = outer;
-			while (inner > 0 && weights.get(order.get(inner - 1)) < weights.get(order.get(inner))) {
-				int swapped = order.get(inner - 1);
-				order.set(inner - 1, order.get(inner));
-				order.set(inner, swapped);
-				inner = inner - 1;
-			}
-		}
+		Vector<WeightedBodySlice> order = [];
+		for (int i = 0; i < declIndices.length; i++) { order.push(WeightedBodySlice(i, weights.get(i))); }
+		order.sortBy((WeightedBodySlice left, WeightedBodySlice right) => left.weight > right.weight);
 		Vector<string> replies = [];
 		for (int i = 0; i < declIndices.length; i++) { replies.push(""); }
 		Vector<int> serving = [];
-		for (int worker = 0; worker < workers.size(); worker++) { serving.push(-1); }
+		for (int slot = 0; slot < workers.size(); slot++) { serving.push(-1); }
+		/* Fill the pool once, then feed only the worker that replied. */
+		int worker = 0;
 		int nextTask = 0;
 		int done = 0;
 		while (done < order.length) {
-			for (int worker = 0; worker < workers.size(); worker++) {
-				if (serving.get(worker) >= 0 || nextTask >= order.length) { continue; }
-				int idx = order.get(nextTask);
+			if (nextTask < order.length) {
+				int idx = order.get(nextTask).index;
 				nextTask = nextTask + 1;
 				serving.set(worker, idx);
 				string payload = Strings.fromInt(declIndices.get(idx)) + "\t" + Strings.fromInt(memberStarts.get(idx)) + "\t" + Strings.fromInt(memberEnds.get(idx));
@@ -5462,6 +7123,7 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 					workers.terminate();
 					return empty;
 				}
+				if (nextTask < workers.size() && nextTask < order.length) { worker++; continue; }
 			}
 			WorkerReply reply = workers.awaitReply();
 			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
@@ -5469,9 +7131,8 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 				workers.terminate();
 				return empty;
 			}
-			int idx = serving.get(reply.worker);
-			replies.set(idx, reply.payload);
-			serving.set(reply.worker, -1);
+			worker = reply.worker;
+			replies.set(serving.get(worker), reply.payload);
 			done = done + 1;
 		}
 		if (!workers.close()) {
@@ -5521,12 +7182,13 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		Vector<string> replies = [];
 		for (int i = 0; i < count; i++) { replies.push(""); }
 		Vector<int> serving = [];
-		for (int worker = 0; worker < workers.size(); worker++) { serving.push(-1); }
+		for (int slot = 0; slot < workers.size(); slot++) { serving.push(-1); }
+		/* Fill the pool once, then feed only the worker that replied. */
+		int worker = 0;
 		int nextTask = 0;
 		int done = 0;
 		while (done < count) {
-			for (int worker = 0; worker < workers.size(); worker++) {
-				if (serving.get(worker) >= 0 || nextTask >= count) { continue; }
+			if (nextTask < count) {
 				int idx = nextTask;
 				nextTask = nextTask + 1;
 				serving.set(worker, idx);
@@ -5534,15 +7196,15 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 					workers.terminate();
 					return false;
 				}
+				if (nextTask < workers.size() && nextTask < count) { worker++; continue; }
 			}
 			WorkerReply reply = workers.awaitReply();
 			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY) {
 				workers.terminate();
 				return false;
 			}
-			int idx = serving.get(reply.worker);
-			replies.set(idx, reply.payload);
-			serving.set(reply.worker, -1);
+			worker = reply.worker;
+			replies.set(serving.get(worker), reply.payload);
 			done = done + 1;
 		}
 		if (!workers.close()) { return false; }

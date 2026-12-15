@@ -462,7 +462,6 @@ void btrcXamlButtonBeginSymbol(BtrcShimControl* button, double size) {
 		}
 		if (xaml->stack == NULL || xaml->symbol == NULL || xaml->titleBlock == NULL) { return; }
 		(void)btrcRtSetInt(xaml->stack, BTRC_RT_M_StackPanel_put_Orientation, BTRC_XAML_ORIENTATION_HORIZONTAL);
-		(void)btrcRtSetDouble(xaml->stack, BTRC_RT_M_StackPanel_put_Spacing, 8.0);
 		(void)btrcRtSetInt(xaml->titleBlock, BTRC_RT_M_FrameworkElement_put_VerticalAlignment, BTRC_XAML_ALIGN_CENTER);
 		/* The title leaves the button before it joins the stack: an element
 		 * has one parent. */
@@ -472,6 +471,7 @@ void btrcXamlButtonBeginSymbol(BtrcShimControl* button, double size) {
 		(void)btrcRtSetObject(xaml->element, BTRC_RT_M_ContentControl_put_Content, xaml->stack);
 	}
 	clearChildren(xaml->symbol);
+	(void)btrcRtSetDouble(xaml->stack, BTRC_RT_M_StackPanel_put_Spacing, size > 0.0 ? 8.0 : 0.0);
 	(void)btrcRtSetDouble(xaml->symbol, BTRC_RT_M_FrameworkElement_put_Width, size);
 	(void)btrcRtSetDouble(xaml->symbol, BTRC_RT_M_FrameworkElement_put_Height, size);
 }

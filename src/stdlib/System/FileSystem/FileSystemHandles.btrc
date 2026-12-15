@@ -627,7 +627,9 @@ class FileHandle {
 	/// @see FileSystem.inspectExact
 	class FileSnapshotResult inspectExact(string path) { return FileSystemHostProvider.inspectExact(path); }
 
-	/// Opens a regular file for reading.
+	/// Opens an existing regular file for reading and optionally writing.
+	///
+	/// @param writable request write access without truncating the file
 	///
 	/// The last component must not be a symbolic link. On Unix the path is examined
 	/// before and after the open, and both looks must match what was opened.
@@ -636,11 +638,19 @@ class FileHandle {
 	/// for anything but a regular file, `FS_CHANGED` when the path changed during
 	/// the open, `FS_INVALID_ARGUMENT` for a null or empty path
 	/// @see FileSystem.openFileExact
-	class FileHandleOpen openExact(string path) {
-		NativeFileOpen opened = FileSystemHostProvider.openFileExact(path);
+	class FileHandleOpen openExact(string path, bool writable = false) {
+		NativeFileOpen opened = FileSystemHostProvider.openFileExact(path, writable);
 		if (!opened.ok()) {
 			return FileHandleOpen.Err(opened.error());
 		}
+		return FileHandleOpen.Ok(FileHandle(opened.state(), path, opened.openedSnapshot()));
+	}
+
+	/// Opens a regular file for reading and writing, creating it if absent.
+	/// Refuses final symlinks and never truncates existing contents.
+	class FileHandleOpen openOrCreateExact(string path) {
+		var opened = FileSystemHostProvider.openFileExact(path, true, true);
+		if (!opened.ok()) { return FileHandleOpen.Err(opened.error()); }
 		return FileHandleOpen.Ok(FileHandle(opened.state(), path, opened.openedSnapshot()));
 	}
 
@@ -686,6 +696,178 @@ class FileHandle {
 		return FileSystemHostProvider.readFileAt(self._state, self._path, offset, maximumBytes);
 	}
 
+	/// Writes all bytes at the given position without resolving the path.
+	/// Returns null on success. An error can follow a partial write.
+	public FileSystemError? writeAt(long long offset, Bytes data) {
+		if (!self.isOpen()) { return FileSystemError.closed("write file", self._path); }
+		if (offset < 0LL || data == null || offset > 9223372036854775807LL - (long long)data.length) { return FileSystemError.invalid("write file", self._path); }
+		return FileSystemHostProvider.writeFileAt(self._state, self._path, offset, data);
+	}
+
+	/// Changes the length in bytes through the writable handle.
+	/// Returns null on success or the error.
+	public FileSystemError? resize(long long size) {
+		if (!self.isOpen()) { return FileSystemError.closed("resize file", self._path); }
+		if (size < 0LL) { return FileSystemError.invalid("resize file", self._path); }
+		return FileSystemHostProvider.resizeFile(self._state, self._path, size);
+	}
+
+	/// Resizes a writable file, requiring all newly added bytes to be holes.
+	/// Existing data below the new end is preserved. Serialize writes and size
+	/// changes through completion. A failed growth check attempts to restore
+	/// the old length. Discard the result on error even if the length changed.
+	///
+	/// @returns null on success or an error, including `FS_UNSUPPORTED` when
+	/// the file system reports allocated space in the extension, for example
+	/// when growing from inside a partially filled block
+	/// @platform web unsupported Sparse files are unavailable.
+	public FileSystemError? resizeSparse(long long size) {
+		if (!self.isOpen()) { return FileSystemError.closed("resize sparse file", self._path); }
+		if (size < 0LL) { return FileSystemError.invalid("resize sparse file", self._path); }
+		var before = self.snapshot();
+		if (!before.ok()) { return before.error(); }
+		long long start = before.value().size();
+		var prepared = FileSystemHostProvider.prepareSparse(self._state, self._path);
+		if (prepared != null) { return prepared; }
+		var resized = self.resize(size);
+		if (resized != null || size <= start) { return resized; }
+		var hole = self.seekHole(start);
+		if (hole.ok() && hole.offset() == start) {
+			var data = self.seekData(start);
+			if (!data.ok() && data.error().kind() == FS_NOT_FOUND) { return null; }
+			if (!data.ok()) { return self.undoSparseGrowth(start, size, data.error()); }
+		}
+		if (!hole.ok() && hole.error().kind() != FS_NOT_FOUND) { return self.undoSparseGrowth(start, size, hole.error()); }
+		return self.undoSparseGrowth(start, size, FileSystemError(FS_UNSUPPORTED, "resize sparse file", self._path, 0, "file extension is not a hole"));
+	}
+
+	private FileSystemError undoSparseGrowth(long long start, long long size, FileSystemError failure) {
+		var after = self.snapshot();
+		if (!after.ok()) { return after.error(); }
+		if (after.value().size() != size) { return FileSystemError.changed("resize sparse file", self._path); }
+		var restored = self.resize(start);
+		if (restored != null) { return restored; }
+		return failure;
+	}
+
+	/// Flushes the held file to storage. Returns null on success or the error.
+	public FileSystemError? sync() {
+		if (!self.isOpen()) { return FileSystemError.closed("sync file", self._path); }
+		return FileSystemHostProvider.syncFile(self._state, self._path);
+	}
+
+	/// Reads the held file's allocation, hard link count and timestamps.
+	public FileStorageResult storage() {
+		if (!self.isOpen()) { return FileStorageResult.Err(FileSystemError.closed("inspect storage", self._path)); }
+		return FileSystemHostProvider.heldStorage(self._state, self._path);
+	}
+
+	/// Sets the last write time without changing the last access time.
+	public FileSystemError? setModifiedMilliseconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set file time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state, self._path, value, false);
+	}
+
+	/// Sets the last access time without changing the last write time.
+	public FileSystemError? setAccessedSeconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set file time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state, self._path, value, true);
+	}
+
+	/// Reads an extended attribute from the held object, including a zero-length value.
+	/// Windows stores these in a private extended attribute namespace with
+	/// names of up to 125 UTF-8 bytes. The volume must support extended attributes.
+	///
+	/// @param maximumBytes cap on the allocation, defaulting to the capacity of Bytes
+	/// @returns the value, or a failure such as `FS_NOT_FOUND`, `FS_RESOURCE_EXHAUSTED`
+	/// for a value over the cap, or `FS_UNSUPPORTED` on a host without attributes
+	public FileReadResult attribute(string name, int maximumBytes = 2147483646) {
+		if (!self.isOpen()) { return FileReadResult.Failed(FileSystemError.closed("read attribute", self._path)); }
+		return FileSystemHostProvider.readHeldAttribute(self._state, self._path, name, maximumBytes);
+	}
+
+	/// Creates or replaces a binary extended attribute on the held object.
+	///
+	/// @returns null on success or the error
+	public FileSystemError? setAttribute(string name, Bytes value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set attribute", self._path); }
+		return FileSystemHostProvider.setHeldAttribute(self._state, self._path, name, value);
+	}
+
+	/// Removes an extended attribute from the held object.
+	///
+	/// @returns null on success or the error, including `FS_NOT_FOUND` for an absent name
+	public FileSystemError? removeAttribute(string name) {
+		if (!self.isOpen()) { return FileSystemError.closed("remove attribute", self._path); }
+		return FileSystemHostProvider.removeHeldAttribute(self._state, self._path, name);
+	}
+
+	/// Finds the first hole at or after a byte offset, including the implicit hole at EOF.
+	///
+	/// @returns the offset, `FS_NOT_FOUND` at or past EOF, or `FS_UNSUPPORTED`
+	/// if the file system cannot inspect extents
+	public FileExtentResult seekHole(long long offset) { return self.seekExtent(offset, true); }
+
+	/// Finds the first data at or after a byte offset.
+	///
+	/// @returns the offset, `FS_NOT_FOUND` if no data remains, or `FS_UNSUPPORTED`
+	/// if the file system cannot inspect extents
+	public FileExtentResult seekData(long long offset) { return self.seekExtent(offset, false); }
+
+	private FileExtentResult seekExtent(long long offset, bool hole) {
+		if (!self.isOpen()) { return FileExtentResult.Err(FileSystemError.closed("seek extent", self._path)); }
+		return FileSystemHostProvider.seekHeldExtent(self._state, self._path, offset, hole);
+	}
+
+	/// Releases storage for a range of a writable file, preserving its length.
+	/// File systems can require alignment or zero the partial blocks at either end.
+	///
+	/// @returns null on success or the error, including `FS_UNSUPPORTED`
+	public FileSystemError? punchHole(long long offset, long long length) {
+		if (!self.isOpen()) { return FileSystemError.closed("punch hole", self._path); }
+		return FileSystemHostProvider.punchHeldHole(self._state, self._path, offset, length);
+	}
+
+	/// Replaces this writable file's contents with a copy-on-write clone of the held source.
+	/// Neither name is looked up. There is no fallback to copying bytes.
+	///
+	/// @returns null on success, `FS_INVALID_ARGUMENT` for the same file, or an error
+	/// such as `FS_UNSUPPORTED` when the file system cannot clone between handles
+	public FileSystemError? cloneFrom(FileHandle source) {
+		if (!self.isOpen()) { return FileSystemError.closed("clone file", self._path); }
+		if (source == null) { return FileSystemError.invalid("clone file", self._path); }
+		if (!source.isOpen()) { return FileSystemError.closed("clone source", source._path); }
+		if (self._openedSnapshot.sameObject(source._openedSnapshot)) { return FileSystemError.invalid("clone file", self._path); }
+		return FileSystemHostProvider.cloneFile(self._state.unixDescriptor(), self._path, source._state.unixDescriptor());
+	}
+
+	/// Tries once to share a reader lease. A competing exclusive lease
+	/// reports FS_RESOURCE_EXHAUSTED without waiting.
+	public FileSystemError? trySharedLease() {
+		if (!self.isOpen()) { return FileSystemError.closed("lock file", self._path); }
+		return FileSystemHostProvider.lockFile(self._state, self._path, true, true);
+	}
+
+	/// Tries once to acquire an exclusive advisory lock on the held file.
+	/// Other users must take the same lock. This does not prevent an ordinary open.
+	///
+	/// @returns null on success, `FS_RESOURCE_EXHAUSTED` when busy, or the error
+	public FileSystemError? tryExclusiveLease() {
+		if (!self.isOpen()) { return FileSystemError.closed("lock file", self._path); }
+		return FileSystemHostProvider.lockFile(self._state, self._path, true);
+	}
+
+	/// Releases the advisory lock acquired through this handle. Closing also releases it.
+	///
+	/// @returns null on success or the error
+	public FileSystemError? releaseExclusiveLease() { return self.releaseLease(); }
+
+	/// Releases a shared or exclusive lease. Closing also releases it.
+	public FileSystemError? releaseLease() {
+		if (!self.isOpen()) { return FileSystemError.closed("unlock file", self._path); }
+		return FileSystemHostProvider.lockFile(self._state, self._path, false);
+	}
+
 	/// Closes the handle.
 	///
 	/// @returns `FS_CLOSED_NOW`, `FS_ALREADY_CLOSED` on a later call, or the error
@@ -699,6 +881,52 @@ class FileHandle {
 	}
 
 	public void __del__() { self.close(); }
+}
+
+/// Operations on descriptors owned by a Unix file provider.
+///
+/// Each call borrows its descriptors for that call alone, without opening a
+/// path, duplicating a descriptor, or closing it. Keep them open and serialize
+/// access to the file position for the duration of the call. Windows and Web
+/// report `FS_UNSUPPORTED`. Applications that own a `FileHandle` can use its
+/// methods directly.
+class UnixFileDescriptors {
+	/// Tries a shared advisory lease without waiting. Other readers can hold
+	/// the same lease. An exclusive lease on a separate open conflicts.
+	/// The caller keeps ownership. Closing the last descriptor for this open
+	/// file description releases the lease, even after a rename.
+	///
+	/// @returns null on success, FS_RESOURCE_EXHAUSTED when busy, or the error
+	/// @see FileHandle.tryExclusiveLease
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemHostProvider.trySharedLease(descriptor); }
+
+	/// Reads a binary attribute from a held file or directory.
+	/// @see FileHandle.attribute
+	class FileReadResult attribute(int descriptor, string name, int maximumBytes = 2147483646) { return FileSystemHostProvider.readAttribute(descriptor, "", name, maximumBytes); }
+
+	/// Creates or replaces a binary attribute on a held file or directory.
+	/// @see FileHandle.setAttribute
+	class FileSystemError? setAttribute(int descriptor, string name, Bytes value) { return FileSystemHostProvider.setAttribute(descriptor, "", name, value); }
+
+	/// Removes a binary attribute from a held file or directory.
+	/// @see FileHandle.removeAttribute
+	class FileSystemError? removeAttribute(int descriptor, string name) { return FileSystemHostProvider.removeAttribute(descriptor, "", name); }
+
+	/// Finds a hole without consuming the caller's file position.
+	/// @see FileHandle.seekHole
+	class FileExtentResult seekHole(int descriptor, long long offset) { return FileSystemHostProvider.seekExtent(descriptor, "", offset, true); }
+
+	/// Finds data without consuming the caller's file position.
+	/// @see FileHandle.seekData
+	class FileExtentResult seekData(int descriptor, long long offset) { return FileSystemHostProvider.seekExtent(descriptor, "", offset, false); }
+
+	/// Releases storage without changing file length.
+	/// @see FileHandle.punchHole
+	class FileSystemError? punchHole(int descriptor, long long offset, long long length) { return FileSystemHostProvider.punchHole(descriptor, "", offset, length); }
+
+	/// Clones the source into a writable destination without resolving either name.
+	/// @see FileHandle.cloneFrom
+	class FileSystemError? clone(int destination, int source) { return FileSystemHostProvider.cloneFile(destination, "", source); }
 }
 
 /// The check that an open entry is still the version it was when opened.
@@ -956,6 +1184,8 @@ class DirectoryHandle {
 
 	/// Opens a directory for listing.
 	///
+	/// @param writable request access to write directory metadata on Windows
+	///
 	/// The last component must not be a symbolic link. On Unix the path is examined
 	/// before and after the open, and both looks must match what was opened.
 	///
@@ -963,8 +1193,8 @@ class DirectoryHandle {
 	/// for anything but a directory, `FS_CHANGED` when the path changed during the
 	/// open, `FS_INVALID_ARGUMENT` for a null or empty path
 	/// @see FileSystem.openDirectoryExact
-	class DirectoryHandleOpen openExact(string path) {
-		NativeDirOpen opened = FileSystemHostProvider.openDirectoryExact(path);
+	class DirectoryHandleOpen openExact(string path, bool writable = false) {
+		NativeDirOpen opened = FileSystemHostProvider.openDirectoryExact(path, writable);
 		if (!opened.ok()) {
 			return DirectoryHandleOpen.Err(opened.error());
 		}
@@ -996,6 +1226,42 @@ class DirectoryHandle {
 			return FileSnapshotResult.Err(FileSystemError.closed("inspect open directory", self._path));
 		}
 		return FileSystemHostProvider.snapshotDirectory(self._state, self._path);
+	}
+
+	/// Reads an extended attribute through the held directory.
+	public FileReadResult attribute(string name, int maximumBytes = 2147483646) {
+		if (!self.isOpen()) { return FileReadResult.Failed(FileSystemError.closed("read attribute", self._path)); }
+		return FileSystemHostProvider.readHeldAttribute(self._state.asFile(), self._path, name, maximumBytes);
+	}
+
+	/// Replaces an attribute on this directory, even after a rename.
+	public FileSystemError? setAttribute(string name, Bytes value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set attribute", self._path); }
+		return FileSystemHostProvider.setHeldAttribute(self._state.asFile(), self._path, name, value);
+	}
+
+	/// Removes one directory attribute.
+	public FileSystemError? removeAttribute(string name) {
+		if (!self.isOpen()) { return FileSystemError.closed("remove attribute", self._path); }
+		return FileSystemHostProvider.removeHeldAttribute(self._state.asFile(), self._path, name);
+	}
+
+	/// Reads the held directory's allocation, hard link count and timestamps.
+	public FileStorageResult storage() {
+		if (!self.isOpen()) { return FileStorageResult.Err(FileSystemError.closed("inspect storage", self._path)); }
+		return FileSystemHostProvider.heldStorage(self._state.asFile(), self._path);
+	}
+
+	/// Sets the directory's last write time without changing its access time.
+	public FileSystemError? setModifiedMilliseconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set directory time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state.asFile(), self._path, value, false);
+	}
+
+	/// Sets the directory's last access time without changing its write time.
+	public FileSystemError? setAccessedSeconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set directory time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state.asFile(), self._path, value, true);
 	}
 
 	/// Reads the next entry and takes a snapshot of it that does not follow links.

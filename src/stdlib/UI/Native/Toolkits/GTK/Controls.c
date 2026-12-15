@@ -454,7 +454,7 @@ void btrcShimButtonBeginSymbol(BtrcShimControl* button, double size) {
 	g_array_set_size(button->shapes, 0);
 	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(button->symbol), side);
 	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(button->symbol), side);
-	gtk_widget_set_visible(button->symbol, TRUE);
+	gtk_widget_set_visible(button->symbol, side > 0);
 	gtk_widget_queue_draw(button->symbol);
 }
 

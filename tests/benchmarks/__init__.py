@@ -11,11 +11,14 @@ machine and in CI. A platform without a baseline passes unless ``--strict``,
 which CI passes. CI's linux-x86_64 baseline is recorded from the bench job's
 own ``results.json`` artifacts with ``baseline --results``, given once per run,
 oldest first: timings and peaks are then the runs' median, and sizes, lines and
-parity those of the newest. CI checks with ``--timings relative``: the hosted
-runners are a pool of unlike machines, but a slow one is slow at everything, so
-each run's timings are divided by its machine factor (the median of their ratios
-to the baseline) before they are compared, with 50% of slack. ``--timings
-report`` only lists timings past their slack. On Linux a peak is a maximum
+parity those of the newest. CI uses ``--timings relative`` to account for
+differences in runner speed. It takes the median ratio to baseline within
+each of three groups (reference compilation, C compilation and program
+execution), then uses the median of those three as the machine factor. If
+any group is missing, the factor is the median of all comparable timing
+ratios. CI divides every eligible timing, including btrcc's, by that factor
+before checking it against the baseline with 50% slack. ``--timings report``
+only lists timings past their slack. On Linux a peak is a maximum
 resident set, and one below the measuring interpreter's own (about 13 MiB)
 reads as that floor.
 

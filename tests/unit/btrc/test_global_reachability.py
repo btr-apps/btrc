@@ -27,6 +27,28 @@ GLOBAL_ONLY_MODULE_SOURCE = """
     int globalOnlyState = 41;
 """
 
+SHADOWED_GLOBAL_SOURCE = """
+    const int WIDTH = 8;
+    const int HEIGHT = 6;
+    int offset = 1;
+
+    int count(int WIDTH) {
+        int xs[WIDTH + 1];
+        return (int)(sizeof(xs) / sizeof(int));
+    }
+    int main() {
+        extern int offset;
+        int WIDTH = 2;
+        var length = () => count(WIDTH);
+        int n = length();
+        if (n > 0) {
+            int HEIGHT = HEIGHT + offset;
+            n += HEIGHT;
+        }
+        return n == 10 && HEIGHT == 6 ? 0 : 1;
+    }
+"""
+
 LIVE_GLOBAL_SOURCE = """
     #define READ_MACRO_STATE() (macroState)
 
@@ -78,6 +100,22 @@ def _strict_compile(source: Path, output: Path, c_compiler: str) -> None:
         timeout=60,
     )
     assert build.returncode == 0, build.stderr
+
+
+@requires_host_c_compiler
+@pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda path: Path(path).name)
+def test_shadowed_globals_keep_only_file_scope_reads(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+    c_compiler: str,
+) -> None:
+    actual, reference = _compile_pair(semantic_btrcc, tmp_path, SHADOWED_GLOBAL_SOURCE)
+    assert actual.read_bytes() == reference.read_bytes()
+    emitted = actual.read_text()
+    assert "static const int WIDTH" not in emitted
+    assert "static const int HEIGHT" in emitted
+    assert "extern int offset;" in emitted
+    strict_compile_and_run(actual, tmp_path / "shadowed-globals", c_compiler)
 
 
 @requires_host_c_compiler

@@ -5,6 +5,34 @@
   "description": "The acceptance Mac (the owner's M1 Max): `make test` inside `nix develop`. Hosted CI runners use macos-hosted.json instead. The Mac's `make test` inside `nix develop`, classified from the 1cadaf4 record (172 skips) on 2026-09-30. naga has no rule: the dev shell provides it from stage2/nix (e74a3cc), so a naga skip is unexpected again. lldb has no rule either: the debug adapter resolves Apple's lldb without the shell's DEVELOPER_DIR and SDKROOT (stage2/lldbenv), so on a developer-mode Mac a DAP session skip is unexpected; only developer mode being off is expected. pugixml, sqlite3 and the native compiler provider have no rule since stage4/tools-ci (88a5c36) gave the Darwin dev shells pugixml, sqlite.dev and BTRC_NATIVE_PROVIDER_CC/CXX: macOS run 36934014516 ran every C++ owner, SQLite, compiler-context, receipt and consumer case, so their skips are unexpected again.",
   "rules": [
     {
+      "id": "digest-reader-linux-x64",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "nodes": [
+        "*::test_digest_*linux-x64*"
+      ],
+      "reason": "^linux-x64 needs a header reader configured for x86_64-unknown-linux-gnu$",
+      "category": "platform",
+      "covered_by": [
+        "linux-devcontainer"
+      ],
+      "note": "The linux-x64 SHA provider uses its target's instruction headers. This host has a different native reader."
+    },
+    {
+      "id": "digest-reader-windows-x64",
+      "files": [
+        "tests/unit/btrc/test_native_digest.py"
+      ],
+      "nodes": [
+        "*::test_digest_*windows-x64*"
+      ],
+      "reason": "^windows-x64 needs a header reader configured for x86_64-w64-windows-gnu$",
+      "category": "platform",
+      "covered_by": [],
+      "note": "The windows-x64 SHA provider uses its target's instruction headers. This host has a different native reader."
+    },
+    {
       "id": "realtime-glibc-count",
       "files": [
         "tests/unit/python/test_native_realtime_pool.py"
@@ -448,7 +476,7 @@
       "files": [
         "tests/unit/python/test_native_ui_conformance.py"
       ],
-      "reason": "^(requires Linux: the GUI conformance suite's Linux rows|software capture before GPU selection is a Wayland provider capability)$",
+      "reason": "^requires Linux: the GUI conformance suite's Linux rows$",
       "category": "platform",
       "covered_by": [
         "linux-devcontainer"
@@ -918,8 +946,10 @@
         "tests/unit/python/test_media_dsp_parity.py",
         "tests/unit/python/test_native_ui_material_web.py",
         "tests/unit/python/test_native_ui_theme_appearance_web.py",
+        "tests/unit/python/test_native_ui_web_sineater.py",
         "tests/unit/python/test_ui_surface_web.py",
         "tests/unit/python/test_ui_web_accessibility.py",
+        "tests/unit/python/test_ui_web_composites.py",
         "tests/unit/python/test_ui_web_views.py"
       ],
       "nodes": [
@@ -928,8 +958,10 @@
         "tests/unit/python/test_media_dsp_parity.py::test_media_dsp_compiles_for_web_wasm32",
         "tests/unit/python/test_native_ui_material_web.py::test_a_backdrop_filter_material_shows_through_a_premultiplied_canvas",
         "tests/unit/python/test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[[]*]",
+        "tests/unit/python/test_native_ui_web_sineater.py::test_web_dom_menu_keyboard",
         "tests/unit/python/test_ui_surface_web.py::*",
         "tests/unit/python/test_ui_web_accessibility.py::*",
+        "tests/unit/python/test_ui_web_composites.py::test_web_composite_views_from_btrc_take_a_persons_input[[]*]",
         "tests/unit/python/test_ui_web_views.py::test_web_views_are_semantic_html_a_person_can_use"
       ],
       "reason": "^(?:a live Web run needs emcc with a built sysroot \\(EM_CACHE\\) and Chrome \\(BTRC_CHROME\\)|an Emscripten compile needs emcc with a built sysroot \\(EM_CACHE\\))$",

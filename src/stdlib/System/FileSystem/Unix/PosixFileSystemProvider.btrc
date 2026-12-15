@@ -11,6 +11,9 @@ import Library.System.Platform;
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#if !defined(BTRC_PLATFORM_WEB)
+#include <sys/statvfs.h>
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -304,8 +307,11 @@ class NativeAppDirResolve {
 
 class NativeFileState {
 	public int descriptor;
+	public bool leaseHeld = false;
 
 	public NativeFileState(int descriptor) { self.descriptor = descriptor; }
+
+	public int unixDescriptor() { return self.descriptor; }
 
 	public bool isOpen() { return self.descriptor >= 0; }
 }
@@ -317,6 +323,8 @@ class NativeDirectoryState {
 	public bool removeStagingDirectory = false;
 
 	public NativeDirectoryState(void* directory) { self.directory = directory; }
+
+	public NativeFileState asFile() { return NativeFileState(dirfd(self.directory)); }
 
 	public int publicationSource() { return self.stagingDirectory < 0 ? dirfd(self.directory) : self.stagingDirectory; }
 
@@ -422,7 +430,7 @@ class FileSystemHostProvider {
 			kind = FS_WRONG_TYPE;
 		} else if (nativeCode == EMFILE || nativeCode == ENFILE || nativeCode == ENOMEM || nativeCode == EOVERFLOW || nativeCode == EAGAIN || nativeCode == ENOSPC || nativeCode == EFBIG) {
 			kind = FS_RESOURCE_EXHAUSTED;
-		} else if (nativeCode == ENOSYS || nativeCode == ENOTSUP) {
+		} else if (nativeCode == ENOSYS || nativeCode == ENOTSUP || nativeCode == EOPNOTSUPP) {
 			kind = FS_UNSUPPORTED;
 		}
 		return FileSystemError(kind, operation, path, nativeCode, Strings.copy(strerror(nativeCode)));
@@ -445,27 +453,31 @@ class FileSystemHostProvider {
 		return FileSnapshotResult.Ok(FileSystemHostProvider.snapshotFromStat(&status));
 	}
 
-	class NativeFileOpen openFileExact(string path) {
+	class NativeFileOpen openFileExact(string path, bool writable = false, bool create = false) {
 		if (path == null || path.isEmpty()) {
 			return NativeFileOpen.Err(FileSystemError.invalid("open file", path));
 		}
 		struct stat before;
 		errno = 0;
+		bool missing = false;
 		if (lstat(path, &before) != 0) {
 			int nativeCode = errno;
-			return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("open file", path, nativeCode));
+			if (!create || nativeCode != ENOENT) { return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("open file", path, nativeCode)); }
+			missing = true;
 		}
-		if (__btrc_posix_stat_is_link(&before) != 0) {
+		if (!missing && __btrc_posix_stat_is_link(&before) != 0) {
 			return NativeFileOpen.Err(FileSystemError.symlink("open file", path));
 		}
-		if (__btrc_posix_stat_is_reg(&before) == 0) {
+		if (!missing && __btrc_posix_stat_is_reg(&before) == 0) {
 			return NativeFileOpen.Err(FileSystemError.wrongType("open file", path));
 		}
 
 		errno = 0;
-		int descriptor = open(path, (int)O_RDONLY | (int)O_CLOEXEC | (int)O_NOFOLLOW | (int)O_NONBLOCK);
+		int flags = (writable ? (int)O_RDWR : (int)O_RDONLY) | (int)O_CLOEXEC | (int)O_NOFOLLOW | (int)O_NONBLOCK;
+		int descriptor = missing ? open(path, flags | (int)O_CREAT | (int)O_EXCL, (mode_t)0o600) : open(path, flags);
 		if (descriptor < 0) {
 			int nativeCode = errno;
+			if (missing && nativeCode == EEXIST) { return FileSystemHostProvider.openFileExact(path, writable); }
 			return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("open file", path, nativeCode));
 		}
 
@@ -481,9 +493,8 @@ class FileSystemHostProvider {
 			close(descriptor);
 			return NativeFileOpen.Err(FileSystemError.wrongType("open file", path));
 		}
-		FileSnapshot beforeSnapshot = FileSystemHostProvider.snapshotFromStat(&before);
 		FileSnapshot openedSnapshot = FileSystemHostProvider.snapshotFromStat(&opened);
-		if (!openedSnapshot.sameVersion(beforeSnapshot)) {
+		if (!missing && !openedSnapshot.sameVersion(FileSystemHostProvider.snapshotFromStat(&before))) {
 			close(descriptor);
 			return NativeFileOpen.Err(FileSystemError.changed("open file", path));
 		}
@@ -544,10 +555,205 @@ class FileSystemHostProvider {
 		return FileReadResult.Data(bytes);
 	}
 
+	class FileSystemError? writeFileAt(NativeFileState state, string path, long long offset, Bytes data) {
+		long long end = offset + (long long)data.length;
+		if ((long long)(off_t)end != end) { return FileSystemError.invalid("write file", path); }
+		int done = 0;
+		while (done < data.length) {
+			ssize_t count = pwrite(state.descriptor, data.rawPointer() + done, (size_t)(data.length - done), (off_t)(offset + (long long)done));
+			if (count < (ssize_t)0) {
+				int code = errno;
+				if (code == EINTR) { continue; }
+				return FileSystemHostProvider.errorFromNative("write file", path, code);
+			}
+			if (count == (ssize_t)0) { return FileSystemError(FS_IO, "write file", path, 0, "write made no progress"); }
+			done += (int)count;
+		}
+		return null;
+	}
+
+	class FileSystemError? prepareSparse(NativeFileState state, string path) {
+		/* ftruncate needs no enable flag. Probe the extent API first, including
+		 * the supported but empty case where no position precedes EOF. */
+		var probe = FileSystemHostProvider.seekExtent(state.descriptor, path, 0LL, true);
+		if (!probe.ok() && probe.error().kind() != FS_NOT_FOUND) { return probe.error(); }
+		return null;
+	}
+
+	class FileSystemError? resizeFile(NativeFileState state, string path, long long size) {
+		if ((long long)(off_t)size != size) { return FileSystemError.invalid("resize file", path); }
+		int result = -1;
+		do { result = ftruncate(state.descriptor, (off_t)size); } while (result != 0 && errno == EINTR);
+		if (result != 0) { return FileSystemHostProvider.errorFromNative("resize file", path, errno); }
+		return null;
+	}
+
+	class FileSystemError? syncFile(NativeFileState state, string path) {
+		if (!FileSystemHostProvider.syncDescriptor(state.descriptor)) { return FileSystemHostProvider.errorFromNative("sync file", path, errno); }
+		return null;
+	}
+
+	class FileReadResult readHeldAttribute(NativeFileState state, string path, string name, int maximumBytes) { return FileSystemHostProvider.readAttribute(state.descriptor, path, name, maximumBytes); }
+
+	class FileSystemError? setHeldAttribute(NativeFileState state, string path, string name, Bytes value) { return FileSystemHostProvider.setAttribute(state.descriptor, path, name, value); }
+
+	class FileSystemError? removeHeldAttribute(NativeFileState state, string path, string name) { return FileSystemHostProvider.removeAttribute(state.descriptor, path, name); }
+
+	class FileExtentResult seekHeldExtent(NativeFileState state, string path, long long offset, bool hole) { return FileSystemHostProvider.seekExtent(state.descriptor, path, offset, hole); }
+
+	class FileSystemError? punchHeldHole(NativeFileState state, string path, long long offset, long long length) { return FileSystemHostProvider.punchHole(state.descriptor, path, offset, length); }
+
+#if defined(BTRC_PLATFORM_WEB)
+	class FileStorageResult heldStorage(NativeFileState state, string path) { return FileStorageResult.Err(FileSystemError.unsupported("inspect storage", path)); }
+
+	class FileSystemError? setHeldTime(NativeFileState state, string path, long long value, bool accessed) { return FileSystemError.unsupported("set file time", path); }
+
+	class FileReadResult readAttribute(int descriptor, string path, string name, int maximumBytes) { return FileReadResult.Failed(FileSystemError.unsupported("read attribute", path)); }
+
+	class FileSystemError? setAttribute(int descriptor, string path, string name, Bytes value) { return FileSystemError.unsupported("set attribute", path); }
+
+	class FileSystemError? removeAttribute(int descriptor, string path, string name) { return FileSystemError.unsupported("remove attribute", path); }
+
+	class FileExtentResult seekExtent(int descriptor, string path, long long offset, bool hole) { return FileExtentResult.Err(FileSystemError.unsupported("seek extent", path)); }
+
+	class FileSystemError? punchHole(int descriptor, string path, long long offset, long long length) { return FileSystemError.unsupported("punch hole", path); }
+
+	class FileSystemError? cloneFile(int descriptor, string path, int source) { return FileSystemError.unsupported("clone file", path); }
+
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemError.unsupported("acquire shared file lease", ""); }
+
+	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire, bool shared = false) { return FileSystemError.unsupported("lock file", path); }
+
+#else
+	class FileStorageResult heldStorage(NativeFileState state, string path) {
+		long long fields[4];
+		int code = btrcHeldStorage(state.descriptor, fields);
+		if (code != 0) { return FileStorageResult.Err(FileSystemHostProvider.errorFromNative("inspect storage", path, code)); }
+		return FileStorageResult.Ok(FileStorage(fields[0], fields[1], fields[2], fields[3]));
+	}
+
+	class FileSystemError? setHeldTime(NativeFileState state, string path, long long value, bool accessed) {
+		int code = btrcHeldSetTime(state.descriptor, value, accessed ? 1 : 0);
+		if (code != 0) { return FileSystemHostProvider.errorFromNative("set file time", path, code); }
+		return null;
+	}
+
+	private class FileSystemError attributeError(string operation, string path, int code) {
+#if defined(__APPLE__)
+		if (code == ENOATTR) {
+#else
+		if (code == ENODATA) {
+#endif
+			return FileSystemError(FS_NOT_FOUND, operation, path, code, "extended attribute not found");
+		}
+		return FileSystemHostProvider.errorFromNative(operation, path, code);
+	}
+
+	class FileReadResult readAttribute(int descriptor, string path, string name, int maximumBytes) {
+		if (descriptor < 0 || name == null || name.isEmpty() || maximumBytes < 0) { return FileReadResult.Failed(FileSystemError.invalid("read attribute", path)); }
+		/* A small value is captured by one call, even if another writer is
+		 * replacing it. Only larger attributes need a separate size query. */
+		char local[1024];
+		long long count = btrcHeldGet(descriptor, name, local, (int)sizeof(local));
+		bool larger = count == -(long long)ERANGE;
+		long long needed = larger ? btrcHeldGet(descriptor, name, null, 0) : count;
+		if (needed < 0LL) { return FileReadResult.Failed(FileSystemHostProvider.attributeError("read attribute", path, (int)(-needed))); }
+		if (needed > (long long)maximumBytes || needed > 2147483646LL) {
+			return FileReadResult.Failed(FileSystemError(FS_RESOURCE_EXHAUSTED, "read attribute", path, 0, "extended attribute exceeds byte limit"));
+		}
+		if (!larger) { return FileReadResult.Data(Bytes.fromRaw(local, (int)needed)); }
+		Bytes value = Bytes.zeros((int)needed);
+		if (needed == 0LL) { return FileReadResult.Data(value); }
+		count = btrcHeldGet(descriptor, name, value.rawPointer(), value.length);
+		if (count == -(long long)ERANGE || count > needed) { return FileReadResult.Failed(FileSystemError.changed("read attribute", path)); }
+		if (count < 0LL) { return FileReadResult.Failed(FileSystemHostProvider.attributeError("read attribute", path, (int)(-count))); }
+		if (count < needed) { value.resize((int)count); }
+		return FileReadResult.Data(value);
+	}
+
+	class FileSystemError? setAttribute(int descriptor, string path, string name, Bytes value) {
+		if (descriptor < 0 || name == null || name.isEmpty() || value == null) { return FileSystemError.invalid("set attribute", path); }
+		int code = btrcHeldSet(descriptor, name, value.rawPointer(), value.length);
+		if (code == 0) { return null; }
+		return FileSystemHostProvider.attributeError("set attribute", path, code);
+	}
+
+	class FileSystemError? removeAttribute(int descriptor, string path, string name) {
+		if (descriptor < 0 || name == null || name.isEmpty()) { return FileSystemError.invalid("remove attribute", path); }
+		int code = btrcHeldRemove(descriptor, name);
+		if (code == 0) { return null; }
+		return FileSystemHostProvider.attributeError("remove attribute", path, code);
+	}
+
+	class FileExtentResult seekExtent(int descriptor, string path, long long offset, bool hole) {
+		if (descriptor < 0 || offset < 0LL) { return FileExtentResult.Err(FileSystemError.invalid("seek extent", path)); }
+		if ((long long)(off_t)offset != offset) { return FileExtentResult.Err(FileSystemError.invalid("seek extent", path)); }
+		/* A borrowed descriptor has a caller-owned file position. */
+		off_t saved = lseek(descriptor, (off_t)0, SEEK_CUR);
+		if (saved < (off_t)0) {
+			int code = errno;
+			return FileExtentResult.Err(FileSystemHostProvider.errorFromNative("read file position", path, code));
+		}
+		long long found = btrcHeldSeek(descriptor, offset, hole ? 1 : 0);
+		if (found < 0LL) {
+			int code = (int)(-found);
+			if (code == ENXIO) { return FileExtentResult.Err(FileSystemError(FS_NOT_FOUND, "seek extent", path, code, "no matching extent")); }
+			if (code == EINVAL) { return FileExtentResult.Err(FileSystemError.unsupported("seek extent", path)); }
+			return FileExtentResult.Err(FileSystemHostProvider.errorFromNative("seek extent", path, code));
+		}
+		if (found != (long long)saved && lseek(descriptor, saved, SEEK_SET) < (off_t)0) {
+			int code = errno;
+			return FileExtentResult.Err(FileSystemHostProvider.errorFromNative("restore file position", path, code));
+		}
+		return FileExtentResult.Ok(found);
+	}
+
+	class FileSystemError? punchHole(int descriptor, string path, long long offset, long long length) {
+		if (descriptor < 0 || offset < 0LL || length <= 0LL || offset > 9223372036854775807LL - length) { return FileSystemError.invalid("punch hole", path); }
+		if ((long long)(off_t)(offset + length) != offset + length) { return FileSystemError.invalid("punch hole", path); }
+		int code = btrcHeldPunch(descriptor, offset, length);
+		if (code == 0) { return null; }
+		return FileSystemHostProvider.errorFromNative("punch hole", path, code);
+	}
+
+	class FileSystemError? cloneFile(int descriptor, string path, int source) {
+		if (descriptor < 0 || source < 0 || descriptor == source) { return FileSystemError.invalid("clone file", path); }
+		int code = btrcHeldClone(descriptor, source);
+		if (code == 0) { return null; }
+		if (code == EXDEV || code == ENOTTY) { return FileSystemError(FS_UNSUPPORTED, "clone file", path, code, "descriptor cloning unavailable"); }
+		return FileSystemHostProvider.errorFromNative("clone file", path, code);
+	}
+
+	private class FileSystemError? changeLock(int descriptor, int flags, string operation, string path) {
+		if (descriptor < 0) { return FileSystemError.invalid(operation, path); }
+		int result = -1;
+		do { result = __btrc_posix_flock(descriptor, flags); } while (result != 0 && errno == EINTR);
+		if (result == 0) { return null; }
+		int code = errno;
+		if (code == EBADF) { return FileSystemError(FS_INVALID_ARGUMENT, operation, path, code, "invalid file descriptor"); }
+		if (code == EWOULDBLOCK) { return FileSystemError(FS_RESOURCE_EXHAUSTED, operation, path, code, "file lease is already held"); }
+		return FileSystemHostProvider.errorFromNative(operation, path, code);
+	}
+
+	class FileSystemError? trySharedLease(int descriptor) { return FileSystemHostProvider.changeLock(descriptor, (int)LOCK_SH | (int)LOCK_NB, "acquire shared file lease", ""); }
+
+	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire, bool shared = false) {
+		if (acquire && state.leaseHeld) { return FileSystemError(FS_RESOURCE_EXHAUSTED, "lock file", path, EAGAIN, "file lock already held"); }
+		if (!acquire && !state.leaseHeld) { return FileSystemError.invalid("unlock file", path); }
+		int flags = acquire ? (shared ? (int)LOCK_SH : (int)LOCK_EX) | (int)LOCK_NB : (int)LOCK_UN;
+		FileSystemError? failure = FileSystemHostProvider.changeLock(state.descriptor, flags, acquire ? "lock file" : "unlock file", path);
+		if (failure != null) { return failure; }
+		state.leaseHeld = acquire;
+		return null;
+	}
+#endif
+
 	class FileSystemCloseResult closeFile(NativeFileState state, string path) {
 		if (!state.isOpen()) {
 			return FileSystemCloseResult.AlreadyClosed();
 		}
+		FileSystemError? unlockError = null;
+		if (state.leaseHeld) { unlockError = FileSystemHostProvider.lockFile(state, path, false); }
 		int descriptor = state.descriptor;
 		state.descriptor = -1;
 		errno = 0;
@@ -555,10 +761,11 @@ class FileSystemHostProvider {
 			int nativeCode = errno;
 			return FileSystemCloseResult.Failed(FileSystemHostProvider.errorFromNative("close file", path, nativeCode));
 		}
+		if (unlockError != null) { return FileSystemCloseResult.Failed(unlockError); }
 		return FileSystemCloseResult.Closed();
 	}
 
-	class NativeDirOpen openDirectoryExact(string path) {
+	class NativeDirOpen openDirectoryExact(string path, bool writable = false) {
 		if (path == null || path.isEmpty()) {
 			return NativeDirOpen.Err(FileSystemError.invalid("open directory", path));
 		}
@@ -2004,6 +2211,26 @@ class FileSystemHostProvider {
 		if (source == null || destination == null) { return -1; }
 		return rename(source, destination);
 	}
+
+#if defined(BTRC_PLATFORM_WEB)
+	class int hardLinkPath(string existing, string created) { return -1; }
+
+	class long long freeBytes(string path) { return -1LL; }
+#else
+	class int hardLinkPath(string existing, string created) { return btrcUnixHardLink(existing, created); }
+
+	class long long freeBytes(string path) {
+		struct statvfs info;
+		if (statvfs(path, &info) != 0) { return -1LL; }
+		unsigned long long count = (unsigned long long)info.f_bavail;
+		unsigned long long unit = (unsigned long long)info.f_frsize;
+		if (unit == 0) { unit = (unsigned long long)info.f_bsize; }
+		if (unit == 0 || count > (unsigned long long)9223372036854775807LL / unit) { return -1LL; }
+		return (long long)(count * unit);
+	}
+#endif
+
+	class int removeDirectoryPath(string path) { return rmdir(path); }
 
 	class int removeFilePath(string path) {
 		if (path == null || path.isEmpty()) { return -1; }

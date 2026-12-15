@@ -1,0 +1,14 @@
+//! A consumer of frames downloaded on a scheduler worker.
+
+/// Receives one tightly packed, bottom-row-first RGBA8 image on a worker thread.
+interface IGPUFrameReader {
+	/// Handles a completed framebuffer read. The byte view expires on return.
+	///
+	/// @param frame the caller's frame identifier
+	/// @param width image width in pixels
+	/// @param height image height in pixels
+	/// @param rgba the borrowed bytes, four per pixel
+	/// @param worker the scheduler worker number for per-thread scratch space
+	/// @returns the result code reported by the worker context
+	@blocking(io, gpuWait, threadWait, compute, spawn) int readFrame(unsigned long long frame, int width, int height, Span<const unsigned char> rgba, int worker);
+}

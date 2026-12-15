@@ -86,6 +86,7 @@ static uint32_t fake_groups[3];
 static uint16_t fake_buffer_age = 0u;
 static uint32_t fake_last_damage_count = 0u;
 static uint32_t fake_pipeline_delay_ms = 0u;
+static uint32_t fake_render_mode = 0u;
 static uint64_t fake_occlusion_result = 42u;
 static char fake_log_text[1u << 18];
 static size_t fake_log_length = 0u;
@@ -520,6 +521,15 @@ static bool fake_has_zero_specialization(const BtrcGpuShaderDescriptor* shader) 
 static BtrcGpuPipeline* fake_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
     (void)device;
     fake_note(FAKE_render_pipeline_create, "vertex=%s pixel=%s colors=%u depth=%u samples=%u", fake_shader(descriptor->vertex), fake_shader(descriptor->pixel), (unsigned)descriptor->colorTargetCount, (unsigned)descriptor->depthStencilFormat, (unsigned)descriptor->sampleCount);
+    pthread_mutex_lock(&fake_lock);
+    while (fake_render_mode == 1u) { pthread_cond_wait(&fake_released, &fake_lock); }
+    bool reject = fake_render_mode == 2u || fake_render_mode == 3u;
+    if (fake_render_mode == 3u) { fake_render_mode = 0u; }
+    pthread_mutex_unlock(&fake_lock);
+    if (reject) {
+        fake_fail(error, BTRC_GPU_SHADER_REJECTED, "recording driver rejected the render pipeline");
+        return NULL;
+    }
     if (fake_reject_zero_specialization && (fake_has_zero_specialization(descriptor->vertex) || fake_has_zero_specialization(descriptor->pixel))) {
         fake_fail(error, BTRC_GPU_SHADER_REJECTED, "fake driver rejected zero specialization tuple");
         return NULL;
@@ -1200,6 +1210,7 @@ void btrc_gpu_fake_reset(void) {
     fake_buffer_age = 0u;
     fake_last_damage_count = 0u;
     fake_pipeline_delay_ms = 0u;
+    fake_render_mode = 0u;
     fake_occlusion_result = 42u;
     fake_log_length = 0u;
     fake_log_text[0] = '\0';
@@ -1215,6 +1226,13 @@ void btrc_gpu_fake_install(void) {
 void btrc_gpu_fake_set_reject_zero_specialization(bool reject) {
     pthread_mutex_lock(&fake_lock);
     fake_reject_zero_specialization = reject;
+    pthread_mutex_unlock(&fake_lock);
+}
+
+void btrc_gpu_fake_set_render_mode(uint32_t mode) {
+    pthread_mutex_lock(&fake_lock);
+    fake_render_mode = mode;
+    pthread_cond_broadcast(&fake_released);
     pthread_mutex_unlock(&fake_lock);
 }
 

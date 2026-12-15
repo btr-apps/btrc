@@ -1,0 +1,28 @@
+// Compile-only. The invalid root prevents registration even if invoked.
+import Library.Core.Bytes;
+import Library.System.CloudFiles;
+
+int main() {
+	if (!CloudFiles.supported()) { return 0; }
+	Bytes identity = Bytes.fromString("identity");
+	CloudFiles.registerRoot("", "provider", "1.0", identity);
+	var session = CloudFiles.connect("", identity);
+	if (session.handle() < 0) { return 1; }
+	session.create("sample", identity, 4294967296LL, 1700000000LL, false);
+	var event = session.next();
+	if (event == null) { event = session.inspect("sample"); }
+	if (event != null && event.kind == CLOUD_FETCH) {
+		if (!session.transfer(event, event.offset, identity)) { session.complete(event, 1); }
+		else { session.complete(event, 0); }
+	}
+	if (event != null && event.kind == CLOUD_CLOSE && event.dirty) {
+		var reader = session.openDirty(event);
+		if (reader != null) {
+			var chunk = reader.read(4096);
+			if (chunk.length > 4096) { return 2; }
+			reader.close();
+		}
+	}
+	session.disconnect();
+	return 0;
+}

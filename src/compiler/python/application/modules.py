@@ -15,21 +15,25 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection, wait
-from typing import NoReturn, Protocol
+from typing import NoReturn, Protocol, TypedDict, TypeGuard
 
 from ..abi.hosted import HOSTED_ABI
+from ..analyzer.exports import ExportAnalyzer
 from ..analyzer.ownership import OwnershipAnalyzer
 from ..analyzer.reachability import StdlibReachability
 from ..analyzer.types import TypeIdentity
 from ..backend.c_emitter import CEmitter, FragmentPayload
 from ..frontend.native.models import NativeHeaderSource
 from ..frontend.packages import NativeLinkPlan
-from ..frontend.sources import CompilationGroups, ResolvedSource, SourceDependencyGraph
+from ..frontend.sources import CompilationGroups, CompilerStdlibSource, ResolvedSource, SourceDependencyGraph
 from ..ir.lowering.classes import ClassLowerer
+from ..ir.lowering.gpu import GpuLowerer
+from ..ir.lowering.ownership import CycleMetadata, ManagedValueSemantics
 from ..ir.lowering.session import ModuleLoweringFacts, ProgramLoweringFacts
 from ..ir.lowering.types import CodegenError
 from ..ir.nodes import (
@@ -38,6 +42,7 @@ from ..ir.nodes import (
     IRCast,
     IRCompoundLiteral,
     IRCxxNew,
+    IRFunctionDecl,
     IRFunctionRef,
     IRHelperDecl,
     IRInclude,
@@ -48,6 +53,7 @@ from ..ir.nodes import (
     IRObjectiveCBlock,
     IRSizeof,
     IRStructField,
+    IRStructForward,
     IRVar,
     IRVarDecl,
 )
@@ -60,6 +66,7 @@ from ..syntax.ast.generated import (
     ClassDecl,
     EnumDecl,
     FunctionDecl,
+    ImportDecl,
     InterfaceDecl,
     MethodDecl,
     PreprocessorDirective,
@@ -84,6 +91,10 @@ _C_TYPE_WORDS = frozenset(
     {"struct", "union", "enum", "const", "volatile", "restrict", "signed", "unsigned"}
     | {"char", "short", "int", "long", "float", "double", "void", "bool", "_Bool"}
 )
+
+
+class PrebuiltMiss(Exception):
+    """A required stdlib unit is missing after its source bodies were elided."""
 
 
 class CachedModuleArtifacts(Protocol):
@@ -218,6 +229,7 @@ class ModuleUnitRecord:
     consulted_sources: Mapping[str, str] = field(default_factory=dict)
     graph: ModuleUnitGraph = field(default_factory=ModuleUnitGraph)
     kept_instances: frozenset[str] = frozenset()
+    # Public data defined by this application unit, retained at the final link.
     declaration_roots: tuple[str, ...] = ()
     declaration_digest: str = ""
     # The digest of the whole shared-declaration table the record was made
@@ -226,6 +238,12 @@ class ModuleUnitRecord:
     has_raise: bool = False
     effect_clauses: tuple[ErrorClause, ...] = ()
     effect_reads: Mapping[str, bool] = field(default_factory=dict)
+    # Modular headers emitted by this unit/shard/fragment: (name, sha256, store_key, pure).
+    headers: tuple[tuple[str, str, str, bool], ...] = ()
+    # Upstream pure package headers included by this unit's `.c` prologue.
+    pkg_headers: tuple[str, ...] = ()
+    # Whether this unit's `.c` prologue includes `unit-program.h`.
+    uses_program_header: bool = False
 
     @staticmethod
     def _name(value: str) -> str:
@@ -287,6 +305,14 @@ class ModuleUnitRecord:
             lines.append("\t".join(("declaration-roots", *(self._name(name) for name in self.declaration_roots))))
             lines.append("declaration-digest\t" + self.declaration_digest)
             lines.append("declaration-table\t" + self.declaration_table)
+            if self.headers or self.pkg_headers or self.uses_program_header:
+                lines.append(f"@headers\t{len(self.headers)}")
+                for hname, hdigest, hkey, hpure in self.headers:
+                    lines.append(
+                        "\t".join((self._name(hname), self._name(hdigest), self._name(hkey), "1" if hpure else "0"))
+                    )
+                lines.append("\t".join(("pkg-headers", *(self._name(h) for h in self.pkg_headers))))
+                lines.append("program-header\t" + ("1" if self.uses_program_header else "0"))
             return "\n".join(lines)
         except ValueError:
             # A valid compile with an unrepresentable path simply forgoes reuse.
@@ -354,11 +380,12 @@ class ModuleUnitRecord:
                         entries[key] = tuple(cls._name(value) for value in values)
                 sections.append(entries)
                 cursor += count
-            if cursor + 3 != len(lines):
+            if cursor + 3 > len(lines):
                 return None
             label, *declaration_roots = lines[cursor].split("\t")
             digest_label, declaration_digest = lines[cursor + 1].split("\t")
             table_label, declaration_table = lines[cursor + 2].split("\t")
+            cursor += 3
             if (
                 label != "declaration-roots"
                 or digest_label != "declaration-digest"
@@ -373,6 +400,32 @@ class ModuleUnitRecord:
                 for digest in (declaration_digest, declaration_table)
             ):
                 return None
+            headers_list: list[tuple[str, str, str, bool]] = []
+            pkg_headers: tuple[str, ...] = ()
+            uses_program_header = False
+            if cursor < len(lines):
+                h_label, h_count_text = lines[cursor].split("\t")
+                h_count = cls._number(h_count_text)
+                cursor += 1
+                if h_label != "@headers" or h_count + 2 != len(lines) - cursor:
+                    return None
+                for hline in lines[cursor : cursor + h_count]:
+                    parts = hline.split("\t")
+                    if len(parts) != 4 or parts[3] not in ("0", "1"):
+                        return None
+                    hname = cls._name(parts[0])
+                    hdigest = cls._name(parts[1])
+                    hkey = cls._name(parts[2])
+                    if len(hdigest) != 64 or any(c not in "0123456789abcdef" for c in hdigest):
+                        return None
+                    headers_list.append((hname, hdigest, hkey, parts[3] == "1"))
+                cursor += h_count
+                pkg_label, *pkg_vals = lines[cursor].split("\t")
+                prog_label, prog_flag = lines[cursor + 1].split("\t")
+                if pkg_label != "pkg-headers" or prog_label != "program-header" or prog_flag not in ("0", "1"):
+                    return None
+                pkg_headers = tuple(cls._name(v) for v in pkg_vals)
+                uses_program_header = prog_flag == "1"
             exports, helpers, roots, kept, graph_roots, instances = lists
             reads, proofs, edges, sources = sections
             instance_set, kept_set = frozenset(instances), frozenset(kept)
@@ -403,6 +456,9 @@ class ModuleUnitRecord:
                 declaration_roots=declaration_roots,
                 declaration_digest=declaration_digest,
                 declaration_table=declaration_table,
+                headers=tuple(headers_list),
+                pkg_headers=pkg_headers,
+                uses_program_header=uses_program_header,
             )
         except ValueError, IndexError, RecursionError:
             return None
@@ -419,6 +475,7 @@ class ModularGenUnitRow:
     text_digest: str
     kept: bool
     scoped_program_identity: str
+    shard_program_digest: str = ""
     has_raise: bool = False
     clauses_digest: str = ""
     releases_cyclable: bool = False
@@ -427,11 +484,15 @@ class ModularGenUnitRow:
     instance_refs: tuple[str, ...] = ()
     helpers: tuple[str, ...] = ()
     consulted_sources: tuple[str, ...] = ()
+    headers: tuple[tuple[str, str, str, bool], ...] = ()
+    pkg_headers: tuple[str, ...] = ()
+    uses_program_header: bool = False
+    module_roots: tuple[str, ...] = ()
 
 
 @dataclass
 class ModularUnitSnapshot:
-    """Whole-program lowering snapshot exported by ModuleUnitCompiler.compile() for M2 generation persistence."""
+    """Whole-program lowering snapshot exported by ModuleUnitCompiler.compile() for M2/M4 generation persistence."""
 
     shared_preprocessor: tuple = ()
     unit_preprocessor: tuple = ()
@@ -440,13 +501,30 @@ class ModularUnitSnapshot:
     program_releases_cyclable: bool = False
     releases_cyclable_count: int = 0
     kept_instances: tuple[str, ...] = ()
+    type_argument_groups: tuple[str, ...] = ()
     helper_counts: dict[str, int] = field(default_factory=dict)
     group_shards: dict[str, int] = field(default_factory=dict)
+    shard_flags: tuple[str, str, str] = ("0", "0", "")
+    cycle_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    native_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    reach_rows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    interface_digests: dict[str, str] = field(default_factory=dict)
+    native_digests: dict[str, str] = field(default_factory=dict)
+    unowned_natives_digest: str = ""
+    others_digest: str = ""
     unstored_unit_texts: dict[str, str] = field(default_factory=dict)
     program_native_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     unit_rows: tuple[ModularGenUnitRow, ...] = ()
     runtime_unit_text: str = ""
     program_declaration_table: str = ""
+    runtime_header_text: str = ""
+    program_header_text: str = ""
+    program_header_symbols: tuple[str, ...] = ()
+    program_header_structs: tuple[str, ...] = ()
+    package_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    group_packages: dict[str, str] = field(default_factory=dict)
+    header_texts: dict[str, str] = field(default_factory=dict)
+    program_module_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -463,6 +541,9 @@ class ModuleUnitBuild:
     # empty when the owner was the only worker.
     worker_profiles: tuple[str, ...] = ()
     generation_snapshot: ModularUnitSnapshot | None = None
+    header_names: tuple[str, ...] = ()
+    headers: tuple[str, ...] = ()
+    module_roots: tuple[str, ...] = ()
 
 
 @dataclass
@@ -834,6 +915,8 @@ class _GroupState:
     realtime_proofs: dict[str, list[str]] = field(default_factory=dict)
     graph: ModuleUnitGraph = field(default_factory=ModuleUnitGraph)
     kept_instances: frozenset[str] = frozenset()
+    has_header: bool = False
+    header_pure: bool = False
 
 
 @dataclass(frozen=True)
@@ -873,6 +956,9 @@ class InlineModuleUnitWorkers:
 
     def await_reply(self) -> tuple[int, dict]:
         return 0, self._answers.pop(0)
+
+    def poll_reply(self) -> tuple[int, dict] | None:
+        return self.await_reply() if self._answers else None
 
     def close(self) -> None:
         self._answers.clear()
@@ -994,8 +1080,18 @@ class ForkedModuleUnitWorkers:
             raise CodegenError(f"module-unit worker failed: {error}") from error
 
     def await_reply(self) -> tuple[int, dict]:
+        reply = self._receive(timeout=None)
+        assert reply is not None
+        return reply
+
+    def poll_reply(self) -> tuple[int, dict] | None:
+        return self._receive(timeout=0)
+
+    def _receive(self, timeout: int | None) -> tuple[int, dict] | None:
         busy = {self._workers[index][1]: index for index, active in enumerate(self._busy) if active}
-        ready = wait(list(busy))
+        ready = wait(list(busy), timeout)
+        if not ready:
+            return None
         index = busy[ready[0]]
         try:
             kind, payload = self._workers[index][1].recv()
@@ -1130,8 +1226,12 @@ class GroupLineNumbers:
     def __init__(self, source: ResolvedSource, groups: CompilationGroups):
         self._relative = [0]
         self._merged: dict[str, list[int]] = {}
+        previous = object()
+        lines: list[int] = []
         for number, (path, _line) in enumerate(source.source_positions, 1):
-            lines = self._merged.setdefault(groups.group_of(path), [])
+            if path is not previous:
+                lines = self._merged.setdefault(groups.group_of(path), [])
+                previous = path
             lines.append(number)
             self._relative.append(len(lines))
 
@@ -1399,9 +1499,12 @@ class ProgramInterface:
         for declaration in declarations:
             owner = owners.get(id(declaration))
             if owner:
-                shapes.setdefault(owner, []).append(
-                    f"{type(declaration).__name__}:{getattr(declaration, 'name', '')}\n"
-                )
+                shape = shapes.setdefault(owner, [])
+                shape.append(f"{type(declaration).__name__}:{getattr(declaration, 'name', '')}\n")
+                # Methods contributed by sibling bindings can change independently
+                # of the original owner and the class name.
+                if isinstance(declaration, ClassDecl):
+                    shape.append(self.digest((declaration,)) + "\n")
         native_keys = (
             {
                 owner: self.native_group_key(
@@ -1499,14 +1602,32 @@ class ProgramInterface:
             result[name] = frozenset(reached)
         return result
 
+    @classmethod
+    def scoped_interface(
+        cls,
+        dependencies: Iterable[str],
+        interface_digests: Mapping[str, str],
+        native_digests: Mapping[str, str],
+        unowned_natives_digest: str,
+        others_digest: str,
+    ) -> str:
+        """Compose just the declarations visible to a group's import closure."""
+        selected = {}
+        natives = {}
+        if "<stdlib>" in interface_digests:
+            selected["<stdlib>"] = interface_digests["<stdlib>"]
+        for owner in dependencies:
+            name = "group:" + owner
+            if name in interface_digests:
+                selected[name] = interface_digests[name]
+            if owner in native_digests:
+                natives[owner] = native_digests[owner]
+        return cls.compose(selected, cls.compose_natives(natives, unowned_natives_digest), others_digest)
+
     def scoped_digest(self, dependencies: frozenset[str]) -> str:
-        selected = {
-            name: digest
-            for name, digest in self.group_digests.items()
-            if not name.startswith("group:") or name[6:] in dependencies
-        }
-        natives = {owner: digest for owner, digest in self.group_natives.items() if owner in dependencies}
-        return self.compose(selected, self.compose_natives(natives, self.unowned_natives_digest), self.others_digest)
+        return self.scoped_interface(
+            dependencies, self.group_digests, self.group_natives, self.unowned_natives_digest, self.others_digest
+        )
 
 
 class SharedDeclarations:
@@ -1879,6 +2000,1232 @@ class SharedDeclarations:
         return tuple(sorted(roots | set().union(*provided.values())))
 
 
+_STANDARD_FEATURE_MACROS = ("_DEFAULT_SOURCE", "_DARWIN_C_SOURCE")
+_STANDARD_INCLUDE_LIST = (
+    "stdio.h",
+    "stdlib.h",
+    "string.h",
+    "stdbool.h",
+    "stdint.h",
+    "ctype.h",
+    "math.h",
+    "assert.h",
+    "limits.h",
+)
+_STANDARD_INCLUDE_SET = frozenset(_STANDARD_INCLUDE_LIST)
+
+
+class ModularHeaderIndex:
+    """Program-wide modular header layout, symbol index, and prologue builder (Stage M4).
+
+    Replaces whole-program ``SharedDeclarations`` / ``<declarations>`` lowering with
+    prefix-independent per-group (``unit-*.h``), per-instance (``inst-*.h``),
+    runtime (``unit-runtime.h``), program (``unit-program.h``), and upstream
+    pure package aggregate (``pkg-*.h``) headers.
+    """
+
+    RUNTIME_HEADER = "unit-runtime.h"
+    PROGRAM_HEADER = "unit-program.h"
+    HEADER_BLOB_KIND = "unit-header-v1"
+
+    def __init__(
+        self,
+        analyzed,
+        source: ResolvedSource,
+        groups: CompilationGroups,
+        facts: ProgramLoweringFacts,
+        dependencies: Mapping[str, frozenset[str]],
+        native_defines: Sequence[tuple[str, str]],
+        *,
+        freestanding: bool,
+        stdlib_archive: StdlibArchivePartition | None,
+        program_unit_directives: Sequence[IRInclude | IRMacroDef | IRMacroUndef],
+        seeded_native_headers: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
+        self.freestanding = freestanding
+        self.strict_imports = bool(source.strict_imports)
+        self.stdlib_archive = stdlib_archive
+        self.native_defines = tuple(native_defines)
+        self.group_order: tuple[str, ...] = groups.names()
+        self.group_rank: dict[str, int] = {name: idx for idx, name in enumerate(self.group_order)}
+        self.group_headers = {group: self.group_header_name(group) for group in self.group_order}
+        self.group_by_header = {hdr: group for group, hdr in self.group_headers.items()}
+        self.reached: dict[str, frozenset[str]] = {
+            name: dependencies.get(name, frozenset({name})) for name in self.group_order
+        }
+
+        outgoing: dict[str, set[str]] = {name: set() for name in self.group_order}
+        for path, edge in source.graph.iter_edges():
+            owner = groups.group_of(path)
+            target = groups.group_of(edge.target)
+            if owner in outgoing and target in outgoing and target != owner:
+                outgoing[owner].add(target)
+        self.direct_deps: dict[str, tuple[str, ...]] = {
+            name: tuple(sorted(targets, key=self.group_rank.__getitem__)) for name, targets in outgoing.items()
+        }
+
+        self.group_package: dict[str, str] = {}
+
+        self.native_header_names: dict[str, set[str]] = {}
+        if seeded_native_headers is None:
+            self._configure_native_headers(analyzed.program.declarations)
+        else:
+            self.native_header_names = {header: set(names) for header, names in seeded_native_headers.items()}
+
+        # Split leading feature macros, standard includes, native includes, and user directives.
+        native_define_names = {name for name, _ in self.native_defines}
+        self.feature_macros: list[IRMacroDef] = []
+        if not freestanding:
+            for macro_name in _STANDARD_FEATURE_MACROS:
+                if macro_name not in native_define_names:
+                    self.feature_macros.append(IRMacroDef(name=macro_name))
+        for macro_name, macro_val in self.native_defines:
+            self.feature_macros.append(IRMacroDef(name=macro_name, replacement=macro_val))
+        std_count = 0 if freestanding else len(_STANDARD_INCLUDE_LIST)
+        self._prefix_end = len(self.feature_macros) + std_count
+
+        self.native_includes: list[IRInclude] = []
+        seen_natives: set[str] = set()
+        if seeded_native_headers is not None:
+            # Restore whole-program include order before classifying user
+            # directives. The serialized native table is sorted by header name.
+            for inc in program_unit_directives:
+                if self._is_native_include(inc) and inc.header not in seen_natives:
+                    seen_natives.add(inc.header)
+                    self.native_includes.append(inc)
+        else:
+            for decl in analyzed.program.declarations:
+                src = getattr(decl, "source_file", None)
+                if isinstance(src, NativeHeaderSource) and src.language in ("c", "java"):
+                    if src.header not in seen_natives:
+                        seen_natives.add(src.header)
+                        self.native_includes.append(IRInclude(header=src.header, is_system=False))
+
+        # Program user directives (everything after leading feature macros + standard includes + native includes).
+        self.user_directives: list[IRInclude | IRMacroDef | IRMacroUndef] = self._extract_user_directives(
+            program_unit_directives
+        )
+        self.user_macro_names: frozenset[str] = frozenset(
+            d.name for d in self.user_directives if isinstance(d, (IRMacroDef, IRMacroUndef))
+        )
+        self.user_directive_keys: frozenset[str] = frozenset(self._directive_key(d) for d in self.user_directives)
+
+        # Program header facts (populated right after extracting program_unit's header IR).
+        self.has_program_header: bool = False
+        self.program_header_symbols: frozenset[str] = frozenset()
+        self.program_header_structs: frozenset[str] = frozenset()
+
+        # Symbol -> owning non-generic group & generic instance headers.
+        self.all_generic_classes: frozenset[str] = frozenset(view.symbol for view in (facts.class_views or ()))
+        self.inst_header_by_class: dict[str, str] = {}
+        self.inst_class_header_by_symbol: dict[str, str] = {}
+        self.inst_method_header_by_symbol: dict[str, str] = {}
+        self.inst_arg_groups: dict[str, tuple[str, ...]] = {}
+        self.method_owner_generic_class: dict[str, str] = {}
+        self.group_by_symbol: dict[str, str] = {}
+        self.group_symbols: dict[str, set[str]] = {name: set() for name in self.group_order}
+        self.stdlib_groups: set[str] = set()
+        self.closed_groups: set[str] = set()
+        self.class_and_interface_owner: dict[str, str] = {}
+        self.native_handle_tags: set[str] = set()
+        self.native_wrapper_owners: dict[str, str] = {}
+        self._index_native_bindings(source, groups)
+        self._index_program_symbols(analyzed, source, groups, facts)
+        self.instance_layout_headers = frozenset(self.inst_header_by_class.values())
+        self._prologue_digest_cache = ""
+        self._closed_digest = ""
+
+    @staticmethod
+    def slug_text(value: str, fallback: str, max_len: int = 32) -> str:
+        slug = "".join(
+            chr(byte) if 48 <= byte <= 57 or 65 <= byte <= 90 or 97 <= byte <= 122 else "-"
+            for byte in value.encode("utf-8", errors="surrogatepass")
+        ).strip("-")
+        if len(slug) > max_len:
+            slug = slug[:max_len].strip("-")
+        return slug or fallback
+
+    @staticmethod
+    def guard_from_filename(filename: str) -> str:
+        return "BTRC_HDR_" + "".join(ch.upper() if ch.isalnum() else "_" for ch in filename)
+
+    @classmethod
+    def group_header_name(cls, group: str) -> str:
+        return f"{ModuleUnitCompiler.unit_name(group)}.h"
+
+    @classmethod
+    def instance_header_name(cls, symbol: str) -> str:
+        h16 = hashlib.sha256(symbol.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+        return f"inst-{cls.slug_text(symbol, 'inst')}-{h16}.h"
+
+    @classmethod
+    def package_header_name(cls, pkg_root: str) -> str:
+        base = pkg_root.rstrip("/\\").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+        h16 = hashlib.sha256(pkg_root.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+        return f"pkg-{cls.slug_text(base, 'pkg')}-{h16}.h"
+
+    @staticmethod
+    def discover_group_package(group: str, cache: dict[str, str]) -> str:
+        cur = os.path.dirname(group)
+        if not cur or cur == group:
+            return ""
+        visited: list[str] = []
+        found = ""
+        while cur:
+            cached = cache.get(cur)
+            if cached is not None:
+                found = cached
+                break
+            visited.append(cur)
+            if os.path.isfile(os.path.join(cur, "btrc.toml")):
+                found = cur
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        for path in visited:
+            cache[path] = found
+        return found
+
+    @staticmethod
+    def _directive_key(decl: IRInclude | IRMacroDef | IRMacroUndef) -> str:
+        if isinstance(decl, IRInclude):
+            return ("1:" if decl.is_system else "0:") + decl.header
+        if isinstance(decl, IRMacroDef):
+            return "M:" + decl.name + ":" + decl.replacement
+        return "U:" + decl.name
+
+    def _is_native_include(self, decl: object) -> TypeGuard[IRInclude]:
+        return isinstance(decl, IRInclude) and not decl.is_system and decl.header in self.native_header_names
+
+    def _extract_user_directives(
+        self, raw_directives: Sequence[IRInclude | IRMacroDef | IRMacroUndef]
+    ) -> list[IRInclude | IRMacroDef | IRMacroUndef]:
+        """Extract program user directives (and any `.c` includes) in exact source order."""
+        tail = list(raw_directives[self._prefix_end :])
+        # Skip the leading native-header includes emitted by `_emit_includes` before user directives.
+        native_set = {inc.header for inc in self.native_includes}
+        idx = 0
+        while idx < len(tail):
+            item = tail[idx]
+            if isinstance(item, IRInclude) and not item.is_system and item.header in native_set:
+                idx += 1
+            else:
+                break
+        return [item for item in tail[idx:] if not self._is_native_include(item)]
+
+    def _configure_native_headers(self, declarations: Iterable[object]) -> None:
+        for declaration in declarations:
+            source = getattr(declaration, "source_file", None)
+            if not isinstance(source, NativeHeaderSource) or source.language not in ("c", "java"):
+                continue
+            names = self.native_header_names.setdefault(source.header, set())
+            for attribute in ("name", "alias"):
+                value = getattr(declaration, attribute, None)
+                if isinstance(value, str) and value:
+                    names.add(value)
+            names.update(value.name for value in getattr(declaration, "values", None) or () if value.name)
+            names.update(set(IROptimizer.identifier_tokens(source.type_spelling or "")) - _C_TYPE_WORDS)
+
+    def export_native_headers(self) -> dict[str, tuple[str, ...]]:
+        return {header: tuple(sorted(names)) for header, names in sorted(self.native_header_names.items())}
+
+    def _index_native_bindings(self, source: ResolvedSource, groups: CompilationGroups) -> None:
+        """Coalesced imports share one adapter owner, which can be outside a scoped program."""
+        for decl in source.native_declarations:
+            origin = getattr(decl, "source_file", None)
+            if not isinstance(origin, NativeHeaderSource) or origin.coalesced:
+                continue
+            owner = groups.group_of(str(origin)) if origin else ""
+            symbols: list[str] = []
+            if isinstance(decl, ClassDecl):
+                self.native_handle_tags.add(f"__btrc_native_{decl.name}")
+                prefix = "__btrc_objc_" if origin.language == "objective-c" else "__btrc_native_"
+                symbols.extend(f"{prefix}{decl.name}_{op}" for op in ("retain", "release", "try_cast"))
+                symbols.extend(f"{decl.name}_{m.name}" for m in decl.members if isinstance(m, MethodDecl))
+            elif isinstance(decl, FunctionDecl) and origin.call_contract is not None:
+                adapter = origin.call_contract.adapter_symbol(decl.name)
+                if adapter != decl.name:
+                    symbols.append(adapter)
+            elif isinstance(decl, VarDeclStmt):
+                symbols.extend(f"__btrc_{op}_{decl.name}" for op in ("native_read", "objc_read", "objc_address"))
+            if owner in self.group_symbols:
+                for symbol in symbols:
+                    self.native_wrapper_owners.setdefault(symbol, owner)
+                    self.group_symbols[owner].add(symbol)
+
+    @staticmethod
+    def _plain_declaration(decl: object) -> bool:
+        if isinstance(decl, ImportDecl):
+            return True
+        if isinstance(decl, (StructDecl, EnumDecl)):
+            return not decl.decorators
+        if isinstance(decl, FunctionDecl):
+            return decl.body is not None and not (decl.decorators or decl.gpu or decl.dsp_mode or decl.is_ui)
+        if not isinstance(decl, ClassDecl) or (
+            decl.generic_params
+            or decl.generic_value_params
+            or decl.parent
+            or decl.interfaces
+            or decl.is_aspect
+            or decl.decorators
+            or decl.is_ui
+            or decl.dsp_mode
+        ):
+            return False
+        return not any(
+            isinstance(member, MethodDecl)
+            and (member.generic_params or member.generic_value_params or member.decorators or member.gpu)
+            for member in decl.members
+        )
+
+    def _index_program_symbols(
+        self, analyzed, source: ResolvedSource, groups: CompilationGroups, facts: ProgramLoweringFacts
+    ) -> None:
+        type_owner: dict[str, str] = {}
+        ambient = {
+            groups.group_of(SourceDependencyGraph.canonical_file(path)) for path, _ in source.module_native_digests
+        }
+
+        def _reg(owner: str, symbol: str) -> None:
+            if owner and symbol and owner in self.group_symbols:
+                self.group_by_symbol.setdefault(symbol, owner)
+                self.group_symbols[owner].add(symbol)
+
+        for decl in analyzed.program.declarations:
+            src = getattr(decl, "source_file", None)
+            if isinstance(src, NativeHeaderSource):
+                mod = str(src)
+                owner = groups.group_of(mod) if mod else CompilationGroups.PROGRAM
+            else:
+                owner = groups.group_of(src)
+            if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect:
+                if not isinstance(src, NativeHeaderSource):
+                    self.class_and_interface_owner.setdefault(decl.name, owner)
+            elif isinstance(decl, InterfaceDecl) and not decl.generic_params:
+                self.class_and_interface_owner.setdefault(decl.name, owner)
+            if not owner or owner not in self.group_symbols:
+                continue
+            if isinstance(src, CompilerStdlibSource):
+                self.stdlib_groups.add(owner)
+                if not self._plain_declaration(decl):
+                    ambient.add(owner)
+            else:
+                ambient.add(owner)
+            # A C header owns its raw declarations. The binding module only
+            # emits adapters, already indexed by _index_native_bindings. A
+            # transitive typedef can occur in code outside that module's scope.
+            if (
+                isinstance(src, NativeHeaderSource)
+                and src.language == "c"
+                and isinstance(decl, (TypedefDecl, StructDecl, FunctionDecl, VarDeclStmt))
+            ):
+                continue
+            if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect:
+                name = decl.name
+                type_owner.setdefault(name, owner)
+                _reg(owner, name)
+                _reg(owner, f"__btrc_arc_type_{name}")
+                _reg(owner, f"__btrc_arc_visit_{name}")
+                _reg(owner, f"{name}_new")
+                _reg(owner, f"{name}_init")
+                _reg(owner, f"{name}_destroy")
+                _reg(owner, f"{name}___del__")
+                if isinstance(src, NativeHeaderSource):
+                    _reg(owner, f"__btrc_native_{name}")
+                    _reg(owner, f"__btrc_objc_{name}")
+                    _reg(owner, f"__btrc_view_{name}")
+                    _reg(owner, f"__btrc_java_{name}")
+                info = analyzed.class_table.get(name)
+                cur = info
+                seen_cls: set[str] = set()
+                while cur is not None and cur.name not in seen_cls:
+                    seen_cls.add(cur.name)
+                    for mname in cur.methods:
+                        _reg(owner, f"{name}_{mname}")
+                    for pname in cur.properties:
+                        _reg(owner, f"{name}_get_{pname}")
+                        _reg(owner, f"{name}_set_{pname}")
+                    for fname in cur.fields:
+                        _reg(owner, f"{name}_{fname}")
+                    cur = analyzed.class_table.get(cur.parent) if cur.parent else None
+            elif isinstance(decl, StructDecl):
+                type_owner.setdefault(decl.name, owner)
+                _reg(owner, decl.name)
+                if isinstance(src, NativeHeaderSource) and src.language == "objective-c":
+                    _reg(owner, f"__btrc_value_{decl.name}")
+            elif isinstance(decl, InterfaceDecl) and not decl.generic_params:
+                type_owner.setdefault(decl.name, owner)
+                _reg(owner, decl.name)
+                _reg(owner, f"__btrc_interface_{len(decl.name)}_{decl.name}")
+            elif isinstance(decl, EnumDecl):
+                if decl.name:
+                    type_owner.setdefault(decl.name, owner)
+                    _reg(owner, decl.name)
+                    _reg(owner, f"{decl.name}_toString")
+                for v in decl.values:
+                    _reg(owner, f"{decl.name}_{v.name}" if decl.name else v.name)
+            elif isinstance(decl, RichEnumDecl):
+                type_owner.setdefault(decl.name, owner)
+                _reg(owner, decl.name)
+                _reg(owner, f"{decl.name}_Tag")
+                _reg(owner, f"{decl.name}_toString")
+                for v in decl.variants:
+                    _reg(owner, f"{decl.name}_{v.name}")
+                    _reg(owner, f"{decl.name}_{v.name}_TAG")
+                    if v.params:
+                        _reg(owner, f"{decl.name}_{v.name}_Data")
+            elif isinstance(decl, TypedefDecl) and decl.alias:
+                type_owner.setdefault(decl.alias, owner)
+                _reg(owner, decl.alias)
+            elif isinstance(decl, FunctionDecl):
+                _reg(owner, decl.name)
+                if isinstance(src, NativeHeaderSource) and src.call_contract is not None:
+                    _reg(owner, src.call_contract.adapter_symbol(decl.name))
+                else:
+                    exp = ExportAnalyzer.symbol(decl)
+                    if exp:
+                        _reg(owner, exp)
+                    _reg(owner, HOSTED_ABI.source_function_symbol(decl.name))
+            elif isinstance(decl, VarDeclStmt):
+                _reg(owner, decl.name)
+                if isinstance(src, NativeHeaderSource):
+                    _reg(owner, f"__btrc_native_read_{decl.name}")
+
+        # Groups are in dependency order. A mixed SCC, native binding, source
+        # directive or unclassified dependency keeps the full program prologue.
+        if self.strict_imports and not self.freestanding and self.stdlib_archive is None:
+            for group in self.group_order:
+                if (
+                    group in self.stdlib_groups
+                    and group not in ambient
+                    and all(dep in self.closed_groups for dep in self.direct_deps[group])
+                ):
+                    self.closed_groups.add(group)
+
+        def _collect_arg_groups(
+            type_exprs: Iterable[TypeExpr], extra_type_names: Iterable[str] = ()
+        ) -> tuple[str, ...]:
+            arg_names: list[str] = list(extra_type_names)
+            ModuleUnitCompiler._collect_type_names(type_exprs, arg_names)
+            found_groups: set[str] = set()
+            seen_types: set[str] = set()
+            pending = list(arg_names)
+            while pending:
+                tname = pending.pop()
+                if not tname or tname in seen_types:
+                    continue
+                seen_types.add(tname)
+                owner_g = type_owner.get(tname)
+                if owner_g and owner_g in self.group_rank:
+                    found_groups.add(owner_g)
+                cls_info = analyzed.class_table.get(tname)
+                if cls_info is not None:
+                    if cls_info.parent:
+                        pending.append(cls_info.parent)
+                    pending.extend(cls_info.interfaces)
+            return tuple(sorted(found_groups, key=self.group_rank.__getitem__))
+
+        for view in facts.class_views or ():
+            sym = view.symbol
+            hdr = self.instance_header_name(sym)
+            self.inst_header_by_class[sym] = hdr
+            self.inst_arg_groups[sym] = _collect_arg_groups(view.type_arguments)
+            for s in (
+                sym,
+                f"__btrc_arc_type_{sym}",
+                f"__btrc_arc_visit_{sym}",
+                f"{sym}_new",
+                f"{sym}_init",
+                f"{sym}_destroy",
+                f"{sym}___del__",
+            ):
+                self.inst_class_header_by_symbol[s] = hdr
+            info = analyzed.class_table.get(view.base_name)
+            cur = info
+            seen_cls = set()
+            while cur is not None and cur.name not in seen_cls:
+                seen_cls.add(cur.name)
+                for mname in cur.methods:
+                    self.inst_class_header_by_symbol[f"{sym}_{mname}"] = hdr
+                for pname in cur.properties:
+                    self.inst_class_header_by_symbol[f"{sym}_get_{pname}"] = hdr
+                    self.inst_class_header_by_symbol[f"{sym}_set_{pname}"] = hdr
+                for fname in cur.fields:
+                    self.inst_class_header_by_symbol[f"{sym}_{fname}"] = hdr
+                cur = analyzed.class_table.get(cur.parent) if cur.parent else None
+
+        for view in facts.method_views or ():
+            sym = view.symbol
+            hdr = self.instance_header_name(sym)
+            self.inst_method_header_by_symbol[sym] = hdr
+            self.inst_arg_groups[sym] = _collect_arg_groups(view.type_arguments, (view.owner_name,))
+            if view.owner_symbol in self.inst_header_by_class:
+                self.method_owner_generic_class[sym] = view.owner_symbol
+
+    def set_program_header_symbols(
+        self,
+        symbols: frozenset[str],
+        has_header: bool,
+        struct_names: frozenset[str] = frozenset(),
+    ) -> None:
+        self.program_header_symbols = symbols
+        self.has_program_header = has_header
+        self.program_header_structs = struct_names
+        self._prologue_digest_cache = ""
+        self._closed_digest = ""
+
+    def prepare_prologue(self, unit: IRModule, group: str) -> None:
+        # Isolate before optimization. If a foreign include duplicates a
+        # required runtime header, the optimizer must still generate its own.
+        if group in self.closed_groups:
+            unit.preprocessor_decls = [
+                *unit.preprocessor_decls[: self._prefix_end],
+                *unit.peek_generated_runtime_preprocessor(),
+            ]
+
+    def group_prologue_digest(self, group: str, program_digest: str = "") -> str:
+        if group not in self.closed_groups:
+            return program_digest or self.prologue_digest()
+        if not self._closed_digest:
+            parts = ["btrc-m5-closed-prologue-v1\n", "1\n" if self.has_program_header else "0\n"]
+            for sym in sorted(self.program_header_symbols):
+                parts.append(ModuleUnitCompiler._fact_row((sym,)))
+            self._closed_digest = hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
+        return self._closed_digest
+
+    def prologue_digest(self) -> str:
+        """64-hex digest of program-wide prologue state (directives, native header table, program header symbols)."""
+        if not self._prologue_digest_cache:
+            parts = ["btrc-m4-prologue-v1\n", "1\n" if self.freestanding else "0\n"]
+            for decl in self.user_directives:
+                parts.append(SharedDeclarations._preprocessor_key(decl))
+            parts.append("\n")
+            for header in sorted(self.native_header_names):
+                names = sorted(self.native_header_names[header])
+                parts.append(ModuleUnitCompiler._fact_row((header, str(len(names)), *names)))
+            parts.append("\n")
+            for symbol, owner in sorted(self.native_wrapper_owners.items()):
+                parts.append(ModuleUnitCompiler._fact_row((symbol, owner)))
+            parts.append("\n")
+            parts.append("1\n" if self.has_program_header else "0\n")
+            for sym in sorted(self.program_header_symbols):
+                parts.append(ModuleUnitCompiler._fact_row((sym,)))
+            self._prologue_digest_cache = hashlib.sha256(
+                "".join(parts).encode("utf-8", errors="surrogatepass")
+            ).hexdigest()
+        return self._prologue_digest_cache
+
+    @staticmethod
+    def imported_declarations(unit: IRModule) -> tuple[set[str], ...]:
+        """Seed the declarations supplied by imported headers, including on shards without a header."""
+        provided: tuple[set[str], ...] = tuple(set() for _ in range(8))
+        # Typed GPU calls lower a local copy for argument packing. Only the
+        # descriptor owner publishes the block layout and its ABI checks.
+        if unit.external_gpu_entries:
+            imported = {f"{entry}__GpuUniforms" for entry in unit.external_gpu_entries}
+            provided[5].update(sd.name for sd in unit.struct_defs if sd.is_gpu_uniform_block and sd.name in imported)
+        return provided
+
+    def extract_header_ir(
+        self, unit: IRModule, group: str = ""
+    ) -> tuple[IRModule, tuple[set[str], ...], frozenset[str], bool]:
+        """Extract public header declarations from pre-Stage-5 owned IR without mutating `unit`."""
+        private_structs = {sd.name for sd in unit.struct_defs if sd.is_private}
+        header_mod = IRModule(
+            freestanding=unit.freestanding,
+            batch_runtime=unit.batch_runtime,
+        )
+        provided = self.imported_declarations(unit)
+
+        for fwd in unit.struct_forwards:
+            if fwd.name not in private_structs and fwd.name not in provided[0]:
+                header_mod.struct_forwards.append(copy.copy(fwd))
+                provided[0].add(fwd.name)
+
+        for ed in unit.enum_defs:
+            if ed.is_private:
+                continue
+            header_mod.enum_defs.append(copy.copy(ed))
+            if ed.name:
+                provided[1].add(ed.name)
+            for val in ed.values:
+                provided[1].add(val.name)
+
+        for td in unit.typedef_defs:
+            if td.name not in provided[3]:
+                header_mod.typedef_defs.append(copy.copy(td))
+                provided[3].add(td.name)
+
+        for tu in unit.tagged_union_defs:
+            if tu.name not in provided[4]:
+                header_mod.tagged_union_defs.append(copy.copy(tu))
+                provided[4].add(tu.name)
+                for variant in tu.variants:
+                    if variant.fields:
+                        provided[4].add(f"{tu.name}_{variant.name}_Data")
+
+        for sd in unit.struct_defs:
+            if sd.is_private:
+                continue
+            if sd.name not in provided[5]:
+                header_mod.struct_defs.append(copy.copy(sd))
+                provided[5].add(sd.name)
+
+        if unit.static_asserts:
+            owned_structs = {sd.name for sd in header_mod.struct_defs}
+            for check in unit.static_asserts:
+                if check.record_name in owned_structs:
+                    header_mod.static_asserts.append(copy.copy(check))
+
+        for fd in unit.function_decls:
+            if (
+                fd.is_static
+                or fd.name in ("main", "btrc_main")
+                or fd.name.startswith("__btrc_entry_")
+                or fd.name.startswith("__btrc_interface_impl_")
+            ):
+                continue
+            if fd.name not in provided[6]:
+                header_mod.function_decls.append(copy.copy(fd))
+                provided[6].add(fd.name)
+
+        for fn in unit.function_defs:
+            if (
+                fn.is_static
+                or fn.name in ("main", "btrc_main")
+                or fn.name.startswith("__btrc_entry_")
+                or fn.name.startswith("__btrc_interface_impl_")
+            ):
+                continue
+            if fn.name not in provided[6]:
+                header_mod.function_decls.append(
+                    IRFunctionDecl(
+                        name=fn.name,
+                        return_type=fn.return_type,
+                        params=fn.params,
+                        is_static=False,
+                        c_linkage=fn.c_linkage,
+                    )
+                )
+                provided[6].add(fn.name)
+
+        for gd in unit.global_decls:
+            if gd.is_static:
+                continue
+            if gd.name not in provided[7]:
+                header_mod.global_decls.append(copy.copy(gd))
+                provided[7].add(gd.name)
+
+        if unit.gpu_descriptors:
+            header_mod.gpu_descriptors = list(unit.gpu_descriptors)
+
+        # Keep only function-pointer typedefs referenced (directly or transitively) by header declarations.
+        if unit.function_pointer_typedefs:
+            candidate_fps = [
+                fp
+                for fp in unit.function_pointer_typedefs
+                if not (private_structs and (SharedDeclarations._referenced(fp) & private_structs))
+            ]
+            if candidate_fps:
+                needed_fp_tokens = self._header_referenced_tokens(header_mod)
+                kept_fp_names: set[str] = set()
+                changed = True
+                while changed:
+                    changed = False
+                    for fp in candidate_fps:
+                        if fp.name in kept_fp_names or fp.name not in needed_fp_tokens:
+                            continue
+                        kept_fp_names.add(fp.name)
+                        needed_fp_tokens.update(SharedDeclarations._referenced(fp))
+                        changed = True
+                for fp in candidate_fps:
+                    if fp.name in kept_fp_names and fp.name not in provided[2]:
+                        header_mod.function_pointer_typedefs.append(copy.copy(fp))
+                        provided[2].add(fp.name)
+
+        # Managed classes and interfaces cross a header boundary by reference.
+        # Their implementations need the layout only when dereferencing them.
+        header_refs = self._header_referenced_tokens(header_mod)
+        for sym in sorted(header_refs):
+            if sym in provided[0]:
+                continue
+            needs_fwd = (
+                sym in self.all_generic_classes or sym in self.program_header_structs or sym in self.native_handle_tags
+            )
+            if sym in self.class_and_interface_owner and self.class_and_interface_owner[sym] != group:
+                needs_fwd = True
+            if needs_fwd:
+                header_mod.struct_forwards.append(IRStructForward(name=sym))
+                provided[0].add(sym)
+
+        header_exported = frozenset(fn.name for fn in unit.function_defs if fn.c_export and fn.name in provided[6])
+        is_empty = not (
+            header_mod.struct_forwards
+            or header_mod.enum_defs
+            or header_mod.function_pointer_typedefs
+            or header_mod.typedef_defs
+            or header_mod.tagged_union_defs
+            or header_mod.struct_defs
+            or header_mod.function_decls
+            or header_mod.global_decls
+            or header_mod.gpu_descriptors
+        )
+        return header_mod, provided, header_exported, is_empty
+
+    @staticmethod
+    def _header_referenced_tokens(header_mod: IRModule) -> set[str]:
+        tokens: set[str] = set()
+        for field_name in (
+            "enum_defs",
+            "function_pointer_typedefs",
+            "typedef_defs",
+            "tagged_union_defs",
+            "struct_defs",
+            "function_decls",
+        ):
+            for item in getattr(header_mod, field_name):
+                tokens.update(SharedDeclarations._referenced(item))
+        for item in header_mod.global_decls:
+            # Only the extern declaration crosses the header boundary.
+            tokens.update(SharedDeclarations._referenced((item.c_type, item.array_size)))
+        return tokens
+
+    def header_is_pure(self, header_mod: IRModule, is_empty: bool, group: str) -> bool:
+        """Whether a group header has no native includes, no user macros, and no unit-program.h dependency."""
+        if is_empty or self.freestanding or header_mod.gpu_descriptors:
+            return False
+        tokens = self._header_referenced_tokens(header_mod)
+        if self.has_program_header and (tokens & self.program_header_symbols):
+            return False
+        if group in self.closed_groups:
+            return True
+        if self.user_macro_names and (tokens & self.user_macro_names):
+            return False
+        for inc in self.native_includes:
+            names = self.native_header_names.get(inc.header)
+            if not names or (names & tokens):
+                return False
+        return True
+
+    def resolve_dep_headers(self, group: str, empty_groups: frozenset[str]) -> tuple[str, ...]:
+        """Direct dependency headers of `group`, walking through empty groups in topological order."""
+        found: set[str] = set()
+        visited: set[str] = {group}
+        pending = list(self.direct_deps.get(group, ()))
+        while pending:
+            dep = pending.pop()
+            if dep in visited:
+                continue
+            visited.add(dep)
+            if dep not in empty_groups:
+                found.add(dep)
+            else:
+                pending.extend(self.direct_deps.get(dep, ()))
+        return tuple(self.group_headers[g] for g in sorted(found, key=self.group_rank.__getitem__))
+
+    def _public_dependencies(self, header_name: str, dep_headers: Sequence[str], tokens: set[str]) -> Sequence[str]:
+        """Keep the actual owners of public types and constants in a group header."""
+        group = self.group_by_header.get(header_name)
+        if group is None or not dep_headers:
+            # Program and generic headers have their own dependency rules.
+            return dep_headers
+        owners = {
+            owner
+            for token in tokens
+            if token not in self.class_and_interface_owner
+            and token not in self.native_handle_tags
+            and (owner := self.group_by_symbol.get(token))
+            and owner != group
+            and owner in self.reached[group]
+        }
+        return tuple(self.group_headers[g] for g in sorted(owners, key=self.group_rank.__getitem__))
+
+    def resolve_instance_dep_headers(
+        self, kind: str, symbol: str, owner_group: str, empty_groups: frozenset[str]
+    ) -> tuple[str, ...]:
+        """Headers included by `inst-<symbol>-<hash>.h`: template group + arg type groups (+ generic owner class)."""
+        groups_needed: set[str] = set()
+
+        def _add_group_or_deps(grp: str) -> None:
+            if grp not in self.group_rank:
+                return
+            if grp not in empty_groups:
+                groups_needed.add(grp)
+                return
+            visited: set[str] = {grp}
+            pending = list(self.direct_deps.get(grp, ()))
+            while pending:
+                dep = pending.pop()
+                if dep in visited:
+                    continue
+                visited.add(dep)
+                if dep not in empty_groups:
+                    groups_needed.add(dep)
+                else:
+                    pending.extend(self.direct_deps.get(dep, ()))
+
+        _add_group_or_deps(owner_group)
+        for arg_grp in self.inst_arg_groups.get(symbol, ()):
+            _add_group_or_deps(arg_grp)
+        headers = [self.group_header_name(g) for g in sorted(groups_needed, key=self.group_rank.__getitem__)]
+        if kind == "method":
+            owner_cls = self.method_owner_generic_class.get(symbol)
+            if owner_cls and owner_cls in self.inst_header_by_class:
+                hdr = self.inst_header_by_class[owner_cls]
+                if hdr not in headers:
+                    headers.append(hdr)
+        return tuple(headers)
+
+    def compute_package_headers(
+        self, groups_with_header: frozenset[str], group_header_pure: Mapping[str, bool]
+    ) -> tuple[dict[str, tuple[str, tuple[str, ...]]], dict[str, tuple[str, ...]]]:
+        """Compute upstream pure package aggregate headers (`pkg-*.h`) and per-group upstream lists."""
+        # A scoped replay reuses the recorded package headers. Discover
+        # package roots only when assembling a whole-program inventory.
+        if not self.group_package:
+            pkg_cache: dict[str, str] = {}
+            self.group_package = {name: self.discover_group_package(name, pkg_cache) for name in self.group_order}
+        if self.freestanding:
+            return {}, {g: () for g in self.group_order}
+        transitively_pure: set[str] = set()
+        for g in self.group_order:
+            if g not in groups_with_header or not group_header_pure.get(g, False):
+                continue
+            if all(group_header_pure.get(dep, False) for dep in self.reached.get(g, ()) if dep in groups_with_header):
+                transitively_pure.add(g)
+
+        pkg_members: dict[str, list[str]] = {}
+        for g in self.group_order:
+            if g not in transitively_pure:
+                continue
+            pkg = self.group_package.get(g, "")
+            if pkg:
+                pkg_members.setdefault(pkg, []).append(g)
+
+        pkg_headers_map: dict[str, tuple[str, tuple[str, ...]]] = {}
+        pkg_member_sets: dict[str, frozenset[str]] = {}
+        for pkg, members in sorted(pkg_members.items()):
+            if len(members) < 2:
+                continue
+            pkg_hdr = self.package_header_name(pkg)
+            pkg_headers_map[pkg] = (pkg_hdr, tuple(self.group_header_name(m) for m in members))
+            pkg_member_sets[pkg] = frozenset(members)
+
+        # Rank packages deterministically by the highest member rank so upstream packages precede downstream ones.
+        pkg_order = sorted(
+            pkg_headers_map,
+            key=lambda p: (max(self.group_rank[m] for m in pkg_member_sets[p]), pkg_headers_map[p][0]),
+        )
+        upstream_by_group: dict[str, tuple[str, ...]] = {}
+        for g in self.group_order:
+            own_pkg = self.group_package.get(g, "")
+            g_reached = self.reached.get(g, frozenset())
+            chosen: list[str] = []
+            for pkg in pkg_order:
+                if pkg == own_pkg:
+                    continue
+                members = pkg_member_sets[pkg]
+                if len(g_reached & members) < 2:
+                    continue
+                if any(g in self.reached.get(m, frozenset()) for m in members):
+                    continue
+                chosen.append(pkg_headers_map[pkg][0])
+            upstream_by_group[g] = tuple(chosen)
+        return pkg_headers_map, upstream_by_group
+
+    def emit_header(
+        self,
+        header_mod: IRModule,
+        header_name: str,
+        dep_headers: Sequence[str],
+        extra_exported: frozenset[str],
+        freestanding_runtime,
+        *,
+        allow_program_header: bool = True,
+    ) -> str:
+        """Finalize and emit one modular `.h` header with trimmed native binding includes."""
+        IROptimizer.refresh_type_declarations(header_mod, canonical=True)
+        header_mod.preprocessor_decls = []
+        IROptimizer.materialize_runtime_dependencies(header_mod, freestanding_runtime)
+        extra_sys = [
+            d
+            for d in header_mod.preprocessor_decls
+            if isinstance(d, IRInclude) and d.is_system and d.header not in _STANDARD_INCLUDE_SET
+        ]
+        needs_rt = header_mod.freestanding and header_mod.needs_runtime
+
+        tokens = self._header_referenced_tokens(header_mod)
+        preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
+        if not self.freestanding:
+            preproc.append(IRInclude(header=self.RUNTIME_HEADER, is_system=False))
+            if header_mod.gpu_descriptors:
+                preproc.append(IRInclude(header=GpuLowerer.DRIVER_HEADER, is_system=False))
+            if tokens & {
+                "pthread_t",
+                "pthread_mutex_t",
+                "pthread_cond_t",
+                "pthread_rwlock_t",
+                "pthread_once_t",
+                "pthread_attr_t",
+                "pthread_key_t",
+            }:
+                pt_inc = IRInclude(header="pthread.h", is_system=True)
+                if pt_inc not in extra_sys:
+                    extra_sys.append(pt_inc)
+            if tokens & {"atomic_flag", "memory_order", "atomic_bool", "atomic_int", "atomic_uint", "atomic_size_t"}:
+                at_inc = IRInclude(header="stdatomic.h", is_system=True)
+                if at_inc not in extra_sys:
+                    extra_sys.append(at_inc)
+            if tokens & {"jmp_buf", "sigjmp_buf"}:
+                sj_inc = IRInclude(header="setjmp.h", is_system=True)
+                if sj_inc not in extra_sys:
+                    extra_sys.append(sj_inc)
+        elif needs_rt:
+            preproc.append(IRInclude(header="btrc_rt.h", is_system=False))
+        for inc in sorted(extra_sys, key=lambda d: d.header):
+            if inc not in preproc:
+                preproc.append(inc)
+        del allow_program_header
+        for hdr in self._public_dependencies(header_name, dep_headers, tokens):
+            if hdr and hdr != header_name:
+                inc = IRInclude(header=hdr, is_system=False)
+                if inc not in preproc:
+                    preproc.append(inc)
+
+        guard = self.guard_from_filename(header_name)
+        header_mod.preprocessor_decls = list(preproc)
+        draft = CEmitter().emit_unit_header(header_mod, guard, extra_exported=extra_exported)
+        if not self.native_includes or self.group_by_header.get(header_name, "") in self.closed_groups:
+            return draft
+        used = set(IROptimizer.identifier_tokens(draft))
+        kept_natives = [
+            inc
+            for inc in self.native_includes
+            if not self.native_header_names.get(inc.header) or (self.native_header_names[inc.header] & used)
+        ]
+        if not kept_natives:
+            return draft
+        header_mod.preprocessor_decls = [*preproc, *kept_natives]
+        return CEmitter().emit_unit_header(header_mod, guard, extra_exported=extra_exported)
+
+    def emit_runtime_header(self, program_unit: IRModule) -> str:
+        """Emit `unit-runtime.h` declaring standard headers, optional archive header, and all program helpers."""
+        if self.freestanding:
+            return ""
+        preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = [
+            IRInclude(header=hdr, is_system=True) for hdr in _STANDARD_INCLUDE_LIST
+        ]
+        seen = set(_STANDARD_INCLUDE_LIST)
+        for helper in program_unit.helper_decls:
+            for hdr in helper.required_headers:
+                if hdr not in seen:
+                    seen.add(hdr)
+                    preproc.append(IRInclude(header=hdr, is_system=True))
+        if self.stdlib_archive is not None:
+            preproc.append(IRInclude(header=self.stdlib_archive.header_name, is_system=False))
+        mod = IRModule(
+            preprocessor_decls=preproc,
+            freestanding=False,
+            batch_runtime=program_unit.batch_runtime,
+            helper_decls=list(program_unit.helper_decls),
+        )
+        return CEmitter().emit_runtime_header(mod, self.guard_from_filename(self.RUNTIME_HEADER))
+
+    def runtime_module(self, program_unit: IRModule) -> IRModule:
+        """Build the `unit-runtime.c` module keeping source directives in exact order without native headers."""
+        preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = list(self.feature_macros)
+        if not self.freestanding:
+            for hdr in _STANDARD_INCLUDE_LIST:
+                preproc.append(IRInclude(header=hdr, is_system=True))
+        for decl in self.user_directives:
+            if isinstance(decl, IRInclude) and not decl.is_system and decl.header.endswith(".c"):
+                continue
+            preproc.append(decl)
+        seen_sys = set(_STANDARD_INCLUDE_LIST) | {d.header for d in preproc if isinstance(d, IRInclude) and d.is_system}
+        for helper in program_unit.helper_decls:
+            for hdr in helper.required_headers:
+                if hdr not in seen_sys:
+                    seen_sys.add(hdr)
+                    preproc.append(IRInclude(header=hdr, is_system=True))
+        if self.stdlib_archive is not None:
+            archive_inc = IRInclude(header=self.stdlib_archive.header_name, is_system=False)
+            if archive_inc not in preproc:
+                preproc.insert(len(self.feature_macros), archive_inc)
+        return IRModule(
+            preprocessor_decls=preproc,
+            freestanding=program_unit.freestanding,
+            batch_runtime=program_unit.batch_runtime,
+            needs_runtime=program_unit.needs_runtime,
+            helper_decls=list(program_unit.helper_decls),
+        )
+
+    @staticmethod
+    def _peek_source_directives(module: IRModule) -> list[IRInclude | IRMacroDef | IRMacroUndef]:
+        generated = {id(declaration) for declaration in module.peek_generated_runtime_preprocessor()}
+        return [declaration for declaration in module.preprocessor_decls if id(declaration) not in generated]
+
+    def emit_modular_unit(
+        self,
+        unit: IRModule,
+        *,
+        group: str,
+        own_header: str,
+        dep_headers: Sequence[str],
+        pkg_headers: Sequence[str],
+        empty_groups: frozenset[str],
+        header_provided: Sequence[set[str] | frozenset[str]] | None,
+        is_program_unit: bool = False,
+        owned_inst_headers: Sequence[str] = (),
+        extra_exported: frozenset[str] = frozenset(),
+        body_text: str = "",
+    ) -> tuple[str, bool]:
+        """Attach the 10-step modular prologue to `unit` (or shard preamble) and emit C text."""
+        if header_provided is None and unit.external_gpu_entries:
+            header_provided = self.imported_declarations(unit)
+        closed = group in self.closed_groups
+        raw_preproc = list(unit.preprocessor_decls)
+        # Extract this unit's own user directives (preserving `.c` includes at their exact source order).
+        unit_user_directives: list[IRInclude | IRMacroDef | IRMacroUndef] = []
+        extra_sys_includes: list[IRInclude] = []
+        if body_text:
+            unit_user_directives = list(self.user_directives)
+            for item in raw_preproc:
+                if (
+                    isinstance(item, IRInclude)
+                    and item.is_system
+                    and item.header not in _STANDARD_INCLUDE_SET
+                    and self._directive_key(item) not in self.user_directive_keys
+                ):
+                    if item not in extra_sys_includes:
+                        extra_sys_includes.append(item)
+                elif isinstance(item, IRInclude) and not item.is_system and item.header.endswith(".c"):
+                    unit_user_directives.append(item)
+        else:
+            # Separate source directives vs optimizer-derived runtime headers cleanly.
+            source_dirs = self._peek_source_directives(unit)
+            unit_user_directives = self._extract_user_directives(source_dirs)
+            unit_user_keys = {self._directive_key(d) for d in unit_user_directives}
+            for item in raw_preproc:
+                if (
+                    isinstance(item, IRInclude)
+                    and item.is_system
+                    and item.header not in _STANDARD_INCLUDE_SET
+                    and self._directive_key(item) not in unit_user_keys
+                ):
+                    if item not in extra_sys_includes:
+                        extra_sys_includes.append(item)
+
+        extra_sys_includes.sort(key=lambda d: d.header)
+        needs_freestanding_rt = unit.freestanding and (
+            unit.needs_runtime
+            or any(isinstance(d, IRInclude) and not d.is_system and d.header == "btrc_rt.h" for d in raw_preproc)
+        )
+
+        # Build the base prologue without conditional/native headers to scan exact code tokens.
+        base_preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
+        if not unit.freestanding:
+            base_preproc.extend(self.feature_macros)
+            base_preproc.append(IRInclude(header=self.RUNTIME_HEADER, is_system=False))
+            for ph in pkg_headers:
+                base_preproc.append(IRInclude(header=ph, is_system=False))
+        base_preproc.extend(unit_user_directives)
+        for inc in extra_sys_includes:
+            if inc not in base_preproc:
+                base_preproc.append(inc)
+        if needs_freestanding_rt:
+            rt_inc = IRInclude(header="btrc_rt.h", is_system=False)
+            if rt_inc not in base_preproc:
+                base_preproc.append(rt_inc)
+
+        unit.preprocessor_decls = list(base_preproc)
+        draft_text = CEmitter().emit_module_unit(
+            unit,
+            extra_exported=extra_exported,
+            header_provided=header_provided,
+            omit_helpers=not unit.freestanding,
+            header_guards=True,
+        )
+        members: set[str] = set()
+        used = set(IROptimizer.identifier_tokens(draft_text, members=members))
+        used.update(unit.required_instance_layouts)
+        if body_text:
+            used.update(IROptimizer.identifier_tokens(body_text, members=members))
+
+        # Assemble final 10-step prologue in exact deterministic order.
+        final_preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
+        if not unit.freestanding:
+            final_preproc.extend(self.feature_macros)
+            final_preproc.append(IRInclude(header=self.RUNTIME_HEADER, is_system=False))
+            for ph in pkg_headers:
+                final_preproc.append(IRInclude(header=ph, is_system=False))
+        final_preproc.extend(unit_user_directives)
+        for inc in extra_sys_includes:
+            if inc not in final_preproc:
+                final_preproc.append(inc)
+
+        # Step 6: Group headers.
+        added_headers: set[str] = set()
+        if is_program_unit:
+            for g in self.group_order:
+                if g not in empty_groups and (used & self.group_symbols.get(g, set())):
+                    hdr = self.group_header_name(g)
+                    if hdr not in added_headers:
+                        added_headers.add(hdr)
+                        final_preproc.append(IRInclude(header=hdr, is_system=False))
+        else:
+            # Preserve the source's direct imports in its implementation.
+            # Its header no longer imports those on behalf of every consumer.
+            for hdr in dep_headers:
+                if hdr and hdr not in added_headers:
+                    added_headers.add(hdr)
+                    final_preproc.append(IRInclude(header=hdr, is_system=False))
+            if own_header:
+                added_headers.add(own_header)
+                final_preproc.append(IRInclude(header=own_header, is_system=False))
+            group_reached = self.reached.get(group, frozenset())
+            extra_groups: set[str] = set()
+            for tok in used:
+                if not closed and tok in self.native_handle_tags:
+                    continue
+                if not closed and tok in self.native_wrapper_owners:
+                    owner = self.native_wrapper_owners[tok]
+                    if owner != group and owner not in empty_groups:
+                        extra_groups.add(owner)
+                    continue
+                owner = self.group_by_symbol.get(tok)
+                if (
+                    owner
+                    and owner != group
+                    and owner not in empty_groups
+                    and (
+                        owner in group_reached
+                        or not self.strict_imports
+                        or (not closed and owner in self.stdlib_groups)
+                    )
+                ):
+                    extra_groups.add(owner)
+            for g in sorted(extra_groups, key=self.group_rank.__getitem__):
+                hdr = self.group_headers[g]
+                if hdr not in added_headers:
+                    added_headers.add(hdr)
+                    final_preproc.append(IRInclude(header=hdr, is_system=False))
+
+        # Native macros may still expand a member name.
+        used.update(members)
+        # Step 8: Generic instance headers (class headers first, then method headers).
+        class_inst_hdrs: set[str] = set()
+        method_inst_hdrs: set[str] = set()
+        for hdr in owned_inst_headers:
+            if hdr:
+                class_inst_hdrs.add(hdr)
+        for tok in used:
+            ch = self.inst_class_header_by_symbol.get(tok)
+            if ch:
+                class_inst_hdrs.add(ch)
+            mh = self.inst_method_header_by_symbol.get(tok)
+            if mh:
+                method_inst_hdrs.add(mh)
+        method_inst_hdrs -= class_inst_hdrs
+        for hdr in (*sorted(class_inst_hdrs), *sorted(method_inst_hdrs)):
+            if hdr not in added_headers:
+                added_headers.add(hdr)
+                final_preproc.append(IRInclude(header=hdr, is_system=False))
+
+        # Step 8: Program header (above group/inst headers in the strict header DAG).
+        uses_program_header = self.has_program_header and (is_program_unit or bool(used & self.program_header_symbols))
+        if uses_program_header and self.PROGRAM_HEADER not in added_headers:
+            added_headers.add(self.PROGRAM_HEADER)
+            final_preproc.append(IRInclude(header=self.PROGRAM_HEADER, is_system=False))
+
+        # Step 9: Trimmed native C/Java binding includes.
+        for inc in () if closed else self.native_includes:
+            names = self.native_header_names.get(inc.header)
+            if not names or (names & used):
+                if inc not in final_preproc:
+                    final_preproc.append(inc)
+
+        # Step 10: Freestanding runtime seam.
+        if needs_freestanding_rt:
+            rt_inc = IRInclude(header="btrc_rt.h", is_system=False)
+            if rt_inc not in final_preproc:
+                final_preproc.append(rt_inc)
+
+        if final_preproc == base_preproc:
+            return draft_text, uses_program_header
+        unit.preprocessor_decls = final_preproc
+        final_text = CEmitter().emit_module_unit(
+            unit,
+            extra_exported=extra_exported,
+            header_provided=header_provided,
+            omit_helpers=not unit.freestanding,
+            header_guards=True,
+        )
+        return final_text, uses_program_header
+
+    @classmethod
+    def header_identity(cls, header_name: str, header_text: str) -> tuple[str, str]:
+        """Return a header's digest and cache key without publishing it."""
+        digest = hashlib.sha256(header_text.encode("utf-8", errors="surrogatepass")).hexdigest()
+        return digest, ProgramInterface.cache_key(cls.HEADER_BLOB_KIND, header_name, digest)
+
+    @classmethod
+    def store_header_blob(
+        cls, store: ModuleUnitStore, header_name: str, header_text: str, input_path: str | None
+    ) -> tuple[str, str]:
+        digest, key = cls.header_identity(header_name, header_text)
+        loaded = store.load_module_unit(key, input_path)
+        if loaded is None or loaded[0] != cls.HEADER_BLOB_KIND or loaded[1] != header_text:
+            store.store_module_unit(key, cls.HEADER_BLOB_KIND, header_text, input_path)
+        return digest, key
+
+    @classmethod
+    def load_cached_headers(
+        cls,
+        record: ModuleUnitRecord,
+        store: ModuleUnitStore,
+        input_path: str | None,
+        out_texts: dict[str, str],
+    ) -> bool:
+        for hname, hdigest, hkey, _hpure in record.headers:
+            if (
+                hname in out_texts
+                and hashlib.sha256(out_texts[hname].encode("utf-8", errors="surrogatepass")).hexdigest() == hdigest
+            ):
+                continue
+            loaded = store.load_module_unit(hkey, input_path)
+            if loaded is None or loaded[0] != cls.HEADER_BLOB_KIND:
+                return False
+            if hashlib.sha256(loaded[1].encode("utf-8", errors="surrogatepass")).hexdigest() != hdigest:
+                return False
+            out_texts[hname] = loaded[1]
+        return True
+
+
+class _ShardFacts(TypedDict):
+    """Facts shared by unit keys, instance keys and the next incremental build."""
+
+    type_groups: dict[str, str]
+    cycles: dict[str, list[str]]
+    natives: dict[str, list[str]]
+    reach_by_group: dict[str, list[str]]
+    reach_by_template: dict[tuple[str, str], list[str]]
+    has_base: dict[str, bool]
+    shard_class_views: dict[tuple[str, int], list]
+    shard_method_views: dict[tuple[str, int], list]
+    class_callables_by_symbol: dict[str, list[str]]
+    class_fact_by_symbol: dict[str, str]
+    method_fact_by_symbol: dict[str, str]
+    weak_detach_by_base: dict[str, bool]
+    weak_detach_by_group: dict[str, list[str]]
+    class_type_arg_rows: dict[str, list[str]]
+    method_type_arg_rows: dict[str, list[str]]
+    type_argument_groups: tuple[str, ...]
+    shard_program_digests: dict[tuple[str, int], str]
+    flags: tuple[str, str, str]
+
+
 class ModuleUnitCompiler:
     """Lower, optimize and emit one C unit per group, reusing unchanged units.
 
@@ -1889,17 +3236,21 @@ class ModuleUnitCompiler:
     Reused units are lowered again if a consulted atom or thunk owner changes.
     """
 
+    MAX_GROUP_SHARDS = 12
+
     def __init__(
         self,
         lower: Callable[..., IRModule],
         finalize: Callable[[IRModule], None],
         runtime_catalog: RuntimeHelperCatalog,
         freestanding_runtime,
+        prepare_facts: Callable[..., tuple[set[str], dict[str, IRModule]]] | None = None,
     ) -> None:
         self._lower = lower
         self._finalize = finalize
         self._runtime_catalog = runtime_catalog
         self._freestanding_runtime = freestanding_runtime
+        self._prepare_facts = prepare_facts
         self._workers: InlineModuleUnitWorkers | ForkedModuleUnitWorkers | None = None
         # The compile's target row label, set before any worker forks.
         self._target = ""
@@ -1909,6 +3260,19 @@ class ModuleUnitCompiler:
     def unavailable_hosted(self) -> frozenset[str]:
         """The hosted names the compile's target row does not declare."""
         return HOSTED_ABI.platform_unavailable_names(self._target)
+
+    @staticmethod
+    def module_roots(unit: IRModule) -> tuple[str, ...]:
+        """Keep externally visible app storage. Compiler-owned tables follow live references."""
+        return tuple(
+            sorted(
+                {
+                    data.name
+                    for data in unit.global_decls
+                    if not data.is_static and not data.is_extern and not data.name.startswith("__btrc_")
+                }
+            )
+        )
 
     @staticmethod
     def unit_name(group: str) -> str:
@@ -1969,6 +3333,11 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
+        cls._append_key_field(digest, "m4-headers-v7")
+        cls._append_key_field(digest, "m4-native-owners-v1")
+        cls._append_key_field(digest, "m4-runtime-visitors-v1")
+        cls._append_key_field(digest, "m5-module-roots-v1")
+        cls._append_key_field(digest, "m5-stdlib-groups-v5")
         return digest.hexdigest()
 
     @classmethod
@@ -1983,14 +3352,15 @@ class ModuleUnitCompiler:
         """Digest each group's resolved lines with their original positions; count them."""
         digests: dict[str, hashlib._Hash] = {}
         counts: dict[str, int] = {}
-        membership: dict[str, str] = {}
+        membership: dict[str, tuple[str, str]] = {}
         for (path, line), text in zip(source.source_positions, source.user_source.split("\n"), strict=False):
-            owner = membership.get(path)
-            if owner is None:
-                owner = membership[path] = groups.group_of(path)
-            digest = digests.setdefault(owner, hashlib.sha256())
+            if path not in membership:
+                membership[path] = groups.group_of(path), SourceDependencyGraph.canonical_file(path)
+            owner, canonical = membership[path]
+            if owner not in digests:
+                digests[owner] = hashlib.sha256()
             counts[owner] = counts.get(owner, 0) + 1
-            cls._append_source_line(digest, SourceDependencyGraph.canonical_file(path), line, text)
+            cls._append_source_line(digests[owner], canonical, line, text)
         if source.qualified_names:
             for digest in digests.values():
                 cls._append_key_field(digest, source.qualified_names)
@@ -2064,6 +3434,20 @@ class ModuleUnitCompiler:
         collect(name)
         return list(merged.values())
 
+    @classmethod
+    def hierarchy_row(cls, declaration: object) -> str:
+        """Inheritance can change dispatch in a group that does not import this declaration."""
+        if not isinstance(declaration, (ClassDecl, InterfaceDecl)):
+            return ""
+        interfaces = declaration.interfaces if isinstance(declaration, ClassDecl) else ()
+        if not declaration.parent and not interfaces:
+            return ""
+        fields = [declaration.name, declaration.parent or "", ",".join(interfaces)]
+        if isinstance(declaration, ClassDecl) and declaration.parent_generic_args:
+            renderer = AstCanonicalRenderer.position_free_renderer()
+            fields.extend(renderer.render(arg) for arg in declaration.parent_generic_args)
+        return "@bases:" + cls._fact_row(fields)
+
     @staticmethod
     def _class_needs_weak_detach(analyzed, class_name: str) -> bool:
         targets = analyzed.weak_target_bases
@@ -2088,6 +3472,19 @@ class ModuleUnitCompiler:
                 if iface is not None and iface.parent:
                     pending.append(iface.parent)
         return False
+
+    @classmethod
+    def _weak_detach_row(cls, analyzed, name: str) -> str:
+        return f"{name}:{int(cls._class_needs_weak_detach(analyzed, name))}"
+
+    @classmethod
+    def weak_detach_rows(cls, analyzed, declarations: Iterable[object]) -> list[str]:
+        """Key each concrete destructor by the weak references it must detach."""
+        return sorted(
+            cls._weak_detach_row(analyzed, decl.name)
+            for decl in declarations
+            if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect
+        )
 
     @staticmethod
     def _collect_type_names(type_exprs: Iterable[TypeExpr], out: list[str]) -> None:
@@ -2261,6 +3658,7 @@ class ModuleUnitCompiler:
         reach_rows: Sequence[str],
         cycle_rows: Sequence[str],
         native_rows: Sequence[str],
+        weak_detach_rows: Sequence[str],
     ) -> str:
         digest = hashlib.sha256(b"btrc-generic-base-v1\n")
         for value in (
@@ -2273,11 +3671,70 @@ class ModuleUnitCompiler:
             *flags,
         ):
             cls._append_key_field(digest, value)
-        for section in (reach_rows, cycle_rows, native_rows):
+        for section in (reach_rows, cycle_rows, native_rows, weak_detach_rows):
             cls._append_key_field(digest, str(len(section)))
             for value in section:
                 cls._append_key_field(digest, value)
         return digest.hexdigest()
+
+    @staticmethod
+    def _scoped_cycles(dependencies: Iterable[str], cycle_rows: Mapping[str, Sequence[str]]) -> list[str]:
+        return sorted(row for group in dependencies for row in cycle_rows.get(group, ()))
+
+    @classmethod
+    def _shard_program_digest(
+        cls,
+        flags: tuple[str, str, str],
+        reach: Sequence[str],
+        cycles: Sequence[str],
+        natives: Sequence[str],
+        class_symbols: Sequence[str] = (),
+        method_symbols: Sequence[str] = (),
+        classes: Sequence[str] = (),
+        methods: Sequence[str] = (),
+        callables: Sequence[str] = (),
+        weak_detach: Sequence[str] = (),
+        type_args: Sequence[str] = (),
+    ) -> str:
+        digest = hashlib.sha256(b"btrc-module-shard-program-v1\n")
+        for value in flags:
+            cls._append_key_field(digest, value)
+        for section in (
+            class_symbols,
+            method_symbols,
+            classes,
+            methods,
+            callables,
+            weak_detach,
+            reach,
+            cycles,
+            natives,
+            type_args,
+        ):
+            cls._append_key_field(digest, str(len(section)))
+            for value in section:
+                cls._append_key_field(digest, value)
+        return digest.hexdigest()
+
+    @classmethod
+    def non_generic_shard_digest(
+        cls,
+        group: str,
+        dependencies: Iterable[str],
+        shard_flags: tuple[str, str, str],
+        reach_rows: Mapping[str, Sequence[str]],
+        cycle_rows: Mapping[str, Sequence[str]],
+        native_rows: Mapping[str, Sequence[str]],
+        weak_detach_rows: Sequence[str],
+    ) -> str:
+        """Rebuild a shard's program digest when it owns no generic instances."""
+        return cls._shard_program_digest(
+            shard_flags,
+            reach_rows.get(group, ()),
+            cls._scoped_cycles(dependencies, cycle_rows),
+            native_rows.get(group, ()),
+            weak_detach=weak_detach_rows,
+        )
 
     @classmethod
     def _prepare_shard_facts(
@@ -2288,10 +3745,10 @@ class ModuleUnitCompiler:
         groups: CompilationGroups,
         dependencies: Mapping[str, frozenset[str]],
         interfaces: ProgramInterface,
-        declarations: IRModule,
+        visitors: set[str] | frozenset[str],
         archive_digest: str,
         group_shards: Mapping[str, int],
-    ) -> dict[str, object]:
+    ) -> _ShardFacts:
         """Compute per-shard and per-instance semantic facts and digests.
 
         Generic specializations are assigned to shards by deterministic hash
@@ -2306,7 +3763,9 @@ class ModuleUnitCompiler:
             return [str(len(values)), *(renderer.render(value) for value in values)]
 
         classes, method_owners = cls._class_declarations(analyzed)
+        bases: set[str] = set()
         cycles: dict[str, list[str]] = {}
+        weak_detach_by_group: dict[str, list[str]] = {}
         natives: dict[str, list[str]] = {}
         reach_by_group: dict[str, list[str]] = {}
         reach_by_template: dict[tuple[str, str], list[str]] = {}
@@ -2349,11 +3808,6 @@ class ModuleUnitCompiler:
                     natives.setdefault(owner, []).append(f"{stamp.language}:{stamp.header}:{name}")
                     has_base[owner] = True
 
-        visitors = {
-            function.name
-            for function in [*declarations.function_decls, *declarations.function_defs]
-            if function.name.startswith("__btrc_arc_visit_")
-        }
         plan = facts.stdlib_reachability
         for declaration in analyzed.program.declarations:
             if isinstance(declaration, (ClassDecl, StructDecl, EnumDecl, RichEnumDecl, InterfaceDecl)):
@@ -2376,13 +3830,23 @@ class ModuleUnitCompiler:
                 if visited:
                     cyclable_types.add(declaration.name)
                 cycles.setdefault(owner, []).append(f"{declaration.name}:{'1' if visited else '0'}")
+                weak_detach_by_group.setdefault(owner, []).append(cls._weak_detach_row(analyzed, declaration.name))
+            hierarchy = cls.hierarchy_row(declaration)
+            if hierarchy:
+                cycles.setdefault(owner, []).append(hierarchy)
+                if declaration.parent:
+                    bases.add(declaration.parent)
+                if isinstance(declaration, ClassDecl):
+                    bases.update(declaration.interfaces)
             if isinstance(declaration, PreprocessorDirective):
                 if ".c" in declaration.text:
                     has_base[owner] = True
             elif isinstance(declaration, VarDeclStmt):
                 has_base[owner] = True
-            elif isinstance(declaration, (EnumDecl, RichEnumDecl, FunctionDecl, TypedefDecl)) or (
-                isinstance(declaration, ClassDecl) and not declaration.generic_params and not declaration.is_aspect
+            elif (
+                isinstance(declaration, (EnumDecl, RichEnumDecl, FunctionDecl, TypedefDecl, StructDecl))
+                or (isinstance(declaration, InterfaceDecl) and not declaration.generic_params)
+                or (isinstance(declaration, ClassDecl) and not declaration.generic_params and not declaration.is_aspect)
             ):
                 if plan is None or plan.reaches(declaration):
                     has_base[owner] = True
@@ -2408,6 +3872,14 @@ class ModuleUnitCompiler:
                             row = f"i:{declaration.name}.{member.name}:{flag}"
                             reach_by_group[owner].append(row)
                             tmpl_rows.append(row)
+
+        # A downstream subclass changes the ARC helper selected by every
+        # user of its base, including generic fragments lowered in other groups.
+        if bases:
+            metadata = CycleMetadata(analyzed, ManagedValueSemantics(analyzed, identity), identity)
+            for name, base in sorted(metadata.inherited_visitors(bases).items()):
+                if owner := type_groups.get(base):
+                    cycles.setdefault(owner, []).append("@visitor:" + name)
 
         class_callables_by_symbol: dict[str, list[str]] = {}
         for key, instances in analyzed.generic_class_callable_instances.items():
@@ -2461,7 +3933,9 @@ class ModuleUnitCompiler:
         for group in groups.names():
             shards = group_shards.get(group, 1)
             base_deps = dependencies.get(group, frozenset({group}))
-            cy_rows = sorted(value for dep in base_deps for value in cycles.get(dep, ()))
+            cy_rows = cls._scoped_cycles(base_deps, cycles)
+            base_weak_rows = weak_detach_by_group.get(group, [])
+            base_weak_rows.sort()
             for shard in range(shards):
                 c_views = shard_class_views.get((group, shard), ())
                 m_views = shard_method_views.get((group, shard), ())
@@ -2510,26 +3984,21 @@ class ModuleUnitCompiler:
                 me_rows.sort()
                 ca_rows.sort()
                 wd_rows = [f"{b}:{'1' if weak_detach_by_base.get(b, False) else '0'}" for b in sorted(wd_bases)]
+                wd_rows.extend(base_weak_rows)
                 ta_rows = sorted(ta_set)
-                digest = hashlib.sha256(b"btrc-module-shard-program-v1\n")
-                for value in flags:
-                    cls._append_key_field(digest, value)
-                for values in (
+                shard_program_digests[(group, shard)] = cls._shard_program_digest(
+                    flags,
+                    reach_by_group.get(group, ()),
+                    cy_rows,
+                    natives.get(group, ()),
                     cv_rows,
                     mv_rows,
                     cl_rows,
                     me_rows,
                     ca_rows,
                     wd_rows,
-                    reach_by_group.get(group, ()),
-                    cy_rows,
-                    natives.get(group, ()),
                     ta_rows,
-                ):
-                    cls._append_key_field(digest, str(len(values)))
-                    for value in values:
-                        cls._append_key_field(digest, value)
-                shard_program_digests[(group, shard)] = digest.hexdigest()
+                )
 
         return {
             "type_groups": type_groups,
@@ -2544,8 +4013,10 @@ class ModuleUnitCompiler:
             "class_fact_by_symbol": class_fact_by_symbol,
             "method_fact_by_symbol": method_fact_by_symbol,
             "weak_detach_by_base": weak_detach_by_base,
+            "weak_detach_by_group": weak_detach_by_group,
             "class_type_arg_rows": class_type_arg_rows,
             "method_type_arg_rows": method_type_arg_rows,
+            "type_argument_groups": tuple(sorted({type_groups[n] for n in type_digest_memo if n in type_groups})),
             "shard_program_digests": shard_program_digests,
             "flags": flags,
         }
@@ -2610,7 +4081,7 @@ class ModuleUnitCompiler:
             plans = gen_plans.get(group, 0)
             shards = 1
             if count >= 120:
-                shards = max(2, min(12, count // 45))
+                shards = max(2, min(ModuleUnitCompiler.MAX_GROUP_SHARDS, count // 45))
             elif count >= 8 and weight >= 1200:
                 shards = min(count, max(2, min(6, weight // 650)))
             elif plans >= 32:
@@ -2633,6 +4104,7 @@ class ModuleUnitCompiler:
         input_path: str | None = None,
         profile: dict[str, float] | None = None,
         timed: Callable[[dict[str, float] | None, str, float], None] | None = None,
+        prebuilt_shards: Mapping[str, int] | None = None,
     ) -> ModuleUnitBuild:
         if not interface_digest:
             raise CodegenError("module units require a pre-analysis interface snapshot")
@@ -2645,18 +4117,15 @@ class ModuleUnitCompiler:
         groups = source.graph.compilation_groups(source.root_source_path)
         facts = ProgramLoweringFacts()
         start = time.perf_counter()
-        # One declarations-only session lowers every declaration without
-        # bodies; it also computes the program facts every session shares.
-        declarations = self._lower(
-            analyzed, filename, options, source_map, groups, _DECLARATIONS, facts, native_defines=self._native_defines
+        if self._prepare_facts is None:
+            raise CodegenError("module units require prepare_facts callback")
+        visitors, native_sidecars = self._prepare_facts(
+            analyzed, filename, options, source_map, groups, facts, native_defines=self._native_defines
         )
-        self._declarations_native_units = frozenset(declarations.native_units)
-        if stdlib_archive is not None:
-            stdlib_archive.partition(declarations)
-        shared = SharedDeclarations(declarations)
-        shared.configure_native_headers(analyzed.program.declarations)
-        # The program unit is always lowered: it owns native adapters and
-        # gathers every helper any unit uses, which the runtime unit defines.
+        self._declarations_native_units = frozenset(native_sidecars)
+        # The program unit is always lowered: it owns unowned declarations,
+        # carries the combined ObjC/C++ native sidecars, and gathers every
+        # helper any unit uses, which the runtime unit defines.
         program_facts = ModuleLoweringFacts()
         program_unit = self.lower_group(
             analyzed,
@@ -2668,27 +4137,50 @@ class ModuleUnitCompiler:
             facts,
             unit_facts=program_facts,
         )
+        raw_program_preproc = tuple(ModularHeaderIndex._peek_source_directives(program_unit))
         base_unit_preprocessor = tuple(program_unit.preprocessor_decls)
-        program_unit.native_units.update(declarations.native_units)
+        program_unit.native_units.update(native_sidecars)
         if stdlib_archive is not None:
             stdlib_archive.partition(program_unit)
-        shared.merge_into(program_unit)
+        dependencies = interfaces.dependencies(source, groups)
+        header_index = ModularHeaderIndex(
+            analyzed,
+            source,
+            groups,
+            facts,
+            dependencies,
+            self._native_defines,
+            freestanding=options.freestanding,
+            stdlib_archive=stdlib_archive,
+            program_unit_directives=raw_program_preproc,
+        )
+        prog_hdr_mod, prog_hdr_provided, prog_hdr_exported, prog_hdr_empty = header_index.extract_header_ir(
+            program_unit
+        )
+        prog_hdr_syms = frozenset().union(*prog_hdr_provided) | frozenset(
+            desc.entry for desc in prog_hdr_mod.gpu_descriptors if desc.entry
+        )
+        prog_hdr_structs = frozenset(prog_hdr_provided[0] | prog_hdr_provided[5])
+        header_index.set_program_header_symbols(prog_hdr_syms, not prog_hdr_empty, prog_hdr_structs)
         program_graph = ModuleUnitGraph.from_unit(program_unit, program_facts)
         program_rules, program_raises, program_mentions = self.error_inputs(program_unit, "unit-program")
         program_releases = IROptimizer.releases_cyclable_values(program_unit)
-        dependencies = interfaces.dependencies(source, groups)
         archive_digest = stdlib_archive.digest if stdlib_archive is not None else ""
         group_sources, group_lines = self._group_sources(source, groups)
         context = self._cache_context(options, source.native_plan.target.label, self._native_defines, archive_digest)
         group_shards, group_class_plans = self._plan_shards(analyzed, groups, facts)
+        # Elided blocks have no statement weights. Use the producer's layout
+        # and require a complete set of checked unit keys for that layout.
+        if prebuilt_shards:
+            group_shards.update(prebuilt_shards)
         shard_facts = self._prepare_shard_facts(
-            analyzed, facts, source, groups, dependencies, interfaces, declarations, archive_digest, group_shards
+            analyzed, facts, source, groups, dependencies, interfaces, visitors, archive_digest, group_shards
         )
-        shard_programs: dict[tuple[str, int], str] = shard_facts["shard_program_digests"]  # type: ignore[assignment]
-        shard_class_views: dict[tuple[str, int], list] = shard_facts["shard_class_views"]  # type: ignore[assignment]
-        shard_method_views: dict[tuple[str, int], list] = shard_facts["shard_method_views"]  # type: ignore[assignment]
-        # Preserve both existing semantic authorities until their contents,
-        # not just their framing, have converged with the self-hosted owner.
+        shard_programs = shard_facts["shard_program_digests"]
+        shard_class_views = shard_facts["shard_class_views"]
+        shard_method_views = shard_facts["shard_method_views"]
+        prologue_digest = header_index.prologue_digest()
+        header_texts: dict[str, str] = {}
         states: list[_GroupState] = []
         for name in groups.names():
             shards = group_shards.get(name, 1)
@@ -2701,9 +4193,7 @@ class ModuleUnitCompiler:
                 key_group = f"{name}#shard:{shard}/{shards}" if shards > 1 else name
                 program_identity = self.scoped_program_identity(base_scoped_interface, shard_programs[(name, shard)])
                 identity = self._cache_key(context, key_group, group_sources.get(name, ""), program_identity)
-                has_frags = (not options.freestanding) and (
-                    bool(shard_class_views.get((name, shard))) or bool(shard_method_views.get((name, shard)))
-                )
+                has_frags = bool(shard_class_views.get((name, shard))) or bool(shard_method_views.get((name, shard)))
                 state = _GroupState(
                     state_name,
                     identity,
@@ -2727,16 +4217,24 @@ class ModuleUnitCompiler:
                     != NativeLinkPlan.module_fragment(self.unit_name(state_name), state.record.text, state.record.kept)
                 ):
                     state.record = None
+                if state.record is not None and state.record.declaration_table != header_index.group_prologue_digest(
+                    name
+                ):
+                    state.record = None
                 if (
                     state.record is not None
-                    and state.record.declaration_table != shared.table_digest()
-                    and state.record.declaration_digest != shared.dependency_digest(state.record.declaration_roots)
+                    and state.record.uses_program_header
+                    and not header_index.has_program_header
                 ):
                     state.record = None
                 # A unit that copied another group's bodies or positions is exact
                 # only while that group's source is unchanged.
                 if state.record is not None and any(
                     group_sources.get(group) != digest for group, digest in state.record.consulted_sources.items()
+                ):
+                    state.record = None
+                if state.record is not None and not ModularHeaderIndex.load_cached_headers(
+                    state.record, store, input_path, header_texts
                 ):
                     state.record = None
                 if state.record is None and state.has_fragments:
@@ -2747,22 +4245,29 @@ class ModuleUnitCompiler:
                         dependencies,
                         interfaces,
                         group_sources,
-                        shared,
+                        header_index,
+                        header_texts,
                         store,
                         input_path,
                     )
                 states.append(state)
 
         lowering = (analyzed, filename, options, source_map, groups, facts)
-        local = ModuleUnitWorker(self, lowering, shared)
+        local = ModuleUnitWorker(self, lowering, header_index)
         self._workers = None
         lowered: set[str] = set()
+        groups_with_header: frozenset[str] = frozenset()
+        empty_groups: frozenset[str] = frozenset()
+        pkg_headers_map: dict[str, tuple[str, tuple[str, ...]]] = {}
+        upstream_pkg_headers: dict[str, tuple[str, ...]] = {}
         try:
             while True:
                 active = self._active_states(states)
                 to_lower = [state for state in active if state.record is None and not state.stale]
                 if to_lower:
-                    self._lower_groups(self._pool(local, lowering, shared, options, len(to_lower)), to_lower)
+                    if prebuilt_shards and any(state.base_group in prebuilt_shards for state in to_lower):
+                        raise PrebuiltMiss
+                    self._lower_groups(self._pool(local, lowering, header_index, options, len(to_lower)), to_lower)
                     lowered.update(state.name for state in to_lower)
                 stale = [state for state in active if state.stale]
                 reused = [state for state in active if not state.stale]
@@ -2801,13 +4306,14 @@ class ModuleUnitCompiler:
                         dependencies,
                         interfaces,
                         group_sources,
-                        shared,
+                        header_index,
+                        header_texts,
                         store,
                         input_path,
                     )
                     continue
                 needed = self._prove_realtime(
-                    self._pool(local, lowering, shared, options, len(stale)), program_unit, active
+                    self._pool(local, lowering, header_index, options, len(stale)), program_unit, active
                 )
                 relower = [state for state in reused if state.name in needed]
                 if relower:
@@ -2818,7 +4324,8 @@ class ModuleUnitCompiler:
                         dependencies,
                         interfaces,
                         group_sources,
-                        shared,
+                        header_index,
+                        header_texts,
                         store,
                         input_path,
                     )
@@ -2833,7 +4340,52 @@ class ModuleUnitCompiler:
                         dependencies,
                         interfaces,
                         group_sources,
-                        shared,
+                        header_index,
+                        header_texts,
+                        store,
+                        input_path,
+                    )
+                    continue
+                # Resolve the program-wide header graph & upstream pure package headers.
+                has_hdr_set: set[str] = set()
+                pure_by_group: dict[str, bool] = {}
+                for state in active:
+                    if state.shard_index != 0 or (state.is_fragment and state.fragment_kind != "base"):
+                        continue
+                    grp = state.base_group
+                    if state.stale:
+                        if state.has_header:
+                            has_hdr_set.add(grp)
+                            pure_by_group[grp] = state.header_pure
+                    else:
+                        expected_hdr = header_index.group_header_name(grp)
+                        for hname, _hd, _hk, hpure in state.record.headers:
+                            if hname == expected_hdr:
+                                has_hdr_set.add(grp)
+                                pure_by_group[grp] = hpure
+                                break
+                groups_with_header = frozenset(has_hdr_set)
+                empty_groups = frozenset(g for g in header_index.group_order if g not in groups_with_header)
+                pkg_headers_map, upstream_pkg_headers = header_index.compute_package_headers(
+                    groups_with_header, pure_by_group
+                )
+                relower = [
+                    state
+                    for state in reused
+                    if not state.is_fragment
+                    and state.record.kept
+                    and state.record.pkg_headers != upstream_pkg_headers.get(state.base_group, ())
+                ]
+                if relower:
+                    self._invalidate_entries(
+                        relower,
+                        context,
+                        shard_facts,
+                        dependencies,
+                        interfaces,
+                        group_sources,
+                        header_index,
+                        header_texts,
                         store,
                         input_path,
                     )
@@ -2842,14 +4394,31 @@ class ModuleUnitCompiler:
             timed(profile, "lower", start)
 
             start = time.perf_counter()
-            requests = []
-            for state in stale:
-                requests.append(
-                    (
+
+            def finish_requests() -> Iterator[tuple[int, dict]]:
+                for state in stale:
+                    own_hdr = (
+                        header_index.group_header_name(state.base_group)
+                        if state.base_group in groups_with_header
+                        else ""
+                    )
+                    if state.is_fragment and state.fragment_kind in ("class", "method"):
+                        hdr_name = header_index.instance_header_name(state.fragment_symbol)
+                        dep_hdrs = header_index.resolve_instance_dep_headers(
+                            state.fragment_kind, state.fragment_symbol, state.base_group, empty_groups
+                        )
+                    elif state.shard_index == 0 and (not state.is_fragment or state.fragment_kind == "base"):
+                        hdr_name = header_index.group_header_name(state.base_group) if state.has_header else ""
+                        dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
+                    else:
+                        hdr_name = ""
+                        dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
+                    yield (
                         state.worker,
                         {
                             "op": "finish",
                             "group": state.name,
+                            "base": state.base_group,
                             "error_group": state.error_group,
                             "fragment": state.is_fragment,
                             "fragment_tag": state.fragment_tag,
@@ -2858,15 +4427,35 @@ class ModuleUnitCompiler:
                             "error_atoms": error_solution.project(state.mentions),
                             "realtime_safe": state.realtime_reached,
                             "unneeded_instances": state.graph.instances - state.kept_instances,
+                            "header_name": hdr_name,
+                            "own_header": own_hdr,
+                            "dep_headers": dep_hdrs,
+                            "pkg_headers": upstream_pkg_headers.get(state.base_group, ()),
+                            "empty_groups": empty_groups,
                         },
                     )
-                )
+
             finished = (
-                self._exchange(self._pool(local, lowering, shared, options, len(stale)), requests) if requests else []
+                self._exchange(self._pool(local, lowering, header_index, options, len(stale)), finish_requests())
+                if stale
+                else ()
             )
+            # Store complete records in submission order as they arrive. Assembly
+            # and generation publication still require a successful worker close.
             helpers: set[str] = set()
             hosted: list[tuple[str, str]] = []
             for state, (_worker, reply) in zip(stale, finished, strict=True):
+                rec_headers: tuple[tuple[str, str, str, bool], ...] = ()
+                r_hdr_name = reply["header_name"]
+                r_hdr_text = reply["header_text"]
+                if r_hdr_name and r_hdr_text:
+                    header_texts[r_hdr_name] = r_hdr_text
+                    if not reply["hosted"]:
+                        hdigest, hkey = ModularHeaderIndex.store_header_blob(store, r_hdr_name, r_hdr_text, input_path)
+                    else:
+                        hdigest = hashlib.sha256(r_hdr_text.encode("utf-8", errors="surrogatepass")).hexdigest()
+                        hkey = ProgramInterface.cache_key(ModularHeaderIndex.HEADER_BLOB_KIND, r_hdr_name, hdigest)
+                    rec_headers = ((r_hdr_name, hdigest, hkey, reply["header_pure"]),)
                 record = ModuleUnitRecord(
                     group=state.name,
                     text=reply["text"],
@@ -2882,15 +4471,18 @@ class ModuleUnitCompiler:
                     realtime_roots=state.realtime_roots,
                     graph=state.graph,
                     kept_instances=state.kept_instances,
-                    declaration_roots=reply["declaration_roots"],
-                    declaration_digest=shared.dependency_digest(reply["declaration_roots"]),
-                    declaration_table=shared.table_digest(),
+                    declaration_roots=reply["module_roots"],
+                    declaration_digest="",
+                    declaration_table=header_index.group_prologue_digest(state.base_group),
                     realtime_proofs={name: tuple(sorted(callees)) for name, callees in state.realtime_proofs.items()},
                     consulted_sources={
                         group: group_sources[group]
                         for group in reply["sources"]
                         if group != state.base_group and group in group_sources
                     },
+                    headers=rec_headers,
+                    pkg_headers=reply["pkg_headers"],
+                    uses_program_header=reply["uses_program_header"],
                 )
                 # A unit naming a hosted name its row lacks fails the compile
                 # and is never stored, so a reused unit never names one.
@@ -2936,12 +4528,20 @@ class ModuleUnitCompiler:
         for state in states:
             if state.expanded:
                 lowered.add(state.name)
+                own_hdr = (
+                    header_index.group_header_name(state.base_group) if state.base_group in groups_with_header else ""
+                )
+                dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
                 assembled = self._assemble_shard(
                     state,
-                    shared,
+                    header_index,
                     options,
                     releases,
                     stdlib_archive,
+                    own_header=own_hdr,
+                    dep_headers=dep_hdrs,
+                    pkg_headers=upstream_pkg_headers.get(state.base_group, ()),
+                    empty_groups=empty_groups,
                 )
                 state.record = assembled
                 if not hosted:
@@ -2960,6 +4560,7 @@ class ModuleUnitCompiler:
             helpers.update(state.record.helpers)
         if stdlib_archive is not None:
             helpers -= stdlib_archive.archive_helpers
+        program_own_roots = set(program_unit.runtime_roots)
         program_unit.runtime_roots.update(helpers)
         analysis = ErrorEffectAnalysis(program_unit, self._runtime_catalog, HOSTED_ABI)
         program_solution = analysis.unit_solution("unit-program", error_solution.project(program_mentions))
@@ -2976,18 +4577,65 @@ class ModuleUnitCompiler:
         start = time.perf_counter()
         emitted = [(self.unit_name(state.name), state.record.text) for state in states if state.record.kept]
         emitted_runtime_text = ""
+        runtime_header_text = ""
+        if not options.freestanding:
+            runtime_header_text = header_index.emit_runtime_header(program_unit)
+            header_texts[ModularHeaderIndex.RUNTIME_HEADER] = runtime_header_text
         if program_unit.helper_decls:
-            runtime_mod = shared.runtime_module(program_unit)
-            if stdlib_archive is not None:
-                archive_inc = IRInclude(header=stdlib_archive.header_name, is_system=False)
-                if archive_inc not in runtime_mod.preprocessor_decls:
-                    runtime_mod.preprocessor_decls = [archive_inc, *runtime_mod.preprocessor_decls]
+            runtime_mod = header_index.runtime_module(program_unit)
             emitted_runtime_text = CEmitter().emit_runtime_unit(runtime_mod)
             emitted.insert(0, (RUNTIME_UNIT_NAME, emitted_runtime_text))
+        program_header_text = ""
+        if not prog_hdr_empty:
+            prog_tokens = ModularHeaderIndex._header_referenced_tokens(prog_hdr_mod)
+            prog_dep_hdrs = [
+                header_index.group_header_name(g)
+                for g in header_index.group_order
+                if g not in empty_groups and (prog_tokens & header_index.group_symbols.get(g, set()))
+            ]
+            prog_inst_hdrs = sorted(
+                {
+                    header_index.inst_class_header_by_symbol[tok]
+                    for tok in prog_tokens
+                    if tok in header_index.inst_class_header_by_symbol
+                }
+            )
+            prog_dep_hdrs.extend(h for h in prog_inst_hdrs if h not in prog_dep_hdrs)
+            program_header_text = header_index.emit_header(
+                prog_hdr_mod,
+                ModularHeaderIndex.PROGRAM_HEADER,
+                prog_dep_hdrs,
+                prog_hdr_exported,
+                self._freestanding_runtime,
+                allow_program_header=False,
+            )
+            header_texts[ModularHeaderIndex.PROGRAM_HEADER] = program_header_text
+        package_headers_snapshot: dict[str, tuple[str, ...]] = {}
+        for _pkg, (pkg_hdr, member_hdrs) in sorted(pkg_headers_map.items()):
+            header_texts[pkg_hdr] = CEmitter().emit_package_header(
+                ModularHeaderIndex.guard_from_filename(pkg_hdr), member_hdrs
+            )
+            package_headers_snapshot[pkg_hdr] = member_hdrs
         if options.debug and options.generated_c_path:
             program_unit.debug_cfile = os.path.abspath(options.generated_c_path)
-        primary = CEmitter().emit_module_unit(program_unit)
+        primary, _prog_uses_hdr = header_index.emit_modular_unit(
+            program_unit,
+            group="",
+            own_header="",
+            dep_headers=(),
+            pkg_headers=(),
+            empty_groups=empty_groups,
+            header_provided=prog_hdr_provided if not prog_hdr_empty else None,
+            is_program_unit=True,
+        )
+        sorted_header_names = tuple(sorted(header_texts))
+        sorted_headers = tuple(header_texts[h] for h in sorted_header_names)
         timed(profile, "emit", start)
+        program_module_roots = self.module_roots(program_unit)
+        module_roots = set(program_module_roots)
+        for state in states:
+            if state.record is not None and state.record.kept:
+                module_roots.update(state.record.declaration_roots)
         generation_snapshot = None
         if not isinstance(store, DisabledModuleUnitStore) and not hosted:
             all_kept_inst = frozenset(
@@ -3003,7 +4651,16 @@ class ModuleUnitCompiler:
                     releases_count += 1
                 for h in rec.helpers:
                     helper_counts[h] = helper_counts.get(h, 0) + 1
-            for h in program_unit.runtime_roots:
+            saved_roots = program_unit.runtime_roots
+            program_unit.runtime_roots = program_own_roots
+            program_own_helpers = IROptimizer(
+                program_unit,
+                dce=False,
+                runtime_catalog=self._runtime_catalog,
+                freestanding_runtime=self._freestanding_runtime,
+            ).referenced_helpers()
+            program_unit.runtime_roots = saved_roots
+            for h in program_own_helpers:
                 if stdlib_archive is None or h not in stdlib_archive.archive_helpers:
                     helper_counts[h] = helper_counts.get(h, 0) + 1
             unit_rows = []
@@ -3022,6 +4679,7 @@ class ModuleUnitCompiler:
                         text_digest=hashlib.sha256(rec.text.encode("utf-8")).hexdigest(),
                         kept=rec.kept,
                         scoped_program_identity=state.scoped_identity,
+                        shard_program_digest=shard_programs[(state.base_group, state.shard_index)],
                         has_raise=rec.has_raise,
                         clauses_digest=self.clauses_digest(rec.effect_clauses),
                         releases_cyclable=rec.releases_cyclable,
@@ -3030,25 +4688,46 @@ class ModuleUnitCompiler:
                         instance_refs=self.external_instance_refs(rec.graph, all_kept_inst),
                         helpers=tuple(rec.helpers),
                         consulted_sources=tuple(sorted(rec.consulted_sources)),
+                        headers=rec.headers,
+                        pkg_headers=rec.pkg_headers,
+                        uses_program_header=rec.uses_program_header,
+                        module_roots=rec.declaration_roots,
                     )
                 )
                 if rec.kept and not row_key:
                     unstored_unit_texts[state.name] = rec.text
             generation_snapshot = ModularUnitSnapshot(
-                shared_preprocessor=tuple(shared._preprocessor),
+                shared_preprocessor=raw_program_preproc,
                 unit_preprocessor=base_unit_preprocessor,
                 global_error_atoms=error_solution.all_atoms(),
                 owned_entries={k: tuple(sorted(v)) for k, v in owned_entries.items()},
                 program_releases_cyclable=releases,
                 releases_cyclable_count=releases_count,
                 kept_instances=tuple(sorted(all_kept_inst)),
+                type_argument_groups=shard_facts["type_argument_groups"],
                 helper_counts=helper_counts,
                 group_shards=dict(group_shards),
+                shard_flags=shard_facts["flags"],
+                cycle_rows={g: tuple(rows) for g, rows in shard_facts["cycles"].items()},
+                native_rows={g: tuple(rows) for g, rows in shard_facts["natives"].items()},
+                reach_rows={g: tuple(rows) for g, rows in shard_facts["reach_by_group"].items()},
+                interface_digests=interfaces.group_digests,
+                native_digests=interfaces.group_natives,
+                unowned_natives_digest=interfaces.unowned_natives_digest,
+                others_digest=interfaces.others_digest,
                 unstored_unit_texts=unstored_unit_texts,
-                program_native_headers=shared.export_native_headers(),
+                program_native_headers=header_index.export_native_headers(),
                 unit_rows=tuple(unit_rows),
                 runtime_unit_text=emitted_runtime_text,
-                program_declaration_table=shared.table_digest(),
+                program_declaration_table=prologue_digest,
+                runtime_header_text=runtime_header_text,
+                program_header_text=program_header_text,
+                program_module_roots=program_module_roots,
+                program_header_symbols=tuple(sorted(prog_hdr_syms)),
+                program_header_structs=tuple(sorted(prog_hdr_structs)),
+                package_headers=package_headers_snapshot,
+                group_packages=dict(header_index.group_package),
+                header_texts=header_texts,
             )
         lowered_bases = {state.base_group or state.name for state in states if state.name in lowered}
         all_bases = {state.base_group or state.name for state in states}
@@ -3061,6 +4740,9 @@ class ModuleUnitCompiler:
             reused=tuple(sorted(all_bases - lowered_bases)),
             worker_profiles=worker_profiles,
             generation_snapshot=generation_snapshot,
+            header_names=sorted_header_names,
+            headers=sorted_headers,
+            module_roots=tuple(sorted(module_roots)),
         )
 
     @staticmethod
@@ -3090,13 +4772,13 @@ class ModuleUnitCompiler:
                     refs.add(target)
         return tuple(sorted(refs))
 
-    def _pool(self, local: ModuleUnitWorker, lowering: tuple, shared: SharedDeclarations, options, stale: int):
+    def _pool(self, local: ModuleUnitWorker, lowering: tuple, header_index: ModularHeaderIndex, options, stale: int):
         """Workers start on first need and serve the rest of the compile."""
         if self._workers is None:
             count = min(options.module_jobs, stale)
             workers = None
             if count > 1:
-                worker = ModuleUnitWorker(self, lowering, shared, profiled=options.profile)
+                worker = ModuleUnitWorker(self, lowering, header_index, profiled=options.profile)
                 workers = ForkedModuleUnitWorkers.start(count, worker)
             self._workers = workers or InlineModuleUnitWorkers(local)
         return self._workers
@@ -3123,32 +4805,59 @@ class ModuleUnitCompiler:
         )
 
     @staticmethod
-    def _exchange(workers, requests: Sequence[tuple[int, dict]]) -> list[tuple[int, dict]]:
-        """Deliver requests and return (worker, reply) in request order.
+    def _exchange(workers, requests: Iterable[tuple[int, dict]]) -> Iterator[tuple[int, dict]]:
+        """Start work during request preparation and yield replies in submission order.
 
-        A request with a worker affinity goes only to that worker, which holds
-        its group's unit; the others go to whichever worker is idle.
+        Lowering can use any idle worker. Later steps need the worker holding
+        the lowered unit. Only its queue and the shared queue compete when
+        that worker replies, with the earliest request taking precedence.
         """
-        replies: list[tuple[int, dict] | None] = [None] * len(requests)
-        sent = [False] * len(requests)
+        shared: deque[tuple[int, dict]] = deque()
+        pinned: list[deque[tuple[int, dict]]] = [deque() for _ in range(workers.size)]
         serving = [-1] * workers.size
-        done = 0
-        while done < len(requests):
-            for worker in range(workers.size):
-                if serving[worker] >= 0:
-                    continue
-                for index, (affinity, request) in enumerate(requests):
-                    if sent[index] or affinity not in (-1, worker):
-                        continue
-                    sent[index] = True
-                    serving[worker] = index
-                    workers.send(worker, request)
+        replies: list[tuple[int, dict] | None] = []
+        first_idle = 0
+        for index, (affinity, request) in enumerate(requests):
+            if not -1 <= affinity < workers.size:
+                raise CodegenError("invalid module-unit worker affinity")
+            replies.append(None)
+            if affinity == -1:
+                while first_idle < workers.size and serving[first_idle] >= 0:
+                    first_idle += 1
+                worker = first_idle
+            else:
+                worker = affinity
+            if worker < workers.size and serving[worker] < 0:
+                workers.send(worker, request)
+                serving[worker] = index
+            else:
+                queue = shared if affinity == -1 else pinned[affinity]
+                queue.append((index, request))
+
+        remaining = len(replies)
+        for cursor in range(len(replies)):
+            # Refill before returning a record to the owner, even if the next
+            # reply was buffered. Never wait for a later reply to do so.
+            while remaining:
+                response = workers.await_reply() if replies[cursor] is None else workers.poll_reply()
+                if response is None:
                     break
-            worker, reply = workers.await_reply()
-            replies[serving[worker]] = (worker, reply)
-            serving[worker] = -1
-            done += 1
-        return replies
+                worker, reply = response
+                replies[serving[worker]] = (worker, reply)
+                remaining -= 1
+                queue = pinned[worker]
+                if shared and (not queue or shared[0][0] < queue[0][0]):
+                    queue = shared
+                if queue:
+                    index, request = queue.popleft()
+                    workers.send(worker, request)
+                    serving[worker] = index
+                if replies[cursor] is not None:
+                    break
+            answer = replies[cursor]
+            assert answer is not None
+            replies[cursor] = None
+            yield answer
 
     @staticmethod
     def _active_states(states: Sequence[_GroupState]) -> list[_GroupState]:
@@ -3163,7 +4872,8 @@ class ModuleUnitCompiler:
     def _load_fragment_record(
         self,
         frag: _GroupState,
-        shared: SharedDeclarations,
+        header_index: ModularHeaderIndex,
+        header_texts: dict[str, str],
         group_sources: Mapping[str, str],
         store: ModuleUnitStore,
         input_path: str | None,
@@ -3180,11 +4890,11 @@ class ModuleUnitCompiler:
             payload = FragmentPayload.decode(record.text)
             if payload is None:
                 return
-        if record.declaration_table != shared.table_digest() and record.declaration_digest != shared.dependency_digest(
-            record.declaration_roots
-        ):
+        if record.declaration_table != header_index.group_prologue_digest(frag.base_group):
             return
         if any(group_sources.get(group) != digest for group, digest in record.consulted_sources.items()):
+            return
+        if not ModularHeaderIndex.load_cached_headers(record, store, input_path, header_texts):
             return
         frag.record = record
         frag.payload = payload
@@ -3193,11 +4903,12 @@ class ModuleUnitCompiler:
         self,
         shard: _GroupState,
         context: str,
-        shard_facts: Mapping[str, object],
+        shard_facts: _ShardFacts,
         dependencies: Mapping[str, frozenset[str]],
         interfaces: ProgramInterface,
         group_sources: Mapping[str, str],
-        shared: SharedDeclarations,
+        header_index: ModularHeaderIndex,
+        header_texts: dict[str, str],
         store: ModuleUnitStore,
         input_path: str | None,
     ) -> None:
@@ -3208,23 +4919,22 @@ class ModuleUnitCompiler:
         owner = shard.base_group
         owner_source = group_sources.get(owner, "")
         base_deps = dependencies.get(owner, frozenset({owner}))
-        type_groups: Mapping[str, str] = shard_facts["type_groups"]  # type: ignore[assignment]
-        cycles: Mapping[str, list[str]] = shard_facts["cycles"]  # type: ignore[assignment]
-        natives: Mapping[str, list[str]] = shard_facts["natives"]  # type: ignore[assignment]
-        reach_by_group: Mapping[str, list[str]] = shard_facts["reach_by_group"]  # type: ignore[assignment]
-        reach_by_template: Mapping[tuple[str, str], list[str]] = shard_facts["reach_by_template"]  # type: ignore[assignment]
-        has_base: Mapping[str, bool] = shard_facts["has_base"]  # type: ignore[assignment]
-        shard_class_views: Mapping[tuple[str, int], list] = shard_facts["shard_class_views"]  # type: ignore[assignment]
-        shard_method_views: Mapping[tuple[str, int], list] = shard_facts["shard_method_views"]  # type: ignore[assignment]
-        class_callables: Mapping[str, list[str]] = shard_facts["class_callables_by_symbol"]  # type: ignore[assignment]
-        class_facts: Mapping[str, str] = shard_facts["class_fact_by_symbol"]  # type: ignore[assignment]
-        method_facts: Mapping[str, str] = shard_facts["method_fact_by_symbol"]  # type: ignore[assignment]
-        weak_detach: Mapping[str, bool] = shard_facts["weak_detach_by_base"]  # type: ignore[assignment]
-        class_type_arg_rows: Mapping[str, list[str]] = shard_facts["class_type_arg_rows"]  # type: ignore[assignment]
-        method_type_arg_rows: Mapping[str, list[str]] = shard_facts["method_type_arg_rows"]  # type: ignore[assignment]
-        flags: tuple[str, str, str] = shard_facts["flags"]  # type: ignore[assignment]
+        type_groups = shard_facts["type_groups"]
+        natives = shard_facts["natives"]
+        reach_by_group = shard_facts["reach_by_group"]
+        reach_by_template = shard_facts["reach_by_template"]
+        has_base = shard_facts["has_base"]
+        shard_class_views = shard_facts["shard_class_views"]
+        shard_method_views = shard_facts["shard_method_views"]
+        class_callables = shard_facts["class_callables_by_symbol"]
+        class_facts = shard_facts["class_fact_by_symbol"]
+        method_facts = shard_facts["method_fact_by_symbol"]
+        weak_detach = shard_facts["weak_detach_by_base"]
+        class_type_arg_rows = shard_facts["class_type_arg_rows"]
+        method_type_arg_rows = shard_facts["method_type_arg_rows"]
+        flags = shard_facts["flags"]
         owner_scoped_interface = interfaces.scoped_digest(base_deps)
-        base_cycles = sorted(value for dep in base_deps for value in cycles.get(dep, ()))
+        base_cycles = self._scoped_cycles(base_deps, shard_facts["cycles"])
 
         fragments: list[_GroupState] = []
         if has_base.get(owner, False):
@@ -3240,6 +4950,7 @@ class ModuleUnitCompiler:
                 reach_by_group.get(owner, ()),
                 base_cycles,
                 natives.get(owner, ()),
+                shard_facts["weak_detach_by_group"].get(owner, ()),
             )
             base_err = (
                 "inst-base-" + hashlib.sha256(shard.name.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
@@ -3257,7 +4968,7 @@ class ModuleUnitCompiler:
                 fragment_symbol="",
                 fragment_tag="base",
             )
-            self._load_fragment_record(frag, shared, group_sources, store, input_path)
+            self._load_fragment_record(frag, header_index, header_texts, group_sources, store, input_path)
             fragments.append(frag)
 
         for view in shard_class_views.get((owner, shard.shard_index), ()):
@@ -3291,7 +5002,7 @@ class ModuleUnitCompiler:
                 fragment_symbol=sym,
                 fragment_tag=sym_hash[:12],
             )
-            self._load_fragment_record(frag, shared, group_sources, store, input_path)
+            self._load_fragment_record(frag, header_index, header_texts, group_sources, store, input_path)
             fragments.append(frag)
 
         for view in shard_method_views.get((owner, shard.shard_index), ()):
@@ -3327,7 +5038,7 @@ class ModuleUnitCompiler:
                 fragment_symbol=sym,
                 fragment_tag=sym_hash[:12],
             )
-            self._load_fragment_record(frag, shared, group_sources, store, input_path)
+            self._load_fragment_record(frag, header_index, header_texts, group_sources, store, input_path)
             fragments.append(frag)
 
         shard.fragments = fragments
@@ -3336,18 +5047,28 @@ class ModuleUnitCompiler:
         self,
         entries: Iterable[_GroupState],
         context: str,
-        shard_facts: Mapping[str, object],
+        shard_facts: _ShardFacts,
         dependencies: Mapping[str, frozenset[str]],
         interfaces: ProgramInterface,
         group_sources: Mapping[str, str],
-        shared: SharedDeclarations,
+        header_index: ModularHeaderIndex,
+        header_texts: dict[str, str],
         store: ModuleUnitStore,
         input_path: str | None,
     ) -> None:
         for entry in entries:
             if not entry.is_fragment and entry.has_fragments:
                 self._expand_shard(
-                    entry, context, shard_facts, dependencies, interfaces, group_sources, shared, store, input_path
+                    entry,
+                    context,
+                    shard_facts,
+                    dependencies,
+                    interfaces,
+                    group_sources,
+                    header_index,
+                    header_texts,
+                    store,
+                    input_path,
                 )
             else:
                 entry.record = None
@@ -3404,10 +5125,15 @@ class ModuleUnitCompiler:
     def _assemble_shard(
         self,
         shard: _GroupState,
-        shared: SharedDeclarations,
+        header_index: ModularHeaderIndex,
         options: CompilerOptions,
         releases: bool,
         stdlib_archive: StdlibArchivePartition | None,
+        *,
+        own_header: str,
+        dep_headers: Sequence[str],
+        pkg_headers: tuple[str, ...],
+        empty_groups: frozenset[str],
     ) -> ModuleUnitRecord:
         fragments = shard.fragments
         kept_frags = [frag for frag in fragments if frag.record is not None and frag.record.kept]
@@ -3420,9 +5146,10 @@ class ModuleUnitCompiler:
         all_realtime_roots: set[str] = set()
         all_consulted: dict[str, str] = {}
         all_kept_instances: set[str] = set()
-        all_decl_roots: set[str] = set()
-        kept_decl_roots: set[str] = set()
         all_helpers: set[str] = set()
+        all_headers: list[tuple[str, str, str, bool]] = []
+        seen_headers: set[str] = set()
+        owned_inst_headers: list[str] = []
 
         for frag in fragments:
             rec = frag.record
@@ -3437,14 +5164,18 @@ class ModuleUnitCompiler:
             all_realtime_roots.update(rec.realtime_roots)
             all_consulted.update(rec.consulted_sources)
             all_kept_instances.update(rec.kept_instances)
-            all_decl_roots.update(rec.declaration_roots)
+            for h_entry in rec.headers:
+                if h_entry[0] not in seen_headers:
+                    seen_headers.add(h_entry[0])
+                    all_headers.append(h_entry)
+                if frag.fragment_kind in ("class", "method") and h_entry[0] not in owned_inst_headers:
+                    owned_inst_headers.append(h_entry[0])
             if rec.kept:
-                kept_decl_roots.update(rec.declaration_roots)
                 all_helpers.update(rec.helpers)
 
         merged_graph = self._merge_fragment_graphs(fragments)
         merged_proofs = self._merge_fragment_realtime_proofs(fragments)
-        sorted_all_decl_roots = tuple(sorted(all_decl_roots))
+        prologue_digest = header_index.group_prologue_digest(shard.base_group)
 
         if not kept_frags:
             return ModuleUnitRecord(
@@ -3464,9 +5195,12 @@ class ModuleUnitCompiler:
                 consulted_sources=all_consulted,
                 graph=merged_graph,
                 kept_instances=frozenset(all_kept_instances),
-                declaration_roots=sorted_all_decl_roots,
-                declaration_digest=shared.dependency_digest(sorted_all_decl_roots),
-                declaration_table=shared.table_digest(),
+                declaration_roots=(),
+                declaration_digest="",
+                declaration_table=prologue_digest,
+                headers=tuple(all_headers),
+                pkg_headers=(),
+                uses_program_header=False,
             )
 
         all_exported_symbols: set[str] = set()
@@ -3539,21 +5273,6 @@ class ModuleUnitCompiler:
         body_parts.extend(own_functions_parts)
         body_text = "".join(body_parts)
 
-        preamble = IRModule(
-            freestanding=options.freestanding,
-            batch_runtime=options.batch_runtime,
-            debug=options.debug,
-            preprocessor_decls=list(shared._preprocessor),
-        )
-        preamble_roots = sorted(kept_decl_roots & IROptimizer.identifier_tokens(body_text))
-        shared.merge_roots(preamble, preamble_roots)
-        preamble_helpers = IROptimizer(
-            preamble,
-            dce=False,
-            runtime_catalog=self._runtime_catalog,
-            freestanding_runtime=self._freestanding_runtime,
-        ).referenced_helpers()
-        all_helpers.update(preamble_helpers)
         if stdlib_archive is not None:
             all_helpers -= stdlib_archive.archive_helpers
         helper_defs = [
@@ -3561,20 +5280,48 @@ class ModuleUnitCompiler:
             for defn in self._runtime_catalog.definitions_for(all_helpers)
             if stdlib_archive is None or defn.name not in stdlib_archive.archive_helpers
         ]
-        preamble.helper_decls = [IRHelperDecl.from_runtime(defn, preamble.batch_runtime) for defn in helper_defs]
         final_helpers = tuple(sorted(defn.name for defn in helper_defs))
-        for defn in helper_defs:
-            for hdr in defn.required_headers:
-                extra_includes.add("1:" + hdr)
+        preamble_preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
+        shard_deps = list(dep_headers)
         for entry in sorted(extra_includes):
             is_sys = entry.startswith("1:")
             hdr = entry[2:]
+            if not is_sys and hdr in header_index.instance_layout_headers:
+                owned_inst_headers.append(hdr)
+                continue
+            if not is_sys and hdr in header_index.group_by_header:
+                if hdr != own_header and hdr not in shard_deps:
+                    shard_deps.append(hdr)
+                continue
             inc = IRInclude(header=hdr, is_system=is_sys)
-            if inc not in preamble.preprocessor_decls:
-                preamble.preprocessor_decls.append(inc)
-        IROptimizer.refresh_type_declarations(preamble, canonical=True)
-
-        preamble_text = shared.emit_preamble_trimmed(preamble, body_text, frozenset(all_exported_symbols))
+            if inc not in preamble_preproc:
+                preamble_preproc.append(inc)
+        preamble = IRModule(
+            freestanding=options.freestanding,
+            batch_runtime=options.batch_runtime,
+            debug=options.debug,
+            preprocessor_decls=preamble_preproc,
+            helper_decls=(
+                [IRHelperDecl.from_runtime(defn, options.batch_runtime) for defn in helper_defs]
+                if options.freestanding
+                else []
+            ),
+            needs_runtime=options.freestanding
+            and any(isinstance(d, IRInclude) and not d.is_system and d.header == "btrc_rt.h" for d in preamble_preproc),
+        )
+        preamble_text, uses_program_header = header_index.emit_modular_unit(
+            preamble,
+            group=shard.base_group,
+            own_header=own_header,
+            dep_headers=shard_deps,
+            pkg_headers=pkg_headers,
+            empty_groups=empty_groups,
+            header_provided=None,
+            is_program_unit=False,
+            owned_inst_headers=owned_inst_headers,
+            extra_exported=frozenset(all_exported_symbols),
+            body_text=body_text,
+        )
         full_text = preamble_text + body_text
         if options.debug:
             debug_cfile = f"{NativeLinkPlan.output_prefix(options.units_prefix or '')}.{self.unit_name(shard.name)}.c"
@@ -3597,9 +5344,14 @@ class ModuleUnitCompiler:
             consulted_sources=all_consulted,
             graph=merged_graph,
             kept_instances=frozenset(all_kept_instances),
-            declaration_roots=sorted_all_decl_roots,
-            declaration_digest=shared.dependency_digest(sorted_all_decl_roots),
-            declaration_table=shared.table_digest(),
+            declaration_roots=tuple(
+                sorted({root for fragment in kept_frags for root in fragment.record.declaration_roots})
+            ),
+            declaration_digest="",
+            declaration_table=prologue_digest,
+            headers=tuple(all_headers),
+            pkg_headers=pkg_headers,
+            uses_program_header=uses_program_header,
         )
 
     def _lower_groups(self, workers, states: Sequence[_GroupState]) -> None:
@@ -3607,7 +5359,7 @@ class ModuleUnitCompiler:
         order = sorted(states, key=lambda state: -state.lines)
         replies = self._exchange(
             workers,
-            [
+            (
                 (
                     -1,
                     {
@@ -3622,7 +5374,7 @@ class ModuleUnitCompiler:
                     },
                 )
                 for state in order
-            ],
+            ),
         )
         for state, (worker, reply) in zip(order, replies, strict=True):
             state.stale = True
@@ -3633,6 +5385,8 @@ class ModuleUnitCompiler:
             state.releases_cyclable = reply["releases"]
             state.realtime_roots = reply["realtime_roots"]
             state.realtime_safe = reply["realtime_safe"]
+            state.has_header = reply["has_header"]
+            state.header_pure = reply["header_pure"]
 
     @staticmethod
     def _demand_instances(states: Sequence[_GroupState], program: ModuleUnitGraph, *, dce: bool) -> None:
@@ -3717,7 +5471,7 @@ class ModuleUnitCompiler:
                         needed.add(group)
                         continue
                     calls.extend((group, name, callee, (*path, name)) for callee in callees)
-            requests = [
+            requests = (
                 (
                     by_name[group].worker,
                     {
@@ -3728,7 +5482,7 @@ class ModuleUnitCompiler:
                     },
                 )
                 for group in requested
-            ]
+            )
             for group, (_worker, reply) in zip(requested, self._exchange(workers, requests), strict=True):
                 proofs = by_name[group].realtime_proofs
                 for start, callee, path in reply["pending"]:
@@ -3813,6 +5567,7 @@ class ModuleUnitCompiler:
             facts,
             unit_facts=unit_facts,
             declarations_elsewhere=True,
+            modular_headers=True,
             shard_index=shard_index,
             shard_count=shard_count,
             fragment_kind=fragment_kind,
@@ -3913,13 +5668,13 @@ class ModuleUnitWorker:
     """
 
     def __init__(
-        self, compiler: ModuleUnitCompiler, lowering: tuple, shared: SharedDeclarations, *, profiled: bool = False
+        self, compiler: ModuleUnitCompiler, lowering: tuple, header_index: ModularHeaderIndex, *, profiled: bool = False
     ) -> None:
         self._compiler = compiler
         self._lowering = lowering
-        self._shared = shared
+        self._header_index = header_index
         self._units: dict[str, IRModule] = {}
-        self._declaration_roots: dict[str, tuple[str, ...]] = {}
+        self._headers: dict[str, tuple[IRModule, tuple[set[str], ...], frozenset[str], bool, bool]] = {}
         # A forked copy runs in another process and, when profiled, keeps its
         # own report for the owner to print.
         self._profiled = profiled
@@ -4014,7 +5769,35 @@ class ModuleUnitWorker:
                 f"native adapters belong to the program unit; group {group!r} lowered {sorted(unexpected_native)}"
             )
         unit.native_units.clear()
-        self._declaration_roots[group] = self._shared.merge_into(unit)
+        self._header_index.prepare_prologue(unit, base_group or group)
+        owns_header = (
+            (not fragment_kind and shard_index == 0)
+            or (fragment_kind == "base" and shard_index == 0)
+            or fragment_kind in ("class", "method")
+        )
+        has_header = False
+        header_pure = False
+        if owns_header:
+            header_mod, header_provided, header_exported, is_empty = self._header_index.extract_header_ir(
+                unit, base_group
+            )
+            archive = self._compiler._stdlib_archive
+            if archive is not None and not is_empty:
+                archive.partition(header_mod)
+                is_empty = not (
+                    header_mod.struct_forwards
+                    or header_mod.enum_defs
+                    or header_mod.function_pointer_typedefs
+                    or header_mod.typedef_defs
+                    or header_mod.tagged_union_defs
+                    or header_mod.struct_defs
+                    or header_mod.function_decls
+                    or header_mod.global_decls
+                    or header_mod.gpu_descriptors
+                )
+            has_header = not is_empty
+            header_pure = self._header_index.header_is_pure(header_mod, is_empty, base_group or group)
+            self._headers[group] = (header_mod, header_provided, header_exported, is_empty, header_pure)
         self._units[group] = unit
         resolved_error_group = error_group or self._compiler.unit_name(group)
         return {
@@ -4024,6 +5807,8 @@ class ModuleUnitWorker:
             "releases": IROptimizer.releases_cyclable_values(unit),
             "realtime_roots": tuple(function.name for function in unit.function_defs if function.is_realtime),
             "realtime_safe": frozenset(unit.realtime_safe_externals),
+            "has_header": has_header,
+            "header_pure": header_pure,
         }
 
     def _finish(self, group: str, unit: IRModule, request: dict) -> dict:
@@ -4065,6 +5850,22 @@ class ModuleUnitWorker:
         if is_fragment:
             FragmentLocalQualifier.qualify(unit, request.get("fragment_tag", ""))
         self._compiler.finalize_unit(unit)
+        # Emit this unit's/fragment's modular header (even when its `.c` is not kept).
+        hdr_info = self._headers.get(group)
+        header_name = request.get("header_name", "")
+        header_text = ""
+        header_pure = False
+        header_provided: tuple[set[str], ...] | None = None
+        if hdr_info is not None:
+            header_mod, header_provided, header_exported, is_empty, header_pure = hdr_info
+            if header_name and not is_empty:
+                header_text = self._header_index.emit_header(
+                    header_mod,
+                    header_name,
+                    request.get("dep_headers", ()),
+                    header_exported,
+                    self._compiler._freestanding_runtime,
+                )
         # Imported C implementations define symbols outside the btrc AST.
         # Their owning unit must survive even without btrc definitions, and so
         # must a module of nothing but @gpu kernels: it defines no C function,
@@ -4078,27 +5879,69 @@ class ModuleUnitWorker:
                 for declaration in unit.preprocessor_decls
             )
         )
+        pkg_headers: tuple[str, ...] = tuple(request.get("pkg_headers", ()))
+        uses_program_header = False
         if is_fragment:
-            text = (
-                CEmitter().emit_fragment(unit, self._shared.provided_names(), self._shared.shared_includes()).encode()
-                if kept
-                else ""
+            if header_provided is None:
+                header_provided = self._header_index.imported_declarations(unit)
+            skip_includes = (
+                {f"1:{h}" for h in _STANDARD_INCLUDE_SET}
+                | {
+                    self._header_index._directive_key(d)
+                    for d in self._header_index.user_directives
+                    if isinstance(d, IRInclude)
+                }
+                | {f"0:{inc.header}" for inc in self._header_index.native_includes}
             )
+            text = ""
+            if kept:
+                payload = CEmitter().emit_fragment(unit, header_provided, skip_includes, header_guards=True)
+                # Shard assembly sees the cached C sections, not the typed receiver.
+                idx = self._header_index
+                layouts = []
+                for sym in unit.required_instance_layouts:
+                    if sym in idx.inst_header_by_class:
+                        layouts.append("0:" + idx.inst_header_by_class[sym])
+                    else:
+                        owner = idx.class_and_interface_owner.get(sym)
+                        if owner and owner not in request["empty_groups"]:
+                            layouts.append("0:" + idx.group_headers[owner])
+                payload.extra_includes += tuple(layouts)
+                text = payload.encode()
+            pkg_headers = ()
         else:
             if kept:
-                self._shared.trim_native_includes(unit)
-            text = CEmitter().emit_module_unit(unit) if kept else ""
+                text, uses_program_header = self._header_index.emit_modular_unit(
+                    unit,
+                    group=request.get("base", group),
+                    own_header=request.get("own_header", ""),
+                    dep_headers=request.get("dep_headers", ()),
+                    pkg_headers=pkg_headers,
+                    empty_groups=request.get("empty_groups", frozenset()),
+                    header_provided=header_provided,
+                    is_program_unit=False,
+                )
+            else:
+                text = ""
+                pkg_headers = ()
         # The groups whose bodies or positions the unit copied.
         sources = set(unit.consulted_sources)
         consulted = {groups.group_of(source) for source in sources if isinstance(source, str) and source}
         return {
             "kept": kept,
+            "module_roots": self._compiler.module_roots(unit)
+            if kept and request.get("base", group) not in self._header_index.stdlib_groups
+            else (),
             "effect_reads": error_solution.reads,
             "text": text,
             "exports": tuple(sorted(function.name for function in unit.function_defs if not function.is_static)),
             "entry": any(function.name in {"main", "btrc_main"} for function in unit.function_defs),
             "helpers": helpers,
             "sources": tuple(sorted(consulted - {CompilationGroups.PROGRAM})),
-            "declaration_roots": self._declaration_roots[group],
             "hosted": tuple(hosted),
+            "header_name": header_name if header_text else "",
+            "header_text": header_text,
+            "header_pure": header_pure,
+            "pkg_headers": pkg_headers,
+            "uses_program_header": uses_program_header,
         }

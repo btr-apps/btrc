@@ -28,14 +28,33 @@
 //!     var fields = Strings.split("a,,b", ",");
 //!     if (fields.length != 3 || fields.get(1) != "") { return 1; }
 //!     if (Strings.toInt(" -12ab ") != -12) { return 1; }
+//!     var offset = Strings.parseUInt64("4294967296");
+//!     if (!offset.ok || offset.value != 4294967296ULL) { return 1; }
+//!     if (Strings.parseInt64("12ab").ok) { return 1; }
 //!     if (Strings.rfind("a/b/c", "/") != 3) { return 1; }
 //!     if (!Strings.lessThan("apple", "banana")) { return 1; }
 //!     if (Strings.fromInt(42) != "42") { return 1; }
 
 import Library.Core.Collections.Vector;
 
-/// Byte-based string utilities: splitting, searching from the end, ordering,
-/// saturating integer parsing and number formatting.
+/// A signed decimal parsed by Strings.parseInt64.
+struct Int64ParseResult {
+	/// True when all the input forms a signed 64-bit integer.
+	bool ok;
+	/// The parsed integer, or zero on failure.
+	long long value;
+};
+
+/// An unsigned decimal parsed by Strings.parseUInt64.
+struct UInt64ParseResult {
+	/// True when all the input forms an unsigned 64-bit integer.
+	bool ok;
+	/// The parsed integer, or zero on failure.
+	unsigned long long value;
+};
+
+/// Byte-based string utilities for splitting, searching, ordering,
+/// checked and saturating integer parsing and number formatting.
 ///
 /// Every member is static. Offsets and lengths are in bytes, and a null
 /// string argument behaves as "".
@@ -171,6 +190,60 @@ class Strings {
 	///
 	/// @returns false for every other byte
 	class bool isSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+	// Check the cutoff before multiplying. The negative signed range has
+	// one extra magnitude, so keep the accumulator unsigned throughout.
+	@alloc(none)
+	private class UInt64ParseResult decimalMagnitude(string text, int start, unsigned long long limit) {
+		UInt64ParseResult result;
+		result.ok = false;
+		result.value = 0ULL;
+		int length = text.length;
+		if (start >= length) { return result; }
+		unsigned long long cutoff = limit / 10ULL;
+		unsigned long long last = limit % 10ULL;
+		unsigned long long value = 0ULL;
+		for (int index = start; index < length; index++) {
+			char c = text[index];
+			if (c < '0' || c > '9') { return result; }
+			unsigned long long digit = (unsigned long long)(c - '0');
+			if (value > cutoff || (value == cutoff && digit > last)) { return result; }
+			value = value * 10ULL + digit;
+		}
+		result.ok = true;
+		result.value = value;
+		return result;
+	}
+
+	/// Parses a complete signed 64-bit decimal on every target.
+	///
+	/// @param s one or more ASCII digits with an optional leading + or -.
+	/// Leading zeros are allowed. Null, whitespace and other bytes fail.
+	/// @returns a result with ok set only for valid input in range
+	@alloc(none)
+	class Int64ParseResult parseInt64(string? s) {
+		char first = s != null && !s.isEmpty() ? s[0] : (char)0;
+		bool negative = first == '-';
+		int start = negative || first == '+' ? 1 : 0;
+		unsigned long long limit = negative ? 9223372036854775808ULL : 9223372036854775807ULL;
+		var magnitude = Strings.decimalMagnitude(s ?? "", start, limit);
+		Int64ParseResult result;
+		result.ok = magnitude.ok;
+		if (magnitude.value == 9223372036854775808ULL) {
+			result.value = -9223372036854775807LL - 1LL;
+		} else {
+			result.value = negative ? -(long long)magnitude.value : (long long)magnitude.value;
+		}
+		return result;
+	}
+
+	/// Parses a complete unsigned 64-bit decimal on every target.
+	///
+	/// @param s one or more ASCII digits. Leading zeros are allowed.
+	/// Null, signs, whitespace and other bytes fail.
+	/// @returns a result with ok set only for valid input in range
+	@alloc(none)
+	class UInt64ParseResult parseUInt64(string? s) { return Strings.decimalMagnitude(s ?? "", 0, 18446744073709551615ULL); }
 
 	/// Parses a decimal integer from the start of a string, stopping at the
 	/// first byte that is not a digit.

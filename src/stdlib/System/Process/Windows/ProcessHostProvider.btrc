@@ -435,7 +435,7 @@ class ProcessHostProvider {
 		}
 	}
 
-	class int startBackground(string executable, Vector<string> arguments, Vector<string> environment, Vector<string> unsetEnvironment, string cwd, CommandOutput stdout, CommandOutput stderr, ChildStdin stdinMode, bool killOnDrop = false) {
+	class int startBackground(string executable, Vector<string> arguments, Vector<string> environment, Vector<string> unsetEnvironment, string cwd, CommandOutput stdout, CommandOutput stderr, ChildStdin stdinMode, bool killOnDrop, string stdoutPath, string stderrPath, string stdinPath, long long stdinOffset) {
 		ProcessHostProvider.validateEnvironment(environment, unsetEnvironment);
 		Vector<string> vector = [executable];
 		for argument in arguments {
@@ -452,12 +452,13 @@ class ProcessHostProvider {
 		}
 		int errorCode = 0;
 		int winStdinFlags = (int)stdinMode | (killOnDrop ? 256 : 0);
-		int pid = __btrc_win_bg_start(executable, argv, vector.length, cwd == null ? "" : cwd, overrides, environment.length, unsets, unsetEnvironment.length, (int)stdout, (int)stderr, winStdinFlags, &errorCode);
+		int pid = __btrc_win_bg_start(executable, argv, vector.length, cwd == null ? "" : cwd, overrides, environment.length, unsets, unsetEnvironment.length, (int)stdout, (int)stderr, winStdinFlags, stdoutPath, stderrPath, stdinPath, stdinOffset, &errorCode);
 		ProcessHostProvider.freeStrings(argv);
 		ProcessHostProvider.freeStrings(overrides);
 		ProcessHostProvider.freeStrings(unsets);
 		if (pid <= 0) {
 			if (errorCode == 1) { throw f"Cannot find {executable}"; }
+			if (errorCode == 2) { throw "Cannot redirect background process streams"; }
 			throw f"Cannot start {executable}: CreateProcessW failed";
 		}
 		return pid;

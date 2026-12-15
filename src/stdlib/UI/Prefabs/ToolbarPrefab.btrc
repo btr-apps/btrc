@@ -1,6 +1,6 @@
 //! `Toolbar`: a bar of controls with an optional title. Its `content` slot
 //! holds the controls, usually `Button` and `Toggle` uses. Native mode
-//! mounts a padded row; themed mode draws a bar from the elevated surface
+//! groups native actions in a row. Themed mode draws a bar from the elevated surface
 //! token with a separator under it, and themed uses in the slot draw on
 //! the same surface.
 //!
@@ -21,6 +21,7 @@ import Library.UI.Interaction.AccessibleElements;
 import Library.UI.Layout;
 import Library.UI.Native;
 import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.ToolbarGroup;
 import Library.UI.Prefabs.PrefabSupport;
 import Library.UI.Render.UIRenderCommandBuffer;
 import Library.UI.Theme.ThemeTokens;
@@ -48,11 +49,13 @@ class ToolbarPrefab implements IUIPrefab {
 	/// @param context the mount's lifetime
 	/// @returns the row
 	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
-		Vector<IUINode> children = [];
-		if (!props.text("title").isEmpty()) { children.push(UILabel(PrefabText(props, "title")).font(13.0, true)); }
+		var row = ToolbarGroup.row();
+		context.stats().recordNativeControl();
+		if (!props.text("title").isEmpty()) { row.attach(UILabel(PrefabText(props, "title")).font(13.0, true).mount(context)); }
 		IUINode? content = bindings.slot("content");
-		if (content != null) { children.push(content); }
-		return UIStack(false, children, 10.0, 8.0).mount(context);
+		if (content != null) { ToolbarGroup.addContent(row, content.mount(context)); }
+		row.layout();
+		return row;
 	}
 
 	/// The drawn bar.

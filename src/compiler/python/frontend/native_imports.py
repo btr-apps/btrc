@@ -12,7 +12,6 @@ import signal
 import stat
 import subprocess
 import tempfile
-from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from typing import ClassVar
@@ -55,6 +54,7 @@ from .native.c import CNativeImporter
 from .native.callbacks import NativeCallbackImporter
 from .native.com import ComNativeImporter
 from .native.cpp import CppNativeImporter
+from .native.environment import NativeToolEnvironment as NativeToolEnvironment
 from .native.java import JavaNativeImporter
 from .native.models import (
     NativeHeaderSource,
@@ -64,69 +64,6 @@ from .native.objc import ObjcNativeImporter
 from .native.state import NativeBindingState
 from .native.types import NativeTypeImporter
 from .packages import IncludeResolutionError, NativeLinkPlan
-
-
-class NativeToolEnvironment:
-    """The environment variables a native cache identity depends on.
-
-    Identities already hold the effective compiler and linker arguments that
-    the driver and its wrapper expanded under the current environment, so a
-    variable that only steers a driver or wrapper reaches the key through
-    them. What remains are variables a front end, assembler, linker or loader
-    reads itself, and the shell variables that change what a wrapper script
-    runs. A shell's PWD, SHLVL or prompt cannot change a result and must not
-    force every header and unit to be read again. The native header reader
-    applies the same policy (NativeToolEnvironment in
-    tools/NativeHeaderReader.cpp).
-    """
-
-    # Per-shell scratch locations: where tools write, never what they produce.
-    SCRATCH: ClassVar[frozenset[str]] = frozenset({"TMPDIR", "TMP", "TEMP", "TEMPDIR", "NIX_BUILD_TOP"})
-    PREFIXES: ClassVar[tuple[str, ...]] = (
-        "NIX_",
-        "CLANG_",
-        "LLVM_",
-        "CC_",
-        "CCC_",
-        "LD_",
-        "DYLD_",
-        "RC_",
-        "GCC_",
-        "BASH_FUNC_",
-    )
-    SUFFIXES: ClassVar[tuple[str, ...]] = ("_DEPLOYMENT_TARGET", "_INCLUDE_PATH")
-    NAMES: ClassVar[frozenset[str]] = frozenset(
-        {
-            "CPATH",
-            "LIBRARY_PATH",
-            "COMPILER_PATH",
-            "SDKROOT",
-            "DEVELOPER_DIR",
-            "SOURCE_DATE_EPOCH",
-            "ZERO_AR_DATE",
-            "AS_SECURE_LOG_FILE",
-            "BASH_ENV",
-            "ENV",
-            "SHELLOPTS",
-            "BASHOPTS",
-            "BASH_XTRACEFD",
-            "BASH_COMPAT",
-            "POSIXLY_CORRECT",
-            "GLOBIGNORE",
-            "CDPATH",
-        }
-    )
-
-    @classmethod
-    def relevant(cls, name: str) -> bool:
-        if name in cls.SCRATCH:
-            return False
-        return name.startswith(cls.PREFIXES) or name.endswith(cls.SUFFIXES) or name in cls.NAMES
-
-    @classmethod
-    def view(cls, environment: Mapping[str, str]) -> dict[str, str]:
-        """The part of `environment` an identity keys on."""
-        return {name: value for name, value in environment.items() if cls.relevant(name)}
 
 
 class NativeSysroot:
@@ -539,6 +476,32 @@ class NativeImportResolution:
     module_native_digests: tuple[tuple[str, str], ...] = ()
 
 
+class NativeReaderFlags:
+    """Project the target's package flags once for a header-reading pass."""
+
+    @staticmethod
+    def scope(package: str) -> str:
+        # Application packages share flags. Each stdlib package is isolated.
+        return package if package.startswith("btrc_stdlib_") else ""
+
+    def __init__(self, plan: NativeLinkPlan):
+        packages: dict[str, set[str]] = {}
+        self.options: dict[str, list[str]] = {}
+        for item in plan.declarations:
+            if item.kind not in ("pkg-config", "include-directory", "define") or not item.selected_for(plan.target):
+                continue
+            key = self.scope(item.package)
+            if item.kind == "pkg-config":
+                packages.setdefault(key, set()).add(f"--pkg-config={item.value}")
+            elif item.kind == "include-directory":
+                self.options.setdefault(key, []).extend(("-I", item.value))
+            else:
+                self.options.setdefault(key, []).append(
+                    f"-D{item.value}={item.detail}" if item.detail else f"-D{item.value}"
+                )
+        self.packages = {key: sorted(values) for key, values in packages.items()}
+
+
 class NativeDeclarationImporter:
     """Import selected C declarations into the normal typed compiler pipeline.
 
@@ -638,7 +601,8 @@ class NativeDeclarationImporter:
             missing = f"native imports for {row.label} require BTRC_NATIVE_TARGET {row.triple}" if reader else None
             reads = self._described_headers(plan, target, missing)
         fingerprint.update(f"sysroot\0{sysroot_identity}\0".encode())
-        module_digest_builders: dict[str, list[bytes]] = {}
+        module_prefix = hashlib.sha256(f"{sysroot_identity}\x1f".encode("utf-8", errors="surrogatepass"))
+        module_digest_builders = {}
         for binding, arguments, semantics in reads:
             self._state.borrows = set(binding.read_only_borrows)
             self._state.spans = {}
@@ -690,7 +654,9 @@ class NativeDeclarationImporter:
                 ).encode("utf-8", errors="surrogatepass")
                 fingerprint.update(len(encoded).to_bytes(8, "big"))
                 fingerprint.update(encoded)
-                module_digest_builders.setdefault(binding.module, []).append(encoded)
+                if binding.module not in module_digest_builders:
+                    module_digest_builders[binding.module] = module_prefix.copy()
+                module_digest_builders[binding.module].update(encoded)
                 self._state.callback_exports = {declaration.name: declaration for declaration in header.exports}
                 self._state.binding_operations = set()
                 self._state.unmanaged_handles = {}
@@ -809,15 +775,7 @@ class NativeDeclarationImporter:
             )
             else None
         )
-        module_digests = tuple(
-            (
-                mod,
-                hashlib.sha256(
-                    f"{sysroot_identity}\x1f".encode("utf-8", errors="surrogatepass") + b"".join(chunks)
-                ).hexdigest(),
-            )
-            for mod, chunks in sorted(module_digest_builders.items())
-        )
+        module_digests = tuple((mod, digest.hexdigest()) for mod, digest in sorted(module_digest_builders.items()))
         return NativeImportResolution(
             (*self._state.declarations.values(), *self._state.input_classes),
             identity,
@@ -865,22 +823,23 @@ class NativeDeclarationImporter:
         """Dispatch bounded independent reads, consuming semantics in binding order."""
         # Java bindings read class files through their own reader, never this session.
         bindings = tuple(binding for binding in plan.bindings if binding.language != "java")
+        flags = NativeReaderFlags(plan)
         commands = []
+        group_keys = []
         groups = {}
         for index, binding in enumerate(bindings):
             try:
-                arguments = self._reader_arguments(binding, plan, reader, target, sysroot)
+                arguments = self._reader_arguments(binding, plan, reader, target, sysroot, flags)
             except (OSError, subprocess.TimeoutExpired, NativeImportError) as error:
                 raise IncludeResolutionError(f"{binding.module}: {error}") from error
             commands.append(arguments)
-            groups.setdefault(self._reader_group(arguments), []).append(index)
-        prepared = (
-            NativeHeaderSession.prepare(
-                [self._header_request(key, members, commands) for key, members in groups.items()], environment
-            )
-            if use_cache
-            else {}
-        )
+            key = self._reader_group(arguments)
+            group_keys.append(key)
+            groups.setdefault(key, []).append(index)
+        prepared = {}
+        if use_cache:
+            prepared = {members[0]: self._header_request(key, members, commands) for key, members in groups.items()}
+            prepared.update(NativeHeaderSession.prepare(list(prepared.values()), environment))
         responses = {}
         pending = {}
         for index, binding in enumerate(bindings):
@@ -894,7 +853,7 @@ class NativeDeclarationImporter:
                         for candidate in range(index, len(commands)):
                             if candidate in pending or candidate in responses or candidate in selected:
                                 continue
-                            key = self._reader_group(commands[candidate])
+                            key = group_keys[candidate]
                             request = prepared.get(candidate) or self._header_request(key, groups[key], commands)
                             if requests and (
                                 len(requests) == NativeHeaderRead.MAX_READS
@@ -911,7 +870,7 @@ class NativeDeclarationImporter:
                                 future = pool.submit(request.read, environment)
                                 for member in request.members:
                                     pending[member] = future
-                    members = groups[self._reader_group(arguments)]
+                    members = groups[group_keys[index]]
                     future = pending[index]
                     for member in members:
                         del pending[member]
@@ -936,13 +895,14 @@ class NativeDeclarationImporter:
         `missing` is the error for a read no entry answers when a reader is
         set for another target; without one, the error names the file."""
         descriptions = NativeHeaderDescriptions()
+        flags = NativeReaderFlags(plan)
         roots = {package.name: package.root for package in plan.packages}
         for binding in plan.bindings:
             if binding.language == "java":
                 continue
             root = roots[binding.package]
             try:
-                command = self._reader_arguments(binding, plan, "", target, NativeHeaderDescriptions.SYSROOT)
+                command = self._reader_arguments(binding, plan, "", target, NativeHeaderDescriptions.SYSROOT, flags)
                 arguments = NativeHeaderDescriptions.arguments(command[1:], root, "")
                 semantics = descriptions.semantics(binding, root, target, arguments)
             except (OSError, ValueError, NativeImportError) as error:
@@ -953,9 +913,12 @@ class NativeDeclarationImporter:
                 raise IncludeResolutionError(f"{binding.module}: {NativeHeaderDescriptions.missing(target)}")
             yield binding, arguments, semantics
 
-    def _reader_arguments(self, binding, plan, reader, target, sysroot):
+    def _reader_arguments(self, binding, plan, reader, target, sysroot, flags=None):
         if binding.language not in ("c", "objective-c", "c++"):
             raise IncludeResolutionError(f"{binding.module}: Objective-C++ call adapters are not implemented")
+        if flags is None:
+            flags = NativeReaderFlags(plan)
+        scope = flags.scope(binding.package)
         # C++ resources select their methods (including explicit zero-argument
         # selectors) beside the class; by-value records are read as scalar layouts.
         cxx_symbols = (
@@ -1008,21 +971,7 @@ class NativeDeclarationImporter:
                     }
                 )
             ),
-            *(
-                f"--pkg-config={name}"
-                for name in sorted(
-                    {
-                        item.value
-                        for item in plan.declarations
-                        if item.kind == "pkg-config"
-                        and item.selected_for(plan.target)
-                        and not (
-                            item.package != binding.package
-                            and (binding.package.startswith("btrc_stdlib_") or item.package.startswith("btrc_stdlib_"))
-                        )
-                    }
-                )
-            ),
+            *flags.packages.get(scope, ()),
             binding.header,
             "--",
             "-x",
@@ -1050,20 +999,7 @@ class NativeDeclarationImporter:
         if binding.language == "c++":
             for directory in self._cxx_toolchain_includes(binding.standard, target, sysroot):
                 arguments.extend(("-isystem", directory))
-        binding_is_stdlib = binding.package.startswith("btrc_stdlib_")
-        for declaration in plan.declarations:
-            if not declaration.selected_for(plan.target):
-                continue
-            if declaration.package != binding.package and (
-                binding_is_stdlib or declaration.package.startswith("btrc_stdlib_")
-            ):
-                continue
-            if declaration.kind == "include-directory":
-                arguments.extend(("-I", declaration.value))
-            elif declaration.kind == "define":
-                arguments.append(
-                    f"-D{declaration.value}={declaration.detail}" if declaration.detail else f"-D{declaration.value}"
-                )
+        arguments.extend(flags.options.get(scope, ()))
         return arguments
 
     # The Library.Java binding whose JNI.h every generated Java adapter includes.

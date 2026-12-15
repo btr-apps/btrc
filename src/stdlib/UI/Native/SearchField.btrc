@@ -1,14 +1,12 @@
-//! Reusable native search bar composed of a styled panel, vector search icon, borderless text field and clear button.
-//!
-//! `SearchField` wraps `IPanel`, `IImageView`, borderless `ITextField` and an
-//! overlay clear `IButton` with optional `GUI.postAfter` debounce coalescing
-//! so rapid keystrokes deliver only the latest query while Enter submits
-//! immediately.
+//! Native search editor with scoped changes, immediate submission and optional debounce.
+//! System controls inherit the host appearance. Explicit styles use a borderless
+//! editor and cached vector symbols without replacing the active editor.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Interop.Callback;
 import Library.Media.Image;
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IButton;
@@ -18,6 +16,7 @@ import Library.UI.Native.ITextField;
 import Library.UI.Native.IView;
 import Library.UI.Native;
 import Library.UI.Native.SymbolRasterizer;
+import Library.UI.Native.ViewportMetrics;
 
 /// Receives search query changes and explicit submissions from a `SearchField`.
 interface ISearchFieldHandler {
@@ -94,7 +93,10 @@ class SearchFieldDraftAdapter implements ITextControlEventHandler {
 
 	/// Forwards a live text draft snapshot into `SearchField`.
 	@ui
-	public void textEvent(TextControlEvent event) { self._owner.handleDraft(event.text); }
+	public void textEvent(TextControlEvent event) {
+		if (!event.composing && event.text.isEmpty()) { self._owner.handleClear(); }
+		else { self._owner.handleDraft(event.text); }
+	}
 }
 
 /// Routes native `ITextField` commit events to `SearchField`.
@@ -139,41 +141,38 @@ class SearchFieldDebounceWork implements IApplicationWork {
 	public void run() { self._owner.deliverDebounced(self._token, self._query); }
 }
 
-/// Reusable search bar composite with vector search icon, borderless text field, clear button and optional debounce.
+/// Reusable platform search field with a clear action and optional debounce.
 ///
 /// Attach `root()` into any container or window, lay it out with `setFrame` or
-/// `layout`, style it with `setAppearance` and subscribe with `onSearch`.
+/// `layout` and subscribe with `onSearch`. Use `setAppearance` only for a custom theme.
 ///
 /// @example Create and configure a debounced search bar
 /// ```btrc no-run
 /// import Library.Interop.Callback;
-/// import Library.Media.Image;
 /// import Library.UI.Native;
 /// import Library.UI.Native.SearchField;
 ///
 /// GUI.initialize();
 /// var scope = CallbackScope();
 /// var search = SearchField("Filter tracks", scope, 0.15);
-/// search.setAppearance(RGBA(34, 36, 42, 255), RGBA(70, 74, 84, 255), RGBA(238, 240, 244, 255), RGBA(150, 156, 170, 255));
 /// scope.cancel();
 /// GUI.close();
 /// ```
 class SearchField {
 	private CallbackScope _owner;
 	private IPanel _root;
-	private IImageView _searchIcon;
 	private ITextField _field;
-	private IImageView _clearIcon;
-	private IButton _clearButton;
+	private ISearchEditor? _native = null;
+	private IImageView? _searchIcon = null;
+	private IImageView? _clearIcon = null;
+	private IButton? _clearButton = null;
+	private double _width = 0.0;
+	private double _height = 0.0;
 	private double _debounceSeconds = 0.0;
 	private long long _debounceToken = 0LL;
 	private ICallbackRegistration? _pendingDebounce = null;
 	private string _query = "";
-	private RGBA _background;
-	private RGBA _border;
-	private RGBA _textColor;
-	private RGBA _iconColor;
-	private double _cornerRadius = 7.0;
+	private RGBA? _iconColor = null;
 	private int _iconRevision = 0;
 	private Vector<SearchFieldRegistration> _handlers = [];
 
@@ -191,44 +190,55 @@ class SearchField {
 		if (!Math.isFinite(debounceSeconds) || debounceSeconds < 0.0) { throw "SearchField debounceSeconds must be finite and non-negative"; }
 		self._owner = owner;
 		self._debounceSeconds = debounceSeconds;
-		self._background = RGBA(242, 242, 247, 255);
-		self._border = RGBA(200, 200, 208, 255);
-		self._textColor = RGBA(28, 28, 30, 255);
-		self._iconColor = RGBA(110, 110, 120, 255);
-		self._root = GUI.createPanel(self._background, self._cornerRadius);
-		self._root.setBorder(self._border, 1.0);
-		self._searchIcon = GUI.createImageView();
-		self._field = GUI.createTextField("", placeholder);
-		self._field.setBorderless(true);
-		self._field.setFont(13.0);
-		self._clearIcon = GUI.createImageView();
-		self._clearButton = GUI.createButton("");
-		self._clearButton.setBordered(false);
-		self._clearButton.setTransparent(true);
-		self._clearButton.setAccessibilityLabel("Clear search");
-		self._clearButton.setToolTip("Clear search");
-		self._root.attach(self._searchIcon);
+		self._root = GUI.createPanel(RGBA(0, 0, 0, 0));
+		var provider = (ISearchFieldProvider?)GUIApplicationSlot.require();
+		if (provider != null) {
+			var editor = provider.createSearchEditor(placeholder);
+			self._native = editor;
+			self._field = editor;
+		} else {
+			self._field = GUI.createTextField("", placeholder);
+		}
 		self._root.attach(self._field);
-		self._root.attach(self._clearIcon);
-		self._root.attach(self._clearButton);
-		self.refreshIcons();
-		self.syncClearVisibility();
+		if (provider == null) { self.installClearButton(); }
 		owner.track(SearchFieldLifecycle(self));
 		self._field.onDraftChanged(SearchFieldDraftAdapter(self), owner);
 		self._field.onCommit(SearchFieldCommitAdapter(self), owner);
-		self._clearButton.onAction(SearchFieldClearAdapter(self), owner);
 	}
 
-	private void refreshIcons() {
-		self._searchIcon.setImageHandle(SymbolRasterizer.rasterizeHandle(SYMBOL_SEARCH, 32, self._iconColor));
-		self._clearIcon.setImageHandle(SymbolRasterizer.rasterizeHandle(SYMBOL_CLOSE, 32, self._iconColor));
-		self._iconRevision++;
+	private IButton installClearButton() {
+		var installed = self._clearButton;
+		if (installed != null) { return installed; }
+		var button = GUI.createButton("");
+		button.setBordered(false);
+		string label = "Clear search";
+		if (self._clearIcon == null) {
+			ButtonPresentation.apply(button, label, "xmark.circle.fill", label, fallbackTitle="×");
+		} else {
+			// A separate image already draws the custom clear control.
+			button.setAccessibilityLabel(label);
+			button.setToolTip(label);
+		}
+		button.onAction(SearchFieldClearAdapter(self), self._owner);
+		self._root.attach(button);
+		self._clearButton = button;
+		self.syncClearVisibility();
+		return button;
 	}
 
 	private void syncClearVisibility() {
+		var button = self._clearButton;
+		if (button == null) { return; }
 		bool visible = !self._query.isEmpty();
-		self._clearIcon.setVisible(visible);
-		self._clearButton.setVisible(visible);
+		var icon = self._clearIcon;
+		if (icon != null) { icon.setVisible(visible); }
+		button.setVisible(visible);
+	}
+
+	private void replaceQuery(string text) {
+		var editor = self._native;
+		if (editor != null) { editor.replaceQuery(text); }
+		else { self._field.setText(text); }
 	}
 
 	/// Cancels any scheduled debounce callback that has not fired yet.
@@ -305,25 +315,47 @@ class SearchField {
 		}
 	}
 
+	/// Reserves one target each for the search and clear affordances, plus
+	/// three targets of editable text. Safe to use before GUI initialization.
+	class double minimumWidth(double height) {
+		if (!Math.isFinite(height) || height < 0.0) { throw "SearchField height must be finite and non-negative"; }
+		return 5.0 * Math.maxDouble(ControlMetrics.minimumHitTarget(), height);
+	}
+
+	/// Returns the height required by the platform editor and its hit target.
+	public double fittingHeight() { return ControlMetrics.fit(ControlMetrics.minimumHitTarget(), self._field.fittingHeight()); }
+
+	/// Returns the editor's measured width with enough room to type and clear.
+	public double fittingWidth() { return ControlMetrics.fit(SearchField.minimumWidth(self.fittingHeight()), self._field.fittingWidth()); }
+
 	/// Returns the root `IPanel` view to attach into a parent container or window.
 	///
 	/// @returns the composite root view
 	public IView root() { return self._root; }
 
-	/// Returns the underlying borderless native `ITextField`.
+	/// Returns the underlying native `ITextField`.
 	///
 	/// @returns the embedded text field
 	public ITextField textField() { return self._field; }
 
-	/// Returns the overlay clear `IButton`.
+	/// Requests a separately configurable clear button in place of any
+	/// built-in cancel affordance. Use clear() to clear without restyling.
 	///
 	/// @returns the embedded clear button
-	public IButton clearButton() { return self._clearButton; }
+	public IButton clearButton() {
+		var button = self._clearButton;
+		if (button != null) { return button; }
+		var editor = self._native;
+		if (editor != null) { editor.useSeparateClearButton(); }
+		var installed = self.installClearButton();
+		self.layout(self._width, self._height);
+		return installed;
+	}
 
 	/// Reports whether the clear button is currently visible.
 	///
 	/// @returns true when the query is non-empty
-	public bool isClearVisible() { return self._clearButton.isVisible(); }
+	public bool isClearVisible() { var button = self._clearButton; return button == null ? !self._query.isEmpty() : button.isVisible(); }
 
 	/// Shows or hides the search bar root view.
 	///
@@ -377,6 +409,21 @@ class SearchField {
 	/// @throws when `width` or `height` is negative or not finite
 	public void layout(double width, double height) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) { throw "SearchField layout dimensions must be finite and non-negative"; }
+		self._width = width;
+		self._height = height;
+		var button = self._clearButton;
+		if (button == null) {
+			self._field.arrange(0.0, 0.0, width, height);
+			return;
+		}
+		var searchIcon = self._searchIcon;
+		var clearIcon = self._clearIcon;
+		if (searchIcon == null || clearIcon == null) {
+			double edge = Math.minDouble(width, Math.maxDouble(height, ControlMetrics.minimumHitTarget()));
+			self._field.arrange(0.0, 0.0, width - edge, height);
+			button.arrange(width - edge, 0.0, edge, height);
+			return;
+		}
 		double padX = Math.minDouble(8.0, width * 0.1);
 		double gap = Math.minDouble(6.0, width * 0.08);
 		double iconSize = Math.clampDouble(height * 0.52, 12.0, 18.0);
@@ -392,10 +439,10 @@ class SearchField {
 		double fieldH = Math.clampDouble(height - 6.0, 16.0, 24.0);
 		if (fieldH > height) { fieldH = height; }
 		double fieldY = Math.maxDouble(0.0, (height - fieldH) * 0.5);
-		self._searchIcon.arrange(padX, iconY, iconSize, iconSize);
+		searchIcon.arrange(padX, iconY, iconSize, iconSize);
 		self._field.arrange(fieldX, fieldY, fieldW, fieldH);
-		self._clearIcon.arrange(clearX, clearY, clearSize, clearSize);
-		self._clearButton.arrange(clearX, clearY, clearSize, clearSize);
+		clearIcon.arrange(clearX, clearY, clearSize, clearSize);
+		button.arrange(clearX, clearY, clearSize, clearSize);
 	}
 
 	/// Positions the root panel at `(x, y, width, height)` in its parent and lays out all inner controls.
@@ -421,21 +468,43 @@ class SearchField {
 		if (background == null || border == null || textColor == null || iconColor == null) { throw "SearchField appearance color is missing"; }
 		if (!Math.isFinite(cornerRadius) || cornerRadius < 0.0) { throw "SearchField cornerRadius must be finite and non-negative"; }
 		var nextIconColor = RGBA(iconColor.red, iconColor.green, iconColor.blue, iconColor.alpha);
-		bool iconChanged = self._iconColor != nextIconColor;
-		self._background = RGBA(background.red, background.green, background.blue, background.alpha);
-		self._border = RGBA(border.red, border.green, border.blue, border.alpha);
-		self._textColor = RGBA(textColor.red, textColor.green, textColor.blue, textColor.alpha);
-		self._iconColor = nextIconColor;
-		self._cornerRadius = cornerRadius;
+		bool firstStyle = self._iconColor == null;
+		if (firstStyle) {
+			var editor = self._native;
+			if (editor != null) { editor.useCustomSearchAppearance(); }
+			else { self._field.setBorderless(true); }
+			var searchIcon = GUI.createImageView();
+			var clearIcon = GUI.createImageView();
+			self._root.attach(searchIcon);
+			self._root.attach(clearIcon);
+			self._searchIcon = searchIcon;
+			self._clearIcon = clearIcon;
+			var existing = self._clearButton;
+			if (existing != null) {
+				existing.setSystemSymbol("");
+				existing.setTitle("");
+				self._root.move(existing, self._root.childCount() - 1);
+			}
+			var button = self.installClearButton();
+			button.setTransparent(true);
+			self.syncClearVisibility();
+		}
 		self._root.setFill(background);
 		self._root.setBorder(border, 1.0);
 		self._root.setCornerRadius(cornerRadius);
 		double bgLum = 0.299 * (double)background.red + 0.587 * (double)background.green + 0.114 * (double)background.blue;
 		double textLum = 0.299 * (double)textColor.red + 0.587 * (double)textColor.green + 0.114 * (double)textColor.blue;
 		self._root.setDarkAppearance(bgLum < textLum);
-		if (iconChanged) {
-			self.refreshIcons();
+		if (self._iconColor != nextIconColor) {
+			var searchIcon = self._searchIcon;
+			var clearIcon = self._clearIcon;
+			if (searchIcon == null || clearIcon == null) { throw "SearchField custom icons are missing"; }
+			searchIcon.setImageHandle(SymbolRasterizer.rasterizeHandle(SYMBOL_SEARCH, 32, nextIconColor));
+			clearIcon.setImageHandle(SymbolRasterizer.rasterizeHandle(SYMBOL_CLOSE, 32, nextIconColor));
+			self._iconColor = nextIconColor;
+			self._iconRevision++;
 		}
+		if (firstStyle) { self.layout(self._width, self._height); }
 	}
 
 	/// Returns the current search query text.
@@ -454,7 +523,7 @@ class SearchField {
 	/// @throws when `text` is null
 	public void setQuery(string text, bool notify = false) {
 		if (text == null) { throw "SearchField query is missing"; }
-		self._field.setText(text);
+		self.replaceQuery(text);
 		if (notify) {
 			self.handleDraft(text);
 			return;
@@ -466,10 +535,15 @@ class SearchField {
 
 	/// Clears the search text, hides the clear button, cancels pending debounce work and notifies handlers if non-empty.
 	public void clear() {
+		self.replaceQuery("");
+		self.handleClear();
+	}
+
+	/// Accepts the editor's clear action without replacing a newer live draft.
+	public void handleClear() {
 		bool hadQuery = !self._query.isEmpty() || self._pendingDebounce != null;
 		self.cancelPendingDebounce();
 		self._query = "";
-		self._field.setText("");
 		self.syncClearVisibility();
 		if (hadQuery) { self.deliverChanged(""); }
 	}

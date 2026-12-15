@@ -365,6 +365,152 @@ def test_selfhost_retains_owned_generation_with_and_without_cache(artifact_build
     build.execute(781)
 
 
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(artifact_build, jobs):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", str(jobs))
+    cold = build.compile(hit=False, extra=flags)
+    assert f"module-unit-workers={jobs}" in cold.stderr
+    units = json.loads(build.plan.read_text())["emitted-units"]
+    headers = sorted(build.root.glob("*.h"))
+    assert units and headers
+    receipt = next(build.root.glob("state/*/revisions.json"))
+    before = receipt.stat()
+    warm = build.compile(hit=True, extra=flags)
+    assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in warm.stderr
+    path = next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json"))
+    manifest = json.loads(path.read_text())
+    proofs = manifest["moduleRevisions"]
+    references = manifest["units"] + manifest["headerKeys"]
+    for key, proof in zip(references, proofs, strict=True):
+        assert len(proof) == 64 if key else proof == ""
+    referenced_units = sum(bool(key) for key in manifest["units"])
+    referenced_headers = sum(bool(key) for key in manifest["headerKeys"])
+    assert referenced_units and referenced_headers
+    assert f"held-artifacts=units:{referenced_units},headers:{referenced_headers}" in warm.stderr
+    after = receipt.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    # A proof for another entry cannot authorize skipping either read.
+    first = next(i for i, key in enumerate(manifest["units"]) if key)
+    other = len(manifest["units"]) + next(i for i, key in enumerate(manifest["headerKeys"]) if key)
+    proofs[first], proofs[other] = proofs[other], proofs[first]
+    path.write_text(json.dumps(manifest))
+    swapped = build.compile(hit=True, extra=flags)
+    assert f"held-artifacts=units:{referenced_units - 1},headers:{referenced_headers - 1}" in swapped.stderr
+    proofs[first], proofs[other] = proofs[other], proofs[first]
+    path.write_text(json.dumps(manifest))
+
+    header = next(path for path in headers if path.name.startswith("unit-Helper-"))
+    original = header.read_bytes()
+    metadata = header.stat()
+    header.write_bytes(b"x" * len(original))
+    os.utime(header, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    repaired = build.compile(hit=True, extra=flags)
+    assert f"held-outputs=units:{len(units)},headers:{len(headers) - 1}" in repaired.stderr
+    assert header.read_bytes() == original
+    assert f"held-artifacts=units:{referenced_units},headers:{referenced_headers - 1}" in repaired.stderr
+
+    unit = next(Path(path) for path, key in zip(units, manifest["units"][1:-1], strict=True) if key)
+    expected = unit.read_bytes()
+    metadata = unit.stat()
+    replacement = unit.with_suffix(".replacement")
+    replacement.write_bytes(b"!" * len(expected))
+    os.utime(replacement, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    replacement.replace(unit)
+    replaced = build.compile(hit=True, extra=flags)
+    assert f"held-artifacts=units:{referenced_units - 1},headers:{referenced_headers}" in replaced.stderr
+    assert unit.read_bytes() == expected
+
+    helper = build.root / "Helper.btrc"
+    helper.write_text(helper.read_text().replace("extra() { return 1;", "extra() { return 2;"))
+    edit = build.compile(hit=False, extra=flags)
+    assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in edit.stderr
+    assert header.read_bytes() == original
+
+
+def test_module_receipts_follow_edits_and_reject_a_changed_previous_manifest(artifact_build):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "2")
+    helper = build.root / "Helper.btrc"
+    original = helper.read_text()
+    build.compile(hit=False, extra=flags)
+    cold_path = next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json"))
+    cold = json.loads(cold_path.read_text())
+    units = sum(map(bool, cold["units"]))
+    headers = sum(map(bool, cold["headerKeys"]))
+    all_held = f"held-artifacts=units:{units},headers:{headers}"
+    assert all_held in build.compile(hit=True, extra=flags).stderr
+
+    helper.write_text(original.replace("extra() { return 1;", "extra() { return 2;"))
+    build.compile(hit=False, extra=flags)
+    assert all_held in build.compile(hit=True, extra=flags).stderr
+    helper.write_text(original)
+    build.compile(hit=True, extra=flags)
+    assert all_held in build.compile(hit=True, extra=flags).stderr
+
+    # A different byte sequence must not supply proofs, even if it is valid JSON.
+    cold_path.write_bytes(cold_path.read_bytes() + b"\n")
+    helper.write_text(original.replace("extra() { return 1;", "extra() { return 3;"))
+    build.compile(hit=False, extra=flags)
+    assert all_held not in build.compile(hit=True, extra=flags).stderr
+
+
+@pytest.mark.parametrize(
+    ("alias", "diagnostic"),
+    [("source", "same file as a source input"), ("primary", "output paths must name different files")],
+)
+def test_cached_module_rejects_unit_alias_before_repairing_missing_header(artifact_build, alias, diagnostic):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "1")
+    build.compile(hit=False, extra=flags)
+    outputs = build.output_files()
+    expected = {path: path.read_bytes() for path in [*outputs, *build.root.glob("*.h"), build.source]}
+    unit = outputs[1]
+    header = next(build.root.glob("unit-Helper-*.h"))
+    target = build.source if alias == "source" else build.generated
+    header.unlink()
+    unit.unlink()
+    os.link(target, unit)
+
+    result = build.compile(hit=True, extra=flags, success=False)
+    assert diagnostic in result.stderr
+    assert unit.samefile(target)
+    assert not header.exists()
+    assert all(path.read_bytes() == data for path, data in expected.items() if path not in {unit, header})
+
+    unit.unlink()
+    build.compile(hit=True, extra=flags)
+    assert {path: path.read_bytes() for path in expected} == expected
+
+
+@pytest.mark.parametrize("damage", ["corrupt-header", "missing-unit"])
+def test_held_output_does_not_mask_damaged_module_storage(artifact_build, damage):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "1")
+    build.compile(hit=False, extra=flags)
+    manifest = json.loads(next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json")).read_text())
+    expected = {path: path.read_bytes() for path in [*build.output_files(), *build.root.glob("*.h")]}
+    if damage == "corrupt-header":
+        pairs = zip(manifest["headerHashes"], manifest["headerKeys"], strict=True)
+    else:
+        pairs = zip(manifest["hashes"], manifest["units"], strict=True)
+    digest = next(value for value, key in pairs if key)
+    stored = next(
+        path
+        for path in build.cache.glob("modules-v1/*/unit.c")
+        if hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    )
+    if damage == "corrupt-header":
+        metadata = stored.stat()
+        stored.write_bytes(b"!" * metadata.st_size)
+        os.utime(stored, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    else:
+        stored.unlink()
+    build.compile(hit=False, extra=flags)
+    assert {path: path.read_bytes() for path in expected} == expected
+
+
 @pytest.mark.parametrize("damage", ["content", "missing", "mode"])
 def test_selfhost_retention_checks_actual_output_before_reuse(artifact_build, damage):
     build = artifact_build

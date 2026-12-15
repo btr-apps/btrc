@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit.python.metal_native_fixtures import CASES, CLANG, DRIVER_HEADERS, ROOT, STRICT
 from tests.unit.python.metal_native_fixtures import metal_build as metal_build
 
 COMPUTE_CASES = (
@@ -66,6 +67,44 @@ def test_driver_compiles_strictly_with_and_without_arc(metal_build, tmp_path):
 def test_case_lists_match_the_programs(metal_build):
     assert tuple(metal_build.cases("MetalComputeCases")) == COMPUTE_CASES
     assert tuple(metal_build.cases("MetalRenderCases")) == RENDER_CASES
+
+
+def _front_program(metal_build, tmp_path, name: str, *flags: str):
+    executable = tmp_path / name
+    if not metal_build.driver_object.is_file():
+        metal_build.compile_driver()
+    built = metal_build.run_tool(
+        [
+            CLANG,
+            *STRICT,
+            "-DBTRC_GPU_NO_PLATFORM_BACKENDS",
+            *flags,
+            f"-I{DRIVER_HEADERS}",
+            str(CASES.parent / f"{name}.c"),
+            *map(str, metal_build.provider.in_directory(ROOT / "src/stdlib/GPU")),
+            str(metal_build.driver_object),
+            *metal_build.provider.framework_flags(),
+            "-o",
+            str(executable),
+        ]
+    )
+    assert built.returncode == 0, built.stderr
+    return executable
+
+
+def test_texture_atomics_through_the_front(metal_build, tmp_path):
+    executable = _front_program(metal_build, tmp_path, "TextureAtomics")
+    ran = metal_build.run_tool([str(executable)])
+    assert ran.returncode == 0 and "PASS texture-atomics" in ran.stdout, ran.stdout + ran.stderr
+    assert "storeOne = 1 " in ran.stdout
+    assert "addOne = 64 " in ran.stdout or "texture atomics unsupported" in ran.stdout
+
+
+def test_mesh_pipeline_pixels_through_the_front(metal_build, tmp_path):
+    executable = _front_program(metal_build, tmp_path, "RenderStages", "-DTEST_METAL_MESH")
+    for arguments in ([], ["object"], ["indirect"], ["object", "indirect"]):
+        ran = metal_build.run_tool([str(executable), *arguments])
+        assert ran.returncode == 0 and "PASS render-stages" in ran.stdout, ran.stdout + ran.stderr
 
 
 @pytest.mark.parametrize("case", COMPUTE_CASES)

@@ -1,0 +1,411 @@
+//! Inline groups of native toolbar actions. Each control keeps its own
+//! target, keyboard behavior and accessibility identity.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IStack;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.MaterialView;
+import Library.UI.Native.ViewportMetrics;
+
+/// Related commands in an application toolbar. Window chrome and overflow
+/// menus remain independent of the group.
+///
+/// @example Arrange an existing symbol button inside one group
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ToolbarGroup;
+///
+/// GUI.initialize();
+/// var parent = GUI.createContainer();
+/// var group = ToolbarGroup.create();
+/// parent.attach(group);
+/// var play = GUI.createButton("");
+/// play.setSystemSymbol("play.fill");
+/// ToolbarGroup.add(group, play, "Play");
+/// ToolbarGroup.arrange(group, 0.0, 8.0, ToolbarGroup.width(44.0, 1), 32.0);
+/// ToolbarGroup.place(play, 0.0, 44.0, 32.0);
+/// GUI.close();
+/// ```
+class ToolbarGroup {
+	private IContainer _group;
+	private double _height;
+	private Vector<double> _widths = [];
+	private double _next = 0.0;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private bool _placed = false;
+
+	/// Attaches one group of equal-height actions. Append the actions before moving it.
+	public ToolbarGroup(IContainer parent, double buttonHeight) {
+		if (!Math.isFinite(buttonHeight) || buttonHeight <= 0.0) { throw "A toolbar button needs a positive height"; }
+		self._height = buttonHeight;
+		self._group = ToolbarGroup.create();
+		parent.attach(self._group);
+	}
+
+	/// Adds an existing action with a fixed width chosen by its owner.
+	public void append(IButton button, string accessibilityLabel, double width) {
+		if (!Math.isFinite(width) || width <= 0.0) { throw "A toolbar button needs a positive width"; }
+		ToolbarGroup.add(self._group, button, accessibilityLabel);
+		self.remember(button, width, self._height);
+	}
+
+	/// Creates a measured, momentary action with a scoped callback. Use
+	/// setSelected only for toggles. A visible title is independent of the
+	/// accessible label. Pass reserveTitle for the widest alternate title.
+	public IButton appendAction(string label, string symbol, string tip, IButtonAction action, CallbackScope scope, string title = "", ButtonRole role = BUTTON_ROLE_DEFAULT, string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		var button = GUIApplicationSlot.require().createButton("");
+		try {
+			button.setRole(role);
+			button.onAction(action, scope);
+			self.appendButton(button, label, symbol, tip, title, reserveTitle, fallbackSymbol, fallbackTitle);
+		} catch (string error) { button.close(); throw error; }
+		return button;
+	}
+
+	/// Adds a prebound button without changing its role, selection or callback.
+	/// Try symbol, then fallbackSymbol. When neither is available, show
+	/// title, fallbackTitle or the accessible label, in that order.
+	public void appendButton(IButton button, string label, string symbol, string tip, string title = "", string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		ToolbarGroup.style(button, label);
+		string visible = ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		double height = ControlMetrics.fit(ControlMetrics.minimumHitTarget(), button.fittingHeight());
+		double width = ControlMetrics.fit(Math.maxDouble(self._height, height), button.fittingWidth());
+		if (reserveTitle != null && !reserveTitle.isEmpty() && reserveTitle != visible) {
+			button.setTitle(reserveTitle);
+			width = ControlMetrics.fit(width, button.fittingWidth());
+			height = ControlMetrics.fit(height, button.fittingHeight());
+			button.setTitle(visible);
+		}
+		self._group.attach(button);
+		self.remember(button, width, height);
+	}
+
+	/// Updates presentation in place. Wider content grows its slot and
+	/// moves its neighbours. Shorter content keeps the reserved hit target.
+	public void updateAction(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "") {
+		int index = self.indexOf(button);
+		ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		double height = ControlMetrics.fit(self._height, button.fittingHeight());
+		double previous = self._widths.get(index);
+		double width = ControlMetrics.fit(previous, button.fittingWidth());
+		if (width == previous && height == self._height) { return; }
+		self._widths.set(index, width);
+		self._height = height;
+		self.layout(true);
+	}
+
+	private void remember(IButton button, double width, double height) {
+		self._widths.push(width);
+		if (self._placed || height > self._height) {
+			self._height = Math.maxDouble(height, self._height);
+			self.layout(true);
+		} else if (button.isVisible()) {
+			self._next = ToolbarGroup.place(button, self._next, width, self._height);
+		}
+	}
+
+	private int indexOf(IButton button) {
+		for (int i = 0; i < self._widths.length; i++) {
+			if (self._group.childAt(i) == button) { return i; }
+		}
+		throw "Button does not belong to this toolbar group";
+	}
+
+	/// The reserved width, even when hidden. Use width(sum, count) to
+	/// compare alternate arrangements without changing visibility.
+	public double widthFor(IButton button) { return self._widths.get(self.indexOf(button)); }
+
+	/// Left edge inside the group including its padding, or -1 when hidden.
+	public double offsetFor(IButton button) { return self.layout(false, self.indexOf(button)); }
+
+	/// Places visible actions in declaration order. Call after changing visibility.
+	/// The buttons begin at y and the group's material extends by padding() on each side.
+	public void move(double x, double y) {
+		self._x = x;
+		self._y = y;
+		self._placed = true;
+		self.layout(true);
+	}
+
+	/// Width of visible actions including the group's outer padding.
+	public double fittingWidth() { return self.layout(false); }
+
+	/// Button height measured from the y coordinate passed to move().
+	public double fittingHeight() { return self._height; }
+
+	private double layout(bool place, int find = -1) {
+		double offset = 0.0;
+		for (int i = 0; i < self._widths.length; i++) {
+			var child = self._group.childAt(i);
+			bool visible = child.isVisible();
+			double x = ToolbarGroup.buttonX(0.0, offset);
+			if (i == find) { return visible ? x : -1.0; }
+			if (!visible) { continue; }
+			double width = self._widths.get(i);
+			if (place) { child.arrange(x, ToolbarGroup.padding(), width, self._height); }
+			offset += width + ToolbarGroup.spacing();
+		}
+		double total = offset == 0.0 ? 0.0 : offset - ToolbarGroup.spacing() + 2.0 * ToolbarGroup.padding();
+		if (place) {
+			self._next = offset;
+			if (self._placed) { ToolbarGroup.arrange(self._group, self._x, self._y, total, self._height); }
+		}
+		return total;
+	}
+
+	/// Whether the owning container still has this group open.
+	public bool isOpen() { return self._group.isOpen(); }
+
+	/// Creates a group with manual frames. Arrange its buttons in local coordinates.
+	class IContainer create() { return MaterialView.toolbarGroup(); }
+
+	/// Attaches an existing action with its localized accessible name. Its
+	/// title, symbol, tooltip, role, selection and callback stay intact.
+	/// Only call setSelected on controls that should toggle.
+	class void add(IContainer group, IButton button, string accessibilityLabel) {
+		ToolbarGroup.style(button, accessibilityLabel);
+		button.setAccessibilityLabel(accessibilityLabel);
+		group.attach(button);
+	}
+
+	private class void style(IButton button, string accessibilityLabel) {
+		if (accessibilityLabel == null || accessibilityLabel.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		button.setBordered(true);
+		button.setTransparent(false);
+		MaterialView.toolbarAction(button);
+	}
+
+	/// Inset between the group's edge and each outer button's full hit target.
+	class double padding() { return 4.0; }
+
+	/// Gap between adjacent hit targets, in logical points.
+	class double spacing() { return 2.0; }
+
+	/// Width of the group given the sum of visible button widths and their count.
+	class double width(double buttonWidths, int count) {
+		if (count <= 0) { return 0.0; }
+		return buttonWidths + 2.0 * ToolbarGroup.padding() + (double)(count - 1) * ToolbarGroup.spacing();
+	}
+
+	/// Positions the group at x, keeping the buttons at y with their full height.
+	/// Pass the complete group width returned by width().
+	class void arrange(IContainer group, double x, double y, double width, double height) {
+		double pad = ToolbarGroup.padding();
+		group.arrange(x, y - pad, width, height + 2.0 * pad);
+	}
+
+	/// Left edge of the button in the group's parent coordinates.
+	class double buttonX(double x, double offset) { return x + ToolbarGroup.padding() + offset; }
+
+	/// Positions a button and returns the offset for the next one. Start at zero.
+	class double place(IButton button, double offset, double width, double height) {
+		button.arrange(ToolbarGroup.buttonX(0.0, offset), ToolbarGroup.padding(), width, height);
+		return offset + width + ToolbarGroup.spacing();
+	}
+
+	/// A toolbar row sized by the native stack and its controls.
+	class IStack row() {
+		var native = MaterialView.toolbarRow(ToolbarGroup.spacing());
+		if (native == null) {
+			var ordinary = GUIApplicationSlot.require().createRow(10.0);
+			ordinary.setPadding(8.0, 8.0, 8.0, 8.0);
+			return ordinary;
+		}
+		double pad = ToolbarGroup.padding();
+		native.setPadding(pad, pad, pad, pad);
+		native.setAlignment(STACK_ALIGN_CENTER);
+		return native;
+	}
+
+	/// Mounts a prefab's content without replacing its reactive labels or callbacks.
+	class void addContent(IStack row, IView content) {
+		ToolbarGroup.prepare(content);
+		row.attach(content);
+	}
+
+	/* Follow layout rows, stopping at panels and independent editing controls. */
+	private class void prepare(IView view) {
+		var button = (IButton?)view;
+		if (button != null) { MaterialView.toolbarAction(button); return; }
+		var stack = (IStack?)view;
+		if (stack != null) {
+			for (int index = 0; index < stack.childCount(); index++) { ToolbarGroup.prepare(stack.childAt(index)); }
+		}
+	}
+}
+
+/// Forwards an inline button's queued action with the same id as a toolbar press.
+class WindowCommandAction implements IButtonAction {
+	private string _id;
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _pressed;
+
+	/// Binds the button to the group's press subscriptions.
+	public WindowCommandAction(string id, CompositeEventSource<IToolbarHandler, ToolbarEvent> pressed) {
+		self._id = id;
+		self._pressed = pressed;
+	}
+
+	/// The native button has already checked eligibility and left native dispatch.
+	@ui
+	public void invoke() {
+		self._pressed.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, self._id, false, ""));
+		self._pressed.deliver();
+	}
+}
+
+/// A window's ordered commands. Uses the native toolbar, including its overflow
+/// menu, or a group of native buttons at the top of the root container. Keep
+/// one group per window and reserve the height returned by arrange on resize.
+///
+/// @example Give a window one command
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ToolbarGroup;
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Editor", 640.0, 400.0);
+/// var root = GUI.createContainer();
+/// window.attachRoot(root);
+/// var commands = WindowCommandGroup(window, root);
+/// commands.addButton("open", "Open…", "folder", "Open a file");
+/// double top = commands.arrange(window.state().viewportMetrics());
+/// window.close();
+/// GUI.close();
+/// ```
+class WindowCommandGroup {
+	private IToolbar _toolbar;
+	private weak IContainer? _parent;
+	private IContainer? _row;
+	private Map<string, IButton> _items = {};
+	private Vector<IButton> _order = [];
+	private CallbackScope _actions = CallbackScope();
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent>? _pressed;
+
+	/// Attaches to the window. Only an inline group adds a child to root.
+	public WindowCommandGroup(IWindow window, IContainer root) {
+		self._toolbar = GUIApplicationSlot.require().createToolbar(window);
+		if (self._toolbar.isAvailable()) { return; }
+		var row = ToolbarGroup.create();
+		row.setVisible(false);
+		window.scope().track(self._actions);
+		root.insert(row, 0);
+		self._parent = root;
+		self._row = row;
+		self._pressed = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(WindowCommandGroup.deliver);
+	}
+
+	private class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
+
+	/// Whether the window still owns an active group.
+	public bool isOpen() {
+		var row = self._row;
+		return row == null ? self._toolbar.isOpen() : row.isOpen() && self._actions.isOpen();
+	}
+
+	private void requireOpen() { if (!self.isOpen()) { throw "The toolbar is closed"; } }
+
+	/// Adds a command in display and focus order. The label is also the
+	/// accessible name and replaces the symbol if the provider lacks it.
+	public void addButton(string id, string label, string symbol, string toolTip) {
+		self.requireOpen();
+		if (label == null || label.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		var row = self._row;
+		var pressed = self._pressed;
+		if (row == null || pressed == null) { self._toolbar.addButton(id, label, symbol, toolTip); return; }
+		if (id == null || id.isEmpty()) { throw "A toolbar item needs an id"; }
+		if (self._items.has(id)) { throw f"The toolbar already has an item '{id}'"; }
+		var button = GUIApplicationSlot.require().createButton("");
+		try {
+			ButtonPresentation.apply(button, label, symbol, toolTip);
+			button.onAction(WindowCommandAction(id, pressed), self._actions);
+			ToolbarGroup.add(row, button, label);
+		} catch (string error) { button.close(); throw error; }
+		self._items.put(id, button);
+		self._order.push(button);
+	}
+
+	/// Sets whether the command accepts user actions. Produces no event.
+	public void setItemEnabled(string id, bool enabled) {
+		self.requireOpen();
+		if (self._row == null) { self._toolbar.setItemEnabled(id, enabled); return; }
+		if (!self._items.has(id)) { throw f"The toolbar has no item '{id}'"; }
+		self._items.get(id).setEnabled(enabled);
+	}
+
+	/// Reports button presses until the registration, its owner or the group closes.
+	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) {
+		self.requireOpen();
+		var pressed = self._pressed;
+		if (pressed == null) { return self._toolbar.onItemPressed(handler, owner); }
+		var registration = pressed.add(handler, owner);
+		self._actions.track(registration);
+		return registration;
+	}
+
+	/// Places any inline buttons in the safe area, wrapping before a full
+	/// hit target would cross the right edge. Returns the top inset to leave
+	/// free in window content coordinates. Native title bars reserve zero.
+	public double arrange(ViewportMetrics viewport) {
+		self.requireOpen();
+		var row = self._row;
+		if (row == null) { return self._toolbar.contentInset(); }
+		if (self._order.isEmpty()) { return 0.0; }
+		double pad = ToolbarGroup.padding();
+		double gap = ToolbarGroup.spacing();
+		double available = viewport.logicalWidth - viewport.safeAreaLeft - viewport.safeAreaRight;
+		double target = viewport.minHitTargetPt();
+		double height = target;
+		for button in self._order { height = ControlMetrics.fit(height, button.fittingHeight()); }
+		double x = pad;
+		double y = pad;
+		double width = 0.0;
+		for button in self._order {
+			double w = ControlMetrics.fit(target, button.fittingWidth());
+			if (x > pad && x + w + pad > available) {
+				x = pad;
+				y += height + gap;
+			}
+			button.arrange(x, y, w, height);
+			width = Math.maxDouble(width, x + w + pad);
+			x += w + gap;
+		}
+		double total = y + height + pad;
+		row.arrange(viewport.safeAreaLeft, viewport.safeAreaTop, width, total);
+		row.setVisible(true);
+		return viewport.safeAreaTop + total;
+	}
+
+	/// Removes the commands and cancels their subscriptions before closing the views.
+	public CallbackCancellation close() {
+		var row = self._row;
+		if (row == null) { return self._toolbar.close(); }
+		self._toolbar.close();
+		var pressed = self._pressed;
+		if (pressed != null) { pressed.close(); self._pressed = null; }
+		var actions = self._actions.cancel();
+		var parent = self._parent;
+		if (parent != null && parent.isOpen() && row.isOpen()) { parent.detach(row); }
+		self._parent = null;
+		var views = row.close();
+		return actions == CALLBACK_CANCELLATION_COMPLETE ? views : actions;
+	}
+
+	/// Checks for completion after close reports pending.
+	public CallbackCancellation pollClose() {
+		var row = self._row;
+		if (row == null) { return self._toolbar.pollClose(); }
+		var actions = self._actions.pollCompletion();
+		var views = row.pollClose();
+		return actions == CALLBACK_CANCELLATION_COMPLETE ? views : actions;
+	}
+}

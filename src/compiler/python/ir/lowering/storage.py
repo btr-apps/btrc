@@ -1133,7 +1133,11 @@ class StorageLowerer:
         if node.type is not None and node.type.is_array:
             element_type = TypeSystem.strip_outer_storage(node.type, array=True)
             element_c_type = self._types.render(element_type)
-        c_name = self._ownership.next_source_binding_c_name(node.name, provenance)
+        # A block extern redeclares the file-scope object, so it keeps its linkage name.
+        if node.type is not None and node.type.is_extern and node.name in self._analyzed.global_var_types:
+            c_name = node.name
+        else:
+            c_name = self._ownership.next_source_binding_c_name(node.name, provenance)
         return VariableDeclarationPlan(
             source=node,
             c_name=c_name,

@@ -672,7 +672,7 @@ interface IWebApplication {
 }
 
 /// Browser DOM application owning windows, views, menus, pickers, event dispatch and scheduled UI work.
-class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IWebMenuSource, IWebWindowFinder {
+class WebApplication implements IApplication, ISearchFieldProvider, IWebApplication, IScopeRetirer, IWebMenuSource, IWebWindowFinder {
 	private ApplicationScheduler _scheduler;
 	private WebNativeWake _wake = WebNativeWake();
 	private WebClipboard _clipboard = WebClipboard();
@@ -844,13 +844,14 @@ class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IW
 			if (item.isEmpty()) { continue; }
 			var parts = Strings.split(item, ",");
 			if (parts.length < 4) { continue; }
-			long long touchId = parts.get(0).toLong();
+			var touchId = Strings.parseInt64(parts.get(0));
+			if (!touchId.ok) { continue; }
 			var phase = self.decodeTouchPhase(parts.get(1).toInt());
 			double tx = parts.get(2).toDouble();
 			double ty = parts.get(3).toDouble();
 			double nx = Math.maxDouble(0.0, Math.minDouble(1.0, tx / safeW));
 			double ny = Math.maxDouble(0.0, Math.minDouble(1.0, ty / safeH));
-			touches.push(AppTouch(touchId, phase, nx, ny, tx, ty, APP_TOUCH_DIRECT));
+			touches.push(AppTouch(touchId.value, phase, nx, ny, tx, ty, APP_TOUCH_DIRECT));
 		}
 		return touches;
 	}
@@ -1373,6 +1374,9 @@ class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IW
 	/// Creates a browser DOM `<input type="text">` control.
 	public ITextField createTextField(string text, string placeholder) { self.requireOpen(); return WebTextField(text, placeholder); }
 
+	/// Uses the browser's own search input, including its system appearance.
+	public ISearchEditor createSearchEditor(string placeholder) { self.requireOpen(); return WebTextField("", placeholder, true); }
+
 	/// Creates an empty browser DOM `<div>` container.
 	public IContainer createContainer() { self.requireOpen(); return WebContainer(); }
 
@@ -1664,6 +1668,9 @@ class GUIProvider {
 
 	/// Why that toolkit was chosen.
 	class string toolkitReason() { return "the DOM is the web's only native toolkit"; }
+
+	/// Browser controls use the column's CSS box directly.
+	class void arrangeFormControl(IView view, double x, double y, double width, double height) { view.arrange(x, y, width, height); }
 
 	/// Initializes the browser DOM bridge and creates a `WebApplication`.
 	class IApplication createApplication(int workCapacity) {

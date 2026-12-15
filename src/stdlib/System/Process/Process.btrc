@@ -150,6 +150,10 @@ class Process {
 	/// @param arguments the arguments after the program name
 	/// @param killOnDrop whether destroying the handle before the child was
 	/// waited for kills the child's process group
+	/// @param stdoutPath private regular file for stdout, or empty
+	/// @param stderrPath separate private regular file for stderr, or empty
+	/// @param stdinPath regular file for stdin, or empty
+	/// @param stdinOffset starting byte position in stdinPath
 	/// @returns the handle of the running child
 	/// @throws the messages `BackgroundProcess.start` throws
 	/// @platform ios unsupported Does not build: the Unix provider starts
@@ -157,9 +161,9 @@ class Process {
 	/// marks unavailable, and an iOS app cannot start a child process.
 	/// @see BackgroundProcess.start
 	@blocking(spawn)
-	class BackgroundProcess start(string executable, Vector<string> arguments = [], Vector<string> environment = [], Vector<string> unsetEnvironment = [], string cwd = "", CommandOutput stdout = COMMAND_OUTPUT_STREAM, CommandOutput stderr = COMMAND_OUTPUT_STREAM, ChildStdin stdinMode = CHILD_STDIN_INHERIT, bool killOnDrop = false) {
+	class BackgroundProcess start(string executable, Vector<string> arguments = [], Vector<string> environment = [], Vector<string> unsetEnvironment = [], string cwd = "", CommandOutput stdout = COMMAND_OUTPUT_STREAM, CommandOutput stderr = COMMAND_OUTPUT_STREAM, ChildStdin stdinMode = CHILD_STDIN_INHERIT, bool killOnDrop = false, string stdoutPath = "", string stderrPath = "", string stdinPath = "", long long stdinOffset = 0LL) {
 		BlockingGuard.check("Process.start");
-		return BackgroundProcess.start(executable, arguments, environment=environment, unsetEnvironment=unsetEnvironment, cwd=cwd, stdout=stdout, stderr=stderr, stdinMode=stdinMode, killOnDrop=killOnDrop);
+		return BackgroundProcess.start(executable, arguments, environment=environment, unsetEnvironment=unsetEnvironment, cwd=cwd, stdout=stdout, stderr=stderr, stdinMode=stdinMode, killOnDrop=killOnDrop, stdoutPath=stdoutPath, stderrPath=stderrPath, stdinPath=stdinPath, stdinOffset=stdinOffset);
 	}
 
 	/// The file `run` would execute for a program name.

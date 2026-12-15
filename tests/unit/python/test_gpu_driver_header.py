@@ -42,7 +42,7 @@ LIBRARY_ENUMS = {
     "GPUCullMode": ("GPU_CULL_", "BtrcGpuCullMode", "BTRC_GPU_CULL_", ()),
     "GPUFenceState": ("GPU_FENCE_", "BtrcGpuFenceState", "BTRC_GPU_FENCE_", ()),
     "GPUBackend": ("GPU_BACKEND_", "BtrcGpuBackend", "BTRC_GPU_BACKEND_", ("AUTO",)),
-    "GPUFeature": ("GPU_FEATURE_", "BtrcGpuFeature", "BTRC_GPU_FEATURE_", ("SHARED_TEXTURE",)),
+    "GPUFeature": ("GPU_FEATURE_", "BtrcGpuFeature", "BTRC_GPU_FEATURE_", ()),
 }
 # Library.GPU usage constant -> the driver bit it must equal.
 LIBRARY_USAGE_BITS = {
@@ -54,6 +54,7 @@ LIBRARY_USAGE_BITS = {
     "GPU_TEXTURE_USE_STORAGE": "BTRC_GPU_TEXTURE_STORAGE",
     "GPU_TEXTURE_USE_RENDER_TARGET": "BTRC_GPU_TEXTURE_RENDER_TARGET",
     "GPU_TEXTURE_USE_COPY_SOURCE": "BTRC_GPU_TEXTURE_COPY_SOURCE",
+    "GPU_TEXTURE_USE_ATOMIC": "BTRC_GPU_TEXTURE_ATOMIC",
 }
 
 
