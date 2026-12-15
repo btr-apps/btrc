@@ -158,7 +158,7 @@ standard = "c11"
 symbols = [
 	"btrcShimHostBeginPlacement", "btrcShimHostPlace", "btrcShimHostPlaceHole", "btrcShimHostEndPlacement", "btrcShimHostWidth", "btrcShimHostHeight",
 	"btrcShimToolbarCreate", "btrcShimToolbarAddButton", "btrcShimToolbarAddToggle", "btrcShimToolbarAddMenu", "btrcShimToolbarAddSearch", "btrcShimToolbarAddSpace",
-	"btrcShimToolbarAddSeparator", "btrcShimToolbarSetItemEnabled", "btrcShimToolbarSetItemChecked", "btrcShimToolbarSetItemLabel", "btrcShimToolbarContentInset", "btrcShimSplitCreate",
+	"btrcShimToolbarAddSeparator", "btrcShimToolbarSetItemEnabled", "btrcShimToolbarSetItemChecked", "btrcShimToolbarSetItemLabel", "btrcShimToolbarSetSearchText", "btrcShimToolbarContentInset", "btrcShimSplitCreate",
 	"btrcShimSplitPane", "btrcShimSplitSetWidths", "btrcShimSplitSetCollapsed", "btrcShimSplitCollapsed", "btrcShimSplitWidth", "btrcShimSplitAddItem",
 	"btrcShimSplitSelectItem", "btrcShimTableCreate", "btrcShimTableAddColumn", "btrcShimTableSetRowCount", "btrcShimTableSetCell", "btrcShimTableReloadRows",
 	"btrcShimTableSetOutline", "btrcShimTableSetSelection", "btrcShimTableSelectedCount", "btrcShimTableSelected", "btrcShimTableScrollToRow", "btrcShimTableSetSort",
@@ -169,7 +169,7 @@ symbols = [
 	"BTRC_SHIM_EDGE_TRAILING", "BTRC_SHIM_DIALOG_CLOSE", "BTRC_SHIM_DIALOG_PRIMARY", "BTRC_SHIM_DIALOG_SECONDARY", "BTRC_SHIM_TABS_DOCUMENTS", "BTRC_SHIM_TABS_PAGES",
 	"BTRC_SHIM_BACKDROP_NONE", "BTRC_SHIM_BACKDROP_BASE", "BTRC_SHIM_BACKDROP_ALTERNATE", "BTRC_SHIM_BACKDROP_TRANSIENT"
 ]
-read-only-borrows = ["btrcShimToolbarAddButton.label", "btrcShimToolbarAddButton.symbol", "btrcShimToolbarAddButton.toolTip", "btrcShimToolbarAddToggle.label", "btrcShimToolbarAddToggle.symbol", "btrcShimToolbarAddMenu.label", "btrcShimToolbarAddMenu.symbol", "btrcShimToolbarAddSearch.placeholder", "btrcShimToolbarSetItemLabel.label", "btrcShimSplitAddItem.label", "btrcShimSplitAddItem.symbol", "btrcShimTableAddColumn.title", "btrcShimTableSetCell.text", "btrcShimTableSetCell.symbol", "btrcShimDialogCreate.title", "btrcShimDialogSetButtons.primary", "btrcShimDialogSetButtons.secondary", "btrcShimDialogSetButtons.close", "btrcShimTabsInsert.label", "btrcShimTabsInsert.symbol", "btrcShimTabsSetLabel.label"]
+read-only-borrows = ["btrcShimToolbarAddButton.label", "btrcShimToolbarAddButton.symbol", "btrcShimToolbarAddButton.toolTip", "btrcShimToolbarAddToggle.label", "btrcShimToolbarAddToggle.symbol", "btrcShimToolbarAddMenu.label", "btrcShimToolbarAddMenu.symbol", "btrcShimToolbarAddSearch.placeholder", "btrcShimToolbarSetItemLabel.label", "btrcShimToolbarSetSearchText.text", "btrcShimSplitAddItem.label", "btrcShimSplitAddItem.symbol", "btrcShimTableAddColumn.title", "btrcShimTableSetCell.text", "btrcShimTableSetCell.symbol", "btrcShimDialogCreate.title", "btrcShimDialogSetButtons.primary", "btrcShimDialogSetButtons.secondary", "btrcShimDialogSetButtons.close", "btrcShimTabsInsert.label", "btrcShimTabsInsert.symbol", "btrcShimTabsSetLabel.label"]
 os = ["linux", "windows", "android", "ios"]
 
 [[native.bindings]]
@@ -970,7 +970,8 @@ symbols = [
 	"-[NSToolbarItem btrcSearchField]", "-[NSToolbarItem btrcSetLabel:]", "-[NSToolbarItem btrcChecked]", "-[NSToolbarItem btrcSetChecked:]",
 	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]",
 	"-[NSToolbarItem setTarget:]", "-[NSToolbarItem target]", "-[NSToolbarItem setAction:]", "-[NSToolbarItem action]",
-	"-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]",
+	"-[NSToolbarItem setVisibilityPriority:]", "NSToolbarItemVisibilityPriorityHigh", "NSToolbarItemVisibilityPriorityStandard", "NSToolbarItemVisibilityPriorityLow",
+	"-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]", "-[NSSearchField setStringValue:]",
 	"-[NSSearchField setTarget:]", "-[NSSearchField target]", "-[NSSearchField setAction:]", "-[NSSearchField action]"
 ]
 os = ["macos"]
@@ -2503,7 +2504,7 @@ symbols = [
 	"btrcWebDomViewDestroy", "btrcWebDomHostWidth", "btrcWebDomHostHeight",
 	"btrcWebDomToolbarCreate", "btrcWebDomToolbarAddButton", "btrcWebDomToolbarAddToggle", "btrcWebDomToolbarAddMenu", "btrcWebDomToolbarAddSearch",
 	"btrcWebDomToolbarAddSpace", "btrcWebDomToolbarAddSeparator", "btrcWebDomToolbarSetItemEnabled", "btrcWebDomToolbarSetItemChecked",
-	"btrcWebDomToolbarSetItemLabel", "btrcWebDomToolbarContentInset",
+	"btrcWebDomToolbarSetItemLabel", "btrcWebDomToolbarSetSearchText", "btrcWebDomToolbarContentInset",
 	"btrcWebDomSplitCreate", "btrcWebDomSplitPane", "btrcWebDomSplitSetWidths", "btrcWebDomSplitSetCollapsed", "btrcWebDomSplitCollapsed",
 	"btrcWebDomSplitWidth", "btrcWebDomSplitAddItem", "btrcWebDomSplitSelectItem",
 	"btrcWebDomTableCreate", "btrcWebDomTableAddColumn", "btrcWebDomTableSetRowCount", "btrcWebDomTableSetCell", "btrcWebDomTableReloadRows",
@@ -2516,7 +2517,7 @@ symbols = [
 read-only-borrows = [
 	"btrcWebDomToolbarAddButton.label", "btrcWebDomToolbarAddButton.symbol", "btrcWebDomToolbarAddButton.toolTip",
 	"btrcWebDomToolbarAddToggle.label", "btrcWebDomToolbarAddToggle.symbol", "btrcWebDomToolbarAddMenu.label", "btrcWebDomToolbarAddMenu.symbol",
-	"btrcWebDomToolbarAddSearch.placeholder", "btrcWebDomToolbarSetItemLabel.label", "btrcWebDomSplitAddItem.label", "btrcWebDomSplitAddItem.symbol",
+	"btrcWebDomToolbarAddSearch.placeholder", "btrcWebDomToolbarSetItemLabel.label", "btrcWebDomToolbarSetSearchText.text", "btrcWebDomSplitAddItem.label", "btrcWebDomSplitAddItem.symbol",
 	"btrcWebDomTableAddColumn.title", "btrcWebDomTableSetCell.text", "btrcWebDomTableSetCell.symbol", "btrcWebDomDialogCreate.title",
 	"btrcWebDomDialogSetButtons.primary", "btrcWebDomDialogSetButtons.secondary", "btrcWebDomDialogSetButtons.close",
 	"btrcWebDomTabsInsert.label", "btrcWebDomTabsInsert.symbol", "btrcWebDomTabsSetLabel.label"
