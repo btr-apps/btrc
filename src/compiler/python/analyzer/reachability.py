@@ -228,7 +228,9 @@ IMPLIED_METHOD_NAMES = frozenset(
 
 
 class PrebuiltStdlibSource(CompilerStdlibSource):
-    """A closed stdlib group emitted in full, independent of its importers."""
+    """A stdlib group emitted in full, with the names its bodies need."""
+
+    mentions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -345,7 +347,10 @@ class StdlibReachability:
         implementers: dict[str, list[ClassDecl]] = {}
         worklist: list[object] = []
         for declaration in declarations:
-            if isinstance(getattr(declaration, "source_file", None), PrebuiltStdlibSource):
+            origin = getattr(declaration, "source_file", None)
+            if isinstance(origin, PrebuiltStdlibSource):
+                if origin.mentions:
+                    worklist.append(declaration)
                 continue
             if not StdlibReachability.is_prunable_declaration(declaration):
                 worklist.append(declaration)
@@ -374,7 +379,11 @@ class StdlibReachability:
         while worklist:
             node = worklist.pop()
             fresh: set[str] = set()
-            StdlibReachability.mentioned_names(node, fresh)
+            origin = getattr(node, "source_file", None)
+            if isinstance(origin, PrebuiltStdlibSource):
+                fresh.update(origin.mentions)
+            else:
+                StdlibReachability.mentioned_names(node, fresh)
             fresh -= self._names
             if not fresh:
                 continue

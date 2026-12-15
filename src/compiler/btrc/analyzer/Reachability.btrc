@@ -9,7 +9,7 @@ import ../generated/ast/Node.btrc;
  * whose reached classes emit adapters for all members. */
 class StdlibClassification {
 	public Map<Node, bool> btrcNodes = {};
-	public Map<Node, bool> prebuilt = {};
+	public Map<Node, Vector<string>> prebuilt = {};
 	public Map<Node, bool> nativeNodes = {};
 	public Map<Node, bool> nativeHeaderNodes = {};
 
@@ -239,7 +239,7 @@ class StdlibReachability {
 	class string declarationKey(Node declaration) { return Strings.fromInt((int)declaration.kind) + ":" + declaration.name + ":" + Strings.fromInt(declaration.line) + ":" + Strings.fromInt(declaration.col); }
 
 	/* The compiler-owned stdlib declarations among a program's, classified for lookup. */
-	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null, Map<Node, bool>? prebuilt = null) {
+	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null, Map<Node, Vector<string>>? prebuilt = null) {
 		StdlibClassification classified = StdlibClassification();
 		if (prebuilt != null) { classified.prebuilt = prebuilt; }
 		for declaration in declarations {
@@ -270,7 +270,10 @@ class StdlibReachability {
 		while (index < declarations.length) {
 			Node declaration = declarations.get(index);
 			index = index + 1;
-			if (classified.prebuilt.has(declaration)) { continue; }
+			if (classified.prebuilt.has(declaration)) {
+				if (classified.prebuilt.get(declaration).length > 0) { worklist.push(declaration); }
+				continue;
+			}
 			if (!self.isPrunableDeclaration(declaration)) {
 				worklist.push(declaration);
 				continue;
@@ -311,7 +314,8 @@ class StdlibReachability {
 		while (worklist.length > 0) {
 			Node node = worklist.pop();
 			Vector<string> fresh = [];
-			for name in StdlibReachability.mentionedNameList(node, mentions) {
+			Vector<string> used = classified.prebuilt.has(node) ? classified.prebuilt.get(node) : StdlibReachability.mentionedNameList(node, mentions);
+			for name in used {
 				if (!self.names.has(name)) { self.names.put(name, true); fresh.push(name); }
 			}
 			if (fresh.length == 0) { continue; }

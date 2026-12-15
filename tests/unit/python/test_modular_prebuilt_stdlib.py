@@ -104,6 +104,45 @@ def test_prebuilt_instance_methods_and_template_interfaces_with_effect_checks(
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_prebuilt_cross_group_names_preserve_dependencies_and_reject_stale_summaries(
+    frontend: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    def build(name: str, app: str, cache: str, extra: str = ""):
+        root = tmp_path / app
+        root.mkdir(exist_ok=True)
+        (root / "Main.btrc").write_text(
+            "import Library.UI.Canvas.Text;\n"
+            "import Library.Core.Text.Strings;\n"
+            f'int main() {{ return UIText.scalarCount("abc", 3) - 3{extra}; }}\n'
+        )
+        proc, units, headers, primary = _run_compile(
+            frontend, request, root, "Main.btrc", tmp_path / name, tmp_path / cache, ["--no-stdlib"]
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, (units, headers, primary)
+
+    build("seed", "first", "shared")
+    log, reused = build("consumer", "second", "shared")
+    assert "prebuilt-stdlib=1" in log, log
+    assert any("UTF8_width(" in unit for unit in reused[0].values())
+    assert not any("UTF8_previousWord(" in unit for unit in reused[0].values())
+    _, clean = build("clean", "second", "fresh")
+    assert reused == clean
+
+    # The imports and stdlib sources match. This app reaches another method
+    # in UTF8's group, changing the summary that UIText was checked against.
+    extra = ' + UTF8.previousWord("word", 4, 4)'
+    log, fallback = build("stale", "third", "shared", extra)
+    assert "prebuilt-stdlib-miss=dependency" in log, log
+    assert "prebuilt-stdlib=" not in log, log
+    assert any("UTF8_previousWord(" in unit for unit in fallback[0].values())
+    _, clean = build("clean-stale", "third", "fresh-stale", extra)
+    assert fallback == clean
+    log, _ = build("refreshed", "fourth", "shared", extra)
+    assert "prebuilt-stdlib=1" in log, log
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_unrelated_native_import_does_not_disable_prebuilt_groups(
     frontend: str, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:

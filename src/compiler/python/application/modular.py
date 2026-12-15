@@ -992,25 +992,28 @@ class ModularGroupScan:
 
 
 class PrebuiltStdlib:
-    """Reuse closed ordinary stdlib groups across unrelated module builds.
+    """Reuse ordinary stdlib groups across unrelated module builds.
 
-    A receipt references an existing group record, never the importing app's
-    generation. Its dependency key binds interfaces and summaries transitively.
+    Each receipt holds a group record and the names its bodies reference.
+    Its dependency key binds interfaces and summaries transitively.
     The module store still checks the exact lowering key, headers and effects.
     """
 
-    KIND = "stdlib-prebuilt-v1"
+    KIND = "stdlib-prebuilt-v2"
     INTERFACE_KIND = "stdlib-complete-interface-v1"
 
     def __init__(self, source: ResolvedSource, frontend: FrontendStage):
         self.scan = scan = ModularGroupScan(source)
-        self.candidates = {
+        self.stdlib = {
             group
             for group, files in scan.files_by_group.items()
-            if files
-            and group not in scan.native_digests
-            and all(frontend._compiler_resolved_stdlib_import(source, path) for path in files)
+            if files and all(frontend._compiler_resolved_stdlib_import(source, path) for path in files)
         }
+        self.candidates = self.stdlib - scan.native_digests.keys()
+        self._inputs: dict[str, str] = {}
+        self._analysis_keys: dict[str, str] = {}
+        self._mentions: dict[str, tuple[str, ...]] = {}
+        self._by_group: dict[str, list[Any]] = {}
         self.eligible: set[str] = set()
         self.records: dict[str, ModularGroupRecord] = {}
         self.interfaces: dict[str, list[Any]] = {}
@@ -1127,6 +1130,9 @@ class PrebuiltStdlib:
                             "string",
                             "bool",
                             "char",
+                            "unsigned char",
+                            "signed char",
+                            "size_t",
                             "short",
                             "int",
                             "uint",
@@ -1154,6 +1160,7 @@ class PrebuiltStdlib:
                     ast.StringLiteral,
                     ast.NullLiteral,
                     ast.ThrowStmt,
+                    ast.IndexExpr,
                     ast.Block,
                     ast.ReturnStmt,
                     ast.IfStmt,
@@ -1192,25 +1199,83 @@ class PrebuiltStdlib:
                     pending.append(value)
         return True
 
+    @staticmethod
+    def _template_names(decls: Sequence[Any]) -> set[str]:
+        """Conservatively exclude calls that can induce an instance without spelling its arguments."""
+        names: set[str] = set()
+        for decl in decls:
+            if isinstance(decl, (ClassDecl, InterfaceDecl)) and (decl.generic_params or decl.generic_value_params):
+                names.add(decl.name)
+            members = (
+                decl.members
+                if isinstance(decl, ClassDecl)
+                else decl.methods
+                if isinstance(decl, InterfaceDecl)
+                else (decl,)
+            )
+            for member in members:
+                if isinstance(member, MethodDecl) and (member.generic_params or member.generic_value_params):
+                    names.add(member.name)
+                if isinstance(member, (FunctionDecl, MethodDecl, ast.MethodSig)) and (
+                    member.return_type.generic_args or any(p.type.generic_args for p in member.params)
+                ):
+                    names.add(member.name)
+                if isinstance(member, (ast.FieldDecl, PropertyDecl)) and member.type.generic_args:
+                    names.add(member.name)
+        return names
+
     def select(self, declarations: Sequence[Any], prepared: Mapping[str, ModularPreparedInterface]) -> None:
         """Choose identical complete units with or without a writable cache."""
-        by_group: dict[str, list[Any]] = {}
+        by_group = self._by_group
         for decl in declarations:
             origin = getattr(decl, "source_file", None)
             if isinstance(origin, CompilerStdlibSource):
                 by_group.setdefault(self.scan.groups.group_of(origin), []).append(decl)
+        templates: dict[str, set[str]] = {}
         for group in self.scan.topo_order:
             if group not in self.candidates:
                 continue
             own = by_group.get(group, ())
             if group not in self.interfaces and group in prepared and self._complete(own):
                 self.pending_interfaces[group] = prepared[group].btri
-            if self.scan.reached[group] - {group} - self.eligible or not self._ordinary(own):
+            if not self.scan.reached[group] <= self.stdlib or not self._ordinary(own):
+                continue
+            linked = self.scan.reached[group] - {group} - self.eligible
+            if group not in self.records:
+                names: set[str] = set()
+                if linked:
+                    StdlibReachability.mentioned_names(list(own), names)
+                self._mentions[group] = tuple(sorted(names))
+            mentions = self._mentions[group]
+            for dep in linked:
+                if dep not in templates:
+                    templates[dep] = self._template_names(by_group.get(dep, ()))
+            if any(not templates[dep].isdisjoint(mentions) for dep in linked):
                 continue
             self.eligible.add(group)
-            for decl in own:
+            for index, decl in enumerate(own):
                 decl.source_file = PrebuiltStdlibSource(decl.source_file)
+                if index == 0:
+                    decl.source_file.mentions = mentions
                 CompilerStdlibSource.stamp_nested(decl)
+
+    def verify(self, analyzed: AnalyzedProgram, prepared: Mapping[str, ModularPreparedInterface]) -> bool:
+        """Verify fresh dependency facts before any speculative result can enter the unit store."""
+        actual = dict(self.records)
+        for group in self.records:
+            for dep in self.scan.reached[group] - actual.keys():
+                if dep not in prepared:
+                    return False
+                rows = ModularCompiler.summaries_for_declarations(self._by_group.get(dep, ()), analyzed)
+                actual[dep] = ModularGroupRecord(
+                    interface_content_hash=prepared[dep].interface_content_hash,
+                    btrs_digest=ModularTextWriter.sha256_bytes(SummaryFile.write(rows)),
+                    native_digest=self.scan.native_digests.get(dep, ""),
+                )
+            key = ModularCompiler.group_analysis_key(self._context, group, self.scan, actual, False, "")
+            if not key or key != self._analysis_keys[group]:
+                return False
+        return True
 
     def _interface_key(self, group: str) -> str:
         # A complete, pre-analysis interface is syntax only. The importing
@@ -1238,34 +1303,48 @@ class PrebuiltStdlib:
         self.interfaces[group] = decls
         return True
 
-    def load(self, store: ModuleUnitStore, context: str, input_path: str | None) -> None:
+    def prepare(self, store: ModuleUnitStore, context: str, input_path: str | None, reuse: bool) -> None:
+        """Compute publication keys even on a source retry that replaces a stale record."""
         self._context = context
         scan = self.scan
         for group in scan.topo_order:
-            if group not in self.candidates:
+            # Bind the entire conditioned source graph before opening a body
+            # receipt. Semantic facts are checked separately after analysis.
+            if group in self.stdlib:
+                deps = sorted(scan.outgoing[group] - {group})
+                if all(dep in self._inputs for dep in deps):
+                    self._inputs[group] = ProgramInterface.cache_key(
+                        self.KIND + ":" + context,
+                        group,
+                        scan.source_digests[group]
+                        + scan.import_edge_digests[group]
+                        + scan.native_digests.get(group, "")
+                        + "".join(self._inputs[dep] for dep in deps),
+                    )
+            if not reuse or group not in self.candidates:
                 continue
             try:
                 if self._load_interface(store, group, input_path):
                     continue
             except ValueError, OSError, RecursionError, OverflowError:
                 continue
-            key = ModularCompiler.group_analysis_key(context, group, scan, self.records, False, "")
-            if not key:
+            receipt = self._inputs.get(group)
+            if not receipt:
                 continue
-            receipt_key = ProgramInterface.cache_key(self.KIND, group, key)
-            digest = ProgramInterface.cached_input(store, receipt_key, self.KIND, input_path)
-            if not digest:
+            payload = store.load_module_unit(receipt, input_path)
+            if not payload or payload[0] != self.KIND or len(payload[1]) <= 128:
                 continue
-            payload = store.load_module_unit(key, input_path)
-            if (
-                not payload
-                or payload[0] != ModularGroupRecord.RECORD_KIND
-                or ModularTextWriter.sha256_text(payload[1]) != digest
-            ):
+            text = payload[1][128:]
+            if payload[1][:128] != ProgramInterface.input_receipt(receipt, ModularTextWriter.sha256_text(text)):
                 continue
-            record = ModularGroupRecord.from_text(payload[1])
+            reader = ModularTextReader(text)
+            key = reader.read_str()
+            mentions = reader.read_strings()
+            record = ModularGroupRecord.read_from(reader)
             if (
                 record is None
+                or not reader.at_end()
+                or not key
                 or record.group != group
                 or record.source_digest != scan.source_digests[group]
                 or record.has_pruned_bodies
@@ -1300,6 +1379,8 @@ class PrebuiltStdlib:
             except ValueError, OSError, RecursionError, OverflowError:
                 continue
             self.records[group] = record
+            self._analysis_keys[group] = key
+            self._mentions[group] = tuple(mentions)
             self._bodies[group] = (decls, markers, summaries)
 
     def restore(self, program: Program, source: ResolvedSource, filename: str) -> None:
@@ -1362,13 +1443,18 @@ class PrebuiltStdlib:
                 receipt, self.INTERFACE_KIND, ProgramInterface.input_receipt(receipt, digest), input_path
             )
             return
-        if record.group not in self.eligible or record.group in self.records:
+        if record.group not in self.eligible or record.group in self.records or record.group not in self._inputs:
             return
         if record.has_pruned_bodies or record.needs_foreign_bodies or record.warnings or record.weak_targets:
             return
-        receipt = ProgramInterface.cache_key(self.KIND, record.group, key)
-        digest = ModularTextWriter.sha256_text(record.to_text())
-        store.store_module_unit(receipt, self.KIND, ProgramInterface.input_receipt(receipt, digest), input_path)
+        receipt = self._inputs[record.group]
+        writer = ModularTextWriter()
+        writer.write_str(key)
+        writer.write_strings(self._mentions[record.group])
+        record.write_to(writer)
+        text = writer.finish()
+        bound = ProgramInterface.input_receipt(receipt, ModularTextWriter.sha256_text(text))
+        store.store_module_unit(receipt, self.KIND, bound + text, input_path)
 
 
 class ModularCompiler:
