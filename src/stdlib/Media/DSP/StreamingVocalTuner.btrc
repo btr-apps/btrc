@@ -405,6 +405,13 @@ class StreamingVocalTuners {
 		return sampleRate > 64000 ? 768 : 384;
 	}
 
+	/// Returns the interval between successive pitch estimates in audio frames.
+	///
+	/// @param view borrowed tuner state
+	/// @returns the current interval, or zero for an empty view
+	@realtime
+	class int hopSize(struct StreamingVocalTunerView view) { return view.state == null ? 0 : view.state->hopSize; }
+
 	/// Changes the sample rate without reallocating the FFT plans or audio rings.
 	/// Call between blocks on the processing thread, or while the stream is stopped.
 	/// A rate change clears the audio history and preserves the tuning controls.
@@ -1796,6 +1803,9 @@ class StreamingVocalTuners {
 		struct StreamingVocalFrame frame = {left, right};
 		struct StreamingVocalTunerState* st = view.state;
 		if (st == null) { return frame; }
+		// Keep a bad input sample out of both channels' recursive filters.
+		if (!isfinite(left)) { left = 0.0f; }
+		if (!isfinite(right)) { right = 0.0f; }
 		long long wp = st->writePos;
 		int idx = (int)(wp & 4095LL);
 		frame.left = st->outRingL[idx];
@@ -1983,6 +1993,10 @@ class StreamingVocalTuner {
 	/// Fixed causal plugin delay compensation (PDC) latency in samples.
 	@realtime
 	public int latencySamples() { return self._state == null ? 0 : self._state->latencySamples; }
+
+	/// Interval between successive pitch estimates in audio frames.
+	@realtime
+	public int hopSize() { return self._state == null ? 0 : self._state->hopSize; }
 
 	/// Configured sample rate in Hz.
 	@realtime
