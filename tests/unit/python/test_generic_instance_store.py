@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from src.compiler.python.application.modular import ModularGenerationRecord
 from src.compiler.python.backend.c_emitter import FragmentPayload
 from tests.harness.toolchains import configured_c_compiler
 from tests.unit.python.test_module_program_facts import _reference, _run_units, _selfhost
@@ -254,6 +255,68 @@ int main() {
     py_units, _ = _run_cli(py_cmd, main, root / "py", root / "cache-py", jobs=2)
     assert py_units == clean_units
     _compile_and_run_c(edited_units, root / "run-edited")
+
+
+def test_superclass_layout_edit_invalidates_only_the_derived_argument(tmp_path, monkeypatch, module_record_driver):
+    root = tmp_path.resolve()
+    monkeypatch.setenv("BTRC_CACHE_DIR", str(root / "cache"))
+    (root / "Box.btrc").write_text("""class Box<T> {
+    public T item;
+    public Box(T item) { self.item = item; }
+    public T unwrap() { return self.item; }
+}
+""")
+    base = root / "BaseModel.btrc"
+    base.write_text("class BaseModel { public int value; public BaseModel() {} }\n")
+    (root / "Child.btrc").write_text(
+        'import "./BaseModel.btrc";\nclass Child extends BaseModel { public Child() { self.value = 2; } }\n'
+    )
+    (root / "Peer.btrc").write_text("class Peer { public int value = 3; public Peer() {} }\n")
+    main = root / "Main.btrc"
+    main.write_text("""import "./Box.btrc";
+import "./Child.btrc";
+import "./Peer.btrc";
+int main() {
+    Box<Child> child = Box(Child());
+    Box<Peer> peer = Box(Peer());
+    return child.unwrap().value + peer.unwrap().value - 5;
+}
+""")
+
+    def fragments(records):
+        return {key: row for key, row in records.items() if row[0].startswith("btrc-fragment-record\t")}
+
+    _, cold_py = _reference(main, root / "cold-py")
+    cold_cc = _selfhost(module_record_driver, main, root / "cold-cc")["records"]
+    for records in (cold_py, cold_cc):
+        (generation_text,) = (row[1] for row in records.values() if row[0] == ModularGenerationRecord.RECORD_KIND)
+        generation = ModularGenerationRecord.from_text(generation_text)
+        assert generation is not None
+        assert str(base) in generation.type_argument_groups
+        assert any("Child" in demand for demand in generation.program_generic_instances)
+        assert all("BaseModel" not in demand for demand in generation.program_generic_instances)
+
+    # The constructor, child and template sources stay fixed. Only the inherited layout moves.
+    base.write_text(base.read_text().replace("public int value", "public int prefix = 1; public int value"))
+    edited_py, updated = _reference(main, root / "edited-py", cold_cc)
+    edited_cc = _selfhost(module_record_driver, main, root / "edited-cc", cold_py)
+    clean = _selfhost(module_record_driver, main, root / "clean")
+
+    before, after = fragments(cold_cc), fragments(clean["records"])
+    assert fragments(cold_py) == before
+    assert len(before) == len(after) == 2
+    (stable,) = before.keys() & after.keys()
+    (changed,) = after.keys() - before.keys()
+    assert "#inst:class:btrc_Box_Peer_p1\n" in before[stable][0]
+    assert "#inst:class:btrc_Box_Child_p1\n" in after[changed][0]
+    assert fragments(updated) == fragments(edited_cc["records"]) == {**before, **after}
+    # RecordingCache replaces the row on each write. The peer came straight from btrcc.
+    assert updated[stable] is cold_cc[stable]
+    assert edited_py.c_source == edited_cc["output"] == clean["output"]
+    assert list(edited_py.c_units) == edited_cc["units"] == clean["units"]
+    headers = dict(zip(edited_py.c_header_names, edited_py.c_headers, strict=True))
+    assert headers == edited_cc["headers"] == clean["headers"]
+    _run_units(root / "run", edited_py.c_source, edited_py.c_units, headers=headers)
 
 
 def test_mixed_template_and_nongeneric_file_caches_base_and_instances_independently(tmp_path, immutable_btrcc):
