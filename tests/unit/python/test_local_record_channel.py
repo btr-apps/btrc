@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.unit.python.test_local_application_channel_runtime import ROOT, _compile, _transpile
 
 SOURCE = ROOT / "tests" / "native" / "local_record_channel" / "RecordPeer.btrc"
@@ -128,6 +129,56 @@ def _exchange(program: Path, directory: Path, stream: bool) -> None:
     endpoint.unlink()
 
 
+def _foreign_peer(generated: Path, directory: Path) -> None:
+    """Simulate another account without privileges or changes to the host's users."""
+    include = ROOT / "src/stdlib/Net/IPC"
+    header = generated.with_suffix(".h")
+    # Both identity queries still go to the kernel. Change just the returned
+    # user ID, leaving socket ownership, mode and filesystem checks intact.
+    header.write_text(
+        r"""
+#include <stdio.h>
+#if defined(__APPLE__)
+#include "Apple/PeerCredentials.h"
+#else
+#include "LinuxKernel/PeerCredentials.h"
+#endif
+static inline int foreignPeer(int fd, unsigned long long *user) {
+    int result = btrcIpcPeerUser(fd, user);
+    if (result == 0) {
+        *user ^= 1ULL;
+        fputs("foreign\n", stderr);
+    }
+    return result;
+}
+#define btrcIpcPeerUser foreignPeer
+"""
+    )
+    executable = generated.with_name("foreign")
+    NativePlanBuilder().build(
+        plan_path=generated.with_suffix(".json"),
+        generated_c=generated,
+        output=executable,
+        cc="clang",
+        optimization=0,
+        compile_flags=[
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic-errors",
+            "-D_GNU_SOURCE=1",
+            f"-I{include}",
+            "-include",
+            str(header),
+        ],
+    )
+    result = subprocess.run(
+        [executable, "foreign", directory / "foreign", "native"], capture_output=True, text=True, timeout=5
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines() == ["foreign", "foreign"]
+
+
 @pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="requires Unix peer credentials")
 def test_local_record_wire_and_lifetime(compiler: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
     generated = tmp_path / "record.c"
@@ -138,3 +189,4 @@ def test_local_record_wire_and_lifetime(compiler: str, tmp_path: Path, request: 
         if sys.platform.startswith("linux"):
             _exchange(program, Path(directory), False)
         _exchange(program, Path(directory), True)
+        _foreign_peer(generated, Path(directory))
