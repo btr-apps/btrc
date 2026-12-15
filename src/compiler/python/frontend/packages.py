@@ -1504,7 +1504,9 @@ class PackageImportPolicy:
 
     def check(self, source: str, target: str) -> None:
         self._check_owner(source, target)
-        self._check_owner(os.path.realpath(source), os.path.realpath(target))
+        canonical_source, canonical_target = os.path.realpath(source), os.path.realpath(target)
+        if source != canonical_source or target != canonical_target:
+            self._check_owner(canonical_source, canonical_target)
 
     def _check_owner(self, source: str, target: str) -> None:
         if self.executable_entry(target):

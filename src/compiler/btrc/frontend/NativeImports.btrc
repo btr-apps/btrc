@@ -185,7 +185,8 @@ class FeNativeHeaderDescriptions {
 	public string semantics(FeNativeBinding binding, string root, string target, Vector<string> arguments) {
 		self.error = "";
 		string module = FeNativeHeaderDescriptions.relative(binding.module, root);
-		string digest = SHA256.digest(self.sourceFiles.readRequired(binding.header).replace("\r\n", "\n"));
+		/* The source reader already normalizes CRLF and lone CR. */
+		string digest = self.sourceFiles.contentDigest(self.sourceFiles.readRequired(binding.header));
 		bool stale = false;
 		JSONValue? entries = self.entries(root);
 		if (entries == null) { return ""; }
@@ -677,6 +678,10 @@ class FeNativeDeclarationImporter {
 		Map<string, FeNativeHeaderRead> prepared = useCache && !described ? self.prepareReaders(reader, commands, groups) : {};
 		BtrccPhaseTimer.mark("n-prepare");
 
+		/* Preserve the ordered key stream, hashing repeated compiler flags
+		 * and the reader spelling once per import session. */
+		string readerHash = BtrccFastDigest.digest(reader);
+		Map<string, string> argumentDigests = {};
 		for index in range(bindings.length) {
 			var binding = bindings.get(index);
 			self.state.module = binding.module;
@@ -690,7 +695,6 @@ class FeNativeDeclarationImporter {
 				}
 			} else { response = self.readHeader(index, reader, commands, groups, prepared, pending, responses); }
 			string respHash = BtrccFastDigest.digest(response);
-			string readerHash = BtrccFastDigest.digest(reader);
 			self.resolvedIdentity.appendText(respHash);
 			self.resolvedIdentity.appendText(readerHash);
 			if (!self.moduleDigestBuilders.has(binding.module)) { self.moduleDigestBuilders.put(binding.module, StringBuilder()); }
@@ -698,7 +702,8 @@ class FeNativeDeclarationImporter {
 			modBuf.append(respHash);
 			modBuf.append(readerHash);
 			for argument in commands.get(index) {
-				string argHash = BtrccFastDigest.digest(argument);
+				if (!argumentDigests.has(argument)) { argumentDigests.put(argument, BtrccFastDigest.digest(argument)); }
+				string argHash = argumentDigests.get(argument);
 				self.resolvedIdentity.appendText(argHash);
 				modBuf.append(argHash);
 			}

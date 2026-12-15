@@ -3469,26 +3469,40 @@ class FePackageImportPolicy {
 	 * a file's answer is remembered, as its directory's owner already is. */
 	private Map<string, string> manifestOf = {};
 
-	public FePackageImportPolicy(FePackageTarget? target = null) {
+	/* Discovery and graph traversal have independent ownership walks.
+	 * A second walk may reuse a parse only after reading the same manifest
+	 * again through the compiler's publication-checked source reader. */
+	private FePackageImportPolicy? discovery;
+	private Map<string, string> manifestTexts = {};
+
+	public FePackageImportPolicy(FePackageTarget? target = null, FeSourceFileReader? sourceFiles = null, FePackageImportPolicy? discovery = null) {
 		self.target = target;
 		self.providers = {};
 		self.owners = {};
 		self.manifests = {};
 		self.paths = FeSourcePathPolicy();
-		self.files = FeSourceFileReader();
+		self.files = sourceFiles == null ? FeSourceFileReader() : sourceFiles;
+		self.discovery = discovery;
 	}
 
 	private FeParsedPackageManifest? loadManifest(string manifestPath) {
 		if (!self.loadedManifests.has(manifestPath)) {
 			string content = self.files.readRequired(manifestPath);
 			FeParsedPackageManifest? parsed = null;
-			bool versioned = false;
-			try {
-				versioned = TOML.rootMap(content).has("manifest-version");
-			} catch (string error) {
-				FePackageFailure.fail(f"cannot parse package manifest '{manifestPath}': {error}");
+			var prior = self.discovery;
+			if (prior != null && prior.manifestTexts.has(manifestPath)) {
+				if (prior.manifestTexts.get(manifestPath) != content) { FePackageFailure.fail("source input changed after read: " + manifestPath); }
+				if (prior.manifests.has(manifestPath)) { parsed = prior.manifests.get(manifestPath); }
+			} else {
+				bool versioned = false;
+				try {
+					versioned = TOML.rootMap(content).has("manifest-version");
+				} catch (string error) {
+					FePackageFailure.fail(f"cannot parse package manifest '{manifestPath}': {error}");
+				}
+				if (versioned) { parsed = FePackageManifestParser(content, manifestPath, PathTools.dirname(manifestPath)).parse(); }
 			}
-			if (versioned) { parsed = FePackageManifestParser(content, manifestPath, PathTools.dirname(manifestPath)).parse(); }
+			self.manifestTexts.put(manifestPath, content);
 			self.loadedManifests.put(manifestPath, true);
 			if (parsed != null) {
 				self.manifests.put(manifestPath, parsed);
@@ -3561,7 +3575,9 @@ class FePackageImportPolicy {
 
 	public void check(string source, string target) {
 		self.checkOwner(source, target);
-		self.checkOwner(self.paths.identity(source), self.paths.identity(target));
+		string canonicalSource = self.paths.identity(source);
+		string canonicalTarget = self.paths.identity(target);
+		if (source != canonicalSource || target != canonicalTarget) { self.checkOwner(canonicalSource, canonicalTarget); }
 	}
 
 	private void checkOwner(string source, string target) {
