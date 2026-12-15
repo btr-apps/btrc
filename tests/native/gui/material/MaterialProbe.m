@@ -58,7 +58,12 @@ static NSView *probeChildOf(NSView *view, NSView *container) {
 }
 
 + (void)removeReference {
+	if (reference == nil) { return; }
+	NSWindow *window = reference.window;
 	[reference removeFromSuperview];
+	/* Submit the removal before capturing the window server's image. */
+	[window displayIfNeeded];
+	[CATransaction flush];
 #if !__has_feature(objc_arc)
 	[reference release];
 #endif
