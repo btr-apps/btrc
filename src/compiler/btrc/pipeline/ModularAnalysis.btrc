@@ -3368,6 +3368,7 @@ class ModularCompiler {
 				if (unit.nativeUnits.length > 0) { return self.scopedMiss("native-unit", grp); }
 				unit.debug = options.debug;
 				unit.batchRuntime = options.batchRuntime;
+				activeHi.preparePrologue(unit, grp);
 
 				ModularExtractedHeader? extHdr = null;
 				bool headerPure = false;
@@ -3378,7 +3379,7 @@ class ModularCompiler {
 						stdlibArchive.partition(extracted.module);
 						extracted.isEmpty = ModularHeaderIndex.headerModuleIsEmpty(extracted.module);
 					}
-					headerPure = activeHi.headerIsPure(extracted.module, extracted.isEmpty);
+					headerPure = activeHi.headerIsPure(extracted.module, extracted.isEmpty, grp);
 					ownHdr = !extracted.isEmpty ? ModularHeaderIndex.groupHeaderName(grp) : "";
 					bool oldHadHdr = oldRow.headers.length > 0;
 					if (!ownHdr.isEmpty() != oldHadHdr) { return self.scopedMiss("header-presence", grp); }
@@ -3522,7 +3523,7 @@ class ModularCompiler {
 				if (options.debug) { unit.debugCfile = FeNativeLinkPlan.outputPrefix(options.unitsPrefix) + "." + su.errorGroup + ".c"; }
 				/* Restore whole-program user directive ordering so emitted prologues match clean builds byte-for-byte. */
 				Vector<IRPreprocessorDecl> mergedPreproc = [];
-				for pdecl in priorGen.programUnitPreprocessor { mergedPreproc.push(pdecl); }
+				if (!su.headerIndex.closedGroups.has(grp)) { mergedPreproc.extend(priorGen.programUnitPreprocessor); }
 				for existing in unit.preprocessorDecls {
 					bool dup = false;
 					if (existing.kind == IR_PREPROCESSOR_INCLUDE) {
@@ -3570,7 +3571,7 @@ class ModularCompiler {
 			urec.keptInstances = [];
 			urec.consultedSources = consultedGroups;
 			if (!su.headerIndex.stdlibGroups.has(grp)) { urec.declarationRoots = ModuleUnitCompiler.moduleRoots(unit); }
-			urec.declarationTable = priorGen.programDeclarationTable.isEmpty() ? su.headerIndex.prologueDigest() : priorGen.programDeclarationTable;
+			urec.declarationTable = su.headerIndex.groupPrologueDigest(grp, priorGen.programDeclarationTable);
 			urec.headers = recHeaders;
 			urec.pkgHeaders = pkgHeaders;
 			urec.usesProgramHeader = usesProgramHeader;

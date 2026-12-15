@@ -66,6 +66,7 @@ from ..syntax.ast.generated import (
     ClassDecl,
     EnumDecl,
     FunctionDecl,
+    ImportDecl,
     InterfaceDecl,
     MethodDecl,
     PreprocessorDirective,
@@ -2124,13 +2125,15 @@ class ModularHeaderIndex:
         self.group_by_symbol: dict[str, str] = {}
         self.group_symbols: dict[str, set[str]] = {name: set() for name in self.group_order}
         self.stdlib_groups: set[str] = set()
+        self.closed_groups: set[str] = set()
         self.class_and_interface_owner: dict[str, str] = {}
         self.native_handle_tags: set[str] = set()
         self.native_wrapper_owners: dict[str, str] = {}
         self._index_native_bindings(source, groups)
-        self._index_program_symbols(analyzed, groups, facts)
+        self._index_program_symbols(analyzed, source, groups, facts)
         self.instance_layout_headers = frozenset(self.inst_header_by_class.values())
         self._prologue_digest_cache = ""
+        self._closed_digest = ""
 
     @staticmethod
     def slug_text(value: str, fallback: str, max_len: int = 32) -> str:
@@ -2252,8 +2255,38 @@ class ModularHeaderIndex:
                     self.native_wrapper_owners.setdefault(symbol, owner)
                     self.group_symbols[owner].add(symbol)
 
-    def _index_program_symbols(self, analyzed, groups: CompilationGroups, facts: ProgramLoweringFacts) -> None:
+    @staticmethod
+    def _plain_declaration(decl: object) -> bool:
+        if isinstance(decl, ImportDecl):
+            return True
+        if isinstance(decl, (StructDecl, EnumDecl)):
+            return not decl.decorators
+        if isinstance(decl, FunctionDecl):
+            return decl.body is not None and not (decl.decorators or decl.gpu or decl.dsp_mode or decl.is_ui)
+        if not isinstance(decl, ClassDecl) or (
+            decl.generic_params
+            or decl.generic_value_params
+            or decl.parent
+            or decl.interfaces
+            or decl.is_aspect
+            or decl.decorators
+            or decl.is_ui
+            or decl.dsp_mode
+        ):
+            return False
+        return not any(
+            isinstance(member, MethodDecl)
+            and (member.generic_params or member.generic_value_params or member.decorators or member.gpu)
+            for member in decl.members
+        )
+
+    def _index_program_symbols(
+        self, analyzed, source: ResolvedSource, groups: CompilationGroups, facts: ProgramLoweringFacts
+    ) -> None:
         type_owner: dict[str, str] = {}
+        ambient = {
+            groups.group_of(SourceDependencyGraph.canonical_file(path)) for path, _ in source.module_native_digests
+        }
 
         def _reg(owner: str, symbol: str) -> None:
             if owner and symbol and owner in self.group_symbols:
@@ -2276,6 +2309,10 @@ class ModularHeaderIndex:
                 continue
             if isinstance(src, CompilerStdlibSource):
                 self.stdlib_groups.add(owner)
+                if not self._plain_declaration(decl):
+                    ambient.add(owner)
+            else:
+                ambient.add(owner)
             # A C header owns its raw declarations. The binding module only
             # emits adapters, already indexed by _index_native_bindings. A
             # transitive typedef can occur in code outside that module's scope.
@@ -2356,6 +2393,17 @@ class ModularHeaderIndex:
                 if isinstance(src, NativeHeaderSource):
                     _reg(owner, f"__btrc_native_read_{decl.name}")
 
+        # Groups are in dependency order. A mixed SCC, native binding, source
+        # directive or unclassified dependency keeps the full program prologue.
+        if self.strict_imports and not self.freestanding and self.stdlib_archive is None:
+            for group in self.group_order:
+                if (
+                    group in self.stdlib_groups
+                    and group not in ambient
+                    and all(dep in self.closed_groups for dep in self.direct_deps[group])
+                ):
+                    self.closed_groups.add(group)
+
         def _collect_arg_groups(
             type_exprs: Iterable[TypeExpr], extra_type_names: Iterable[str] = ()
         ) -> tuple[str, ...]:
@@ -2426,6 +2474,26 @@ class ModularHeaderIndex:
         self.has_program_header = has_header
         self.program_header_structs = struct_names
         self._prologue_digest_cache = ""
+        self._closed_digest = ""
+
+    def prepare_prologue(self, unit: IRModule, group: str) -> None:
+        # Isolate before optimization. If a foreign include duplicates a
+        # required runtime header, the optimizer must still generate its own.
+        if group in self.closed_groups:
+            unit.preprocessor_decls = [
+                *unit.preprocessor_decls[: self._prefix_end],
+                *unit.peek_generated_runtime_preprocessor(),
+            ]
+
+    def group_prologue_digest(self, group: str, program_digest: str = "") -> str:
+        if group not in self.closed_groups:
+            return program_digest or self.prologue_digest()
+        if not self._closed_digest:
+            parts = ["btrc-m5-closed-prologue-v1\n", "1\n" if self.has_program_header else "0\n"]
+            for sym in sorted(self.program_header_symbols):
+                parts.append(ModuleUnitCompiler._fact_row((sym,)))
+            self._closed_digest = hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
+        return self._closed_digest
 
     def prologue_digest(self) -> str:
         """64-hex digest of program-wide prologue state (directives, native header table, program header symbols)."""
@@ -2624,14 +2692,16 @@ class ModularHeaderIndex:
             tokens.update(SharedDeclarations._referenced((item.c_type, item.array_size)))
         return tokens
 
-    def header_is_pure(self, header_mod: IRModule, is_empty: bool) -> bool:
+    def header_is_pure(self, header_mod: IRModule, is_empty: bool, group: str) -> bool:
         """Whether a group header has no native includes, no user macros, and no unit-program.h dependency."""
         if is_empty or self.freestanding or header_mod.gpu_descriptors:
             return False
         tokens = self._header_referenced_tokens(header_mod)
-        if self.user_macro_names and (tokens & self.user_macro_names):
-            return False
         if self.has_program_header and (tokens & self.program_header_symbols):
+            return False
+        if group in self.closed_groups:
+            return True
+        if self.user_macro_names and (tokens & self.user_macro_names):
             return False
         for inc in self.native_includes:
             names = self.native_header_names.get(inc.header)
@@ -2827,7 +2897,7 @@ class ModularHeaderIndex:
         guard = self.guard_from_filename(header_name)
         header_mod.preprocessor_decls = list(preproc)
         draft = CEmitter().emit_unit_header(header_mod, guard, extra_exported=extra_exported)
-        if not self.native_includes:
+        if not self.native_includes or self.group_by_header.get(header_name, "") in self.closed_groups:
             return draft
         used = set(IROptimizer.identifier_tokens(draft))
         kept_natives = [
@@ -2914,6 +2984,7 @@ class ModularHeaderIndex:
         """Attach the 10-step modular prologue to `unit` (or shard preamble) and emit C text."""
         if header_provided is None and unit.external_gpu_entries:
             header_provided = self.imported_declarations(unit)
+        closed = group in self.closed_groups
         raw_preproc = list(unit.preprocessor_decls)
         # Extract this unit's own user directives (preserving `.c` includes at their exact source order).
         unit_user_directives: list[IRInclude | IRMacroDef | IRMacroUndef] = []
@@ -3016,9 +3087,9 @@ class ModularHeaderIndex:
             group_reached = self.reached.get(group, frozenset())
             extra_groups: set[str] = set()
             for tok in used:
-                if tok in self.native_handle_tags:
+                if not closed and tok in self.native_handle_tags:
                     continue
-                if tok in self.native_wrapper_owners:
+                if not closed and tok in self.native_wrapper_owners:
                     owner = self.native_wrapper_owners[tok]
                     if owner != group and owner not in empty_groups:
                         extra_groups.add(owner)
@@ -3028,7 +3099,11 @@ class ModularHeaderIndex:
                     owner
                     and owner != group
                     and owner not in empty_groups
-                    and (owner in group_reached or not self.strict_imports or owner in self.stdlib_groups)
+                    and (
+                        owner in group_reached
+                        or not self.strict_imports
+                        or (not closed and owner in self.stdlib_groups)
+                    )
                 ):
                     extra_groups.add(owner)
             for g in sorted(extra_groups, key=self.group_rank.__getitem__):
@@ -3065,7 +3140,7 @@ class ModularHeaderIndex:
             final_preproc.append(IRInclude(header=self.PROGRAM_HEADER, is_system=False))
 
         # Step 9: Trimmed native C/Java binding includes.
-        for inc in self.native_includes:
+        for inc in () if closed else self.native_includes:
             names = self.native_header_names.get(inc.header)
             if not names or (names & used):
                 if inc not in final_preproc:
@@ -3262,7 +3337,7 @@ class ModuleUnitCompiler:
         cls._append_key_field(digest, "m4-native-owners-v1")
         cls._append_key_field(digest, "m4-runtime-visitors-v1")
         cls._append_key_field(digest, "m5-module-roots-v1")
-        cls._append_key_field(digest, "m5-stdlib-groups-v4")
+        cls._append_key_field(digest, "m5-stdlib-groups-v5")
         return digest.hexdigest()
 
     @classmethod
@@ -4142,7 +4217,9 @@ class ModuleUnitCompiler:
                     != NativeLinkPlan.module_fragment(self.unit_name(state_name), state.record.text, state.record.kept)
                 ):
                     state.record = None
-                if state.record is not None and state.record.declaration_table != prologue_digest:
+                if state.record is not None and state.record.declaration_table != header_index.group_prologue_digest(
+                    name
+                ):
                     state.record = None
                 if (
                     state.record is not None
@@ -4396,7 +4473,7 @@ class ModuleUnitCompiler:
                     kept_instances=state.kept_instances,
                     declaration_roots=reply["module_roots"],
                     declaration_digest="",
-                    declaration_table=prologue_digest,
+                    declaration_table=header_index.group_prologue_digest(state.base_group),
                     realtime_proofs={name: tuple(sorted(callees)) for name, callees in state.realtime_proofs.items()},
                     consulted_sources={
                         group: group_sources[group]
@@ -4813,7 +4890,7 @@ class ModuleUnitCompiler:
             payload = FragmentPayload.decode(record.text)
             if payload is None:
                 return
-        if record.declaration_table != header_index.prologue_digest():
+        if record.declaration_table != header_index.group_prologue_digest(frag.base_group):
             return
         if any(group_sources.get(group) != digest for group, digest in record.consulted_sources.items()):
             return
@@ -5098,7 +5175,7 @@ class ModuleUnitCompiler:
 
         merged_graph = self._merge_fragment_graphs(fragments)
         merged_proofs = self._merge_fragment_realtime_proofs(fragments)
-        prologue_digest = header_index.prologue_digest()
+        prologue_digest = header_index.group_prologue_digest(shard.base_group)
 
         if not kept_frags:
             return ModuleUnitRecord(
@@ -5692,6 +5769,7 @@ class ModuleUnitWorker:
                 f"native adapters belong to the program unit; group {group!r} lowered {sorted(unexpected_native)}"
             )
         unit.native_units.clear()
+        self._header_index.prepare_prologue(unit, base_group or group)
         owns_header = (
             (not fragment_kind and shard_index == 0)
             or (fragment_kind == "base" and shard_index == 0)
@@ -5718,7 +5796,7 @@ class ModuleUnitWorker:
                     or header_mod.gpu_descriptors
                 )
             has_header = not is_empty
-            header_pure = self._header_index.header_is_pure(header_mod, is_empty)
+            header_pure = self._header_index.header_is_pure(header_mod, is_empty, base_group or group)
             self._headers[group] = (header_mod, header_provided, header_exported, is_empty, header_pure)
         self._units[group] = unit
         resolved_error_group = error_group or self._compiler.unit_name(group)

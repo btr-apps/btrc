@@ -3637,10 +3637,11 @@ class ModularCompiler:
                     return None
                 if unit.native_units:
                     return None
+                header_index.prepare_prologue(unit, grp)
 
                 if shard == 0:
                     header_mod, header_provided, header_exported, is_empty = header_index.extract_header_ir(unit, grp)
-                    header_pure = header_index.header_is_pure(header_mod, is_empty)
+                    header_pure = header_index.header_is_pure(header_mod, is_empty, grp)
                     own_hdr = ModularHeaderIndex.group_header_name(grp) if not is_empty else ""
                     old_had_hdr = bool(old_row.headers)
                     if bool(own_hdr) != old_had_hdr:
@@ -3804,7 +3805,9 @@ class ModularCompiler:
                 if options.debug and options.units_prefix is not None:
                     unit.debug_cfile = f"{NativeLinkPlan.output_prefix(options.units_prefix)}.{su.error_group}.c"
                 # Restore whole-program user directive ordering so emitted prologues match clean builds byte-for-byte.
-                merged_preproc = list(prior_gen.program_unit_preprocessor)
+                merged_preproc = (
+                    [] if grp in su.header_index.closed_groups else list(prior_gen.program_unit_preprocessor)
+                )
                 for existing in unit.preprocessor_decls:
                     if existing not in merged_preproc:
                         merged_preproc.append(existing)
@@ -3846,7 +3849,7 @@ class ModularCompiler:
                     () if grp in su.header_index.stdlib_groups else ModuleUnitCompiler.module_roots(unit)
                 ),
                 declaration_digest="",
-                declaration_table=prior_gen.program_declaration_table or su.header_index.prologue_digest(),
+                declaration_table=su.header_index.group_prologue_digest(grp, prior_gen.program_declaration_table),
                 headers=rec_headers,
                 pkg_headers=pkg_headers,
                 uses_program_header=uses_program_header,

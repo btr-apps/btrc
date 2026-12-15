@@ -23,8 +23,8 @@ def core_source(home: Path) -> str:
         if name in package["prelude"]:
             continue
         module = manifest.parent.joinpath(*name.split(".")).with_suffix(".btrc")
-        # A single extra system include currently changes every group's C.
-        # Leave optional platform-conditioned sources to the actual consumer.
+        # Only closed Core groups are portable. Compile optional platform
+        # headers in the consumer, where the target is known.
         if not any(line.lstrip().startswith("#") for line in module.read_text().splitlines()):
             imports.append(f"import Library.Core.{name};\n")
     return "".join(imports) + "int main() { return 0; }\n"
