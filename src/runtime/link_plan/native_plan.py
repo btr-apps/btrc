@@ -5080,7 +5080,6 @@ class _HeaderNames:
     # of a comment opened on an earlier line, comments, `#` and blanks.
     _LEAD = re.compile(rb"(?:[^\n]*\*/)?[ \t]*" + _COMMENTS + rb"(#|%:|\?\?=)[ \t]*" + _COMMENTS)
     _DIRECTIVE = re.compile(rb"(include_next|include|import|embed)\b([^\n]*)")
-    _OPEN = re.compile(rb"(?:#|%:|\?\?=)[ \t]*/\*")
     _COMMENT = re.compile(rb"/\*.*?\*/")
     _NAME = re.compile(rb'[ \t]*(?:<([^>\n]*)>|"([^"\n]*)")')
     _MACRO = re.compile(rb"[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?://[^\n]*|/\*[^\n]*)?")
@@ -5151,10 +5150,18 @@ class _HeaderNames:
 
     @classmethod
     def _scan(cls, text: bytes) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]] | None:
-        for opened in cls._OPEN.finditer(text):
-            end = text.find(b"\n", opened.end())
-            if text.find(b"*/", opened.end(), len(text) if end < 0 else end) < 0:
-                return None
+        # Check for a multiline comment after a directive marker. Find
+        # the literal opener first, then check the prefix only there.
+        opened = text.find(b"/*")
+        while opened >= 0:
+            marker = opened
+            while marker and text[marker - 1] in b" \t":
+                marker -= 1
+            if text.endswith((b"#", b"%:", b"??="), 0, marker):
+                end = text.find(b"\n", opened + 2)
+                if text.find(b"*/", opened + 2, len(text) if end < 0 else end) < 0:
+                    return None
+            opened = text.find(b"/*", opened + 2)
         names: list[tuple[str, str]] = []
         macros: list[str] = []
         positions = []
@@ -5289,7 +5296,8 @@ class _DirectRecords:
         self._facts: dict[
             tuple[str, str, str], tuple[bool, list[int] | None, frozenset[str], tuple[str, ...]] | None
         ] = {}
-        self._file_places_memo: dict[tuple[str, str, str], frozenset[str]] = {}
+        self._header_places: dict[tuple[str, str, str, str], frozenset[str]] = {}
+        self._fixed_definitions: dict[tuple[str, str, str], tuple[tuple[str, str], ...]] = {}
         self._set_places: dict[str, list[list[str]]] = {}
         self._fresh_directories: dict[str, bool] = {}
         self.started_ns = time.time_ns()
@@ -5587,22 +5595,44 @@ class _DirectRecords:
     ) -> frozenset[str]:
         """The places outside immutable store objects that `names`, spelled in
         a file in `includer`, may make the preprocessor visit."""
-        key = (includer, repr(names), shape)
-        with self._lock:
-            known = self._file_places_memo.get(key)
-        if known is not None:
-            return known
         found: set[str] = set()
         for kind, name in names:
-            # A name without `..` stays inside the directory it is joined to.
-            contained = ".." not in name.split("/") and not os.path.isabs(name)
-            for place, base in self._places(kind, name, includer, search):
-                for spelling in {place, os.path.normpath(place)}:
-                    if not (self.immutable(base) if contained else self.immutable(spelling)):
-                        found.add(spelling)
-        result = frozenset(found)
-        with self._lock:
-            self._file_places_memo[key] = result
+            # Files with different include lists still search for the same
+            # name in the same places. Only quoted names use the includer.
+            key = (kind, name, includer if kind == "quote" else "", shape)
+            known = self._header_places.get(key)
+            if known is None:
+                places: set[str] = set()
+                contained = ".." not in name.split("/") and not os.path.isabs(name)
+                for place, base in self._places(kind, name, includer, search):
+                    if contained and self.immutable(base):
+                        continue
+                    for spelling in {place, os.path.normpath(place)}:
+                        if contained or not self.immutable(spelling):
+                            places.add(spelling)
+                known = frozenset(places)
+                self._header_places[key] = known
+            found.update(known)
+        return frozenset(found)
+
+    def _definitions(self, path: str, digest: str, macro: str) -> tuple[tuple[str, str], ...] | None:
+        """Resolve a computed include. Only immutable inputs can share the
+        answer, including the common case of no definition in this file."""
+        key = (path, digest, macro)
+        if key in self._fixed_definitions:
+            return self._fixed_definitions[key]
+        data = Path(path).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            return None
+        names: list[tuple[str, str]] = []
+        if macro.encode() in data:
+            for name in _HeaderNames.definitions(data, macro):
+                if name is None:
+                    return None
+                names.append(name)
+        result = tuple(names)
+        if self.immutable(path):
+            self._fixed_definitions[key] = result
         return result
 
     def _file_facts(
@@ -5684,7 +5714,6 @@ class _DirectRecords:
                 if facts is None:
                     return False
                 fixed, identity, file_places, file_macros = facts
-                includer = os.path.dirname(path)
                 if fixed:
                     stored.append([path, identity])
                 else:
@@ -5699,14 +5728,11 @@ class _DirectRecords:
                         return False
                     spelled = []
                     for other, other_digest in files:
-                        data = Path(other).read_bytes()
-                        if macro.encode() in data:
-                            if hashlib.sha256(data).hexdigest() != other_digest:
-                                return False
-                            spelled.extend(_HeaderNames.definitions(data, macro))
-                    if any(definition is None for definition in spelled):
-                        return False
-                    own_places.update(self._mutable_places(includer, tuple(spelled), search, shape))
+                        definitions = self._definitions(other, other_digest, macro)
+                        if definitions is None:
+                            return False
+                        spelled.extend(definitions)
+                    own_places.update(self._mutable_places(os.path.dirname(path), spelled, search, shape))
             stored.sort()
             name = hashlib.sha256(_ObjectCache._encoded({"search": search, "files": stored})).hexdigest()
             with self._lock:
