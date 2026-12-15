@@ -1,0 +1,551 @@
+//! An eight-line feedback delay network for live monitoring and offline rendering.
+//! Prepare the coefficients and reserve sample memory on the control thread.
+//! A single audio thread owns the borrowed view. Events take effect before the
+//! next frame, so a host can split a block anywhere without moving the LFO.
+//! A reset invalidates the old delay samples without clearing their storage.
+
+import Library.Core.Math;
+import Library.Core.Memory.Arena;
+import Library.Media.DSP.DspHelpers;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.Signal;
+
+/// Stereo studio tanks, a cross-fed ambience tank and the IDSP batch tank.
+enum RealtimeReverbModel {
+	REVERB_HALL = 0,
+	REVERB_PLATE = 1,
+	REVERB_ROOM = 2,
+	REVERB_AMBIENCE = 3,
+	REVERB_FDN = 4
+};
+
+/// Plain coefficients prepared by studio(), ambience() or fromParams().
+/// Use requiredSamples() when lending storage from a voice pool.
+struct RealtimeReverbPlan {
+	RealtimeReverbModel model;
+	int sampleRate;
+	int preDelay;
+	int diffuser[8];
+	int line[8];
+	float delay[8];
+	float gain[8];
+	float diffusion;
+	/// Studio stores the history weight. Ambience and IDSP store the input weight.
+	float damping;
+	float highPass;
+	float depth;
+	float mix;
+	double rotationCos[8];
+	double rotationSin[8];
+};
+
+/// One writer per state. All offsets and history belong to this voice.
+/// The delay memory is borrowed for the entire time this state is in use.
+struct RealtimeReverbState {
+	float* memory;
+	int capacity;
+	struct RealtimeReverbPlan plan;
+	struct RealtimeReverbPlan pending;
+	int pendingFade;
+	struct EffectRamp mix;
+	struct EffectRamp active;
+	struct EffectRamp change;
+	int written;
+	int pre;
+	int ap[8];
+	int cursor[8];
+	float low[8];
+	float lastX[8];
+	float lastY[8];
+	double cosine[8];
+	double sine[8];
+	int phaseFrames;
+	/// Last unmixed returns, available to a host metering the tail.
+	float wetLeft;
+	float wetRight;
+};
+
+/// Realtime operations use only the caller's state and preallocated sample pool.
+class RealtimeReverb {
+	/// Six studio controls in saved parameter order. Hosts that offer convolution
+	/// supply the impulse response for mode 3 and interpret its preset index.
+	class EffectControl studioControl(int index) {
+		if (index == 0) { return EffectControl("mode", "Mode", "0:Hall 1:Plate 2:Room 3:Conv", 0.0f, 3.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("pre_delay_ms", "Pre-Delay", "ms", 0.0f, 120.0f, 14.0f, 0.0f); }
+		if (index == 2) { return EffectControl("decay_s", "Decay", "s", 0.2f, 8.0f, 2.2f, 0.0f); }
+		if (index == 3) { return EffectControl("damping", "HF Damping", "%", 0.0f, 1.0f, 0.35f, 0.0f); }
+		if (index == 4) { return EffectControl("ir_preset", "IR Preset", "0:Hall 1:Plate 2:Room", 0.0f, 2.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 5) { return EffectControl("mix", "Mix", "%", 0.0f, 1.0f, 0.30f, 12.0f); }
+		throw "Invalid studio reverb control";
+	}
+
+	private class void requireRate(int rate) {
+		if (rate < 8000 || rate > 768000) { throw "Reverb sample rate must be between 8000 and 768000 Hz"; }
+	}
+
+	private class void rotation(struct RealtimeReverbPlan* p, int line, double hz) {
+		double angle = Math.TAUDouble() * hz / (double)p->sampleRate;
+		p->rotationCos[line] = Math.cosDouble(angle);
+		p->rotationSin[line] = Math.sinDouble(angle);
+	}
+
+	/// Frequency of a studio delay-line oscillator in Hz. Invalid lines return zero.
+	@realtime
+	class float studioFrequency(int line) {
+		float rate[8] = {0.43f, 0.53f, 0.61f, 0.71f, 0.79f, 0.89f, 0.97f, 1.09f};
+		return line >= 0 && line < 8 ? rate[line] : 0.0f;
+	}
+
+	/// Prepare a stereo hall, plate or room with independent oscillators,
+	/// a high-pass in each feedback loop and cubic interpolation.
+	/// Hosts with fixed rings may limit each delay in samples. Zero leaves
+	/// the corresponding duration sample-rate invariant.
+	class struct RealtimeReverbPlan studio(int sampleRate, RealtimeReverbModel model, float decaySeconds = 2.2f, float preDelayMs = 14.0f, float damping = 0.35f, float mix = 0.3f, int maxDiffuser = 0, int maxDelay = 0, int maxPreDelay = 0) {
+		RealtimeReverb.requireRate(sampleRate);
+		if (maxDiffuser < 0 || maxDelay < 0 || maxPreDelay < 0 || (maxDelay > 0 && maxDelay < 8)) { throw "Invalid reverb delay limits"; }
+		if (model != REVERB_HALL && model != REVERB_PLATE && model != REVERB_ROOM) { throw "Expected a hall, plate or room"; }
+		struct RealtimeReverbPlan plan = {0};
+		plan.model = model;
+		plan.sampleRate = sampleRate;
+		float sr = (float)sampleRate;
+		float scale = sr / 48000.0f;
+		float decay = Math.fclamp(dspSanitizeSample(decaySeconds), 0.2f, 8.0f);
+		plan.preDelay = (int)(Math.fclamp(dspSanitizeSample(preDelayMs), 0.0f, 120.0f) * 0.001f * sr);
+		if (maxPreDelay > 0) { plan.preDelay = Math.min(plan.preDelay, maxPreDelay); }
+		plan.diffusion = model == REVERB_ROOM ? -0.58f : (model == REVERB_PLATE ? -0.70f : -0.65f);
+		plan.depth = (model == REVERB_ROOM ? 3.0f : (model == REVERB_PLATE ? 4.5f : 6.5f)) * scale;
+		float cutoff = 16000.0f * Math.exp(-2.6f * Math.fclamp(dspSanitizeSample(damping), 0.0f, 1.0f));
+		plan.damping = Math.fclamp(dspHpPole(Math.fmin(cutoff, sr * 0.44f), sampleRate), 0.02f, 0.96f);
+		plan.highPass = (float)Math.expDouble(-Math.TAUDouble() * 15.0 / (double)sampleRate);
+		plan.mix = Math.fclamp(dspSanitizeSample(mix), 0.0f, 1.0f);
+		int ap[8] = {142, 107, 379, 277, 163, 127, 401, 293};
+		int hall[8] = {1187, 1361, 1543, 1747, 1973, 2207, 2473, 2767};
+		int plate[8] = {823, 953, 1087, 1237, 1399, 1567, 1759, 1951};
+		int room[8] = {521, 613, 709, 811, 919, 1031, 1153, 1277};
+		for (int i = 0; i < 8; i++) {
+			plan.diffuser[i] = Math.max(8, Math.round((float)ap[i] * scale));
+			if (maxDiffuser > 0) { plan.diffuser[i] = Math.min(plan.diffuser[i], maxDiffuser); }
+			int base = model == REVERB_ROOM ? room[i] : (model == REVERB_PLATE ? plate[i] : hall[i]);
+			float delay = (float)base * scale;
+			if (maxDelay > 0) { delay = Math.fmin(delay, (float)maxDelay); }
+			plan.delay[i] = delay;
+			plan.line[i] = (int)(delay + plan.depth) + 5;
+			plan.gain[i] = Math.fclamp(Math.exp(-3.0f * DSP_LN10 * delay / (decay * sr)), 0.10f, 0.992f);
+			RealtimeReverb.rotation(&plan, i, (double)RealtimeReverb.studioFrequency(i));
+		}
+		return plan;
+	}
+
+	/// Compact ambience controls. Presets use normalized room, damping and mix.
+	class EffectControl ambienceControl(int index) {
+		if (index == 0) { return EffectControl("room", "Room", "%", 0.0f, 1.0f, 0.3f, 0.0f); }
+		if (index == 1) { return EffectControl("damping", "Damping", "%", 0.0f, 1.0f, 0.5f, 0.0f); }
+		if (index == 2) { return EffectControl("mix", "Mix", "%", 0.0f, 1.0f, 0.0f, 0.0f); }
+		throw "Invalid ambience reverb control";
+	}
+
+	/// Prepare compact stereo ambience. The two pairs of allpasses cross-feed
+	/// the input, and one quadrature oscillator moves the eight linear taps.
+	class struct RealtimeReverbPlan ambience(int sampleRate, float room, float damping, float mix) {
+		RealtimeReverb.requireRate(sampleRate);
+		struct RealtimeReverbPlan plan = {0};
+		plan.model = REVERB_AMBIENCE;
+		plan.sampleRate = sampleRate;
+		float sr = (float)sampleRate;
+		room = Math.fclamp(dspSanitizeSample(room), 0.0f, 1.0f);
+		float scale = 0.70f + room * 0.80f;
+		float ap[4] = {4.77f, 6.31f, 8.93f, 11.57f};
+		float base[8] = {29.7f, 33.1f, 37.3f, 41.9f, 46.7f, 52.3f, 59.9f, 67.3f};
+		plan.diffusion = 0.625f;
+		plan.depth = (float)Math.round(0.55f * sr * 0.001f);
+		float cutoff = 1200.0f + (1.0f - Math.fclamp(dspSanitizeSample(damping), 0.0f, 1.0f)) * 10800.0f;
+		plan.damping = dspLpAlpha(Math.fmin(cutoff, sr * 0.45f), sampleRate);
+		plan.mix = Math.fclamp(dspSanitizeSample(mix), 0.0f, 1.0f);
+		RealtimeReverb.rotation(&plan, 0, 0.45);
+		for (int i = 0; i < 4; i++) { plan.diffuser[i] = Math.round(ap[i] * sr * 0.001f); }
+		for (int i = 0; i < 8; i++) {
+			int frames = Math.round(base[i] * scale * sr * 0.001f);
+			plan.delay[i] = (float)frames;
+			plan.line[i] = frames + (int)plan.depth + 4;
+			plan.gain[i] = 0.48f + room * 0.42f;
+		}
+		return plan;
+	}
+
+	/// Use the same coefficient packer, delay layout and stereo output taps
+	/// as IDSP.fdnReverbBatch. No batch jobs run in the audio callback.
+	class struct RealtimeReverbPlan fromParams(int sampleRate, DspReverbParams params) {
+		RealtimeReverb.requireRate(sampleRate);
+		var batch = DspHelpers.buildReverbParams(SignalSpec(1, 2, 1, sampleRate), params);
+		struct RealtimeReverbPlan plan = {0};
+		plan.model = REVERB_FDN;
+		plan.sampleRate = sampleRate;
+		plan.preDelay = batch.preDelayLen > 1 ? batch.preDelayLen : 0;
+		plan.diffusion = batch.diffusion;
+		plan.depth = batch.modDepthSamples;
+		plan.damping = batch.dampAlpha;
+		plan.highPass = batch.hpPole;
+		plan.mix = batch.mix;
+		plan.rotationCos[0] = (double)batch.lfoDCos;
+		plan.rotationSin[0] = (double)batch.lfoDSin;
+		for (int i = 0; i < 4; i++) {
+			plan.diffuser[i] = dspInt4At(batch.apLen, i);
+			plan.line[i] = dspInt4At(batch.fdnLenLo, i);
+			plan.line[i + 4] = dspInt4At(batch.fdnLenHi, i);
+			plan.gain[i] = dspFloat4At(batch.fdnGainLo, i);
+			plan.gain[i + 4] = dspFloat4At(batch.fdnGainHi, i);
+		}
+		for (int i = 0; i < 8; i++) { plan.delay[i] = (float)(plan.line[i] - 4); }
+		return plan;
+	}
+
+	/// Required ring capacity in floats. Zero indicates a malformed layout.
+	@realtime
+	class int requiredSamples(struct RealtimeReverbPlan plan) {
+		if (plan.sampleRate < 8000 || plan.sampleRate > 768000 || plan.preDelay < 0 || plan.preDelay > plan.sampleRate) { return 0; }
+		bool compact = plan.model == REVERB_AMBIENCE || plan.model == REVERB_FDN;
+		if (!compact && plan.model != REVERB_HALL && plan.model != REVERB_PLATE && plan.model != REVERB_ROOM) { return 0; }
+		int total = plan.model == REVERB_FDN ? plan.preDelay : 2 * plan.preDelay;
+		for (int i = 0; i < 8; i++) {
+			if (i < 4 || !compact) {
+				if (plan.diffuser[i] < 1 || plan.diffuser[i] > plan.sampleRate) { return 0; }
+				total += plan.diffuser[i];
+			}
+			if (plan.line[i] < 8 || plan.line[i] > plan.sampleRate || !(plan.delay[i] >= 2.0f && plan.delay[i] < (float)plan.line[i])) { return 0; }
+			total += plan.line[i];
+		}
+		return total;
+	}
+
+	/// Drop history in constant time. Delay reads remain silent until the
+	/// corresponding positions have been overwritten in this generation.
+	@realtime
+	class void reset(struct RealtimeReverbState* s) {
+		if (s == null) { return; }
+		if (s->pendingFade > 0) { s->plan = s->pending; }
+		s->pendingFade = 0;
+		s->written = 0;
+		s->pre = 0;
+		s->phaseFrames = 0;
+		s->wetLeft = 0.0f;
+		s->wetRight = 0.0f;
+		for (int i = 0; i < 8; i++) {
+			s->ap[i] = 0;
+			s->cursor[i] = 0;
+			s->low[i] = 0.0f;
+			s->lastX[i] = 0.0f;
+			s->lastY[i] = 0.0f;
+			s->cosine[i] = 1.0;
+			s->sine[i] = 0.0;
+		}
+		EffectControls.reset(&s->mix, s->plan.mix);
+		EffectControls.reset(&s->change, 1.0f);
+	}
+
+	/// Attach an exclusive preallocated slice. A failed bind leaves the old
+	/// state untouched. The memory need not be zeroed.
+	@realtime
+	class bool bind(struct RealtimeReverbState* s, float* memory, int capacity, struct RealtimeReverbPlan plan) {
+		int need = RealtimeReverb.requiredSamples(plan);
+		if (s == null || memory == null || need == 0 || need > capacity) { return false; }
+		s->memory = memory;
+		s->capacity = capacity;
+		s->plan = plan;
+		s->pendingFade = 0;
+		EffectControls.reset(&s->active, 1.0f);
+		RealtimeReverb.reset(s);
+		return true;
+	}
+
+	/// Automate wet level without interrupting the tail.
+	@realtime
+	class void setMix(struct RealtimeReverbState* s, float mix, int frames) {
+		if (s == null || !(mix >= 0.0f && mix <= 1.0f)) { return; }
+		s->plan.mix = mix;
+		if (s->pendingFade > 0) { s->pending.mix = mix; }
+		EffectControls.setTarget(&s->mix, mix, frames);
+	}
+
+	/// Reach exact dry at the requested frame and discard any hidden tail.
+	/// For spillover, render zero input through processFrame instead.
+	@realtime
+	class void setBypassed(struct RealtimeReverbState* s, bool bypassed, int frames) {
+		if (s == null) { return; }
+		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
+		if (s->active.value == 0.0f && bypassed) { RealtimeReverb.reset(s); }
+	}
+
+	/// Apply coefficients at a sample boundary. A change in tank geometry
+	/// fades to dry, replaces the delay layout, then fades in. Each leg
+	/// takes fadeFrames. The latest pending preset wins.
+	@realtime
+	class bool setParams(struct RealtimeReverbState* s, struct RealtimeReverbPlan plan, int fadeFrames) {
+		int need = RealtimeReverb.requiredSamples(plan);
+		if (s == null || s->memory == null || need == 0 || need > s->capacity) { return false; }
+		bool same = s->plan.model == plan.model && s->plan.sampleRate == plan.sampleRate && s->plan.preDelay == plan.preDelay;
+		for (int i = 0; i < 8; i++) { same = same && s->plan.line[i] == plan.line[i] && s->plan.diffuser[i] == plan.diffuser[i]; }
+		if (same) {
+			s->pendingFade = 0;
+			s->plan = plan;
+			EffectControls.setTarget(&s->change, 1.0f, fadeFrames);
+			RealtimeReverb.setMix(s, plan.mix, fadeFrames);
+		} else if (fadeFrames <= 0 || s->active.value == 0.0f || s->written == 0) {
+			s->pendingFade = 0;
+			s->plan = plan;
+			RealtimeReverb.reset(s);
+		} else {
+			s->pending = plan;
+			s->pendingFade = fadeFrames;
+			EffectControls.setTarget(&s->change, 0.0f, fadeFrames);
+		}
+		return true;
+	}
+
+	@realtime
+	private class float allpass(struct RealtimeReverbState* s, int stage, int base, float input) {
+		int cursor = s->ap[stage];
+		int length = s->plan.diffuser[stage];
+		float delayed = s->written >= length ? s->memory[base + cursor] : 0.0f;
+		float value = dspSanitizeSample(input + s->plan.diffusion * delayed);
+		if (s->plan.model == REVERB_AMBIENCE) { value = clamp(value, -4.0f, 4.0f); }
+		s->memory[base + cursor] = value;
+		s->ap[stage] = cursor + 1 == length ? 0 : cursor + 1;
+		return delayed - s->plan.diffusion * value;
+	}
+
+	@realtime
+	private class float read(float* line, int length, int cursor, int age, int valid) {
+		int index = cursor - age;
+		return valid < age ? 0.0f : line[index < 0 ? index + length : index];
+	}
+
+	@realtime
+	private class float tap(float* line, int length, int cursor, int valid, float delay, RealtimeReverbModel model) {
+		// Leave enough space on both sides for the interpolation stencil.
+		if (!(delay >= 2.0f)) { delay = 2.0f; }
+		if (delay > (float)(length - 2)) { delay = (float)(length - 2); }
+		int age = (int)delay;
+		float t = delay - (float)age;
+		float a = RealtimeReverb.read(line, length, cursor, age, valid);
+		float b = RealtimeReverb.read(line, length, cursor, age + 1, valid);
+		if (model == REVERB_AMBIENCE) { return a + t * (b - a); }
+		if (model == REVERB_FDN) { return a * (1.0f - t) + b * t; }
+		float before = RealtimeReverb.read(line, length, cursor, age - 1, valid);
+		float after = RealtimeReverb.read(line, length, cursor, age + 2, valid);
+		float t2 = t * t;
+		return 0.5f * (2.0f * a + (b - before) * t + (2.0f * before - 5.0f * a + 4.0f * b - after) * t2 + (3.0f * (a - b) + after - before) * t2 * t);
+	}
+
+	@realtime
+	private class void advance(struct RealtimeReverbState* s, int line) {
+		double c = s->cosine[line];
+		double v = s->sine[line];
+		double nextC = c * s->plan.rotationCos[line] - v * s->plan.rotationSin[line];
+		double nextS = v * s->plan.rotationCos[line] + c * s->plan.rotationSin[line];
+		if (s->phaseFrames == 255) {
+			double norm = 1.5 - 0.5 * (nextC * nextC + nextS * nextS);
+			nextC *= norm;
+			nextS *= norm;
+		}
+		s->cosine[line] = nextC;
+		s->sine[line] = nextS;
+	}
+
+	/// Unnormalized eight-point Walsh-Hadamard transform.
+	@realtime
+	private class void butterfly(float* x, float* h) {
+		float a = x[0] + x[1];
+		float b = x[0] - x[1];
+		float c = x[2] + x[3];
+		float d = x[2] - x[3];
+		float e = x[4] + x[5];
+		float f = x[4] - x[5];
+		float g = x[6] + x[7];
+		float j = x[6] - x[7];
+		h[0] = (a + c) + (e + g);
+		h[1] = (b + d) + (f + j);
+		h[2] = (a - c) + (e - g);
+		h[3] = (b - d) + (f - j);
+		h[4] = (a + c) - (e + g);
+		h[5] = (b + d) - (f + j);
+		h[6] = (a - c) - (e - g);
+		h[7] = (b - d) - (f - j);
+	}
+
+	@realtime
+	private class float highPass(struct RealtimeReverbState* s, int index, float x) {
+		float y = dspSanitizeSample(x - s->lastX[index] + s->plan.highPass * s->lastY[index]);
+		s->lastX[index] = x;
+		s->lastY[index] = y;
+		return y;
+	}
+
+	/// Render one stereo pair. Feed silence to let a released voice decay.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct RealtimeReverbState* s, float left, float right) {
+		left = dspSanitizeSample(left);
+		right = dspSanitizeSample(right);
+		struct EffectStereoFrame output = {left, right};
+		if (s == null || s->memory == null) { return output; }
+		float active = EffectControls.next(&s->active);
+		if (active == 0.0f) {
+			if (s->written != 0) { RealtimeReverb.reset(s); }
+			return output;
+		}
+		float change = EffectControls.next(&s->change);
+		if (change == 0.0f && s->pendingFade > 0) {
+			int frames = s->pendingFade;
+			RealtimeReverb.reset(s);
+			EffectControls.reset(&s->change, 0.0f);
+			EffectControls.setTarget(&s->change, 1.0f, frames);
+		}
+		float mix = EffectControls.next(&s->mix) * active * change;
+		bool classic = s->plan.model == REVERB_FDN;
+		bool ambience = s->plan.model == REVERB_AMBIENCE;
+		float l = classic ? (left + right) * 0.5f : left;
+		float r = right;
+		int base = 0;
+		int pre = s->plan.preDelay;
+		if (pre > 0) {
+			int pos = s->pre;
+			float delayed = s->written >= pre ? s->memory[pos] : 0.0f;
+			s->memory[pos] = l;
+			l = delayed;
+			base += pre;
+			if (!classic) {
+				r = s->written >= pre ? s->memory[pre + pos] : 0.0f;
+				s->memory[pre + pos] = right;
+				base += pre;
+			}
+			s->pre = pos + 1 == pre ? 0 : pos + 1;
+		}
+		if (ambience) {
+			l = RealtimeReverb.allpass(s, 0, base, l);
+			base += s->plan.diffuser[0];
+			r = RealtimeReverb.allpass(s, 1, base, r);
+			base += s->plan.diffuser[1];
+			float cross = 0.5f * (l + r);
+			l = RealtimeReverb.allpass(s, 2, base, 0.7f * l + 0.3f * cross);
+			base += s->plan.diffuser[2];
+			r = RealtimeReverb.allpass(s, 3, base, 0.7f * r + 0.3f * cross);
+			base += s->plan.diffuser[3];
+		} else {
+			for (int i = 0; i < 4; i++) {
+				l = RealtimeReverb.allpass(s, i, base, l);
+				base += s->plan.diffuser[i];
+			}
+			if (!classic) {
+				for (int i = 4; i < 8; i++) {
+					r = RealtimeReverb.allpass(s, i, base, r);
+					base += s->plan.diffuser[i];
+				}
+			}
+		}
+
+		// Ambience and batch share a quadrature phasor, with different tap order.
+		// Studio advances one independent oscillator per line.
+		float c = (float)s->cosine[0];
+		float v = (float)s->sine[0];
+		int order[8] = {2, 0, 6, 4, 1, 7, 5, 3};
+		float wet[8];
+		float feedback[8];
+		float h[8];
+		int lineBase = base;
+		for (int i = 0; i < 8; i++) {
+			float phase;
+			if (classic || ambience) {
+				phase = dspFdnLineSin(c, v, classic ? i : order[i]);
+			} else {
+				RealtimeReverb.advance(s, i);
+				phase = (float)s->sine[i];
+			}
+			float delay = s->plan.delay[i] + s->plan.depth * phase;
+			float raw = RealtimeReverb.tap(s->memory + base, s->plan.line[i], s->cursor[i], s->written, delay, s->plan.model);
+			base += s->plan.line[i];
+			float weight = s->plan.damping;
+			float low = dspSanitizeSample(classic || ambience ? s->low[i] + weight * (raw - s->low[i]) : s->low[i] * weight + raw * (1.0f - weight));
+			s->low[i] = low;
+			if (ambience) {
+				feedback[i] = low;
+				wet[i] = raw;
+			} else {
+				wet[i] = classic ? low * s->plan.gain[i] : RealtimeReverb.highPass(s, i, low);
+				feedback[i] = wet[i];
+			}
+		}
+		if (classic || ambience) { RealtimeReverb.advance(s, 0); }
+		s->phaseFrames = (s->phaseFrames + 1) & 255;
+		RealtimeReverb.butterfly(feedback, h);
+		float mid = (l + r) * 0.25f;
+		float side = (l - r) * 0.25f;
+		float injection[8] = {l * 0.35f, r * 0.35f, mid, side, -l * 0.30f, r * 0.30f, -side, mid};
+		for (int i = 0; i < 8; i++) {
+			int cursor = s->cursor[i];
+			float input = classic ? l * DSP_INV_SQRT8 : (ambience ? ((i & 1) == 0 ? l : r) * 0.5f : injection[i]);
+			float gain = classic ? 1.0f : s->plan.gain[i];
+			float value = dspSanitizeSample(input + (ambience ? h[i] * (DSP_INV_SQRT8 * gain) : h[i] * DSP_INV_SQRT8 * gain));
+			s->memory[lineBase + cursor] = ambience ? clamp(value, -4.0f, 4.0f) : value;
+			int length = s->plan.line[i];
+			s->cursor[i] = cursor + 1 == length ? 0 : cursor + 1;
+			lineBase += length;
+		}
+		if (s->written < s->plan.sampleRate) { s->written++; }
+		if (classic) {
+			s->wetLeft = RealtimeReverb.highPass(s, 0, (wet[0] + wet[2] - wet[4] - wet[6]) * DSP_INV_SQRT8);
+			s->wetRight = RealtimeReverb.highPass(s, 1, (wet[1] - wet[3] + wet[5] - wet[7]) * DSP_INV_SQRT8);
+		} else {
+			float level = ambience ? DSP_INV_SQRT8 : 0.45f;
+			s->wetLeft = (wet[0] + wet[2] - wet[4] + wet[6]) * level;
+			s->wetRight = (wet[1] - wet[3] + wet[5] + wet[7]) * level;
+		}
+		output.left = dspSanitizeSample(left * (1.0f - mix) + s->wetLeft * mix);
+		output.right = dspSanitizeSample(right * (1.0f - mix) + s->wetRight * mix);
+		return output;
+	}
+
+	/// Process mono or stereo interleaved samples in place. A mono channel
+	/// feeds both sides of the tank and receives the left return, as in IDSP.
+	@realtime
+	class bool processBlock(struct RealtimeReverbState* s, Span<float> interleaved, int channels, int frames) {
+		if (s == null || s->memory == null || frames < 0 || (channels != 1 && channels != 2)) { return false; }
+		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		for (int i = 0; i < frames; i++) {
+			size_t offset = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			float right = 0.0f;
+			interleaved.tryGet(offset, &left);
+			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
+			struct EffectStereoFrame y = RealtimeReverb.processFrame(s, left, channels == 2 ? right : left);
+			interleaved.trySet(offset, y.left);
+			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+		}
+		return true;
+	}
+}
+
+/// Control-thread owner for a single tank. Keep this object alive until
+/// callbacks have finished using its view.
+class RealtimeReverbProcessor {
+	private Arena _arena;
+	private struct RealtimeReverbState* _state;
+
+	/// Reserve extra samples for later presets if their delay lengths grow.
+	public RealtimeReverbProcessor(struct RealtimeReverbPlan plan, int capacity = 0) {
+		int need = RealtimeReverb.requiredSamples(plan);
+		if (capacity == 0) { capacity = need; }
+		if (need == 0 || capacity < need || capacity > (2147483647 - (int)sizeof(struct RealtimeReverbState) - 64) / (int)sizeof(float)) { throw "Invalid reverb storage capacity"; }
+		int stateBytes = (int)sizeof(struct RealtimeReverbState);
+		int bytes = capacity * (int)sizeof(float);
+		self._arena = Arena(stateBytes + bytes + 64);
+		ArenaBytes block = self._arena.allocBytes(stateBytes, 16);
+		self._state = (struct RealtimeReverbState*)block.data;
+		ArenaBytes samples = self._arena.allocBytes(bytes, 16);
+		float* memory = (float*)samples.data;
+		for (int i = 0; i < capacity; i++) { memory[i] = 0.0f; }
+		RealtimeReverb.bind(self._state, memory, capacity, plan);
+	}
+
+	/// Borrow the state from a prepared owner.
+	public struct RealtimeReverbState* view() { return self._state; }
+}

@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_dsp"
-exports = ["DSP", "Signal", "IDSP", "CPUDSP", "GPUDSP", "HybridDspScheduler", "SignalGraph", "PeakPyramid", "PeakTileUpload", "RealFft", "PitchDetector", "TimeStretcher", "VocalSpectral", "PitchContour", "GlottalEpochTracker", "HarmonicAperiodic", "HarmonicResynthesizer", "PartialAssigner", "PolyphonicAnalysis", "PolyphonicResynthesizer", "StreamingVocalTuner"]
+exports = ["DSP", "Signal", "IDSP", "CPUDSP", "GPUDSP", "HybridDspScheduler", "SignalGraph", "PeakPyramid", "PeakTileUpload", "RealFft", "PitchDetector", "TimeStretcher", "VocalSpectral", "PitchContour", "GlottalEpochTracker", "HarmonicAperiodic", "HarmonicResynthesizer", "PartialAssigner", "PolyphonicAnalysis", "PolyphonicResynthesizer", "StreamingVocalTuner", "EffectControls", "RealtimeDrive", "RealtimeReverb"]
 
 [dependencies]
 core = { path = "../../Core" }

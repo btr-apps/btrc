@@ -1,0 +1,137 @@
+//! Effect controls shared by editors, preset readers and realtime processors.
+//! Keep descriptors on the control thread. Only the numeric values and ramps
+//! cross into the audio callback.
+
+import Library.Core.Math;
+
+/// A pair of audio samples at one instant.
+struct EffectStereoFrame {
+	/// Left channel.
+	float left;
+	/// Right channel.
+	float right;
+};
+
+/// A stable control identity and the mapping between knob travel and preset values.
+class EffectControl {
+	/// Persistent preset and automation key.
+	public string id;
+	/// Display label.
+	public string name;
+	/// Unit or list of numbered choices.
+	public string unit;
+	/// Lowest stored value.
+	public float minimum;
+	/// Highest stored value.
+	public float maximum;
+	/// Initial stored value.
+	public float defaultValue;
+	/// One-pole smoothing time constant in milliseconds.
+	public float smoothingMs;
+	/// Whether knob position varies with the logarithm of the value.
+	public bool logarithmic;
+	/// Discrete interval in the stored units. Zero selects continuous values.
+	public float step;
+
+	/// Constructs a descriptor. A logarithmic range requires a positive minimum.
+	public EffectControl(string id, string name, string unit, float minimum, float maximum, float defaultValue, float smoothingMs, bool logarithmic = false, float step = 0.0f) {
+		if (id == null || id.isEmpty() || !Math.isFinite(minimum) || !Math.isFinite(maximum) || maximum <= minimum || (logarithmic && minimum <= 0.0f)) { throw "invalid effect control range"; }
+		if (!Math.isFinite(defaultValue) || defaultValue < minimum || defaultValue > maximum || !Math.isFinite(smoothingMs) || smoothingMs < 0.0f || !Math.isFinite(step) || step < 0.0f) { throw "invalid effect control settings"; }
+		self.id = id;
+		self.name = name;
+		self.unit = unit;
+		self.minimum = minimum;
+		self.maximum = maximum;
+		self.defaultValue = defaultValue;
+		self.smoothingMs = smoothingMs;
+		self.logarithmic = logarithmic;
+		self.step = step;
+	}
+
+	/// Clamps and snaps a value in preset units. Invalid numbers restore the default.
+	public float bounded(float value) {
+		if (!Math.isFinite(value)) { return self.defaultValue; }
+		if (value <= self.minimum) { return self.minimum; }
+		if (value >= self.maximum) { return self.maximum; }
+		if (self.step <= 0.0f) { return value; }
+		float snapped = self.minimum + floorf((value - self.minimum) / self.step + 0.5f) * self.step;
+		return snapped > self.maximum ? self.maximum : snapped;
+	}
+
+	/// Converts a stored value to a position from zero through one.
+	public float normalized(float value) {
+		float x = self.bounded(value);
+		if (self.logarithmic) { return Math.log(x / self.minimum) / Math.log(self.maximum / self.minimum); }
+		return (x - self.minimum) / (self.maximum - self.minimum);
+	}
+
+	/// Converts knob position to the units stored by automation and presets.
+	public float mapped(float position) {
+		if (!Math.isFinite(position)) { return self.defaultValue; }
+		if (position <= 0.0f) { return self.minimum; }
+		if (position >= 1.0f) { return self.maximum; }
+		if (self.logarithmic) { return self.bounded(self.minimum * Math.pow(self.maximum / self.minimum, position)); }
+		return self.bounded(self.minimum + position * (self.maximum - self.minimum));
+	}
+}
+
+/// Caller-owned linear transition. Advance once per frame, shared by both channels.
+struct EffectRamp {
+	/// Most recently emitted value.
+	float value;
+	/// Exact end value.
+	float target;
+	/// Change per frame while the ramp is active.
+	float step;
+	/// Frames before the target is reached.
+	int remaining;
+};
+
+/// Sample-accurate linear ramps and one-pole smoothing for automated controls.
+class EffectControls {
+	/// Sets an initial value without a transition.
+	@realtime
+	class void reset(struct EffectRamp* ramp, float value) {
+		ramp->value = value;
+		ramp->target = value;
+		ramp->step = 0.0f;
+		ramp->remaining = 0;
+	}
+
+	/// Starts from the current value. Repeated target notifications leave the
+	/// deadline intact. Zero frames applies the value immediately.
+	@realtime
+	class void setTarget(struct EffectRamp* ramp, float value, int frames) {
+		if (frames <= 0 || value == ramp->value) { EffectControls.reset(ramp, value); return; }
+		if (value == ramp->target && ramp->remaining > 0) { return; }
+		ramp->target = value;
+		ramp->step = (value - ramp->value) / (float)frames;
+		ramp->remaining = frames;
+	}
+
+	/// Advances one frame and lands exactly on the target at the end.
+	@realtime
+	class float next(struct EffectRamp* ramp) {
+		if (ramp->remaining > 0) {
+			ramp->remaining--;
+			ramp->value = ramp->remaining == 0 ? ramp->target : ramp->value + ramp->step;
+		}
+		return ramp->value;
+	}
+
+	/// Computes the sample-rate-adjusted pole for a time constant in milliseconds.
+	/// A nonpositive duration disables smoothing.
+	@realtime
+	class float smoothingPole(int sampleRate, float milliseconds) {
+		if (sampleRate <= 0 || !(milliseconds > 0.0f)) { return 0.0f; }
+		return expf(-1.0f / (milliseconds * 0.001f * (float)sampleRate));
+	}
+
+	/// Advances a one-pole smoother. Values within rounding distance settle exactly.
+	@realtime
+	class float smooth(float current, float target, float pole) {
+		float delta = target - current;
+		if (!(pole > 0.0f && pole < 1.0f) || (delta > -1.0e-7f && delta < 1.0e-7f)) { return target; }
+		return pole * current + (1.0f - pole) * target;
+	}
+}
