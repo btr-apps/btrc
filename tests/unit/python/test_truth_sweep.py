@@ -152,9 +152,7 @@ def test_string_method_spec_is_single_source_of_truth():
     from src.compiler.python.analyzer.types import STRING_METHODS
 
     expected_helpers = {n: s.helper for n, s in STRING_METHODS.items() if s.helper}
-    expected_tracked = {n for n, s in STRING_METHODS.items() if s.tracked}
     assert expected_helpers == irm._STRING_METHODS
-    assert expected_tracked == irm._STRING_TRACK_METHODS
 
 
 def test_analyzer_type_table_matches_spec():
@@ -198,7 +196,20 @@ def test_string_methods_lower_through_spec_helpers():
     assert "__btrc_trim" in c
     assert "__btrc_toUpper" in c
     assert "__btrc_charLen" in c
-    assert "__btrc_string_adopt" in c  # trim/toUpper results are tracked
+    assert "__btrc_string_adopt(__btrc_trim(" not in c
+    assert "__btrc_string_adopt(__btrc_toUpper(" not in c
+
+
+def test_string_method_helpers_own_all_tracked_results():
+    from src.compiler.python.analyzer.types import STRING_METHODS
+    from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
+
+    helpers = {row.name: row for row in RuntimeHelperCatalog().definitions}
+    for method, spec in STRING_METHODS.items():
+        if spec.tracked:
+            dependencies = helpers[spec.helper].depends_on
+            assert "__btrc_string_alloc" in dependencies, method
+            assert "__btrc_strdup" not in dependencies, method
 
 
 def test_string_to_bool_lowers_to_the_documented_runtime_helper():

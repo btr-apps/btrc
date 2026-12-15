@@ -378,7 +378,7 @@ order = { python = 28, btrc = 28 }
 name = "__btrc_replace"
 category = "string"
 asset = "strings.c"
-dependencies = ["__btrc_string_length", "__btrc_string_alloc", "__btrc_strdup"]
+dependencies = ["__btrc_string_length", "__btrc_string_alloc"]
 headers = []
 source_visible = false
 order = { python = 29, btrc = 29 }
@@ -414,7 +414,7 @@ order = { python = 32, btrc = 32 }
 name = "__btrc_removePrefix"
 category = "string"
 asset = "strings.c"
-dependencies = ["__btrc_string_length", "__btrc_string_alloc", "__btrc_strdup"]
+dependencies = ["__btrc_string_length", "__btrc_string_alloc"]
 headers = []
 source_visible = false
 order = { python = 33, btrc = 33 }
@@ -423,7 +423,7 @@ order = { python = 33, btrc = 33 }
 name = "__btrc_removeSuffix"
 category = "string"
 asset = "strings.c"
-dependencies = ["__btrc_string_length", "__btrc_string_alloc", "__btrc_strdup"]
+dependencies = ["__btrc_string_length", "__btrc_string_alloc"]
 headers = []
 source_visible = false
 order = { python = 34, btrc = 34 }

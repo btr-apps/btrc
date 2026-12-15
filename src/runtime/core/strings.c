@@ -3,7 +3,7 @@
 #define __BTRC_STRING_INLINE_BUCKETS 8
 
 typedef struct __btrc_string_entry {
-    char* value;
+    char* value; /* External buffer, or NULL when the bytes follow the entry. */
     size_t references;
     /* Byte length, cached by the first length query of a long string (0 =
      * not yet measured). Strings are immutable once published, so the cache
@@ -12,6 +12,8 @@ typedef struct __btrc_string_entry {
     size_t length;
     struct __btrc_string_entry* next;
 } __btrc_string_entry;
+
+#define __BTRC_STRING_DATA(e) ((e)->value ? (e)->value : (char*)((e) + 1))
 
 typedef struct __btrc_string_shard {
     __btrc_string_entry** buckets;
@@ -225,7 +227,7 @@ static inline __btrc_string_entry** __btrc_string_slot(const char* value) {
     __btrc_string_entry** buckets = shard->buckets ? shard->buckets : shard->inline_buckets;
     size_t index = __btrc_string_hash(value, bucket_count);
     __btrc_string_entry** slot = &buckets[index];
-    while (*slot && (*slot)->value != value) slot = &(*slot)->next;
+    while (*slot && __BTRC_STRING_DATA(*slot) != value) slot = &(*slot)->next;
     return slot;
 }
 #endif
@@ -373,7 +375,7 @@ static inline void __btrc_string_shard_resize(size_t shard_index, size_t capacit
         __btrc_string_entry* entry = old_buckets[index];
         while (entry) {
             __btrc_string_entry* next = entry->next;
-            size_t target = __btrc_string_hash(entry->value, capacity);
+            size_t target = __btrc_string_hash(__BTRC_STRING_DATA(entry), capacity);
             entry->next = buckets[target];
             buckets[target] = entry;
             entry = next;
@@ -390,33 +392,23 @@ static inline void __btrc_string_shard_resize(size_t shard_index, size_t capacit
 #endif
 /* btrc-runtime-helper:end __btrc_string_registry_resize */
 /* btrc-runtime-helper:begin __btrc_string_adopt */
-static inline char* __btrc_string_adopt(char* value) {
-#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-    (void)__btrc_safe_realloc;
-    if (!value) return NULL;
-    if (__btrc_fast_str_in_slab(value)) return value;
-    size_t len = strlen(value);
-    if (len <= 4079u) {
-        char* slab = __btrc_fast_slab_alloc((int)len);
-        if (len > 0u) memcpy(slab, value, len);
-        free(value);
-        return slab;
-    }
-    return __btrc_fast_large_adopt(value, (unsigned int)len);
-#else
-    if (!value) return NULL;
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+static inline char* __btrc_register_string(char* value, size_t storage) {
     __btrc_string_entry* candidate = (__btrc_string_entry*)
-        __btrc_safe_realloc(NULL, sizeof(__btrc_string_entry));
+        __btrc_safe_realloc(NULL, sizeof(__btrc_string_entry) + storage);
     candidate->value = value;
     candidate->references = 1;
     candidate->length = 0;
-    candidate->next = NULL;
+    if (storage) {
+        value = __BTRC_STRING_DATA(candidate);
+        value[storage - 1] = '\0';
+    }
 
     size_t shard_index = __btrc_string_shard_index(value);
     __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
     __btrc_string_shard_acquire(shard_index);
     __btrc_string_entry** slot = __btrc_string_slot(value);
-    if (*slot) {
+    if (!storage && *slot) {
         __btrc_string_shard_release(shard_index);
         free(candidate);
         return value;
@@ -454,6 +446,23 @@ static inline char* __btrc_string_adopt(char* value) {
         &__btrc_string_shard_locks[shard_index].count, count + 1, memory_order_release);
     __btrc_string_shard_release(shard_index);
     return value;
+}
+#endif
+static inline char* __btrc_string_adopt(char* value) {
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+    (void)__btrc_safe_realloc;
+    if (!value) return NULL;
+    if (__btrc_fast_str_in_slab(value)) return value;
+    size_t len = strlen(value);
+    if (len <= 4079u) {
+        char* slab = __btrc_fast_slab_alloc((int)len);
+        if (len > 0u) memcpy(slab, value, len);
+        free(value);
+        return slab;
+    }
+    return __btrc_fast_large_adopt(value, (unsigned int)len);
+#else
+    return value ? __btrc_register_string(value, 0) : NULL;
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_adopt */
@@ -576,7 +585,7 @@ static inline void __btrc_string_release(const char* value) {
     }
     __btrc_string_shard_release(shard_index);
     if (removed) {
-        free(removed->value);
+        if (removed->value) free(removed->value);
         free(removed);
     }
     free(retired_buckets);
@@ -679,21 +688,11 @@ static inline char* __btrc_string_alloc(int length) {
     result[length] = '\0';
     return __btrc_fast_large_adopt(result, (unsigned int)length);
 #else
-    char* result = (char*)__btrc_safe_realloc(
-        NULL, (size_t)length + 1);
-    result[length] = '\0';
-    char* adopted = __btrc_string_adopt(result);
-    if (!adopted) {
-        fprintf(stderr, "btrc: string allocation adoption failed\n"); exit(1);
-    }
-    /* Generated code indexes strings behind length checks the C compiler
-     * cannot see. Once this helper is inlined, GCC 16 follows the path where
-     * the string is empty to the one-byte allocation above and reports the
-     * index as past it (-Warray-bounds), which -Werror makes a failed build.
-     * Returning through a volatile slot hides the allocation's size; an
-     * integer round trip does not, since GCC folds it back to the pointer.
-     * The fast runtime's slab strings carry no size GCC can see. */
-    char* volatile unsized = adopted;
+    /* A single block holds both the registry entry and the bytes. Keep
+     * the volatile handoff so GCC 16 cannot misdiagnose indexing a
+     * variable-length result as indexing an empty string. */
+    (void)__btrc_string_adopt;
+    char* volatile unsized = __btrc_register_string(NULL, (size_t)length + 1);
     return unsized;
 #endif
 }
@@ -772,9 +771,13 @@ static inline char* __btrc_toLower(const char* s) {
 /* btrc-runtime-helper:begin __btrc_replace */
 static inline char* __btrc_replace(const char* s, const char* old, const char* rep) {
     if (!s) return __btrc_string_alloc(0);
-    if (!old || !old[0]) return __btrc_strdup(s);
-    if (!rep) rep = "";
     int slen = __btrc_string_length(s);
+    if (!old || !old[0]) {
+        char* copy = __btrc_string_alloc(slen);
+        memcpy(copy, s, (size_t)slen);
+        return copy;
+    }
+    if (!rep) rep = "";
     int oldlen = __btrc_string_length(old);
     int replen = __btrc_string_length(rep);
     int matches = 0;
@@ -861,32 +864,26 @@ static inline char* __btrc_reverse(const char* s) {
 /* btrc-runtime-helper:begin __btrc_removePrefix */
 static inline char* __btrc_removePrefix(const char* s, const char* prefix) {
     if (!s) return __btrc_string_alloc(0);
-    if (!prefix) return __btrc_strdup(s);
     int slen = __btrc_string_length(s);
     int plen = __btrc_string_length(prefix);
-    if (plen <= slen && memcmp(s, prefix, (size_t)plen) == 0) {
-        int length = slen - plen;
-        char* result = __btrc_string_alloc(length);
-        memcpy(result, s + plen, (size_t)length);
-        return result;
-    }
-    return __btrc_strdup(s);
+    if (!prefix || plen > slen || memcmp(s, prefix, (size_t)plen) != 0) plen = 0;
+    int length = slen - plen;
+    char* result = __btrc_string_alloc(length);
+    memcpy(result, s + plen, (size_t)length);
+    return result;
 }
 /* btrc-runtime-helper:end __btrc_removePrefix */
 /* btrc-runtime-helper:begin __btrc_removeSuffix */
 static inline char* __btrc_removeSuffix(const char* s, const char* suffix) {
     if (!s) return __btrc_string_alloc(0);
-    if (!suffix) return __btrc_strdup(s);
     int slen = __btrc_string_length(s);
     int suflen = __btrc_string_length(suffix);
-    if (suflen <= slen
-            && memcmp(s + slen - suflen, suffix, (size_t)suflen) == 0) {
-        int length = slen - suflen;
-        char* result = __btrc_string_alloc(length);
-        memcpy(result, s, (size_t)length);
-        return result;
-    }
-    return __btrc_strdup(s);
+    if (!suffix || suflen > slen
+            || memcmp(s + (slen - suflen), suffix, (size_t)suflen) != 0) suflen = 0;
+    int length = slen - suflen;
+    char* result = __btrc_string_alloc(length);
+    memcpy(result, s, (size_t)length);
+    return result;
 }
 /* btrc-runtime-helper:end __btrc_removeSuffix */
 /* btrc-runtime-helper:begin __btrc_capitalize */

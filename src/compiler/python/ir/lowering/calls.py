@@ -94,7 +94,6 @@ COPY = "copy"
 REJECT = "reject"
 # These are dispatch views over the analyzer-owned string-method specification.
 _STRING_METHODS = {name: spec.helper for name, spec in STRING_METHODS.items() if spec.helper}
-_STRING_TRACK_METHODS = {name for name, spec in STRING_METHODS.items() if spec.tracked}
 _STRING_CONVERSION_METHODS = STRING_CONVERSIONS
 
 
@@ -3157,11 +3156,8 @@ class CallLowerer:
     def _materialize_string_helper(self, method: str, operands: list[IRExpr]) -> IRExpr:
         helper = _STRING_METHODS[method]
         self._session.require_helper(helper)
-        call = IRCall(callee=helper, args=operands, helper_ref=helper)
-        if method not in _STRING_TRACK_METHODS:
-            return call
-        self._session.require_helper("__btrc_string_adopt")
-        return IRCall(callee="__btrc_string_adopt", args=[call], helper_ref="__btrc_string_adopt")
+        # String methods return managed results directly.
+        return IRCall(callee=helper, args=operands, helper_ref=helper)
 
     @staticmethod
     def _materialize_string_special(method: str, operands: list[IRExpr]) -> IRExpr:
