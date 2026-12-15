@@ -1,4 +1,5 @@
-//! Incremental waveform sidecars for streamed audio. Run a build one
+//! Incremental waveform sidecars for a PCM file region or a registered
+//! streaming source. Offline files need no playback cache. Run a build one
 //! decoded block at a time on the scheduler's I/O lane. A tile sink may
 //! forward the completed tiles to a viewport while the build continues.
 //! Reopening maps the sidecar and reads only the requested tiles.
@@ -21,8 +22,8 @@ class PeakCacheLayout {
 	private Bytes _header;
 	private long long _size;
 
-	/// Captures the registered revision without reading the audio.
-	public PeakCacheLayout(StreamingSource source) {
+	/// Captures the source revision without reading the audio.
+	public PeakCacheLayout(IWaveformSource source) {
 		var format = source.format();
 		self._frames = source.frames();
 		self._header = SHA256.digestRawBytes(Bytes.fromString(f"PeakCache/1/{self._frames}/{format.sampleRate()}/{format.channels()}/{source.key()}"));
@@ -115,8 +116,8 @@ class PeakCacheWriter implements IPeakTileSink {
 
 	/// Publish only a complete file for the current source revision.
 	@blocking(io)
-	public bool publish(string destination, StreamingSource current) {
-		if (!self._pending || self._written != self._layout.size() || destination == self._path) { return false; }
+	public bool publish(string destination, IWaveformSource current) {
+		if (!self._pending || self._written != self._layout.size() || destination == self._path || !current.isCurrent()) { return false; }
 		var revision = PeakCacheLayout(current);
 		if (!self._layout.header().equals(revision.header())) { return false; }
 		if (!self._file.close() || self._file.failed() || FileSystem.rename(self._path, destination) != 0) { return false; }
@@ -138,14 +139,14 @@ class PeakCacheWriter implements IPeakTileSink {
 /// One incremental decode job. The caller owns the source and scratch spans.
 /// Requeue between steps, dropping stale jobs by calling cancel on the worker.
 class PeakCacheBuild {
-	private StreamingSource _source;
+	private IWaveformSource _source;
 	private PeakCacheWriter _writer;
 	private PeakPyramid _pyramid;
 	private long long _next = 0LL;
 	private bool _closed = false;
 
 	/// Start a build in a new sibling file. Keep the source open through the build.
-	public PeakCacheBuild(StreamingSource source, string staging, IPeakTileSink? preview = null) {
+	public PeakCacheBuild(IWaveformSource source, string staging, IPeakTileSink? preview = null) {
 		self._source = source;
 		self._writer = PeakCacheWriter(PeakCacheLayout(source), staging, preview);
 		self._pyramid = PeakPyramid(self._writer);
@@ -178,7 +179,7 @@ class PeakCacheBuild {
 
 	/// After the last step, publish from the owner while its revision is current.
 	@blocking(io)
-	public bool publish(string destination, StreamingSource current) {
+	public bool publish(string destination, IWaveformSource current) {
 		if (self._closed || self._next != self._source.frames() || !self._writer.publish(destination, current)) { return false; }
 		self._closed = true;
 		return true;
@@ -212,7 +213,8 @@ class PeakCache {
 	/// Returns null for a missing, stale or incomplete sidecar. No tile is
 	/// decoded until copyTile is called.
 	@blocking(io)
-	class PeakCache? open(string path, StreamingSource source) {
+	class PeakCache? open(string path, IWaveformSource source) {
+		if (!source.isCurrent()) { return null; }
 		var layout = PeakCacheLayout(source);
 		try {
 			var file = MappedFile.openReadOnly(path);
