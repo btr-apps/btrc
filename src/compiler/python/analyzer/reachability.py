@@ -227,6 +227,10 @@ IMPLIED_METHOD_NAMES = frozenset(
 )
 
 
+class PrebuiltStdlibSource(CompilerStdlibSource):
+    """A closed stdlib group emitted in full, independent of its importers."""
+
+
 @dataclass(frozen=True)
 class StdlibReachabilityPlan:
     """The closure's answer: which stdlib declarations and method names a program reaches.
@@ -341,6 +345,8 @@ class StdlibReachability:
         implementers: dict[str, list[ClassDecl]] = {}
         worklist: list[object] = []
         for declaration in declarations:
+            if isinstance(getattr(declaration, "source_file", None), PrebuiltStdlibSource):
+                continue
             if not StdlibReachability.is_prunable_declaration(declaration):
                 worklist.append(declaration)
                 continue
@@ -449,7 +455,8 @@ class StdlibReachability:
 
     @staticmethod
     def is_stdlib_declaration(declaration: object) -> bool:
-        return isinstance(getattr(declaration, "source_file", None), CompilerStdlibSource)
+        origin = getattr(declaration, "source_file", None)
+        return isinstance(origin, CompilerStdlibSource) and not isinstance(origin, PrebuiltStdlibSource)
 
     @staticmethod
     def is_stdlib_native_declaration(declaration: object) -> bool:

@@ -50,11 +50,12 @@ from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.generated import Program
-from .modular import ModularCompiler
+from .modular import ModularCompiler, PrebuiltStdlib
 from .modules import (
     ForkedFunctionMap,
     ModuleUnitCompiler,
     ModuleUnitStore,
+    PrebuiltMiss,
     ProgramInterface,
     StdlibArchivePartition,
 )
@@ -944,6 +945,7 @@ class CompilationPipeline:
         options: CompilerOptions,
         profile: dict[str, float] | None = None,
         parsed_imports: ParsedImports | None = None,
+        prebuilt: PrebuiltStdlib | None = None,
     ) -> FrontendParseResult:
         return self.frontend.parse(
             source,
@@ -955,6 +957,8 @@ class CompilationPipeline:
             parse=options.parses_program,
             profile=profile,
             parse_imports=parsed_imports.parse if parsed_imports is not None else None,
+            prebuilt_source=prebuilt.remaining_source() if prebuilt else None,
+            prebuilt_declarations=prebuilt.declarations if prebuilt else (),
         )
 
     def analyze(
@@ -1245,6 +1249,7 @@ class CompilationPipeline:
         module_store: ModuleUnitStore | None = None,
         input_path: str | None = None,
         summary_identity: str = "",
+        allow_prebuilt: bool = True,
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
@@ -1309,6 +1314,34 @@ class CompilationPipeline:
             if attempt.handled and attempt.result is not None:
                 return attempt.result
 
+        prebuilt = None
+        prebuilt_time = 0.0
+        if (
+            module_units_active
+            and source.strict_imports
+            and not source.stdlib_source
+            and not uses_archive
+            and not options.debug
+            and options.summaries_dir is None
+        ):
+            prebuilt = PrebuiltStdlib(source, self.frontend)
+            if allow_prebuilt and modular is not None and module_store is not None and not source.native_declarations:
+                started = time.perf_counter()
+                prebuilt.load(module_store, modular_context, input_path)
+                prebuilt_time = time.perf_counter() - started
+
+        def retry_from_source() -> CompilerResult:
+            return self.compile_resolved(
+                source,
+                filename,
+                options,
+                profile,
+                module_store=module_store,
+                input_path=input_path,
+                summary_identity=summary_identity,
+                allow_prebuilt=False,
+            )
+
         parsed_imports = None
         if (
             summary_identity
@@ -1319,7 +1352,7 @@ class CompilationPipeline:
         ):
             parsed_imports = ParsedImports(source, module_store, input_path)
         try:
-            parsed = self.parse(source, filename, options, profile, parsed_imports)
+            parsed = self.parse(source, filename, options, profile, parsed_imports, prebuilt)
             if parsed_imports is not None and parsed_imports.reused and profile is not None:
                 profile["parse"] -= parsed_imports.reuse_seconds
                 profile[f"parsed-imports-reused:{parsed_imports.reused}"] = parsed_imports.reuse_seconds
@@ -1330,6 +1363,8 @@ class CompilationPipeline:
             PreprocessorConditionalError,
             RecursionError,
         ) as error:
+            if prebuilt and prebuilt.records:
+                return retry_from_source()
             return self._result(
                 source,
                 options,
@@ -1353,6 +1388,14 @@ class CompilationPipeline:
             for decl in program.declarations
             if not isinstance(getattr(decl, "source_file", None), (NativeHeaderSource, NativeGeneratedSource))
         ]
+        if prebuilt is not None:
+            prebuilt.select(source_declarations)
+            if prebuilt.records and (
+                source.qualified_names
+                or prebuilt.records.keys() - prebuilt.eligible
+                or ModularCompiler.declarations_need_foreign_bodies(source_declarations)
+            ):
+                return retry_from_source()
         prepared_modular_interfaces = (
             ModularCompiler.prepare_whole_program_interfaces(source, source_declarations) if modular is not None else {}
         )
@@ -1391,7 +1434,11 @@ class CompilationPipeline:
                 error_unmarked_blocking=options.error_unmarked_blocking,
                 exported_package_files=source.exported_package_files,
                 dsp_only_roots=source.dsp_only_roots,
-                external_blocking_effects=archive_blocking_effects,
+                external_blocking_effects=prebuilt.blocking if prebuilt else archive_blocking_effects,
+                elided_bodies=prebuilt.elided if prebuilt else None,
+                external_realtime_witnesses=prebuilt.realtime if prebuilt else None,
+                external_diverges=prebuilt.diverges if prebuilt else None,
+                external_borrow_only=prebuilt.borrow if prebuilt else None,
                 warn_nullable=options.warn_nullable,
                 summarize=options.summaries_dir is not None or modular is not None,
                 summary_borrow=summaries.replay_borrow if summaries is not None and summaries.borrow_hints else None,
@@ -1422,6 +1469,8 @@ class CompilationPipeline:
         for line in analyzed.summary_check:
             sys.stderr.write(f"summary-check: {line}\n")
         if analyzed.errors or any(diagnostic.severity == "error" for diagnostic in analyzed.diags):
+            if prebuilt and prebuilt.records:
+                return retry_from_source()
             return self._result(source, options, profile, **common)
 
         if module_units_active:
@@ -1456,11 +1505,18 @@ class CompilationPipeline:
                     input_path=input_path,
                     interface_digest=interface_digest,
                     interfaces=interfaces,
+                    prebuilt_groups=frozenset(prebuilt.records) if prebuilt else frozenset(),
                     profile=profile,
                     timed=self._timed,
                 )
+            except PrebuiltMiss:
+                return retry_from_source()
             except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
+                if prebuilt and prebuilt.records:
+                    return retry_from_source()
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
+            if profile is not None and prebuilt and prebuilt.records:
+                profile[f"prebuilt-stdlib={len(prebuilt.records)}"] = prebuilt_time
             summary_files = {}
             if summaries is not None:
                 groups = source.graph.compilation_groups(source.root_source_path)
@@ -1506,6 +1562,7 @@ class CompilationPipeline:
                     input_path,
                     result.native_plan,
                     prepared_interfaces=prepared_modular_interfaces,
+                    prebuilt=prebuilt,
                 )
             return result
 
