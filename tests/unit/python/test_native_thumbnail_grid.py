@@ -51,15 +51,12 @@ def test_grid_check_passes_on_both_frontends(compiler: str, tmp_path: Path, requ
     assert GPU in ran.stdout
 
 
-def test_grid_check_is_the_same_c_on_both_frontends(
-    compiler: str, tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
-    """The self-hosted compiler emits the reference compiler's bytes for the check and the benchmark."""
-    if compiler != "btrc":
-        pytest.skip("compares the self-hosted output with the reference")
+@pytest.mark.usefixtures("immutable_btrcc")
+def test_grid_check_is_the_same_c_on_both_frontends(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+    """Compare both compilers once for each check, benchmark and live program."""
     for program in ("ThumbnailGridCheck", "ThumbnailGridBench", "ThumbnailGridLive"):
         generated = tmp_path / f"{program}.c"
-        plan = _transpile(compiler, FIXTURE / f"{program}.btrc", generated, request)
+        plan = _transpile("btrc", FIXTURE / f"{program}.btrc", generated, request)
         reference = tmp_path / f"{program}-reference.c"
         reference_plan = _transpile("python", FIXTURE / f"{program}.btrc", reference, request)
         assert generated.read_bytes() == reference.read_bytes(), program
