@@ -597,6 +597,7 @@ def test_generic_language_features_module_units_parity(
         }
         """
     )
+    generated = {}
     for tag in ("reference", "selfhost"):
         unit_dir = tmp_path / f"units-{tag}"
         unit_dir.mkdir()
@@ -630,6 +631,7 @@ def test_generic_language_features_module_units_parity(
         assert emitted.returncode == 0, f"{tag} module-units failed:\n{emitted.stderr}"
         c_files = sorted(unit_dir.glob("*.c"))
         assert len(c_files) >= 3, c_files
+        generated[tag] = {path.name: path.read_bytes() for path in c_files}
         binary = tmp_path / f"module-units-{tag}"
         build = run_in_repo(
             [
@@ -652,6 +654,7 @@ def test_generic_language_features_module_units_parity(
         assert build.returncode == 0, f"{tag} strict C11 link failed:\n{build.stderr}"
         run = run_in_repo([str(binary)], timeout=30)
         assert run.returncode == 0, f"{tag} runtime exit {run.returncode}: {run.stderr}"
+    assert generated["reference"] == generated["selfhost"]
 
 
 EXACT_DIAGNOSTIC_CASES = [

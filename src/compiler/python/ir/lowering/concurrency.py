@@ -363,6 +363,8 @@ class ConcurrencyLowerer:
             )
             adapters.append(name)
         disposer_name = f"__btrc_spawn_env_dispose_{spawn_id}"
+        self._session.local_definitions.update(adapters)
+        self._session.local_definitions.add(disposer_name)
         self._session.module.function_defs.append(self._capture_disposer(disposer_name, env_name, adapters))
         return disposer_name
 
