@@ -1251,6 +1251,7 @@ class CompilationPipeline:
         input_path: str | None = None,
         summary_identity: str = "",
         allow_prebuilt: bool = True,
+        retry_groups: frozenset[str] = frozenset(),
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
@@ -1341,12 +1342,12 @@ class CompilationPipeline:
             prebuilt = PrebuiltStdlib(source, self.frontend, require_reachability=require_reachability)
             if modular is not None and module_store is not None:
                 started = time.perf_counter()
-                prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt)
+                prebuilt.prepare(module_store, modular_context, input_path, allow_prebuilt, retry_groups)
                 prebuilt_time = time.perf_counter() - started
 
         original_source = source
 
-        def retry_from_source() -> CompilerResult:
+        def retry_from_source(verified: frozenset[str] = frozenset()) -> CompilerResult:
             return self.compile_resolved(
                 original_source,
                 filename,
@@ -1356,6 +1357,8 @@ class CompilationPipeline:
                 input_path=input_path,
                 summary_identity=summary_identity,
                 allow_prebuilt=False,
+                # At most one selective retry. Any further miss starts clean.
+                retry_groups=verified if allow_prebuilt else frozenset(),
             )
 
         parsed_imports = None
@@ -1492,7 +1495,7 @@ class CompilationPipeline:
         if prebuilt and prebuilt.records and not prebuilt.verify(analyzed, prepared_modular_interfaces):
             if profile is not None:
                 profile["prebuilt-stdlib-miss=dependency"] = prebuilt_time
-            return retry_from_source()
+            return retry_from_source(prebuilt.retry_groups)
 
         if module_units_active:
             if not source.strict_imports:

@@ -1084,14 +1084,14 @@ class CompilerPipeline {
 		return BtrccResolvedCompilation(resolved, packages, sourcePath, self.sourceFiles.contentIdentity(), nativeImporter.cacheIdentity(), inputs);
 	}
 
-	private BtrccCompilationResult retryStdlib(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, Vector<FeNativeImportedDeclaration> originalNatives, Vector<Node> nativeNodes) {
+	private BtrccCompilationResult retryStdlib(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, Vector<FeNativeImportedDeclaration> originalNatives, Vector<Node> nativeNodes, Map<string, bool>? verified = null) {
 		for (int i = 0; i < originalNatives.length; i++) { originalNatives.get(i).declaration = nativeNodes.get(i); }
 		input.source.nativeDeclarations = originalNatives;
-		return self.compileResolved(input, options, summaryIdentity, false);
+		return self.compileResolved(input, options, summaryIdentity, false, verified);
 	}
 
 	/// Runs parsing, analysis, lowering, optimization, and emission on a resolved compilation.
-	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true) {
+	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true, Map<string, bool>? retryGroups = null) {
 		var resolved = input.source;
 		FeNativeDeclarationImporter? natives = self.pendingNatives;
 		self.pendingNatives = null;
@@ -1153,7 +1153,7 @@ class CompilerPipeline {
 		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
 			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), requireReachability);
 			if (modular != null && store != null) {
-				prebuilt.prepare(store, modularContext, allowPrebuilt);
+				prebuilt.prepare(store, modularContext, allowPrebuilt, retryGroups);
 			}
 		}
 		bool restoredSyntax = prebuilt != null && (prebuilt.loaded.length > 0 || prebuilt.completeInterfaces.length > 0);
@@ -1304,7 +1304,8 @@ class CompilerPipeline {
 			BtrccPhaseTimer.mark("analyze");
 			if (prebuilt != null && reusedStdlib && !prebuilt.verify(analyzed)) {
 				BtrccPhaseTimer.note("prebuilt-stdlib-miss=dependency");
-				return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes);
+				/* At most one selective retry. Any further miss starts clean. */
+				return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, allowPrebuilt ? prebuilt.retryGroups : null);
 			}
 			packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
 			if (moduleUnitsActive) {

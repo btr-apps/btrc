@@ -154,7 +154,8 @@ def test_mixed_owner_rechecks_one_summary_and_rejects_stale_dependents(
         compiler_environment(library)
         monkeypatch.setattr(test_modular_headers, "ROOT", tmp_path)
     (library / "btrc.toml").write_text(
-        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = ["Left", "Right", "Mixed"]\n'
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\n'
+        'exports = ["Left", "Right", "Mixed", "Stable", "Slot"]\n'
     )
     mixed = library / "Mixed.btrc"
     mixed.write_text(
@@ -165,6 +166,8 @@ def test_mixed_owner_rechecks_one_summary_and_rejects_stale_dependents(
         (library / f"{name}.btrc").write_text(
             f"import Library.Mixed;\nclass {name} {{ class int read() {{ return Provider.answer(); }} }}\n"
         )
+    (library / "Stable.btrc").write_text("class Stable { class int offset() { return 2; } }\n")
+    (library / "Slot.btrc").write_text("class Slot<T> { public T item; public Slot(T item) { self.item = item; } }\n")
     options = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(tmp_path / "app"), profile=True)
     shared = RecordingCache()
 
@@ -172,7 +175,8 @@ def test_mixed_owner_rechecks_one_summary_and_rejects_stale_dependents(
         entry = tmp_path / f"{app}.btrc"
         entry.write_text(
             "import Library.Left;\nimport Library.Right;\nimport Library.Mixed;\n"
-            f"int main() {{ return Left.read() + Right.read() - 2{extra}; }}\n"
+            "import Library.Stable;\nimport Library.Slot;\n"
+            f"int main() {{ return Left.read() + Right.read() - Stable.offset(){extra}; }}\n"
         )
         if frontend == "btrcc":
             store = "shared" if cache is shared else f"clean-{app}"
@@ -198,28 +202,53 @@ def test_mixed_owner_rechecks_one_summary_and_rejects_stale_dependents(
     with monkeypatch.context() as checks:
         checks.setattr(ModularCompiler, "summaries_for_declarations", staticmethod(count_summaries))
         profile, result = build("Reused", shared)
-    assert "prebuilt-stdlib=2" in profile
+    assert "prebuilt-stdlib=3" in profile
+    assert "prebuilt-stdlib-interfaces=1" in profile
     if frontend == "python":
         assert providers == ["Provider"]
     assert not any("Provider_extra(" in unit for unit in result[1])
 
     # Mixed owns a template. Its ordinary class still follows demand, and
-    # either importer must discard a receipt checked against the old summary.
+    # both importers must discard receipts checked against the old summary.
+    # Neither Stable nor the unrelated Slot template should be parsed again.
     extra = " + Provider.extra() - 2"
-    profile, fallback = build("Extended", shared, extra)
+    stale = RecordingCache(shared.records)
+
+    def check_lex(text, *args, **kwargs):
+        assert "class Stable" not in text and "class Slot<" not in text
+        return Lexer(text, *args, **kwargs)
+
+    with monkeypatch.context() as checks:
+        checks.setattr(stage, "Lexer", check_lex)
+        profile, fallback = build("Extended", shared, extra)
     assert "prebuilt-stdlib-miss=dependency" in profile
-    assert "prebuilt-stdlib=" not in profile
+    assert "prebuilt-stdlib=1" in profile
+    assert "prebuilt-stdlib-interfaces=1" in profile
     assert any("Provider_extra(" in unit for unit in fallback[1])
     _, clean = build("Extended", RecordingCache(), extra)
     assert fallback == clean
+    if frontend == "python":
+        # A late unit failure during the selective retry must still take
+        # the clean source path, without accepting any speculative output.
+        damaged = False
+        for key, row in list(stale.records.items()):
+            if len(row) == 4 and "Stable_offset(" in row[1]:
+                stale.records[key] = [row[0], "damaged", *row[2:]]
+                damaged = True
+        assert damaged
+        profile, rebuilt = build("Extended", stale, extra)
+        assert "prebuilt-stdlib-miss=dependency" in profile
+        assert "prebuilt-stdlib=" not in profile
+        assert rebuilt == clean
     profile, _ = build("Refreshed", shared, extra)
-    assert "prebuilt-stdlib=2" in profile
+    assert "prebuilt-stdlib=3" in profile
 
     # Even a body-only edit of a transitive input rejects the receipt before
     # entering analysis. The updated source must produce the clean bytes.
     mixed.write_text(mixed.read_text().replace("return 1;", "return 3;"))
     profile, changed = build("Changed", shared, extra)
-    assert "prebuilt-stdlib" not in profile
+    assert "prebuilt-stdlib=1" in profile
+    assert "prebuilt-stdlib-miss" not in profile
     _, clean = build("Changed", RecordingCache(), extra)
     assert changed == clean
 

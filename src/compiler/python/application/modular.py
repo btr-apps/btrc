@@ -1047,6 +1047,7 @@ class PrebuiltStdlib:
         self._mentions: dict[str, tuple[str, ...]] = {}
         self._by_group: dict[str, list[Any]] = {}
         self.verified_summaries: dict[str, ModularPreparedSummary] = {}
+        self.retry_groups: frozenset[str] = frozenset()
         self.eligible: set[str] = set()
         self.records: dict[str, ModularGroupRecord] = {}
         self.interfaces: dict[str, list[Any]] = {}
@@ -1311,8 +1312,16 @@ class PrebuiltStdlib:
     def verify(self, analyzed: AnalyzedProgram, prepared: Mapping[str, ModularPreparedInterface]) -> bool:
         """Verify fresh dependency facts before any speculative result can enter the unit store."""
         actual = dict(self.records)
-        for group in self.records:
-            for dep in self.scan.reached[group] - actual.keys():
+        stale: set[str] = set()
+        for group in self.scan.topo_order:
+            if group not in self.records:
+                continue
+            if not stale.isdisjoint(self.scan.reached[group]):
+                stale.add(group)
+                continue
+            for dep in self.scan.reached[group]:
+                if dep in actual:
+                    continue
                 if dep not in prepared:
                     return False
                 summary = ModularPreparedSummary.prepare(self._by_group.get(dep, ()), analyzed)
@@ -1324,8 +1333,13 @@ class PrebuiltStdlib:
                 )
             key = ModularCompiler.group_analysis_key(self._context, group, self.scan, actual, False, "")
             if not key or key != self._analysis_keys[group]:
-                return False
-        return True
+                stale.add(group)
+        if not stale:
+            return True
+        # Only carry identities across attempts. The next analyzer needs
+        # fresh ASTs and must check the receipts again against its own facts.
+        self.retry_groups = frozenset(self.interfaces) | (frozenset(self.records) - stale)
+        return False
 
     def _interface_key(self, group: str) -> str:
         # A complete, pre-analysis interface is syntax only. The importing
@@ -1353,7 +1367,14 @@ class PrebuiltStdlib:
         self.interfaces[group] = decls
         return True
 
-    def prepare(self, store: ModuleUnitStore, context: str, input_path: str | None, reuse: bool) -> None:
+    def prepare(
+        self,
+        store: ModuleUnitStore,
+        context: str,
+        input_path: str | None,
+        reuse: bool,
+        retry_groups: frozenset[str] = frozenset(),
+    ) -> None:
         """Compute publication keys even on a source retry that replaces a stale record."""
         self._context = context
         scan = self.scan
@@ -1371,7 +1392,7 @@ class PrebuiltStdlib:
                         + scan.native_digests.get(group, "")
                         + "".join(self._inputs[dep] for dep in deps),
                     )
-            if not reuse or group not in self.candidates:
+            if group not in self.candidates or (not reuse and group not in retry_groups):
                 continue
             try:
                 if self._load_interface(store, group, input_path):

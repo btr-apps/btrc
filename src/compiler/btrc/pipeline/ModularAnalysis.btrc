@@ -1109,6 +1109,7 @@ class PrebuiltStdlib {
 	private Map<string, Vector<string>> mentions = {};
 	private Map<string, Vector<Node>> byGroup = {};
 	public Map<string, ModularPreparedSummary> verifiedSummaries = {};
+	public Map<string, bool> retryGroups = {};
 	private Map<string, bool> candidates = {};
 	private Map<string, bool> eligible = {};
 	public Map<string, Vector<Node>> completeInterfaces = {};
@@ -1305,8 +1306,11 @@ class PrebuiltStdlib {
 	public bool verify(Analyzed analyzed) {
 		Map<string, ModularGroupRecord> actual = {};
 		for group in self.records.keys() { actual.put(group, self.records.get(group)); }
-		for group in self.records.keys() {
+		Map<string, bool> stale = {};
+		for group in self.scan.topoOrder {
+			if (!self.records.has(group)) { continue; }
 			for dep in self.scan.reached.get(group).keys() {
+				if (stale.has(dep)) { stale.put(group, true); break; }
 				if (actual.has(dep)) { continue; }
 				Vector<Node> items = self.byGroup.has(dep) ? self.byGroup.get(dep) : [];
 				ModularPreparedSummary summary = ModularPreparedSummary(items, analyzed);
@@ -1317,10 +1321,16 @@ class PrebuiltStdlib {
 				if (self.scan.nativeDigests.has(dep)) { fresh.nativeDigest = self.scan.nativeDigests.get(dep); }
 				actual.put(dep, fresh);
 			}
+			if (stale.has(group)) { continue; }
 			string key = ModularCompiler.groupAnalysisKey(self.context, group, self.scan, actual, false, "");
-			if (key.isEmpty() || key != self.analysisKeys.get(group)) { return false; }
+			if (key.isEmpty() || key != self.analysisKeys.get(group)) { stale.put(group, true); }
 		}
-		return true;
+		if (stale.length == 0) { return true; }
+		/* Only carry identities across attempts. New ASTs and fresh checks
+		 * prevent speculative facts from leaking into the next analyzer. */
+		for group in self.completeInterfaces.keys() { self.retryGroups.put(group, true); }
+		for group in self.records.keys() { if (!stale.has(group)) { self.retryGroups.put(group, true); } }
+		return false;
 	}
 
 	/* Complete interfaces supply syntax only. Dependencies are checked
@@ -1382,7 +1392,7 @@ class PrebuiltStdlib {
 		}
 	}
 
-	public void prepare(IBtrccArtifactCache store, string context, bool reuse) {
+	public void prepare(IBtrccArtifactCache store, string context, bool reuse, Map<string, bool>? retryGroups = null) {
 		self.context = context;
 		for group in self.scan.topoOrder {
 			/* Bind the conditioned source graph before opening the receipt.
@@ -1402,7 +1412,7 @@ class PrebuiltStdlib {
 				}
 				if (valid) { self.inputs.put(group, ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.kind() + ":" + context, group, stamp.toString())); }
 			}
-			if (!reuse || !self.candidates.has(group)) { continue; }
+			if (!self.candidates.has(group) || (!reuse && (retryGroups == null || !retryGroups.has(group)))) { continue; }
 			try { self.loadGroup(store, group); } catch (string ignored) { continue; }
 		}
 	}
