@@ -945,6 +945,7 @@ symbols = [
 	"-[NSToolbarItem btrcSearchField]", "-[NSToolbarItem btrcSetLabel:]", "-[NSToolbarItem btrcChecked]", "-[NSToolbarItem btrcSetChecked:]",
 	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]",
 	"-[NSToolbarItem setTarget:]", "-[NSToolbarItem target]", "-[NSToolbarItem setAction:]", "-[NSToolbarItem action]",
+	"-[NSWindow toolbarStyle]", "-[NSWindow setToolbarStyle:]", "NSWindowToolbarStyleAutomatic", "NSWindowToolbarStyleExpanded",
 	"-[NSToolbarItem setVisibilityPriority:]", "NSToolbarItemVisibilityPriorityHigh", "NSToolbarItemVisibilityPriorityStandard", "NSToolbarItemVisibilityPriorityLow",
 	"-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]", "-[NSSearchField setStringValue:]",
 	"-[NSSearchField setTarget:]", "-[NSSearchField target]", "-[NSSearchField setAction:]", "-[NSSearchField action]"
