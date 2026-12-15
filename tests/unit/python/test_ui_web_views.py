@@ -194,6 +194,35 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
             "document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"5\"]').getAttribute('aria-selected') === 'true'"
         )
 
+        # Observe the first layout at each new height, before the next frame can mask a stale pool.
+        def resize_grid(contract):
+            expression = """
+                new Promise(done => {
+                    const g = document.querySelector('.btrc-grid');
+                    const table = g.querySelector('table');
+                    const observer = new ResizeObserver(() => {
+                        observer.disconnect();
+                        const height = g.clientHeight - table.tHead.offsetHeight;
+                        const rows = table.tBodies[0].rows;
+                        const active = document.getElementById(table.getAttribute('aria-activedescendant'));
+                        done({pool: rows.length, visible: Math.ceil(height / rows[0].offsetHeight) + 1,
+                              focused: document.activeElement === table,
+                              selected: active?.getAttribute('aria-selected') === 'true'});
+                    });
+                    observer.observe(g);
+                    g.style.maxHeight = CONTRACT ? Math.floor(g.clientHeight / 2) + 'px' : '';
+                })
+            """.replace("CONTRACT", json.dumps(contract))
+            state = devtools.send(
+                "Runtime.evaluate", {"awaitPromise": True, "returnByValue": True, "expression": expression}
+            )["result"]["value"]
+            assert state["visible"] <= state["pool"] <= state["visible"] + 8, state
+            assert state["focused"] and state["selected"], state
+            return state["pool"]
+
+        compact = resize_grid(True)
+        assert compact < resize_grid(False) == grid["pool"]
+
         # A scroll far down: the pool rebinds by index, and the rows on screen fill from BTRC's answer.
         frames = devtools.send(
             "Runtime.evaluate",
@@ -216,6 +245,7 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
         assert top > 1000, top
         pool = devtools.evaluate("document.querySelectorAll('.btrc-grid tbody tr').length")
         assert pool <= grid["visible"] + 8, pool
+        assert devtools.evaluate("!document.querySelector('[role=grid]').hasAttribute('aria-activedescendant')")
         seen["frames"] = frames
 
         click("[role=tab][data-tab='2']")

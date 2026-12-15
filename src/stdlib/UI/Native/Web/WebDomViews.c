@@ -826,8 +826,9 @@ EM_JS(void, btrcJsTableFrames, (int table), {
 			else s.table.removeAttribute("aria-activedescendant");
 		}
 		s.dirty = false;
-		if (first !== s.first || direction === 0) {
+		if (first !== s.first || visible !== s.visible || direction === 0) {
 			s.first = first;
+			s.visible = visible;
 			Module._btrcWebDomTableShown(table, first, Math.min(visible, s.rows - first), direction);
 		}
 	};
@@ -855,7 +856,12 @@ EM_JS(void, btrcJsTableFrames, (int table), {
 		s.schedule(true);
 	};
 	if (v.observer) {
-		s.observer = new ResizeObserver(function() { s.schedule(true); });
+		s.observer = new ResizeObserver(function() {
+			/* Resize runs after animation callbacks. Reconcile before this paint,
+			 * consuming any pending scroll or data changes in the same pass. */
+			if (s.scheduled) cancelAnimationFrame(s.request);
+			s.frame();
+		});
 		s.observer.observe(el);
 	}
 });
