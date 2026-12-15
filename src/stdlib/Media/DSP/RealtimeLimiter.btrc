@@ -8,6 +8,12 @@ import Library.Media.DSP.RealtimeEffectMath;
 
 /// Studio latency in frames, including bypass. Pedal processing has no delay.
 const int LIMITER_LOOKAHEAD = 64;
+/// Samples in each of the two moving averages that smooth the attack.
+const int LIMITER_ATTACK_WINDOW = 24;
+/// Coefficients per interpolation phase.
+const int LIMITER_PEAK_TAPS = 12;
+/// Power-of-two history covering one full phase of the true-peak filter.
+const int LIMITER_PEAK_HISTORY = 16;
 
 /// Linear pedal ceiling and fraction of unity gain recovered per quiet sample.
 struct PedalLimiterParams {
@@ -32,7 +38,7 @@ struct RealtimeLimiterParams {
 
 /// Zero-initialized single-channel history for a streaming 4x true-peak meter.
 struct TruePeakHistory {
-	float samples[16];
+	float samples[LIMITER_PEAK_HISTORY];
 	int cursor;
 };
 
@@ -48,19 +54,19 @@ struct RealtimeLimiterState {
 	struct TruePeakHistory left;
 	struct TruePeakHistory right;
 	int cursor;
-	float dryLeft[64];
-	float dryRight[64];
-	float drive[64];
+	float dryLeft[LIMITER_LOOKAHEAD];
+	float dryRight[LIMITER_LOOKAHEAD];
+	float drive[LIMITER_LOOKAHEAD];
 	int head;
 	int count;
-	int slots[64];
-	float required[64];
+	int slots[LIMITER_LOOKAHEAD];
+	float required[LIMITER_LOOKAHEAD];
 	float released;
 	int boxCursor;
 	double firstSum;
 	double secondSum;
-	float first[24];
-	float second[24];
+	float first[LIMITER_ATTACK_WINDOW];
+	float second[LIMITER_ATTACK_WINDOW];
 	float minimumGain;
 };
 
@@ -164,16 +170,16 @@ class RealtimeLimiter {
 		s->cursor = 0;
 		s->head = 0;
 		s->count = 0;
-		for (int i = 0; i < 64; i++) {
+		for (int i = 0; i < LIMITER_LOOKAHEAD; i++) {
 			s->dryLeft[i] = 0.0f;
 			s->dryRight[i] = 0.0f;
 			s->drive[i] = 1.0f;
 		}
 		s->released = 1.0f;
 		s->boxCursor = 0;
-		s->firstSum = 24.0;
-		s->secondSum = 24.0;
-		for (int i = 0; i < 24; i++) {
+		s->firstSum = (double)LIMITER_ATTACK_WINDOW;
+		s->secondSum = (double)LIMITER_ATTACK_WINDOW;
+		for (int i = 0; i < LIMITER_ATTACK_WINDOW; i++) {
 			s->first[i] = 1.0f;
 			s->second[i] = 1.0f;
 		}
@@ -222,22 +228,24 @@ class RealtimeLimiter {
 	@realtime
 	class float truePeak(struct TruePeakHistory* h, float x) {
 		if (h == null) { return 0.0f; }
-		float quarter[12] = {-0.0032019f, 0.0115918f, -0.0301370f, 0.0682180f, -0.1604764f, 0.8965631f, 0.2880677f, -0.1023622f, 0.0457222f, -0.0191925f, 0.0064745f, -0.0012672f};
-		float halfPhase[12] = {-0.0029629f, 0.0123980f, -0.0341969f, 0.0790548f, -0.1796219f, 0.6253289f, 0.6253289f, -0.1796219f, 0.0790548f, -0.0341969f, 0.0123980f, -0.0029629f};
+		float quarter[LIMITER_PEAK_TAPS] = {-0.0032019f, 0.0115918f, -0.0301370f, 0.0682180f, -0.1604764f, 0.8965631f, 0.2880677f, -0.1023622f, 0.0457222f, -0.0191925f, 0.0064745f, -0.0012672f};
+		float halfPhase[LIMITER_PEAK_TAPS] = {-0.0029629f, 0.0123980f, -0.0341969f, 0.0790548f, -0.1796219f, 0.6253289f, 0.6253289f, -0.1796219f, 0.0790548f, -0.0341969f, 0.0123980f, -0.0029629f};
 		int pos = h->cursor;
+		int mask = LIMITER_PEAK_HISTORY - 1;
 		h->samples[pos] = RealtimeLimiter.clean(x, false);
-		h->cursor = (pos + 1) & 15;
-		float peak = dspAbs(h->samples[(pos - 6) & 15]);
-		float end = dspAbs(h->samples[(pos - 5) & 15]);
+		h->cursor = (pos + 1) & mask;
+		int center = pos - (LIMITER_PEAK_TAPS >> 1);
+		float peak = dspAbs(h->samples[center & mask]);
+		float end = dspAbs(h->samples[(center + 1) & mask]);
 		if (end > peak) { peak = end; }
 		float a = 0.0f;
 		float b = 0.0f;
 		float c = 0.0f;
-		for (int k = 0; k < 12; k++) {
-			float v = h->samples[(pos - 11 + k) & 15];
+		for (int k = 0; k < LIMITER_PEAK_TAPS; k++) {
+			float v = h->samples[(pos - (LIMITER_PEAK_TAPS - 1) + k) & mask];
 			a += v * quarter[k];
 			b += v * halfPhase[k];
-			c += v * quarter[11 - k];
+			c += v * quarter[LIMITER_PEAK_TAPS - 1 - k];
 		}
 		if (dspAbs(a) > peak) { peak = dspAbs(a); }
 		if (dspAbs(b) > peak) { peak = dspAbs(b); }
@@ -253,16 +261,16 @@ class RealtimeLimiter {
 	@realtime
 	private class float minimum(struct RealtimeLimiterState* s, float required) {
 		if (s->count > 0 && s->slots[s->head] == s->cursor) {
-			s->head = (s->head + 1) & 63;
+			s->head = (s->head + 1) & (LIMITER_LOOKAHEAD - 1);
 			s->count--;
 		}
-		for (int k = 0; k < 64; k++) {
+		for (int k = 0; k < LIMITER_LOOKAHEAD; k++) {
 			if (s->count == 0) { break; }
-			int last = (s->head + s->count - 1) & 63;
+			int last = (s->head + s->count - 1) & (LIMITER_LOOKAHEAD - 1);
 			if (s->required[last] < required) { break; }
 			s->count--;
 		}
-		int slot = (s->head + s->count) & 63;
+		int slot = (s->head + s->count) & (LIMITER_LOOKAHEAD - 1);
 		s->slots[slot] = s->cursor;
 		s->required[slot] = required;
 		s->count++;
@@ -276,13 +284,14 @@ class RealtimeLimiter {
 		float pole = s->params.releasePole;
 		s->released = minimum < s->released ? minimum : pole * s->released + (1.0f - pole) * minimum;
 		int slot = s->boxCursor;
+		double scale = 1.0 / (double)LIMITER_ATTACK_WINDOW;
 		s->firstSum += (double)s->released - (double)s->first[slot];
 		s->first[slot] = s->released;
-		float mean = (float)(s->firstSum * 0.041666666666666664);
+		float mean = (float)(s->firstSum * scale);
 		s->secondSum += (double)mean - (double)s->second[slot];
 		s->second[slot] = mean;
-		s->boxCursor = slot == 23 ? 0 : slot + 1;
-		float gain = (float)(s->secondSum * 0.041666666666666664);
+		s->boxCursor = slot == LIMITER_ATTACK_WINDOW - 1 ? 0 : slot + 1;
+		float gain = (float)(s->secondSum * scale);
 		if (gain >= 0.999999f && minimum >= 0.999999f) { return 1.0f; }
 		return gain > 1.0f ? 1.0f : (gain < 0.0f ? 0.0f : gain);
 	}
@@ -315,7 +324,7 @@ class RealtimeLimiter {
 		s->dryLeft[pos] = left;
 		s->dryRight[pos] = right;
 		s->drive[pos] = s->inputGain;
-		s->cursor = (pos + 1) & 63;
+		s->cursor = (pos + 1) & (LIMITER_LOOKAHEAD - 1);
 
 		// A sudden drop in the ceiling also applies to audio already queued.
 		float outputPeak = dspAbs(drivenL) > dspAbs(drivenR) ? dspAbs(drivenL) : dspAbs(drivenR);

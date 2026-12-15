@@ -50,8 +50,8 @@ int controls() {
 	struct RealtimeLimiterState s = {};
 	if (!RealtimeLimiter.prepare(&s, p)) { return 1; }
 	struct TruePeakHistory h = {};
-	float window[64];
-	for (int i = 0; i < 64; i++) { window[i] = 1.0f; }
+	float window[LIMITER_LOOKAHEAD];
+	for (int i = 0; i < LIMITER_LOOKAHEAD; i++) { window[i] = 1.0f; }
 	bool full = false;
 	// A declining overload fills every deque slot. Scan the actual last
 	// 64 requests instead of relying on any queue ordering or indices.
@@ -60,9 +60,9 @@ int controls() {
 		float peak = RealtimeLimiter.truePeak(&h, x);
 		float required = 1.0f;
 		if (peak > p.ceiling) { required = p.fast ? p.ceiling * (1.0f / peak) : p.ceiling / peak; }
-		window[i & 63] = required;
+		window[i & (LIMITER_LOOKAHEAD - 1)] = required;
 		float expected = 1.0f;
-		for (int j = 0; j < 64; j++) {
+		for (int j = 0; j < LIMITER_LOOKAHEAD; j++) {
 			if (window[j] < expected) { expected = window[j]; }
 		}
 		struct EffectStereoFrame y = RealtimeLimiter.processFrame(&s, -0.25f * x, x);
@@ -98,12 +98,12 @@ int controls() {
 	}
 	for (int i = 0; i < 128; i++) {
 		struct EffectStereoFrame y = RealtimeLimiter.processFrame(&s, i == 0 ? 0.25f : 0.0f, 0.0f);
-		if (y.left != (i == LIMITER_LOOKAHEAD ? 0.25f : 0.0f) || y.right != 0.0f) { return 3; }
+		if (y.left != (i == 64 ? 0.25f : 0.0f) || y.right != 0.0f) { return 3; }
 	}
 	RealtimeLimiter.reset(&s);
 	p.inputGain = 2.0f;
 	if (!RealtimeLimiter.setParams(&s, p)) { return 4; }
-	for (int n = 0; n < 64; n++) {
+	for (int n = 0; n < LIMITER_LOOKAHEAD; n++) {
 		struct EffectStereoFrame silent = RealtimeLimiter.processFrame(&s, 0.125f, -0.125f);
 		if (silent.left != 0.0f || silent.right != 0.0f) { return 5; }
 	}
