@@ -3030,8 +3030,17 @@ class FePackageManifestParser {
 	/* Library.TOML throws on a malformed basic string. A manifest is user
 	 * input, so that becomes a package failure, as tomllib's decode error does
 	 * in the Python compiler, rather than an uncaught exception. */
-	public FeParsedPackageManifest parse(bool deferNative = false) {
+	public FeParsedPackageManifest parse(bool deferNative = false, FeParsedPackageManifest? discovered = null) {
 		try {
+			/* Discovery already parsed the fields. Finish at the original
+			 * validation point only for the very same input and package root. */
+			if (discovered != null && !deferNative && !discovered.finished) {
+				var original = discovered.finisher;
+				if (original != null && original.manifestPath == self.manifestPath && original.root == self.root && original.source == self.source) {
+					discovered.ensureFinished();
+					return discovered;
+				}
+			}
 			return self.parseManifest(deferNative);
 		} catch (string error) {
 			FePackageFailure.fail(f"cannot parse package manifest '{self.manifestPath}': {error}");
@@ -3463,6 +3472,9 @@ class FePackageImportPolicy {
 	/* Every manifest read so far; only versioned ones have a parsed entry. */
 	private Map<string, bool> loadedManifests = {};
 	private Map<string, FeParsedPackageManifest> manifests;
+	/* Membership is per owner, including empty export and executable sets. */
+	private Map<string, Map<string, bool>> executablePaths = {};
+	private Map<string, Map<string, bool>> exportedPaths = {};
 	private FeSourcePathPolicy paths;
 	private FeSourceFileReader files;
 	/* Visibility asks for the manifest of every file each source reaches:
@@ -3485,7 +3497,7 @@ class FePackageImportPolicy {
 		self.discovery = discovery;
 	}
 
-	private FeParsedPackageManifest? loadManifest(string manifestPath) {
+	private FeParsedPackageManifest? loadManifest(string manifestPath, Map<string, FeParsedPackageManifest>? deferred = null) {
 		if (!self.loadedManifests.has(manifestPath)) {
 			string content = self.files.readRequired(manifestPath);
 			FeParsedPackageManifest? parsed = null;
@@ -3500,7 +3512,14 @@ class FePackageImportPolicy {
 				} catch (string error) {
 					FePackageFailure.fail(f"cannot parse package manifest '{manifestPath}': {error}");
 				}
-				if (versioned) { parsed = FePackageManifestParser(content, manifestPath, PathTools.dirname(manifestPath)).parse(); }
+				if (versioned) {
+					FeParsedPackageManifest? discovered = null;
+					if (deferred != null && deferred.has(manifestPath)) {
+						discovered = deferred.get(manifestPath);
+						deferred.remove(manifestPath);
+					}
+					parsed = FePackageManifestParser(content, manifestPath, PathTools.dirname(manifestPath)).parse(false, discovered);
+				}
 			}
 			self.manifestTexts.put(manifestPath, content);
 			self.loadedManifests.put(manifestPath, true);
@@ -3517,16 +3536,19 @@ class FePackageImportPolicy {
 		return self.manifests.get(manifestPath);
 	}
 
-	public bool executableEntry(string target) {
+	public bool executableEntry(string target, Map<string, FeParsedPackageManifest>? deferred = null) {
 		string manifestPath = self.manifestFor(target);
 		if (manifestPath.isEmpty()) { return false; }
-		var manifest = self.loadManifest(manifestPath);
-		if (manifest == null) { return false; }
-		string identity = self.paths.identity(target);
-		for item in manifest.nativeDeclarations {
-			if (item.auxiliary != null && self.paths.identity(item.value) == identity) { return true; }
+		if (!self.executablePaths.has(manifestPath)) {
+			var manifest = self.loadManifest(manifestPath, deferred);
+			if (manifest == null) { return false; }
+			Map<string, bool> entries = {};
+			for item in manifest.nativeDeclarations {
+				if (item.auxiliary != null) { entries.put(self.paths.identity(item.value), true); }
+			}
+			self.executablePaths.put(manifestPath, entries);
 		}
-		return false;
+		return self.executablePaths.get(manifestPath).has(self.paths.identity(target));
 	}
 
 	public Vector<string> providersFor(string source) {
@@ -3593,9 +3615,12 @@ class FePackageImportPolicy {
 		if (manifestPath.isEmpty() || manifestPath == self.manifestFor(source)) { return ""; }
 		var manifest = self.loadManifest(manifestPath);
 		if (manifest == null || !manifest.restrictedExports) { return ""; }
-		string identity = self.paths.identity(target);
-		for exported in manifest.exportedModules { if (self.paths.identity(exported) == identity) { return ""; } }
-		return manifest.name;
+		if (!self.exportedPaths.has(manifestPath)) {
+			Map<string, bool> exports = {};
+			for exported in manifest.exportedModules { exports.put(self.paths.identity(exported), true); }
+			self.exportedPaths.put(manifestPath, exports);
+		}
+		return self.exportedPaths.get(manifestPath).has(self.paths.identity(target)) ? "" : manifest.name;
 	}
 }
 
