@@ -3,11 +3,13 @@
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from tests.unit.python.test_modular_headers import ROOT, _compiler_cmd
+from src.compiler.python import stdlib_seed
+from tests.unit.python.test_modular_headers import ROOT, UNITS_RE, _compiler_cmd
 from tests.unit.python.test_modular_prebuilt_stdlib import _write_app
 
 
@@ -89,3 +91,66 @@ def test_installed_stdlib_seed_is_verified_and_promoted(frontend: str, request: 
     log, warm = build(consumer, "consumer")
     assert "artifact-hit" in log, log
     assert warm == clean
+
+
+@pytest.mark.skipif(os.name != "posix", reason="module publication requires private directories")
+def test_packaged_portable_exports_match_cold_source(immutable_btrcc: Path, tmp_path: Path):
+    out = tmp_path / "out"
+    home = out / "share/btrc"
+    home.mkdir(parents=True)
+    for name in ("language", "stdlib", "runtime"):
+        (home / name).symlink_to(ROOT / "src" / name, target_is_directory=True)
+    binary = out / "bin/btrcc"
+    binary.parent.mkdir()
+    binary.symlink_to(immutable_btrcc)
+    entry = tmp_path / "Client.btrc"
+    exports = (*stdlib_seed.PORTABLE_EXPORTS, *stdlib_seed.UNIT_ONLY_EXPORTS)
+    imports = "".join(f"import Library.{name};\n" for name in exports if not name.startswith("Core."))
+    entry.write_text(
+        imports
+        + """import Library.Core.Text.Strings;
+int main() {
+    Fnv1a32 hash = Fnv1a32();
+    hash.appendByte(1);
+    UISemantics item = UISemantics(UI_SEMANTIC_ROLE_GROUP, HTTPStatus.reason(204));
+    string label = item.label() + Strings.fromInt(204);
+    int length = UIText.scalarCount(label, label.length);
+    return GUIInt.add(length, 1) == 14 && hash.value() > 0u ? 0 : 1;
+}
+"""
+    )
+
+    def build(work: Path, flags: tuple[str, ...]):
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(work),
+            "TMPDIR": str(work),
+            "BTRC_HOME": str(home),
+            "BTRC_CACHE_DIR": str(work / "cache"),
+            "BTRC_STATE_DIR": str(work / "state"),
+            "BTRC_TIMING": "1",
+        }
+        cmd = [binary, "--strict-imports", *flags, "--module-units", "--jobs", "1"]
+        cmd.extend(["--emit-units", work / "program", entry, "-o", work / "program.c"])
+        process = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=90)
+        assert process.returncode == 0, process.stderr
+        return process.stderr, {p.name: p.read_bytes() for p in work.glob("*.[ch]")}
+
+    runtimes = ((), ("--batch-runtime",))
+    clean = {}
+    for flags in runtimes:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as work:
+            clean[flags] = build(Path(work), flags)[1]
+    stdlib_seed.install(out)
+    for flags in runtimes:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as work:
+            log, seeded = build(Path(work), flags)
+            assert "prebuilt-stdlib-miss" not in log, log
+            assert "prebuilt-stdlib=" in log and "prebuilt-stdlib-interfaces=" in log, log
+            # The hash, HTTP, text, semantics and geometry calls use distinct units.
+            counts = UNITS_RE.search(log)
+            assert counts and int(counts[2]) >= 5, log
+            assert seeded == clean[flags]
+            warm, repeated = build(Path(work), flags)
+            assert "artifact-hit" in warm, warm
+            assert repeated == seeded
