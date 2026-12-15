@@ -2623,9 +2623,10 @@ class FeFrontendResolver {
 		self.directivesCache = {};
 		self.definedTypesCache = {};
 		FeResolvedPackages? packages = self.packages;
-		self.importPolicy = FePackageImportPolicy(packages == null ? null : packages.linkPlan.target);
 		self.dependencies = FeDependencyGraphBuilder(self.sourcePaths);
-		FeStdlibRootSnapshot currentSnapshot = existingSnapshot != null ? existingSnapshot : self.stdlib.rootSnapshot();
+		var discovery = self.stdlib.importPolicy();
+		FeStdlibRootSnapshot currentSnapshot = existingSnapshot != null ? existingSnapshot : self.stdlib.rootSnapshot(discovery);
+		self.importPolicy = self.stdlib.importPolicy(packages == null ? null : packages.linkPlan.target, discovery);
 		BtrccPhaseTimer.mark("r-snapshot");
 		self.stdlibSnapshot = currentSnapshot;
 		self.importResolver = FeImportResolver(self.stdlib, currentSnapshot, self.sourceDirectories, self.packages);

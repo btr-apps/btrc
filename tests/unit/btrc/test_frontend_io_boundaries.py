@@ -347,6 +347,9 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
     first_source = "import Library.Mutable;\nint firstValue;\n"
     second_source = 'import Library.Mutable;\n#include "isolated.btrc"\nint secondValue;\n'
     refreshed_module = "class AfterRefresh { }\n"
+    manifest = stdlib_path / "btrc.toml"
+    original = 'manifest-version = 1\n[package]\nname = "Original"\n'
+    changed = original.replace("Original", "Modified")
     program.write_text(
         f"import {json.dumps(str(stage))};\n"
         "\n"
@@ -356,6 +359,20 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
         "    EbnfGrammarParser grammarParser = EbnfGrammarParser(grammarSource);\n"
         "    GrammarInfo grammar = grammarParser.parse();\n"
         f"    FeStdlibRepository stdlib = FeStdlibRepository({json.dumps(str(stdlib_path))}, sourceFiles);\n"
+        f"    string manifest = {json.dumps(str(manifest))};\n"
+        "    if (FileSystem.isFile(manifest)) {\n"
+        "        var discovery = stdlib.importPolicy();\n"
+        '        if (discovery.manifestName(manifest) != "Original") { return 6; }\n'
+        "        var graph = stdlib.importPolicy(null, discovery);\n"
+        '        if (graph.manifestName(manifest) != "Original") { return 7; }\n'
+        f"        if (!FileSystem.writeText(manifest, {json.dumps(changed)})) {{ return 8; }}\n"
+        "        var changedGraph = stdlib.importPolicy(null, discovery);\n"
+        "        changedGraph.manifestName(manifest);\n"
+        "        return 9;\n"
+        "    }\n"
+        "    var paths = FeSourcePathPolicy();\n"
+        '    if (paths.normalizeAbsoluteFor("/.cache/a/../b//./c/.", "", false) != "/.cache/b/c") { return 10; }\n'
+        '    if (paths.normalizeAbsoluteFor("/.cache/../..", "", false) != "/") { return 11; }\n'
         "    FeFrontendResolver resolver = FeFrontendResolver(\n"
         "        grammar, stdlib, false, true);\n"
         f"    string firstSource = {json.dumps(first_source)};\n"
@@ -411,6 +428,11 @@ def test_frontend_resolver_reuse_resets_state_and_isolates_results(
         timeout=30,
     )
     assert executed.returncode == 0, executed.stderr
+    # A cached parse must never authorize a different manifest at the same name.
+    manifest.write_text(original, encoding="utf-8")
+    rejected = subprocess.run([str(executable)], cwd=REPO, capture_output=True, text=True, timeout=30)
+    assert rejected.returncode != 0
+    assert f"source input changed after read: {manifest}" in rejected.stderr
 
 
 @pytest.mark.skipif(

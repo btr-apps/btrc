@@ -133,8 +133,9 @@ class FeStdlibRepository {
 		return collected;
 	}
 
-	private Vector<string> discoverFiles() {
-		var entryPolicy = FePackageImportPolicy();
+	public FePackageImportPolicy importPolicy(FePackageTarget? target = null, FePackageImportPolicy? discovery = null) { return FePackageImportPolicy(target, self.sourceFiles, discovery); }
+
+	private Vector<string> discoverFiles(FePackageImportPolicy entryPolicy) {
 		Vector<string> ordered = [];
 		if (!FileSystem.isDir(self.directoryPath)) { return ordered; }
 		string rootManifest = self.sourcePaths.join(self.directoryPath, "btrc.toml");
@@ -225,11 +226,11 @@ class FeStdlibRepository {
 		return symbols;
 	}
 
-	public FeStdlibRootSnapshot rootSnapshot() {
+	public FeStdlibRootSnapshot rootSnapshot(FePackageImportPolicy? discovery = null) {
 		Vector<string> paths = [];
 		Vector<string> sources = [];
 		Vector<string> relatives = [];
-		Vector<string> files = self.discoverFiles();
+		Vector<string> files = self.discoverFiles(discovery == null ? self.importPolicy() : discovery);
 		int index = 0;
 		while (index < files.length) {
 			string relative = files.get(index);

@@ -72,8 +72,8 @@ class FeSourcePathPolicy {
 
 	public string composeFor(string path, string current, bool windows) {
 		string input = self.slashFormFor(path, windows);
-		string cwd = self.slashFormFor(current, windows);
 		if (self.isAbsoluteFor(input, windows)) { return input; }
+		string cwd = self.slashFormFor(current, windows);
 		if (self.isRootRelativeFor(input, windows)) {
 			if (self.hasDriveFor(cwd, true)) {
 				return cwd.substring(0, 2) + input;
@@ -94,6 +94,9 @@ class FeSourcePathPolicy {
 	}
 
 	public string normalizeAbsoluteFor(string path, string current, bool windows) {
+		/* Most requests already name a lexical absolute path. Keep a symlink
+		 * spelling intact and reserve component splitting for paths that need it. */
+		if (!windows && path != null && path.startsWith("/") && !path.endsWith("/") && !path.contains("//") && !path.contains("/./") && !path.contains("/../") && !path.endsWith("/.") && !path.endsWith("/..")) { return path; }
 		string composed = self.composeFor(path, current, windows);
 		bool driveRoot = self.hasDriveFor(composed, windows) && composed.length >= 3 && composed[2] == '/';
 		bool uncRoot = windows && composed.startsWith("//");
@@ -251,11 +254,13 @@ class FeSourceReadIdentity {
 	private string path;
 	private string canonical;
 	private FileSnapshot version;
+	private bool immutable;
 
 	public FeSourceReadIdentity(string path, FileSnapshot version) {
 		self.path = PathTools.isAbsolute(path) ? path : PathTools.join(Platform.currentDirectory(), path);
 		self.canonical = PathTools.absolute(self.path);
 		self.version = version;
+		self.immutable = FeSourceReadIdentity.immutableStoreFile(self.canonical);
 	}
 
 	/* `directories` memoizes resolved parents across one validation pass. A
@@ -265,8 +270,13 @@ class FeSourceReadIdentity {
 	public string validate(Map<string, string>? memo = null) {
 		var current = FileSystem.inspectExact(self.canonical);
 		if (!current.ok() || !self.sameVersion(current.value())) { return "source input changed after read: " + self.path; }
-		Map<string, string> directories = {};
-		if (memo != null) { directories = memo; }
+		/* Before and after an individual read, resolve the requested name
+		 * directly. Only a batch validation has a parent map to share. */
+		if (memo == null) {
+			if (PathTools.absolute(self.path) != self.canonical) { return "source input changed after read: " + self.path; }
+			return "";
+		}
+		Map<string, string> directories = memo;
 		string parent = PathTools.dirname(self.path);
 		if (!directories.has(parent)) { directories.put(parent, PathTools.absolute(parent)); }
 		if (PathTools.join(directories.get(parent), PathTools.basename(self.path)) == self.canonical) { return ""; }
@@ -279,7 +289,7 @@ class FeSourceReadIdentity {
 	 * link count and change time move while its mode, size and modification
 	 * time do not. Only those last three are compared there. */
 	public bool sameVersion(FileSnapshot version) {
-		if (FeSourceReadIdentity.immutableStoreFile(self.canonical)) { return self.version.sameImmutableVersion(version); }
+		if (self.immutable) { return self.version.sameImmutableVersion(version); }
 		return self.version.sameVersion(version);
 	}
 

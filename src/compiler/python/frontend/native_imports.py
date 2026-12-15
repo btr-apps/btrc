@@ -638,7 +638,8 @@ class NativeDeclarationImporter:
             missing = f"native imports for {row.label} require BTRC_NATIVE_TARGET {row.triple}" if reader else None
             reads = self._described_headers(plan, target, missing)
         fingerprint.update(f"sysroot\0{sysroot_identity}\0".encode())
-        module_digest_builders: dict[str, list[bytes]] = {}
+        module_prefix = hashlib.sha256(f"{sysroot_identity}\x1f".encode("utf-8", errors="surrogatepass"))
+        module_digest_builders = {}
         for binding, arguments, semantics in reads:
             self._state.borrows = set(binding.read_only_borrows)
             self._state.spans = {}
@@ -690,7 +691,9 @@ class NativeDeclarationImporter:
                 ).encode("utf-8", errors="surrogatepass")
                 fingerprint.update(len(encoded).to_bytes(8, "big"))
                 fingerprint.update(encoded)
-                module_digest_builders.setdefault(binding.module, []).append(encoded)
+                if binding.module not in module_digest_builders:
+                    module_digest_builders[binding.module] = module_prefix.copy()
+                module_digest_builders[binding.module].update(encoded)
                 self._state.callback_exports = {declaration.name: declaration for declaration in header.exports}
                 self._state.binding_operations = set()
                 self._state.unmanaged_handles = {}
@@ -809,15 +812,7 @@ class NativeDeclarationImporter:
             )
             else None
         )
-        module_digests = tuple(
-            (
-                mod,
-                hashlib.sha256(
-                    f"{sysroot_identity}\x1f".encode("utf-8", errors="surrogatepass") + b"".join(chunks)
-                ).hexdigest(),
-            )
-            for mod, chunks in sorted(module_digest_builders.items())
-        )
+        module_digests = tuple((mod, digest.hexdigest()) for mod, digest in sorted(module_digest_builders.items()))
         return NativeImportResolution(
             (*self._state.declarations.values(), *self._state.input_classes),
             identity,
