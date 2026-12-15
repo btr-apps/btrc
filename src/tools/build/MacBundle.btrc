@@ -98,6 +98,7 @@ class MacAppBundle {
 			BundleFiles.copyTree(source, PathTools.join(resources, PathTools.basename(source)));
 		}
 
+		BundleFiles.copyResourceFiles(self.config.resourceFiles, self.rootDir, resources);
 		self.mainRpaths = self.rpaths(self.mainOrigin);
 		string frameworks = PathTools.join(contents, "Frameworks");
 		int index = 0;

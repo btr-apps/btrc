@@ -114,8 +114,10 @@ class BundleConfig {
 	public string icon;
 	/// Other `[bin.*]` targets shipped beside the main executable.
 	public Vector<string> helpers;
-	/// Workspace-relative files or directories copied into the bundle's resources.
+	/// Workspace-relative files or directories copied by basename into the bundle's resources.
 	public Vector<string> resources;
+	/// Explicit files from [bundle].resource_files, each keeping its workspace-relative path.
+	public Vector<string> resourceFiles;
 	/// `@KEY@` replacements applied to Info.plist, desktop entry and AppxManifest templates.
 	public Vector<KeyValueEntry> substitutions;
 	/// `[bundle.macos]` settings.
@@ -138,6 +140,7 @@ class BundleConfig {
 		self.icon = "";
 		self.helpers = [];
 		self.resources = [];
+		self.resourceFiles = [];
 		self.substitutions = [];
 		self.macos = MacBundleConfig();
 		self.linux = LinuxBundleConfig();
@@ -177,6 +180,7 @@ class BundleConfig {
 			"icon",
 			"helpers",
 			"resources",
+			"resource_files",
 			"substitutions",
 			"macos",
 			"linux",
@@ -191,6 +195,9 @@ class BundleConfig {
 		config.icon = ManifestToml.optionalString(table, "icon", "").trim();
 		config.helpers = ManifestToml.optionalStringArray(table, "helpers");
 		config.resources = ManifestToml.optionalStringArray(table, "resources");
+		for path in ManifestToml.optionalStringArray(table, "resource_files") {
+			config.resourceFiles.push(BundleConfig.resourceFile(path, where));
+		}
 		config.substitutions = ManifestToml.optionalStringTable(table, "substitutions");
 		TOMLTable? mac = ManifestToml.optionalTable(table, "macos");
 		if (mac != null) {
@@ -272,6 +279,26 @@ class BundleConfig {
 			out.appendChar(Strings.isAlnum(c) || c == '-' || c == '.' ? c : '-');
 		}
 		return out.toString();
+	}
+
+	/* A manifest can target Windows on a POSIX host. Use one set of path
+	 * components for both the source and destination on every host. */
+	private class string resourceFile(string path, string where) {
+		ManifestToml.requireRelativePath(path, where, "[bundle].resource_files");
+		string relative = path.replace("\\", "/");
+		if (relative.startsWith("/") || relative.contains(":") || relative.endsWith("/") || relative.endsWith("/.")) {
+			throw f"{where}: [bundle].resource_files needs a workspace-relative file path, found '{path}'";
+		}
+		Vector<string> parts = [];
+		for part in Strings.split(relative, "/") {
+			if (part.isEmpty() || part == ".") { continue; }
+			if (part.endsWith(".") || part.endsWith(" ")) {
+				throw f"{where}: [bundle].resource_files has an invalid path component '{part}' in '{path}'";
+			}
+			parts.push(part);
+		}
+		if (parts.isEmpty()) { throw f"{where}: [bundle].resource_files needs a file path, found '{path}'"; }
+		return parts.join("/");
 	}
 
 	/// Checks names, identifier, version and paths.

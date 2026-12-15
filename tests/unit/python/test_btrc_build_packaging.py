@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT, TOOL_TIMEOUT, ZIG_CROSS_COMPILE_TIMEOUT
+from tests.unit.python.btrcc_binary_fixtures import binary_payload
 from tests.unit.python.test_btrc_build_cli import _compile_btrc_build, _repo_python_env, _write_text
 
 MAC = sys.platform == "darwin"
@@ -138,6 +139,96 @@ def test_valid_bundle_table_lists_and_dry_runs(btrc_build, tmp_path):
     assert "[dry-run] bundle Example" in dry.stdout
 
 
+def _resource_workspace(root: Path) -> Path:
+    """Exercise the cross-platform layout writer without invoking a cross compiler."""
+    workspace = _minimal_workspace(root, "")
+    binary = workspace / "build/bin/app.exe"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(binary_payload("windows-x64"))
+    (workspace / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24)
+    _write_text(workspace / "assets/note.txt", "flat\n")
+    return workspace
+
+
+def _bundle_files(binary, workspace, files, resources=("assets/note.txt",)):
+    _write_text(
+        workspace / "btrc.toml",
+        BASE_MANIFEST
+        + '[bundle]\nbin = "app"\nid = "dev.example.app"\nicon = "icon.png"\n'
+        + f"resources = {json.dumps(resources)}\nresource_files = {json.dumps(files)}\n",
+    )
+    return _run(binary, ["bundle", "--target", "windows-x86_64", "--no-build", "--out", "out"], workspace)
+
+
+def test_bundle_resource_files_preserve_selected_paths(btrc_build, tmp_path):
+    workspace = _resource_workspace(tmp_path / "ws")
+    definitions = ["resources/emulators/dolphin/emulator.json", "resources/emulators/retroarch/emulator.json"]
+    for path in definitions:
+        _write_text(workspace / path, json.dumps({"name": Path(path).parent.name}))
+        _write_text((workspace / path).with_name("unselected.txt"), "not for distribution")
+    result = _bundle_files(btrc_build, workspace, definitions)
+    assert result.returncode == 0, result.stderr
+    layout = workspace / "out/app.msix-layout"
+    assert {p.relative_to(layout).as_posix() for p in layout.rglob("*") if p.is_file()} == {
+        "app.exe",
+        "AppxManifest.xml",
+        "Assets/icon.png",
+        "note.txt",
+        *definitions,
+    }
+    assert (layout / "note.txt").read_text() == "flat\n"
+    assert (layout / "Assets/icon.png").read_bytes() == (workspace / "icon.png").read_bytes()
+    for path in definitions:
+        assert (layout / path).read_bytes() == (workspace / path).read_bytes()
+
+
+def test_bundle_resource_files_reject_invalid_paths_and_collisions(btrc_build, tmp_path):
+    workspace = _resource_workspace(tmp_path / "ws")
+    for name in ("app.exe", "Assets/icon.png", "appxmanifest.XML", "note.txt", "data/value.txt"):
+        _write_text(workspace / name, "source")
+    assert _bundle_files(btrc_build, workspace, ["data/value.txt"]).returncode == 0
+    layout = workspace / "out/app.msix-layout"
+    for files, diagnostic in (
+        (["../escape"], "escape the workspace"),
+        ([r"data\..\escape"], "escape the workspace"),
+        (["/absolute"], "workspace-relative"),
+        (["C:drive-relative"], "workspace-relative"),
+        (["missing"], "regular file"),
+        (["data"], "regular file"),
+        (["data/value.txt", "./data/value.txt"], "collides"),
+        (["note.txt"], "collides"),
+        (["app.exe"], "collides"),
+        (["Assets/icon.png"], "collides"),
+        (["appxmanifest.XML"], "collides"),
+    ):
+        result = _bundle_files(btrc_build, workspace, files)
+        assert result.returncode != 0, files
+        assert "[bundle].resource_files" in result.stderr and diagnostic in result.stderr, result.stderr
+        assert (layout / "data/value.txt").read_text() == "source"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating links on Windows can require additional privileges")
+def test_bundle_resource_files_resolve_inputs_and_refuse_staged_links(btrc_build, tmp_path):
+    workspace = _resource_workspace(tmp_path / "ws")
+    outside = tmp_path / "ws-other"
+    _write_text(outside / "secret.txt", "outside")
+    (workspace / "inside").symlink_to("assets/note.txt")
+    result = _bundle_files(btrc_build, workspace, ["inside"])
+    assert result.returncode == 0, result.stderr
+    copied = workspace / "out/app.msix-layout/inside"
+    assert copied.read_text() == "flat\n" and not copied.is_symlink()
+    (workspace / "escape").symlink_to(outside, target_is_directory=True)
+    (workspace / "escape.txt").symlink_to(outside / "secret.txt")
+    for name in ("escape/secret.txt", "escape.txt"):
+        result = _bundle_files(btrc_build, workspace, [name])
+        assert result.returncode != 0 and "inside the workspace" in result.stderr
+    (workspace / "assets/data").symlink_to(outside, target_is_directory=True)
+    _write_text(workspace / "data/value.txt", "inside")
+    result = _bundle_files(btrc_build, workspace, ["data/value.txt"], resources=["assets/data"])
+    assert result.returncode != 0 and "collides" in result.stderr
+    assert not (outside / "value.txt").exists()
+
+
 def _dylib_workspace(root: Path) -> Path:
     """A workspace whose app loads libgreet (absolute install name), which loads
     libinner through @rpath: the shapes a Nix-built dependency closure has."""
@@ -219,6 +310,7 @@ version = "1.4.2"
 executable = "GreetApp"
 helpers = ["greet-helper"]
 resources = ["assets/note.txt", "assets/data"]
+resource_files = ["assets/note.txt"]
 substitutions = { GREETING = "hello" }
 
 [bundle.macos]
@@ -262,6 +354,7 @@ def test_macos_bundle_relinks_signs_verifies_and_launches(btrc_build, tmp_path):
     assert info["GreetingText"] == "hello"
     assert sorted(path.name for path in (contents / "Frameworks").iterdir()) == ["libgreet.1.dylib", "libinner.dylib"]
     assert (contents / "Resources" / "note.txt").read_text() == "note\n"
+    assert (contents / "Resources/assets/note.txt").read_text() == "note\n"
     assert (contents / "Resources" / "data" / "nested.txt").read_text() == "nested\n"
     linked = subprocess.run(
         ["otool", "-L", str(contents / "MacOS" / "GreetApp")],
@@ -452,6 +545,7 @@ summary = "Greets through two libraries"
 icon = "icon.png"
 helpers = ["greet-helper"]
 resources = ["note.txt"]
+resource_files = ["assets/note.txt"]
 
 [bundle.linux]
 categories = ["Development"]
@@ -464,6 +558,7 @@ categories = ["Development"]
     )
     _write_text(root / "Helper.btrc", 'int main() {\n\tprint("helper ok");\n\treturn 0;\n}\n')
     _write_text(root / "note.txt", "note\n")
+    _write_text(root / "assets/note.txt", "nested\n")
     # A 48x48 PNG header is all the icon placement reads.
     (root / "icon.png").write_bytes(
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (48).to_bytes(4, "big") * 2 + b"\x08\x06\x00\x00\x00"
@@ -482,6 +577,7 @@ def test_linux_appdir_bundles_libraries_in_an_fhs_tree(btrc_build, tmp_path):
     assert sorted(path.name for path in (usr / "bin").iterdir()) == ["greet-app", "greet-helper"]
     assert sorted(path.name for path in (usr / "lib").iterdir()) == ["libgreet.so.1", "libinner.so"]
     assert (usr / "share" / "greet-app" / "note.txt").read_text() == "note\n"
+    assert (usr / "share/greet-app/assets/note.txt").read_text() == "nested\n"
     desktop = (usr / "share" / "applications" / "dev.btrc.greet-app.desktop").read_text()
     assert "Exec=greet-app" in desktop and "Categories=Development;" in desktop
     assert "Comment=Greets through two libraries" in desktop and "Icon=dev.btrc.greet-app" in desktop
