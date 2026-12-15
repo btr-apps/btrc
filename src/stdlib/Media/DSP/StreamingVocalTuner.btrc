@@ -1100,6 +1100,14 @@ class StreamingVocalTuners {
 		st->envPhaseSeeded = 1;
 	}
 
+	/// A lone fundamental does not define a vocal envelope. Crossfade into
+	/// formant correction as reliable overtones rise above the analysis floor.
+	@realtime
+	private class float harmonicRichness(float upperPower, float totalPower) {
+		float ratio = totalPower > 1e-20f ? sqrtf(upperPower / totalPower) : 0.0f;
+		return StreamingVocalTuners.clampF((ratio - 0.004f) * 38.461538f, 0.0f, 1.0f);
+	}
+
 	/// Builds formant-matched, pure-sine-safe target harmonics for one channel.
 	@realtime
 	private class int buildTargetHarmonics(struct StreamingVocalTunerState* st, const float* origAmp, const float* origPhi, int origCount, float srcHz, float tgtHz, float effFmtSt, double synFundPhase, float* outTgtAmp, float* outTgtPhi) {
@@ -1127,8 +1135,7 @@ class StreamingVocalTuners {
 			float ma = origAmp[k] * st->currMask[k];
 			if (ma >= activeFloor) { maxActiveK = k + 1; }
 		}
-		float upperRatio = srcHarmPow > 1e-20f ? sqrtf(srcUpperPow / srcHarmPow) : 0.0f;
-		float richness = StreamingVocalTuners.clampF((upperRatio - 0.004f) * 38.461538f, 0.0f, 1.0f);
+		float richness = StreamingVocalTuners.harmonicRichness(srcUpperPow, srcHarmPow);
 		float maxActiveHz = (float)maxActiveK * srcHz;
 		bool applyBwCeiling = maxActiveK <= 6 && maxActiveHz < 0.20f * sr;
 		int kMax = (int)floorf((0.465f * sr) / tgtHz);
@@ -1139,7 +1146,9 @@ class StreamingVocalTuners {
 		float nyqTaperHi = 0.465f * sr;
 		float nyqSpan = nyqTaperHi - nyqTaperLo;
 		float halfPi = 1.5707963267948966f;
-		bool formantOnly = fabsf(pitchRatio - 1.0f) < 0.0012f;
+		// A moving target can cross unison. Preserve the accumulated phase
+		// there and use input phase only for an explicit formant-only edit.
+		bool formantOnly = st->params.mode == (int)SVT_MODE_FIXED_SHIFT && st->params.fixedShiftSemitones == 0.0f && st->params.formantShiftSemitones != 0.0f && fabsf(pitchRatio - 1.0f) < 0.0012f;
 		float tgtHarmPow = 0.0f;
 		for (int k = 0; k < kMax; k++) {
 			float fk = (float)(k + 1) * tgtHz;
@@ -1337,6 +1346,21 @@ class StreamingVocalTuners {
 	@realtime
 	private class void updateVocalFilter(struct StreamingVocalTunerState* st, double t1, float pitch, float ratio) {
 		int count = StreamingVocalTuners.extractHarmonics(st, st->ringMono, t1, pitch, st->currOrigAmpL, st->currOrigPhiL, true);
+		float fundamental = st->currOrigAmpL[0] * st->currMask[0];
+		float upperPower = 0.0f;
+		for (int k = 1; k < count; k++) {
+			float partial = st->currOrigAmpL[k] * st->currMask[k];
+			upperPower += partial * partial;
+		}
+		float richness = StreamingVocalTuners.harmonicRichness(upperPower, upperPower + fundamental * fundamental);
+		if (richness == 0.0f) {
+			// Release any previous vowel's filter toward unity.
+			for (int j = 0; j < 25; j++) {
+				float h = st->tractFilter[j] * 0.8f;
+				st->tractFilter[j] = fabsf(h) < 1e-12f ? 0.0f : h;
+			}
+			return;
+		}
 		StreamingVocalTuners.estimateTrueEnvelope(st, st->currOrigAmpL, count, pitch);
 		float sr = (float)st->sampleRate;
 		for (int i = 0; i < 257; i++) {
@@ -1345,7 +1369,7 @@ class StreamingVocalTuners {
 			if (f < 5000.0f) {
 				float e = StreamingVocalTuners.evalEnvBin(st->envLog, f * ratio, sr) - st->envLog[i];
 				gain = expf(StreamingVocalTuners.clampF(e, -0.69f, 0.69f)) - 1.0f;
-				gain *= StreamingVocalTuners.smoothstepF(5000.0f, 3500.0f, f);
+				gain *= richness * StreamingVocalTuners.smoothstepF(5000.0f, 3500.0f, f);
 			}
 			st->envSpec[2 * i] = gain;
 			st->envSpec[2 * i + 1] = 0.0f;
@@ -1840,7 +1864,7 @@ class StreamingVocalTuners {
 			st->editLatched = 0;
 		} else if (editMag > 0.025f) {
 			st->editLatched = st->params.mode == (int)SVT_MODE_SCALE ? 10 : 1;
-		} else if (editMag < 0.010f && (st->params.mode != (int)SVT_MODE_SCALE || fabsf(desiredShiftSt) < 0.01f)) {
+		} else if (editMag < 0.010f && fabsf(desiredShiftSt) < 0.01f) {
 			if (st->editLatched > 0) { st->editLatched--; }
 		}
 		float editAct = st->editLatched != 0 ? 1.0f : 0.0f;
