@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -958,7 +959,7 @@ class CompilationPipeline:
             profile=profile,
             parse_imports=parsed_imports.parse if parsed_imports is not None else None,
             prebuilt_source=prebuilt.remaining_source() if prebuilt else None,
-            prebuilt_declarations=prebuilt.declarations if prebuilt else (),
+            restore_prebuilt=prebuilt.restore if prebuilt else None,
         )
 
     def analyze(
@@ -1325,14 +1326,16 @@ class CompilationPipeline:
             and options.summaries_dir is None
         ):
             prebuilt = PrebuiltStdlib(source, self.frontend)
-            if allow_prebuilt and modular is not None and module_store is not None and not source.native_declarations:
+            if allow_prebuilt and modular is not None and module_store is not None:
                 started = time.perf_counter()
                 prebuilt.load(module_store, modular_context, input_path)
                 prebuilt_time = time.perf_counter() - started
 
+        original_source = source
+
         def retry_from_source() -> CompilerResult:
             return self.compile_resolved(
-                source,
+                original_source,
                 filename,
                 options,
                 profile,
@@ -1363,7 +1366,7 @@ class CompilationPipeline:
             PreprocessorConditionalError,
             RecursionError,
         ) as error:
-            if prebuilt and prebuilt.records:
+            if prebuilt and (prebuilt.records or prebuilt.interfaces):
                 return retry_from_source()
             return self._result(
                 source,
@@ -1388,17 +1391,17 @@ class CompilationPipeline:
             for decl in program.declarations
             if not isinstance(getattr(decl, "source_file", None), (NativeHeaderSource, NativeGeneratedSource))
         ]
-        if prebuilt is not None:
-            prebuilt.select(source_declarations)
-            if prebuilt.records and (
-                source.qualified_names
-                or prebuilt.records.keys() - prebuilt.eligible
-                or ModularCompiler.declarations_need_foreign_bodies(source_declarations)
-            ):
-                return retry_from_source()
         prepared_modular_interfaces = (
             ModularCompiler.prepare_whole_program_interfaces(source, source_declarations) if modular is not None else {}
         )
+        if prebuilt is not None:
+            prebuilt.select(source_declarations, {} if source.qualified_names else prepared_modular_interfaces)
+            if prebuilt.records and (source.qualified_names or prebuilt.records.keys() - prebuilt.eligible):
+                return retry_from_source()
+            if prebuilt.records and source.native_declarations:
+                # Analysis mutates the imported AST. A late miss must re-enter
+                # with every original import, including generated declarations.
+                original_source = replace(original_source, native_declarations=deepcopy(source.native_declarations))
         interface_digest = None
         interfaces = ProgramInterface()
         summaries = GroupSummaries() if options.summaries_dir is not None else None
@@ -1517,6 +1520,8 @@ class CompilationPipeline:
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
             if profile is not None and prebuilt and prebuilt.records:
                 profile[f"prebuilt-stdlib={len(prebuilt.records)}"] = prebuilt_time
+            if profile is not None and prebuilt and prebuilt.interfaces:
+                profile[f"prebuilt-stdlib-interfaces={len(prebuilt.interfaces)}"] = prebuilt_time
             summary_files = {}
             if summaries is not None:
                 groups = source.graph.compilation_groups(source.root_source_path)

@@ -22,6 +22,7 @@ import ./ParsedImports.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
 import ../analyzer/Exports.btrc;
+import ../analyzer/Declarations.btrc;
 import ../analyzer/Reachability.btrc;
 
 /* Shape compiler IR into and out of plain persisted archive values
@@ -1137,11 +1138,11 @@ class CompilerPipeline {
 		PrebuiltStdlib? prebuilt = null;
 		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
 			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory());
-			if (allowPrebuilt && modular != null && store != null && resolved.nativeDeclarations.length == 0) {
+			if (allowPrebuilt && modular != null && store != null) {
 				prebuilt.load(store, modularContext);
 			}
 		}
-		bool reusedStdlib = prebuilt != null && prebuilt.loaded.length > 0;
+		bool restoredSyntax = prebuilt != null && (prebuilt.loaded.length > 0 || prebuilt.completeInterfaces.length > 0);
 		IRModule? loweredModule = null;
 		RuntimeHelperCatalog? loweredHelpers = null;
 		string loweredWarnings = "";
@@ -1158,7 +1159,7 @@ class CompilerPipeline {
 				Vector<Token> tokens = lexer.tokenize();
 				BtrccPhaseTimer.mark("lex");
 				if (lexer.failed) {
-					if (reusedStdlib) { return self.compileResolved(input, options, summaryIdentity, false); }
+					if (restoredSyntax) { return self.compileResolved(input, options, summaryIdentity, false); }
 					return self.failure(self.positionedDiagnostic(lexer.diagnostic));
 				}
 
@@ -1174,12 +1175,15 @@ class CompilerPipeline {
 				}
 				BtrccPhaseTimer.mark("parse");
 				if (parser.failed) {
-					if (reusedStdlib) { return self.compileResolved(input, options, summaryIdentity, false); }
+					if (restoredSyntax) { return self.compileResolved(input, options, summaryIdentity, false); }
 					return self.failure(self.positionedDiagnostic(parser.diagnostic));
 				}
 			}
 
-			if (prebuilt != null) { prebuilt.restore(program); }
+			if (restoredSyntax && prebuilt != null && modular != null && !prebuilt.restore(program, resolved, modular)) {
+				return self.compileResolved(input, options, summaryIdentity, false);
+			}
+			bool reusedStdlib = prebuilt != null && prebuilt.loaded.length > 0;
 			self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory());
 			Vector<Node> sourceDeclarations = program.declarations();
 			Vector<Node> declarations = [];
@@ -1223,17 +1227,24 @@ class CompilerPipeline {
 			}
 			for declaration in sourceDeclarations { declarations.push(declaration); }
 			program.declarationsStorage = declarations;
-			resolved.nativeDeclarations = nativeDeclarations;
+			var originalNatives = resolved.nativeDeclarations;
 
 			BtrccPhaseTimer.mark("visibility");
 			Map<Node, bool>? independent = null;
 			if (prebuilt != null) {
 				bool selected = prebuilt.select(sourceDeclarations, resolved, self.hostedAbi);
-				if (reusedStdlib && (!selected || !resolved.qualifiedNames.isEmpty() || ModularCompiler.declarationsNeedForeignBodies(sourceDeclarations))) {
+				if (reusedStdlib && (!selected || !resolved.qualifiedNames.isEmpty())) {
 					return self.compileResolved(input, options, summaryIdentity, false);
 				}
 				independent = prebuilt.independent;
 			}
+			/* Analysis can rewrite native AST nodes. Preserve every import,
+			 * including generated inputs, for a late unit miss. */
+			Vector<Node> nativeNodes = [];
+			if (reusedStdlib) {
+				for imported in originalNatives { nativeNodes.push(AspectWeaver.cloneNode(imported.declaration)); }
+			}
+			resolved.nativeDeclarations = nativeDeclarations;
 			GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
 			SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
 			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
@@ -1305,6 +1316,8 @@ class CompilerPipeline {
 				if (interfaces != null) { interfaces.configureInput(unitProgram); }
 				ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
 				if (reusedStdlib && (build.prebuiltMiss || !build.failure.isEmpty())) {
+					for (int i = 0; i < originalNatives.length; i++) { originalNatives.get(i).declaration = nativeNodes.get(i); }
+					resolved.nativeDeclarations = originalNatives;
 					return self.compileResolved(input, options, summaryIdentity, false);
 				}
 				if (!build.failure.isEmpty()) {
@@ -1359,6 +1372,7 @@ class CompilerPipeline {
 					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces, prebuilt);
 				}
 				if (prebuilt != null && reusedStdlib) { BtrccPhaseTimer.note(f"prebuilt-stdlib={prebuilt.loaded.length}"); }
+				if (prebuilt != null && prebuilt.completeInterfaces.length > 0) { BtrccPhaseTimer.note(f"prebuilt-stdlib-interfaces={prebuilt.completeInterfaces.length}"); }
 				BtrccPhaseTimer.print();
 				return moduleResult;
 			}

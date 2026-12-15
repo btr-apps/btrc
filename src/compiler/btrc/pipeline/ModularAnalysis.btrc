@@ -1032,6 +1032,25 @@ class ModularGroupScan {
 		}
 	}
 
+	/// Groups whose imported callbacks require full realtime verification.
+	public Map<string, bool> invocationOwners(FeResolvedSource resolved) {
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		Map<string, bool> owners = {};
+		for imp in resolved.nativeDeclarations {
+			if (!imp.invocation.isEmpty()) {
+				string owner = imp.module.isEmpty() ? "" : self.groups.groupOfIdentity(paths.identity(imp.module));
+				owners.put(owner, true);
+			}
+		}
+		return owners;
+	}
+
+	public bool reachesInvocation(string group, Map<string, bool> owners) {
+		if (owners.has("")) { return true; }
+		for dep in self.reached.get(group).keys() { if (owners.has(dep)) { return true; } }
+		return false;
+	}
+
 	private void visitTopo(string grp, Map<string, int> color) {
 		color.put(grp, 1);
 		Vector<string> deps = self.outgoing.get(grp).keys();
@@ -1054,7 +1073,12 @@ class PrebuiltStdlib {
 	public Map<Node, bool> independent = {};
 	private Map<string, bool> candidates = {};
 	private Map<string, bool> eligible = {};
-	private Vector<Node> declarations = [];
+	public Map<string, Vector<Node>> completeInterfaces = {};
+	private Map<string, Bytes> pendingInterfaces = {};
+	private string context = "";
+	private Map<string, Vector<Node>> declarations = {};
+	private Map<string, Map<Node, string>> bodyMarkers = {};
+	private Map<string, Vector<CallableSummary>> summaries = {};
 	private Map<Node, string> elided = {};
 	private Map<string, string> blocking = {};
 	private Map<string, Vector<string>> realtime = {};
@@ -1076,25 +1100,57 @@ class PrebuiltStdlib {
 
 	private class string kind() { return "stdlib-prebuilt-v1"; }
 
-	/* A closed group must have no dispatch, synthesized bodies, reads of
-	 * foreign bodies or implicit generic demands hidden by body elision. */
-	private class bool ordinary(Vector<Node> decls) {
-		Vector<Node> pending = [];
+	private class string interfaceKind() { return "stdlib-complete-interface-v1"; }
+
+	/* BTRI holds every node of these declarations, including template bodies. */
+	private class bool complete(Vector<Node> decls) {
 		for decl in decls {
-			if (decl.kind == NK_IMPORT_DECL) { continue; }
-			if (decl.kind == NK_CLASS_DECL) {
-				if (decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi) { return false; }
-				for member in decl.members() {
-					if (member.kind != NK_METHOD_DECL || member.access != "class" || member.genericParams().length > 0 || member.genericValueParams().length > 0) { return false; }
-					pending.push(member);
+			if (decl.kind == NK_INTERFACE_DECL || decl.kind == NK_ENUM_DECL || decl.kind == NK_STRUCT_DECL || decl.kind == NK_VAR_DECL_STMT) { continue; }
+			if (decl.kind == NK_FUNCTION_DECL) {
+				if (decl.gpu == null && decl.dspMode.isEmpty()) { return false; }
+			} else if (decl.kind == NK_CLASS_DECL) {
+				if (decl.genericParams().length == 0 && decl.genericValueParams().length == 0) {
+					for member in decl.members() { if (member.kind != NK_FIELD_DECL) { return false; } }
 				}
-			} else if (decl.kind == NK_FUNCTION_DECL) {
-				pending.push(decl);
 			} else {
 				return false;
 			}
 		}
-		if (pending.length == 0 || ModularCompiler.declarationsNeedForeignBodies(decls)) { return false; }
+		return decls.length > 0;
+	}
+
+	/* A closed group must have no dispatch, synthesized bodies, reads of
+	 * foreign bodies or implicit generic demands hidden by body elision. */
+	private class bool ordinary(Vector<Node> decls) {
+		Vector<Node> pending = [];
+		Map<string, bool> localTypes = {};
+		bool hasBody = false;
+		for decl in decls {
+			if (decl.kind == NK_IMPORT_DECL) { continue; }
+			if (decl.kind == NK_CLASS_DECL) {
+				if (decl.genericParams().length > 0 || decl.genericValueParams().length > 0 || decl.parent != null || decl.interfaces().length > 0 || decl.isAspect || decl.decorators().length > 0 || decl.isUi || !decl.dspMode.isEmpty() || decl.mustClose || decl.isAbstract) { return false; }
+				localTypes.put(decl.name, true);
+				for member in decl.members() {
+					if (member.kind == NK_FIELD_DECL) {
+						if (member.isWeak || member.isState || member.isPrivateStatic || member.access == "class" || member.decorators().length > 0) { return false; }
+						pending.push(member);
+						continue;
+					}
+					if (member.kind != NK_METHOD_DECL || member.genericParams().length > 0 || member.genericValueParams().length > 0 || member.isAbstract || member.isOverride) { return false; }
+					pending.push(member);
+					hasBody = true;
+				}
+			} else if (decl.kind == NK_FUNCTION_DECL) {
+				pending.push(decl);
+				hasBody = true;
+			} else if (decl.kind == NK_ENUM_DECL && decl.decorators().length == 0) {
+				localTypes.put(decl.name, true);
+				for item in decl.values() { pending.push(item); }
+			} else {
+				return false;
+			}
+		}
+		if (!hasBody || ModularCompiler.declarationsNeedForeignBodies(decls)) { return false; }
 		while (pending.length > 0) {
 			Node node = pending.pop();
 			int k = node.kind;
@@ -1107,10 +1163,10 @@ class PrebuiltStdlib {
 			} else if (k == NK_TYPE_EXPR) {
 				if (node.pointerDepth > 0 || node.isArray || node.genericArgs().length > 0) { return false; }
 				string base = node.base;
-				if (base != "void" && base != "bool" && base != "char" && base != "short" && base != "int" && base != "uint" && base != "long" && base != "long long" && base != "unsigned int" && base != "unsigned long" && base != "unsigned long long" && base != "float" && base != "double") { return false; }
+				if (!localTypes.has(base) && base != "string" && base != "void" && base != "bool" && base != "char" && base != "short" && base != "int" && base != "uint" && base != "long" && base != "long long" && base != "unsigned int" && base != "unsigned long" && base != "unsigned long long" && base != "float" && base != "double") { return false; }
 			} else if (k == NK_VAR_DECL_STMT) {
 				if (node.type == null || node.isState || node.isWeak) { return false; }
-			} else if (k != NK_PARAM && k != NK_BLOCK && k != NK_RETURN_STMT && k != NK_IF_STMT && k != NK_ELSE_BLOCK && k != NK_ELSE_IF && k != NK_WHILE_STMT && k != NK_DO_WHILE_STMT && k != NK_C_FOR_STMT && k != NK_FOR_INIT_VAR && k != NK_FOR_INIT_EXPR && k != NK_BREAK_STMT && k != NK_CONTINUE_STMT && k != NK_EXPR_STMT && k != NK_INT_LITERAL && k != NK_FLOAT_LITERAL && k != NK_BOOL_LITERAL && k != NK_CHAR_LITERAL && k != NK_IDENTIFIER && k != NK_BINARY_EXPR && k != NK_UNARY_EXPR && k != NK_CALL_EXPR && k != NK_FIELD_ACCESS_EXPR && k != NK_CAST_EXPR && k != NK_SIZEOF_EXPR && k != NK_SIZEOF_TYPE && k != NK_SIZEOF_EXPR_OP && k != NK_TERNARY_EXPR && k != NK_ASSIGN_EXPR) {
+			} else if (k != NK_PARAM && k != NK_FIELD_DECL && k != NK_ENUM_VALUE && k != NK_SELF_EXPR && k != NK_STRING_LITERAL && k != NK_NULL_LITERAL && k != NK_THROW_STMT && k != NK_BLOCK && k != NK_RETURN_STMT && k != NK_IF_STMT && k != NK_ELSE_BLOCK && k != NK_ELSE_IF && k != NK_WHILE_STMT && k != NK_DO_WHILE_STMT && k != NK_C_FOR_STMT && k != NK_FOR_INIT_VAR && k != NK_FOR_INIT_EXPR && k != NK_BREAK_STMT && k != NK_CONTINUE_STMT && k != NK_EXPR_STMT && k != NK_INT_LITERAL && k != NK_FLOAT_LITERAL && k != NK_BOOL_LITERAL && k != NK_CHAR_LITERAL && k != NK_IDENTIFIER && k != NK_BINARY_EXPR && k != NK_UNARY_EXPR && k != NK_CALL_EXPR && k != NK_FIELD_ACCESS_EXPR && k != NK_CAST_EXPR && k != NK_SIZEOF_EXPR && k != NK_SIZEOF_EXPR_OP && k != NK_TERNARY_EXPR && k != NK_ASSIGN_EXPR) {
 				return false;
 			}
 			AstStructure.children(node, pending);
@@ -1131,6 +1187,10 @@ class PrebuiltStdlib {
 		}
 		for group in self.scan.topoOrder {
 			if (!self.candidates.has(group) || !byGroup.has(group)) { continue; }
+			if (!self.context.isEmpty() && resolved.qualifiedNames.isEmpty() && !self.completeInterfaces.has(group) && PrebuiltStdlib.complete(byGroup.get(group))) {
+				/* Preserve syntax before analysis rewrites templates in place. */
+				self.pendingInterfaces.put(group, InterfaceFile.write(byGroup.get(group), ModuleUnitInterfaceSummary(), self.scan.lineNumbers, true));
+			}
 			bool closed = true;
 			for dep in self.scan.reached.get(group).keys() {
 				if (dep != group && !self.eligible.has(dep)) { closed = false; break; }
@@ -1143,8 +1203,24 @@ class PrebuiltStdlib {
 		return true;
 	}
 
-	private void loadGroup(IBtrccArtifactCache store, string context, string group) {
-		string key = ModularCompiler.groupAnalysisKey(context, group, self.scan, self.records, false, "");
+	/* Complete interfaces supply syntax only. Dependencies are checked
+	 * against this application's actual visibility and generic demand. */
+	private string interfaceKey(string group) { return ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.interfaceKind() + ":" + self.context, group, self.scan.sourceDigests.get(group)); }
+
+	private bool loadInterface(IBtrccArtifactCache store, string group) {
+		string digest = ModuleUnitInterfaces.cachedInput(store, self.interfaceKey(group), PrebuiltStdlib.interfaceKind());
+		if (digest.isEmpty()) { return false; }
+		Bytes data = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btriKind(), "group:" + group, digest, ModuleUnitInterfaces.maxSnapshotBytes());
+		Map<Node, string> markers = {};
+		Vector<Node> decls = InterfaceIndex(data, self.scan.lineNumbers.merged(group)).decodeAll(markers);
+		if (markers.length > 0 || !PrebuiltStdlib.complete(decls)) { return false; }
+		self.completeInterfaces.put(group, decls);
+		return true;
+	}
+
+	private void loadGroup(IBtrccArtifactCache store, string group) {
+		if (self.loadInterface(store, group)) { return; }
+		string key = ModularCompiler.groupAnalysisKey(self.context, group, self.scan, self.records, false, "");
 		if (key.isEmpty()) { return; }
 		string receipt = ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.kind(), group, key);
 		string digest = ModuleUnitInterfaces.cachedInput(store, receipt, PrebuiltStdlib.kind());
@@ -1161,7 +1237,12 @@ class PrebuiltStdlib {
 		if (markers.length == 0 || rows.length != markers.length || !PrebuiltStdlib.ordinary(decls)) { return; }
 		self.records.put(group, record);
 		self.loaded.put(group, true);
-		for decl in decls { self.declarations.push(decl); }
+		self.declarations.put(group, decls);
+		self.bodyMarkers.put(group, markers);
+		self.summaries.put(group, rows);
+	}
+
+	private void applySummaries(Map<Node, string> markers, Vector<CallableSummary> rows) {
 		for body in markers.keys() { self.elided.put(body, markers.get(body)); }
 		for row in rows {
 			if (!row.blocking.isEmpty()) { self.blocking.put(row.label, row.blocking); }
@@ -1176,31 +1257,67 @@ class PrebuiltStdlib {
 	}
 
 	public void load(IBtrccArtifactCache store, string context) {
+		self.context = context;
 		for group in self.scan.topoOrder {
 			if (!self.candidates.has(group)) { continue; }
-			try { self.loadGroup(store, context, group); } catch (string ignored) { continue; }
+			try { self.loadGroup(store, group); } catch (string ignored) { continue; }
 		}
 	}
 
 	public string remainingSource(FeResolvedSource resolved) {
-		if (self.loaded.length == 0) { return resolved.source; }
+		if (self.loaded.length == 0 && self.completeInterfaces.length == 0) { return resolved.source; }
 		Vector<string> lines = [];
 		for line in resolved.userLines {
 			string group = self.scan.groupOfFile.has(line.sourceFile) ? self.scan.groupOfFile.get(line.sourceFile) : "";
-			lines.push(self.loaded.has(group) ? "" : line.text);
+			lines.push(self.loaded.has(group) || self.completeInterfaces.has(group) ? "" : line.text);
 		}
 		return FeSourceText.joinLines(lines);
 	}
 
-	public void restore(Node program) {
-		if (self.loaded.length == 0) { return; }
-		for decl in self.declarations { program.declarationsMut().push(decl); }
+	/// Restores complete interfaces, giving effect checks real bodies in their import closure.
+	public bool restore(Node program, FeResolvedSource resolved, ModularCompiler compiler) {
+		for group in self.completeInterfaces.keys() {
+			for decl in self.completeInterfaces.get(group) { program.declarationsMut().push(decl); }
+		}
+		Map<string, bool> required = {};
+		if (self.loaded.length > 0) {
+			Map<string, bool> invocations = self.scan.invocationOwners(resolved);
+			for decl in program.declarations() {
+				bool direct = ModularCompiler.declarationsNeedForeignBodies([decl]);
+				if (!direct && (invocations.length == 0 || !ModularCompiler.declarationsNeedForeignBodies([decl], true))) { continue; }
+				FeLine? line = resolved.userLineForCombined(decl.line);
+				string owner = line != null && self.scan.groupOfFile.has(line.sourceFile) ? self.scan.groupOfFile.get(line.sourceFile) : "";
+				if (owner.isEmpty() || decl.kind == NK_ANNOTATION_DECL) { required = self.loaded; break; }
+				if (!direct && !self.scan.reachesInvocation(owner, invocations)) { continue; }
+				for dep in self.scan.reached.get(owner).keys() { required.put(dep, true); }
+			}
+		}
+		for group in self.declarations.keys() {
+			if (required.has(group)) {
+				ModularParseOutcome outcome = compiler.parseSingleGroup(group, resolved, self.scan);
+				Node? parsed = outcome.program;
+				if (parsed == null) { return false; }
+				for decl in parsed.declarations() { program.declarationsMut().push(decl); }
+				self.loaded.remove(group);
+				self.records.remove(group);
+				continue;
+			}
+			for decl in self.declarations.get(group) { program.declarationsMut().push(decl); }
+			self.applySummaries(self.bodyMarkers.get(group), self.summaries.get(group));
+		}
 		program.declarationsMut().sortBy((Node left, Node right) => left.line < right.line);
+		return true;
 	}
 
 	public void configure(SemanticAnalyzer analyzer) { analyzer.configureModularSummaries(self.elided, self.blocking, self.realtime, self.diverges, self.borrow); }
 
 	public void publish(IBtrccArtifactCache store, ModularGroupRecord record, string key) {
+		if (self.pendingInterfaces.has(record.group)) {
+			string input = self.interfaceKey(record.group);
+			string payload = ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btriKind(), "group:" + record.group, self.pendingInterfaces.get(record.group));
+			store.storeModuleUnit(input, BtrccModuleUnitPayload(PrebuiltStdlib.interfaceKind(), ModuleUnitInterfaces.inputReceipt(input, payload)));
+			return;
+		}
 		if (!self.eligible.has(record.group) || self.records.has(record.group)) { return; }
 		if (record.hasPrunedBodies || record.needsForeignBodies || record.warnings.length > 0 || record.weakTargets.length > 0) { return; }
 		string receipt = ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.kind(), record.group, key);
@@ -1272,13 +1389,13 @@ class ModularCompiler {
 	}
 
 	/// Reports whether `declarations` contain constructs whose checks inspect foreign callable bodies.
-	class bool declarationsNeedForeignBodies(Vector<Node> declarations) {
+	class bool declarationsNeedForeignBodies(Vector<Node> declarations, bool includeRealtime = false) {
 		for decl in declarations {
 			if (decl.kind == NK_FUNCTION_DECL) {
-				if (decl.isNothrow || decl.isNoalloc || decl.isAllocArena) { return true; }
+				if (decl.isNothrow || decl.isNoalloc || decl.isAllocArena || (includeRealtime && (decl.isRealtime || decl.dspMode == "elementwise"))) { return true; }
 			} else if (decl.kind == NK_CLASS_DECL) {
 				for m in decl.members() {
-					if (m.kind == NK_METHOD_DECL && (m.isNothrow || m.isNoalloc || m.isAllocArena)) { return true; }
+					if (m.kind == NK_METHOD_DECL && (m.isNothrow || m.isNoalloc || m.isAllocArena || (includeRealtime && (m.isRealtime || m.dspMode == "elementwise")))) { return true; }
 				}
 			} else if (decl.kind == NK_ANNOTATION_DECL) {
 				for tag in decl.forbids() {
@@ -1479,13 +1596,7 @@ class ModularCompiler {
 		}
 		Map<string, ModularGroupRecord> builtRecords = {};
 		Map<string, string> analysisKeys = {};
-		Map<string, bool> groupsWithNativeInvoc = {};
-		for imp in resolved.nativeDeclarations {
-			if (!imp.invocation.isEmpty()) {
-				string owner = imp.module.isEmpty() ? "" : scan.groups.groupOfIdentity(paths.identity(imp.module));
-				groupsWithNativeInvoc.put(owner, true);
-			}
-		}
+		Map<string, bool> groupsWithNativeInvoc = scan.invocationOwners(resolved);
 		string rootId = paths.identity(resolved.rootSourcePath);
 		Map<string, ModularGenGroupRow> priorRows = {};
 		ModularGenerationRecord? prevGen = self.loadLatestGeneration(store, context, rootId);
@@ -1503,15 +1614,7 @@ class ModularCompiler {
 			string natDigest = scan.nativeDigests.has(grp) ? scan.nativeDigests.get(grp) : "";
 			ModularBuiltGroup built = ModularCompiler.buildGroupRecord(grp, srcDigest, natDigest, declsByGroup.get(grp), analyzed, resolved, paths, scan.lineNumbers);
 			ModularGroupRecord rec = built.record;
-			if (!rec.needsForeignBodies && rec.hasRealtimeSafe) {
-				if (groupsWithNativeInvoc.has("")) {
-					rec.needsForeignBodies = true;
-				} else {
-					for dep in scan.reached.get(grp).keys() {
-						if (groupsWithNativeInvoc.has(dep)) { rec.needsForeignBodies = true; break; }
-					}
-				}
-			}
+			if (!rec.needsForeignBodies && rec.hasRealtimeSafe && scan.reachesInvocation(grp, groupsWithNativeInvoc)) { rec.needsForeignBodies = true; }
 			builtRecords.put(grp, rec);
 			builtBtris.put(grp, built.btri);
 			builtBtrss.put(grp, built.btrs);
@@ -1531,7 +1634,7 @@ class ModularCompiler {
 					store.storeModuleUnit(akey, BtrccModuleUnitPayload(ModularGroupRecord.recordKind(), rec.toText()));
 				}
 				analysisKeys.put(grp, akey);
-				if (prebuilt != null) { prebuilt.publish(store, rec, akey); }
+				if (prebuilt != null && resolved.qualifiedNames.isEmpty()) { prebuilt.publish(store, rec, akey); }
 			}
 		}
 		ModularGenerationRecord gen = ModularGenerationRecord();
@@ -1720,7 +1823,7 @@ class ModularCompiler {
 	}
 
 	/// Extracts only `group`'s lines from `resolved.userLines` and lexes/parses them with exact combined line numbers.
-	private ModularParseOutcome parseSingleGroup(string group, FeResolvedSource resolved, ModularGroupScan scan) {
+	public ModularParseOutcome parseSingleGroup(string group, FeResolvedSource resolved, ModularGroupScan scan) {
 		if (!scan.lineSpansByGroup.has(group)) {
 			Node empty = Node();
 			empty.kind = NK_PROGRAM;
