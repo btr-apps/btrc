@@ -1240,8 +1240,12 @@ class CompilationPipeline:
         )
         modular: ModularCompiler | None = None
         modular_context = ""
+        # A miss for --emit-summaries must validate and publish the group
+        # indexes and generation receipt. An incremental C hit only restores
+        # the payloads, so use the summary cache's own group reuse below.
         if (
             module_units_active
+            and options.summaries_dir is None
             and options.use_cache
             and module_store is not None
             and source.strict_imports

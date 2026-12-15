@@ -1120,7 +1120,9 @@ class CompilerPipeline {
 		IBtrccArtifactCache? store = self.moduleUnitStore;
 		ModularCompiler? modular = null;
 		string modularContext = "";
-		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
+		/* After a summary cache miss, reuse the group indexes below and
+		 * publish the generation receipt. Incremental C hits lack that receipt. */
+		if (moduleUnitsActive && options.summariesDir.isEmpty() && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
 			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler);
 			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "");
 			ModularCompileAttempt attempt = modular.tryIncremental(store, modularContext, input, options, natives, null, gpuPayloads);

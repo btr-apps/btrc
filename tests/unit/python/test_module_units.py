@@ -6203,8 +6203,12 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
         ]
 
     ordinary, _ = build("ordinary", summaries=False)
-    assert not _summary_records(cache)
+    # Modular analysis shares content-addressed summary files. Only an
+    # explicit request may publish a generation or its input indexes.
+    ordinary_records = _summary_records(cache)
+    assert set(ordinary_records.values()) == {"summary-file-v5"}
     cold = build("cold", counts=(2, 0))
+    assert ordinary_records.keys() <= _summary_records(cache).keys()
     assert cold[0] == ordinary
     assert build("warm", hit=True) == cold
     assert build("checked", check=True) == cold
