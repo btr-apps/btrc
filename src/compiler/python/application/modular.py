@@ -1,7 +1,7 @@
 """Per-group modular frontend, bottom-up DAG analysis with early cutoff, and scoped incremental lowering (M2).
 
 Mirrors `src/compiler/btrc/pipeline/ModularAnalysis.btrc` with identical flat-text wire format
-(`btrc-modgrp-v3` / `btrc-modgen-v7`) and identical cache keys so `btrcpy` and `btrcc` share
+(`btrc-modgrp-v3` / `btrc-modgen-v8`) and identical cache keys so `btrcpy` and `btrcc` share
 modular analysis and unit caches seamlessly.
 """
 
@@ -442,6 +442,7 @@ class ModularGenerationRecord:
     program_retained_helpers: list[str] = field(default_factory=list)
     program_generated_units: list[ModularGenNativeUnitRow] = field(default_factory=list)
     program_exports: list[str] = field(default_factory=list)
+    program_module_roots: list[str] = field(default_factory=list)
     program_native_headers: dict[str, list[str]] = field(default_factory=dict)
     program_lexical_type_names: list[str] = field(default_factory=list)
     file_order_digest: str = ""
@@ -465,7 +466,7 @@ class ModularGenerationRecord:
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgen-v7")
+        w.write_str("btrc-modgen-v8")
         w.write_str(self.context)
         w.write_str(self.stdlib_source_digest)
         w.write_str(self.native_identity)
@@ -508,6 +509,7 @@ class ModularGenerationRecord:
             w.write_str(row.realtime_digest)
             w.write_strings(row.instance_refs)
             w.write_strings(row.helpers)
+            w.write_strings(row.module_roots)
             w.write_strings(row.consulted_sources)
             w.write_int(len(row.headers))
             for hname, hdigest, hkey, hpure in row.headers:
@@ -547,6 +549,7 @@ class ModularGenerationRecord:
             w.write_str(g.key)
             w.write_str(g.digest)
         w.write_strings(self.program_exports)
+        w.write_strings(self.program_module_roots)
         nhkeys = sorted(self.program_native_headers)
         w.write_int(len(nhkeys))
         for k in nhkeys:
@@ -589,7 +592,7 @@ class ModularGenerationRecord:
     @classmethod
     def from_text(cls, text: str) -> ModularGenerationRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgen-v7" or not r.ok:
+        if r.read_str() != "btrc-modgen-v8" or not r.ok:
             return None
         rec = cls()
         rec.context = r.read_str()
@@ -648,6 +651,7 @@ class ModularGenerationRecord:
             rtd = r.read_str()
             irefs = tuple(r.read_strings())
             hlps = tuple(r.read_strings())
+            module_roots = tuple(r.read_strings())
             csrcs = tuple(r.read_strings())
             hn = r.read_int()
             if not r.ok or hn < 0:
@@ -676,6 +680,7 @@ class ModularGenerationRecord:
                     realtime_digest=rtd,
                     instance_refs=irefs,
                     helpers=hlps,
+                    module_roots=module_roots,
                     consulted_sources=csrcs,
                     headers=tuple(hdrs),
                     pkg_headers=pkghs,
@@ -733,6 +738,7 @@ class ModularGenerationRecord:
                 return None
             rec.program_generated_units.append(g)
         rec.program_exports = r.read_strings()
+        rec.program_module_roots = r.read_strings()
         nhn = r.read_int()
         if not r.ok or nhn < 0:
             return None
@@ -1678,6 +1684,7 @@ class ModularCompiler:
                 )
             )
         gen.program_exports = list(native_plan.exports)
+        gen.program_module_roots = list(snap.program_module_roots)
         gen.program_native_headers = {k: list(v) for k, v in snap.program_native_headers.items()}
         gen.program_lexical_type_names = self.collect_lexical_type_names(analyzed)
         gen.file_order_digest = scan.file_order_digest
@@ -2736,6 +2743,7 @@ class ModularCompiler:
                     realtime_digest=old_row.realtime_digest,
                     instance_refs=tuple(rev_inst_refs),
                     helpers=tuple(rev_rec.helpers),
+                    module_roots=rev_rec.declaration_roots,
                     consulted_sources=tuple(sorted(rev_rec.consulted_sources)),
                     headers=rev_rec.headers,
                     pkg_headers=rev_rec.pkg_headers,
@@ -3027,7 +3035,9 @@ class ModularCompiler:
                 graph=su.graph,
                 kept_instances=frozenset(),
                 consulted_sources=consulted_groups,
-                declaration_roots=(),
+                declaration_roots=(
+                    () if grp in su.header_index.stdlib_groups else ModuleUnitCompiler.module_roots(unit)
+                ),
                 declaration_digest="",
                 declaration_table=prior_gen.program_declaration_table or su.header_index.prologue_digest(),
                 headers=rec_headers,
@@ -3053,6 +3063,7 @@ class ModularCompiler:
                 realtime_digest=old_row.realtime_digest,
                 instance_refs=tuple(su.new_inst_refs),
                 helpers=helpers,
+                module_roots=urec.declaration_roots,
                 consulted_sources=tuple(sorted(consulted_groups)),
                 headers=rec_headers,
                 pkg_headers=pkg_headers,
@@ -3276,6 +3287,11 @@ class ModularCompiler:
             native_plan = replace(native_plan, generated_units=tuple(restored_gen_units))
         if prior_gen.program_exports:
             native_plan = replace(native_plan, exports=tuple(prior_gen.program_exports))
+        roots = set(prior_gen.program_module_roots)
+        for row in next_unit_rows:
+            if row.kept:
+                roots.update(row.module_roots)
+        native_plan = replace(native_plan, module_roots=tuple(sorted(roots)))
         if out_units and options.units_prefix is not None:
             native_plan = native_plan.with_emitted_units(options.units_prefix, tuple(out_unit_names), tuple(out_units))
 
