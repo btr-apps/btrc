@@ -135,29 +135,30 @@ class ImportResolver:
         try:
             active_included = set() if included is None else included
             traced: list[tuple[str, str, int]] = []
-            if include_prelude:
+            with self._directives.resolution():
+                if include_prelude:
+                    traced.extend(
+                        self._resolve_prelude(
+                            source,
+                            source_path,
+                            packages,
+                            active_included,
+                            graph,
+                            conditionals,
+                            use_cache=use_cache,
+                        )
+                    )
                 traced.extend(
-                    self._resolve_prelude(
+                    self._resolve_traced(
                         source,
                         source_path,
                         packages,
                         active_included,
                         graph,
+                        source_path if use_cache else None,
                         conditionals,
-                        use_cache=use_cache,
                     )
                 )
-            traced.extend(
-                self._resolve_traced(
-                    source,
-                    source_path,
-                    packages,
-                    active_included,
-                    graph,
-                    source_path if use_cache else None,
-                    conditionals,
-                )
-            )
         except IncludeResolutionError as error:
             if not exit_on_error:
                 raise

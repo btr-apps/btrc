@@ -82,18 +82,46 @@ class FeDependencyGraphBuilder {
 	public FeDependencyGraph build() { return FeDependencyGraph(self.outgoing, self.includeParents); }
 }
 
+/* A spelling has no file or line number. Every use gets its own record,
+ * and relative paths are still resolved from the importing file. */
+class FeDirectiveSpelling {
+	private string kind;
+	private string payload;
+
+	public FeDirectiveSpelling(FeDirective directive) {
+		self.kind = directive.kind;
+		self.payload = directive.payload;
+	}
+
+	public FeDirective at(int start, int end) { return FeDirective(self.kind, self.payload, start, end); }
+}
+
 class FeDirectiveScanner {
 	private GrammarInfo grammar;
 	private FeDirectiveCache? cache;
+	private Map<string, FeDirectiveSpelling>? fragments = null;
+	private string fragmentGrammar = "";
 
 	public FeDirectiveScanner(GrammarInfo grammar, FeDirectiveCache? cache = null) {
 		self.grammar = grammar;
 		self.cache = cache;
 	}
 
+	public void beginResolution() {
+		Map<string, FeDirectiveSpelling> empty = {};
+		self.fragments = empty;
+		self.fragmentGrammar = self.grammar.vocabulary.cacheIdentity();
+	}
+
+	public void endResolution() {
+		self.fragments = null;
+		self.fragmentGrammar = "";
+	}
+
 	public Vector<FeDirective> scan(string source) {
 		var cache = self.cache;
-		string identity = cache == null ? "" : self.grammar.vocabulary.cacheIdentity();
+		string identity = cache == null && self.fragments == null ? "" : self.grammar.vocabulary.cacheIdentity();
+		if (self.fragments != null && self.fragmentGrammar != identity) { self.beginResolution(); }
 		if (cache != null) {
 			var ranges = cache.load(source, identity);
 			if (ranges != null) {
@@ -101,7 +129,7 @@ class FeDirectiveScanner {
 				if (restored != null) { return restored; }
 			}
 		}
-		var directives = self.scanSource(source, false);
+		var directives = self.scanSource(source);
 		/* The main lexer owns lexical diagnostics. Never persist this as a
 		 * successful empty scan. */
 		if (directives == null) { Vector<FeDirective> empty = []; return empty; }
@@ -115,7 +143,7 @@ class FeDirectiveScanner {
 
 	private Vector<FeDirective>? restore(string source, Vector<FeDirectiveRange> ranges) {
 		/* Ranges are ordered, non-overlapping and one-based. Walk only as
-		 * far as the final owned line and re-lex each exact fragment. */
+		 * far as the final owned line and validate each exact fragment. */
 		Vector<FeDirective> directives = [];
 		int previous = 0;
 		int offset = 0;
@@ -131,13 +159,28 @@ class FeDirectiveScanner {
 				end = newline < 0 ? source.length : newline;
 				offset = newline < 0 ? -1 : newline + 1;
 			}
-			var fragment = self.scanSource(source.substring(start, end - start), true);
-			if (fragment == null || fragment.length != 1) { return null; }
-			var directive = fragment.get(0);
-			if (directive.start != 1 || directive.end != range.end - range.start + 1) { return null; }
-			directives.push(FeDirective(directive.kind, directive.payload, range.start, range.end));
+			if (!self.appendFragment(source.substring(start, end - start), range.start, range.end, directives, true)) { return null; }
 		}
 		return directives;
+	}
+
+	/* Only a successful isolated lex owning the whole fragment can serve
+	 * another file. Malformed or context-dependent spans still fall back. */
+	private bool appendFragment(string text, int start, int end, Vector<FeDirective> out, bool speculative = false) {
+		var fragments = self.fragments;
+		if (fragments != null && fragments.has(text)) {
+			out.push(fragments.get(text).at(start, end));
+			return true;
+		}
+		var found = self.lexDirectives(text, speculative, start - 1);
+		if (found == null) { return false; }
+		if (found.length == 1 && found.get(0).start == start && found.get(0).end == end) {
+			if (fragments != null) { fragments.put(text, FeDirectiveSpelling(found.get(0))); }
+		} else if (speculative) {
+			return false;
+		}
+		for item in found { out.push(item); }
+		return true;
 	}
 
 	/* Extract the include path from a `#include "X.btrc"` preprocessor token,
@@ -300,9 +343,7 @@ class FeDirectiveScanner {
 				if (checkEnd > pos && source[checkEnd - 1] == '\\') { return null; }
 				string lineText = source.substring(lineStart, eol - lineStart);
 				if (lineText.contains("include") && lineText.contains(".btrc")) {
-					var found = self.lexDirectives(lineText, false, line - 1);
-					if (found == null) { return null; }
-					for item in found { directives.push(item); }
+					if (!self.appendFragment(lineText, line, line, directives)) { return null; }
 				}
 				pos = eol;
 				sawToken = true;
@@ -372,9 +413,7 @@ class FeDirectiveScanner {
 				}
 				if (braceDepth != 0) { return null; }
 				string fragment = source.substring(spanStart, cur - spanStart);
-				var found = self.lexDirectives(fragment, false, startLine - 1);
-				if (found == null) { return null; }
-				for item in found { directives.push(item); }
+				if (!self.appendFragment(fragment, startLine, line, directives)) { return null; }
 				pos = cur;
 				sawToken = true;
 				continue;
@@ -445,12 +484,12 @@ class FeDirectiveScanner {
 
 	/* Locate whole-line import and btrc-include directives. The lexer makes
      * the scan comment- and string-aware using the pipeline grammar. */
-	private Vector<FeDirective>? scanSource(string source, bool speculative) {
-		if (!speculative && source.length > 512) {
+	private Vector<FeDirective>? scanSource(string source) {
+		if (source.length > 512) {
 			var fast = self.fastScanSource(source);
 			if (fast != null) { return fast; }
 		}
-		return self.lexDirectives(source, speculative, 0);
+		return self.lexDirectives(source, false, 0);
 	}
 
 	private Vector<FeDirective>? lexDirectives(string source, bool speculative, int lineOffset) {
@@ -2635,6 +2674,7 @@ class FeFrontendResolver {
 		self.shadowReads = {};
 		self.directivesCache = {};
 		self.definedTypesCache = {};
+		self.directiveScanner.beginResolution();
 		FeResolvedPackages? packages = self.packages;
 		self.dependencies = FeDependencyGraphBuilder(self.sourcePaths);
 		var discovery = self.stdlib.importPolicy();
@@ -2668,6 +2708,7 @@ class FeFrontendResolver {
 		FeResolvedSource resolved = FeResolvedSource(userSource, combined, stdlibSource, userLines, self.dependencies.build(), self.strictImports, stdlibLineCount, self.sourcePaths.absolute(sourcePath), self.stdlibSnapshot);
 		resolved.conditionalTests = self.conditionalTests;
 		resolved.preludeDisabled = self.strictImports && !self.includeStdlib;
+		self.directiveScanner.endResolution();
 		return resolved;
 	}
 
