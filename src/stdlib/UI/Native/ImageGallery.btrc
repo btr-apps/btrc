@@ -2015,12 +2015,33 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (!self._closed && self._window.isOpen()) { self._window.setDisplayFrameActive(true); }
 	}
 
+	/* Publishing a new order cancels old requests, even while shaders are
+	 * pending. Schedule from the current hit rectangles on either path. */
+	private void requestGridWindow(ImageGrid grid, float height, double dtSec) {
+		var streamer = self._streamer;
+		if (self._content != null || streamer == null || grid.lastVisibleRects.length == 0) { return; }
+		int first = self._visibleOrder.length;
+		int last = -1;
+		for (int i = 0; i < grid.lastVisibleRects.length; i++) {
+			int pos = self.visiblePositionOf(grid.lastVisibleRects.get(i).itemIndex);
+			if (pos < first) { first = pos; }
+			if (pos > last) { last = pos; }
+		}
+		double velocity = height > 0.0f ? (double)(grid.scrollY - self._lastGridOffset) / ((double)height * dtSec) : 0.0;
+		self._lastGridOffset = grid.scrollY;
+		streamer.requestWindow(self._visibleOrder, self._itemToVisiblePos, first, last + 1, velocity, self._indexedOrder);
+		/* This frame's upload pass ran before layout. Dispatch any queued
+		 * requests now without pumping again for work already in flight. */
+		if (streamer.pendingCount() > streamer.outstanding() + streamer.pendingUploadCount()) { streamer.pumpDispatch(); }
+	}
+
 	/* Input, visible tile requests and geometry remain live during pipeline
 	 * preparation. Keep the displayed frame until a complete replacement can
 	 * be drawn, without acquiring another drawable on every pending tick. */
-	private void preparePendingFrame(ImageGrid grid, ImageMicroAtlas micro, ImageThumbnailAtlas thumbs, float width, float height) {
+	private void preparePendingFrame(ImageGrid grid, ImageMicroAtlas micro, ImageThumbnailAtlas thumbs, float width, float height, double dtSec) {
 		if (self.mode == GALLERY_MODE_GRID && width > 1.0f && height > 1.0f) {
 			grid.prepareVisibleGrid(self._source, self._visibleOrder, thumbs, width, height, micro);
+			self.requestGridWindow(grid, height, dtSec);
 		}
 		self.retryPendingFrame();
 	}
@@ -2182,7 +2203,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 						return;
 					}
 					if (!self.readyToDraw(g, surface)) {
-						self.preparePendingFrame(g, micro, thumbs, preVw, preVh);
+						self.preparePendingFrame(g, micro, thumbs, preVw, preVh, dtSec);
 						return;
 					}
 					var frame = self._view.beginFrame((double)self._options.bgRed, (double)self._options.bgGreen, (double)self._options.bgBlue, 1.0);
@@ -2216,7 +2237,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 						try {
 							if (!self.readyToDraw(g, surface)) {
 								self.discardForRetry(surface);
-								self.preparePendingFrame(g, micro, thumbs, vw, vh);
+								self.preparePendingFrame(g, micro, thumbs, vw, vh, dtSec);
 								return;
 							}
 						} catch (string error) {
@@ -2228,19 +2249,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 							if (!self._verifyCapture && self._gridOverlayRenderer != null && g.lastVisibleRects.length > 0) {
 								self._gridOverlayRenderer.renderGridOverlay(self, surface, g.lastVisibleRects, vw, vh, self._lastScale);
 							}
-							if (content == null && activeStreamer != null && g.lastVisibleRects.length > 0) {
-								int minVisPos = self._visibleOrder.length;
-								int maxVisPos = -1;
-								for (int vi = 0; vi < g.lastVisibleRects.length; vi++) {
-									int itemIdx = g.lastVisibleRects.get(vi).itemIndex;
-									int vPos = self.visiblePositionOf(itemIdx);
-									if (vPos < minVisPos) { minVisPos = vPos; }
-									if (vPos > maxVisPos) { maxVisPos = vPos; }
-								}
-								double velocity = vh > 0.0f ? (double)(g.scrollY - self._lastGridOffset) / ((double)vh * dtSec) : 0.0;
-								self._lastGridOffset = g.scrollY;
-								activeStreamer.requestWindow(self._visibleOrder, self._itemToVisiblePos, minVisPos, maxVisPos + 1, velocity, self._indexedOrder);
-							}
+							self.requestGridWindow(g, vh, dtSec);
 						} else {
 							if (!self._pager.closing && activeStreamer != null && !previews.has(self.activeItemIndex)) {
 								activeStreamer.requestActivePreview(self.activeItemIndex, self._options.previewMaxEdge);

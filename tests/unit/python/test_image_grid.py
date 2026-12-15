@@ -953,6 +953,9 @@ int main() {
 	gallery.setSelectionHandler(host);
 	gallery.setDismissHandler(host);
 
+	// Hold the grid shader, but let the streamer's own decode workers run.
+	var shared = TaskScheduler.shared();
+	shared.setClassLimit(TASK_VISIBLE, 0);
 	// 1. Frame 0 with itemCount() == 0: GPU initializes and MUST still create ImageTileStreamer (#352).
 	for (int f = 0; f < 20 && gallery.grid() == null; f++) {
 		gallery.renderNow();
@@ -968,6 +971,34 @@ int main() {
 	Expect.isTrue(!micro.ensureCapacity(initialSlots), "ensureCapacity is no-op within capacity");
 	Expect.isTrue(micro.ensureCapacity(initialSlots + 100), "ensureCapacity grows beyond initial slots");
 	Expect.isTrue(micro.totalSlots >= initialSlots + 100, "micro atlas slot count grew");
+
+	// A metadata refresh can replace the initial order before the grid
+	// shader is ready. Discard old completions and dispatch the new window
+	// without waiting for a drawable or repeating its decode on each tick.
+	if (view.frameRenderer().device().supportsRenderPreparation()) {
+		var streaming = gallery.streamer();
+		var pendingGrid = gallery.grid();
+		if (streaming == null || pendingGrid == null) { throw "pending grid and streamer available"; }
+		source.count = 2;
+		gallery.setVisibleOrder([0]);
+		int seeded = streaming.totalSubmitted;
+		Expect.isTrue(seeded == 1, "first order submitted its thumbnail");
+		gallery.setVisibleOrder([1]);
+		gallery.renderNow();
+		Expect.isTrue(streaming.totalSubmitted == seeded + 1, "replacement order dispatched before shader readiness");
+		for (int tick = 0; tick < 200 && gallery.visibleThumbLoadedCount() == 0; tick++) {
+			gallery.renderNow();
+			Timer.sleepMillis(5);
+		}
+		gallery.renderNow();
+		Expect.isTrue(gallery.presentedFrames == 0ULL && gallery.visibleThumbLoadedCount() == 1, "replacement tile resident before first present");
+		Expect.isTrue(gallery.thumbUploadedCount() == 1 && streaming.totalSubmitted == seeded + 1, "stale tile dropped and no duplicate submission");
+		var rect = pendingGrid.lastVisibleRects.get(0);
+		Expect.isTrue(pendingGrid.hitTest(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f) == 1, "pending hit uses replacement order");
+		Vector<int> empty = [];
+		gallery.setVisibleOrder(empty);
+	}
+	shared.setClassLimit(TASK_VISIBLE, shared.cpuWorkerCount);
 
 	// 2. Async catalog discovery arrives (0 -> 36 items) and calls setVisibleOrder (#352).
 	source.count = 36;
@@ -1085,7 +1116,6 @@ int main() {
 
 	// The replacement renderer must lay out and accept a resize before
 	// either pipeline is allowed to run. Its first draw needs no atlas shader.
-	var shared = TaskScheduler.shared();
 	shared.setClassLimit(TASK_VISIBLE, 0);
 	shared.setClassLimit(TASK_NEAR, 0);
 	var settings = ThumbnailGridOptions();
