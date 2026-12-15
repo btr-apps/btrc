@@ -20,7 +20,7 @@ import pytest
 
 from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.results import CompilerOptions
-from src.compiler.python.artifacts.cache import CompilerCache
+from tests.harness.module_records import RecordingCache
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
@@ -204,54 +204,12 @@ def test_cross_compiler_modular_cache_interchange(
 ) -> None:
     """btrcpy and btrcc write byte-identical M2 records and reuse each other's cache bidirectionally."""
 
-    class _SharedStore(CompilerCache):
-        def __init__(self, initial: dict[str, list[str]]) -> None:
-            self.records: dict[str, list[str]] = {k: list(v) for k, v in initial.items()}
-
-        def load_artifacts(self, *args, **kwargs):
-            return None
-
-        def store_artifacts(self, *args, **kwargs):
-            return None
-
-        def load_module_unit(self, identity: str, input_path: str | None = None):
-            row = self.records.get(identity)
-            if row is None:
-                return None
-            return row[0], row[1]
-
-        def load_module_artifacts(self, identity: str, input_path: str | None = None):
-            row = self.records.get(identity)
-            if row is None:
-                return None
-            return (
-                row[0],
-                row[1],
-                row[2] if len(row) > 2 else "",
-                row[3] if len(row) > 3 else "",
-            )
-
-        def store_module_unit(
-            self,
-            identity: str,
-            record: str,
-            text: str,
-            input_path: str | None = None,
-            *,
-            interface_header: str = "",
-            link_plan_fragment: str = "",
-        ) -> None:
-            row = [record, text]
-            if interface_header or link_plan_fragment:
-                row.extend((interface_header, link_plan_fragment))
-            self.records[identity] = row
-
     # 1. Verify btrcpy and btrcc emit 100% byte-identical M2 records on cold build.
     root = tmp_path.resolve()
     src = root / "src"
     _write_dag(src)
     main = src / "Main.btrc"
-    py_store = _SharedStore({})
+    py_store = RecordingCache({})
     py_compiler = Compiler(cache=py_store)
     py_opts = CompilerOptions(
         include_stdlib=False,
@@ -303,7 +261,7 @@ def test_cross_compiler_modular_cache_interchange(
 
     # 3. Direction 2: btrcc's updated store -> leaf edit -> btrcpy hits btrcc's M2 cache!
     (src / "Leaf.btrc").write_text("int leafValue() {\n\treturn 99;\n}\n", encoding="utf-8")
-    py_from_cc = _SharedStore(inc_cc["records"])
+    py_from_cc = RecordingCache(inc_cc["records"])
     py_inc_opts = CompilerOptions(
         include_stdlib=False,
         module_units=True,
@@ -324,7 +282,7 @@ def test_cross_compiler_modular_cache_interchange(
         units_prefix=str(root / "clean_py"),
         use_cache=False,
     )
-    py_clean = Compiler(cache=_SharedStore({})).compile(main.read_text(encoding="utf-8"), str(main), clean_opts)
+    py_clean = Compiler(cache=RecordingCache({})).compile(main.read_text(encoding="utf-8"), str(main), clean_opts)
     assert py_clean.successful
     assert py_inc.c_source == py_clean.c_source
     assert py_inc.c_units == py_clean.c_units

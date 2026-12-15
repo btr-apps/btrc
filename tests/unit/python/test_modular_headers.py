@@ -26,9 +26,9 @@ import pytest
 
 from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.results import CompilerOptions
-from src.compiler.python.artifacts.cache import CompilerCache
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, _ObjectCache, _PreludeAccelerator
+from tests.harness.module_records import RecordingCache
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
@@ -429,55 +429,13 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
 ) -> None:
     """btrcpy cold -> btrcc signature edit -> btrcpy revert all reuse each other's store byte-identically."""
 
-    class _SharedStore(CompilerCache):
-        def __init__(self, initial: dict[str, list[str]]) -> None:
-            self.records: dict[str, list[str]] = {k: list(v) for k, v in initial.items()}
-
-        def load_artifacts(self, *args, **kwargs):
-            return None
-
-        def store_artifacts(self, *args, **kwargs):
-            return None
-
-        def load_module_unit(self, identity: str, input_path: str | None = None):
-            row = self.records.get(identity)
-            if row is None:
-                return None
-            return row[0], row[1]
-
-        def load_module_artifacts(self, identity: str, input_path: str | None = None):
-            row = self.records.get(identity)
-            if row is None:
-                return None
-            return (
-                row[0],
-                row[1],
-                row[2] if len(row) > 2 else "",
-                row[3] if len(row) > 3 else "",
-            )
-
-        def store_module_unit(
-            self,
-            identity: str,
-            record: str,
-            text: str,
-            input_path: str | None = None,
-            *,
-            interface_header: str = "",
-            link_plan_fragment: str = "",
-        ) -> None:
-            row = [record, text]
-            if interface_header or link_plan_fragment:
-                row.extend((interface_header, link_plan_fragment))
-            self.records[identity] = row
-
     root = tmp_path.resolve()
     src = root / "src"
     _write_project(src)
     main = src / "Main.btrc"
 
     # 1. Cold build by btrcpy populates shared store; verify btrcc cold build emits identical M2/M4 records.
-    py_store = _SharedStore({})
+    py_store = RecordingCache({})
     py_opts = CompilerOptions(
         include_stdlib=False,
         module_units=True,
@@ -501,7 +459,7 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
         "group-summary-v2",
         "modular-generation-v2",
         "modular-latest-v2",
-        "modular-header-v1",
+        "unit-header-v1",
     }
     py_m4 = {k: v[:2] for k, v in py_store.records.items() if v[0] in m4_kinds}
     cc_m4 = {k: v[:2] for k, v in cc_cold["records"].items() if v[0] in m4_kinds}
@@ -528,7 +486,7 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
     inc_cc = json.loads(inc_cc_proc.stdout)
     assert (inc_cc["lowered"], inc_cc["reused"]) == (3, 2)
 
-    py_sig_clean = Compiler(cache=_SharedStore({})).compile(
+    py_sig_clean = Compiler(cache=RecordingCache({})).compile(
         main.read_text(encoding="utf-8"),
         str(main),
         CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(root / "sig_clean"), use_cache=False),
@@ -540,7 +498,7 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
 
     # 3. Direction 2: revert compiled by btrcpy reusing btrcc's updated store!
     _write_project(src)
-    py_from_cc = _SharedStore(inc_cc["records"])
+    py_from_cc = RecordingCache(inc_cc["records"])
     py_rev = Compiler(cache=py_from_cc).compile(
         main.read_text(encoding="utf-8"),
         str(main),
@@ -553,8 +511,11 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
         ),
     )
     assert py_rev.successful, py_rev.failure
-    assert (len(py_rev.module_units_lowered), len(py_rev.module_units_reused)) == (3, 2)
-    assert any(k == "modular-analysis=analyzed:3,reused:2,early-cutoff:0" for k in py_rev.profile), py_rev.profile
+    # Undo rechecks the signature closure but reuses all five original units.
+    assert not py_rev.module_units_lowered
+    assert py_rev.module_units_reused == tuple(sorted(py_cold.module_units_lowered))
+    assert py_rev.profile["m2-analyze(modular-analysis=analyzed:3,reused:2,early-cutoff:0)"] > 0
+    assert py_rev.profile["m2-scoped-lower"] > 0
     assert py_rev.c_source == py_cold.c_source
     assert py_rev.c_units == py_cold.c_units
     assert py_rev.c_header_names == py_cold.c_header_names

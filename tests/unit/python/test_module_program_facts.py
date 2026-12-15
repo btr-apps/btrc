@@ -9,7 +9,7 @@ import pytest
 from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.modules import ModuleUnitCompiler
 from src.compiler.python.application.results import CompilerOptions
-from src.compiler.python.artifacts.cache import CompilerCache, ModuleUnitArtifacts
+from tests.harness.module_records import RecordingCache
 from tests.harness.toolchains import configured_c_compiler
 from tests.unit.python.test_module_record_interchange import _driver
 from tests.unit.python.test_module_record_interchange import module_record_driver as module_record_driver
@@ -60,23 +60,6 @@ def test_paired_program_fact_codec(tmp_path, module_record_driver, section):
     actual = json.loads(response.stdout)
     expected = ModuleUnitCompiler.program_facts_digest(sections)
     assert actual == {"program": expected, "scope": ModuleUnitCompiler.scoped_program_identity("interface é", expected)}
-
-
-class RecordingCache(CompilerCache):
-    def __init__(self, records=None):
-        super().__init__()
-        self.records = dict(records or {})
-
-    def load_module_unit(self, identity, input_path=None):
-        return tuple(self.records[identity][:2]) if identity in self.records else None
-
-    def load_module_artifacts(self, identity, input_path=None):
-        return ModuleUnitArtifacts(*self.records[identity]) if identity in self.records else None
-
-    def store_module_unit(self, identity, record, text, input_path=None, *, interface_header="", link_plan_fragment=""):
-        self.records[identity] = [record, text]
-        if interface_header or link_plan_fragment:
-            self.records[identity].extend([interface_header, link_plan_fragment])
 
 
 def _modules(records):
