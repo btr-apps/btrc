@@ -785,7 +785,7 @@ class BtrccFilePublication {
 		if (expected == null) { return null; }
 		var target = self.targets.get(index);
 		var current = FileSystem.inspectExact(target.path);
-		if (!current.ok() || !expected.sameVersion(current.value()) || !self.modeMatches(target.path, mode)) { return null; }
+		if (!current.ok() || !expected.sameStatusVersion(current.value()) || !self.modeMatches(target.path, mode)) { return null; }
 		return current.value();
 	}
 
@@ -1215,7 +1215,7 @@ class BtrccFilePublication {
 		for target in self.targets {
 			if (target.absent) { if (self.exists(target.path)) { throw "retired output changed during retention: " + target.path; } continue; }
 			var current = FileSystem.inspectExact(target.path);
-			if (!current.ok() || !revisions.get(revision).sameVersion(current.value())) { throw "compiler output changed during retention: " + target.path; }
+			if (!current.ok() || !revisions.get(revision).sameStatusVersion(current.value())) { throw "compiler output changed during retention: " + target.path; }
 			revision = revision + 1;
 		}
 		return true;
@@ -1245,7 +1245,7 @@ class BtrccFilePublication {
 			FileSnapshot? revision = kept.get(index);
 			if (revision != null) {
 				var current = FileSystem.inspectExact(target.path);
-				if (!current.ok() || !revision.sameVersion(current.value())) { throw "kept compiler output changed: " + target.path; }
+				if (!current.ok() || !revision.sameStatusVersion(current.value())) { throw "kept compiler output changed: " + target.path; }
 				continue;
 			}
 			if (target.absent) {
@@ -2255,6 +2255,9 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	private string directory;
 	private string moduleDirectory;
 	private string fallbackModuleDirectory = "";
+	private Map<string, string> heldUnits = {};
+	private Map<string, string> heldHeaders = {};
+	private Map<string, string> writtenRevisions = {};
 	private string compilerIdentity = "";
 	private string moduleIdentity = "";
 	private FeSourceFileReader sourceFiles;
@@ -2278,6 +2281,12 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (Platform.isWindows() || executable.isEmpty() || self.directory.isEmpty()) { return; }
 		self.compilerIdentity = sourceFiles.binaryIdentity(executable);
 		self.moduleIdentity = BtrccCompilerIdentity.resolve(executable, self.compilerIdentity, dataRoot, sourceFiles);
+	}
+
+	/// Supplies publication receipts for module outputs. Publication checks them again under its lease.
+	public void setHeldOutputs(Map<string, string> units, Map<string, string> headers) {
+		self.heldUnits = units;
+		self.heldHeaders = headers;
 	}
 
 	/// Computes the on-disk directory storing persistent module-unit cache entries.
@@ -2372,6 +2381,51 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		return content;
 	}
 
+	/* The revision binds a module to both files needed by readModuleUnitText,
+	 * including inode and status-change time. Replacing its directory or lock
+	 * also invalidates the proof. Reading any of its bytes still takes the lease. */
+	private string moduleRevision(string identity, string digest, Vector<int> size) {
+		string key = self.key(identity, true);
+		string directory = PathTools.join(self.moduleDirectory, key);
+		var token = StringBuilder();
+		token.append(key);
+		token.append(digest);
+		for name in ["", ".btrc-publications.lock", "record.txt", "unit.c"] {
+			var inspected = FileSystem.inspectExact(name.isEmpty() ? directory : PathTools.join(directory, name));
+			if (!inspected.ok() || inspected.value().kind() != (name.isEmpty() ? FILE_DIRECTORY : FILE_REGULAR)) { return ""; }
+			if (name == "unit.c") {
+				long long length = inspected.value().size();
+				if (length < 0LL || length > 536870912LL) { return ""; }
+				size.set(0, (int)length);
+			}
+			token.append(inspected.value().statusCacheToken().toHex());
+		}
+		return BtrccFastDigest.digest(token.toString());
+	}
+
+	/* Only attest files verified under their write lease. A concurrent change
+	 * during verification leaves the generation on the normal read path. */
+	private void rememberModule(string identity, string digest, Bytes record, Bytes text, ExclusiveFileLease lease) {
+		Vector<int> size = [0];
+		string before = self.moduleRevision(identity, digest, size);
+		if (before.isEmpty() || size.get(0) != text.length) { return; }
+		var stored = lease.readRegularChild("record.txt", record.length);
+		if (!stored.isRead() || stored.bytes() != record) { return; }
+		var unit = lease.readRegularChild("unit.c", text.length);
+		if (!unit.isRead() || unit.bytes() != text || BtrccFastDigest.digestBytes(unit.bytes()) != digest) { return; }
+		if (before == self.moduleRevision(identity, digest, size)) { self.writtenRevisions.put(identity, before); }
+	}
+
+	private bool canDefer(string identity, string digest, string name, Map<string, string> held, JSONValue revisions, int slot, Vector<int> remaining) {
+		if (!held.has(name) || held.get(name) != digest || !revisions.isArray()) { return false; }
+		var row = revisions.at(slot);
+		if (!row.isString() || row.asString().length != 64) { return false; }
+		Vector<int> size = [0];
+		if (self.moduleRevision(identity, digest, size) != row.asString() || size.get(0) > remaining.get(0)) { return false; }
+		remaining.set(0, remaining.get(0) - size.get(0));
+		return true;
+	}
+
 	/* Units the module-unit store already holds are not copied into the
 	 * generation: its manifest names their module-unit identities. */
 	private BtrccCompilationResult? read(string identity) {
@@ -2381,7 +2435,8 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		if (!record.isRead() || !record.bytes().isNulFreeUtf8()) { return null; }
 		var manifest = JSONValue.parse(record.bytes().toString());
 		bool hasHeaders = manifest.has("headerNames") || manifest.has("headerHashes") || manifest.has("headerKeys");
-		int expectedFields = hasHeaders ? 8 : 5;
+		bool hasRevisions = manifest.has("moduleRevisions");
+		int expectedFields = (hasHeaders ? 8 : 5) + (hasRevisions ? 1 : 0);
 		if (!manifest.isObject() || manifest.length != expectedFields || !manifest.get("schema").isInt() || manifest.get("schema").asInt() != 2 || !manifest.get("identity").isString() || manifest.get("identity").asString() != self.key(identity) || !manifest.get("hashes").isArray() || !manifest.get("units").isArray() || !manifest.get("diagnostic").isString()) { return null; }
 		if (hasHeaders && (!manifest.get("headerNames").isArray() || !manifest.get("headerHashes").isArray() || !manifest.get("headerKeys").isArray())) { return null; }
 		var hashes = manifest.get("hashes");
@@ -2420,29 +2475,6 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 				headerRefs.push(href);
 			}
 		}
-		/* Referenced units are read under their own entries' leases. */
-		for (int index = 0; index < hashes.length; index++) {
-			string reference = references.at(index).asString();
-			if (reference.isEmpty()) { continue; }
-			string? content = null;
-			if (self.open(reference, false, true)) {
-				var unitLease = self.lease;
-				if (unitLease != null) { content = self.readModuleUnitText(reference, unitLease, index, hashes.at(index).asString(), remaining); }
-			}
-			if (content == null) { return null; }
-			payloads.set(index, content);
-		}
-		for (int hi = 0; hi < headerRefs.length; hi++) {
-			string href = headerRefs.get(hi);
-			if (href.isEmpty()) { continue; }
-			string? hcontent = null;
-			if (self.open(href, false, true)) {
-				var hdrLease = self.lease;
-				if (hdrLease != null) { hcontent = self.readModuleUnitText(href, hdrLease, hashes.length + hi, headerHashes.get(hi), remaining); }
-			}
-			if (hcontent == null) { return null; }
-			headerPayloads.set(hi, hcontent);
-		}
 		string planText = payloads.get(payloads.length - 1);
 		var plan = JSONValue.parse(planText);
 		if (!plan.isObject() || !plan.get("schema").isInt()) { return null; }
@@ -2453,18 +2485,54 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		var result = BtrccCompilationResult(true, payloads.get(0), manifest.get("diagnostic").asString(), planText);
 		Vector<string>? paths = FeNativeLinkPlan.cachedUnitPaths(plan, self.unitsPrefix, count);
 		if (paths == null) { return null; }
-		/* Each unit's text was checked against its listed digest above. */
-		for (int index = 0; index < count; index++) {
-			result.units.push(payloads.get(index + 1));
-			result.unitDigests.push(hashes.at(index + 1).asString());
-			result.unitPaths.push(paths.get(index));
+		var revisions = manifest.get("moduleRevisions");
+		if (hasRevisions && (!revisions.isArray() || revisions.length != hashes.length + headerNames.length)) { return null; }
+		bool held = hasRevisions && (self.heldUnits.length > 0 || self.heldHeaders.length > 0) && self.openRoot(true) != null;
+		int deferredUnits = 0;
+		int deferredHeaders = 0;
+		for (int unit = 0; unit < count; unit++) {
+			int index = unit + 1;
+			string reference = references.at(index).asString();
+			string digest = hashes.at(index).asString();
+			string path = paths.get(unit);
+			string name = path.substring(self.unitsPrefix.length + 1, path.length - self.unitsPrefix.length - 3);
+			bool deferred = held && !reference.isEmpty() && self.canDefer(reference, digest, name, self.heldUnits, revisions, index, remaining);
+			if (deferred) { deferredUnits++; }
+			else if (!reference.isEmpty()) {
+				if (!self.open(reference, false, true)) { return null; }
+				var unitLease = self.lease;
+				if (unitLease == null) { return null; }
+				string? content = self.readModuleUnitText(reference, unitLease, index, digest, remaining);
+				if (content == null) { return null; }
+				payloads.set(index, content);
+			}
+			result.units.push(payloads.get(index));
+			result.unitPaths.push(path);
+			result.unitDigests.push(digest);
+			result.unitKeys.push(reference);
+			result.unitDeferred.push(deferred);
 		}
 		for (int hi = 0; hi < headerNames.length; hi++) {
-			result.headerNames.push(headerNames.get(hi));
+			string href = headerRefs.get(hi);
+			string hname = headerNames.get(hi);
+			string hdigest = headerHashes.get(hi);
+			bool deferred = held && !href.isEmpty() && self.canDefer(href, hdigest, hname, self.heldHeaders, revisions, hashes.length + hi, remaining);
+			if (deferred) { deferredHeaders++; }
+			else if (!href.isEmpty()) {
+				if (!self.open(href, false, true)) { return null; }
+				var hdrLease = self.lease;
+				if (hdrLease == null) { return null; }
+				string? content = self.readModuleUnitText(href, hdrLease, hashes.length + hi, hdigest, remaining);
+				if (content == null) { return null; }
+				headerPayloads.set(hi, content);
+			}
+			result.headerNames.push(hname);
 			result.headers.push(headerPayloads.get(hi));
-			result.headerDigests.push(headerHashes.get(hi));
-			result.headerKeys.push(headerRefs.get(hi));
+			result.headerDigests.push(hdigest);
+			result.headerKeys.push(href);
+			result.headerDeferred.push(deferred);
 		}
+		if (held) { BtrccPhaseTimer.note(f"held-artifacts=units:{deferredUnits},headers:{deferredHeaders}"); }
 		return result;
 	}
 
@@ -2507,6 +2575,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		manifest.set("diagnostic", JSONValue.makeString(result.diagnostic));
 		var hashes = JSONValue.makeArray();
 		var references = JSONValue.makeArray();
+		var revisions = JSONValue.makeArray();
 		/* Readers hold the same lease. A failed overwrite cannot advertise an
 		 * old manifest over a partial replacement generation. */
 		if (!lease.removeRegularChildAtomically("manifest.json").ok()) { return; }
@@ -2518,6 +2587,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			int unit = index - 1;
 			string reference = unit >= 0 && unit < result.units.length && unit < result.unitKeys.length ? result.unitKeys.get(unit) : "";
 			references.push(JSONValue.makeString(reference));
+			revisions.push(JSONValue.makeString(self.writtenRevisions.has(reference) ? self.writtenRevisions.get(reference) : ""));
 			if (!reference.isEmpty()) { continue; }
 			if (!lease.replaceRegularChildAtomically(f"part-{index}", Bytes.fromString(payload)).ok()) { return; }
 		}
@@ -2534,6 +2604,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 				hnames.push(JSONValue.makeString(result.headerNames.get(hi)));
 				hhashes.push(JSONValue.makeString(hdig));
 				hkeys.push(JSONValue.makeString(href));
+				revisions.push(JSONValue.makeString(self.writtenRevisions.has(href) ? self.writtenRevisions.get(href) : ""));
 				if (!href.isEmpty()) { continue; }
 				if (!lease.replaceRegularChildAtomically(f"header-{hi}", Bytes.fromString(htext)).ok()) { return; }
 			}
@@ -2541,6 +2612,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			manifest.set("headerHashes", hhashes);
 			manifest.set("headerKeys", hkeys);
 		}
+		if (self.writtenRevisions.length > 0) { manifest.set("moduleRevisions", revisions); }
 		if (!self.sourceFiles.validateInputs().isEmpty()) { return; }
 		lease.replaceRegularChildAtomically("manifest.json", Bytes.fromString(manifest.stringify()));
 	}
@@ -2808,7 +2880,9 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		}
 		string version = bundle ? "btrc-module-cache-entry-v2\n" : "btrc-module-cache-entry-v1\n";
 		string framed = version + self.key(identity, true) + "\n" + Strings.join(hashes, " ") + "\n" + payload.record;
-		lease.replaceRegularChildAtomically("record.txt", Bytes.fromString(framed));
+		Bytes record = Bytes.fromString(framed);
+		if (!lease.replaceRegularChildAtomically("record.txt", record).ok()) { return; }
+		if (payload.textDigest.length == 64) { self.rememberModule(identity, payload.textDigest, record, rawContents.get(1), lease); }
 	}
 
 	/// Stores a module-unit `payload` under `identity`.
@@ -2979,6 +3053,7 @@ class BtrccDriver {
 				BtrccPhaseTimer.note(f"held-outputs=units:{options.heldUnitOutputs.length},headers:{options.heldHeaderOutputs.length}");
 			}
 			var artifacts = BtrccArtifactCache(runtimePaths.executablePath(), self.sourceFiles, options.unitsPrefix, artifactDigests, dataPaths.root, sourcePath);
+			artifacts.setHeldOutputs(options.heldUnitOutputs, options.heldHeaderOutputs);
 			var directives = artifacts.directiveCache();
 			if (options.stdlibArchiveGiven) {
 				string fallbackCache = PathTools.join(options.stdlibArchive, "cache");

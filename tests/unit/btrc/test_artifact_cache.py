@@ -376,6 +376,11 @@ def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(ar
     before = receipt.stat()
     warm = build.compile(hit=True, extra=flags)
     assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in warm.stderr
+    manifest = json.loads(next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json")).read_text())
+    referenced_units = sum(bool(key) for key in manifest["units"])
+    referenced_headers = sum(bool(key) for key in manifest["headerKeys"])
+    assert referenced_units and referenced_headers
+    assert f"held-artifacts=units:{referenced_units},headers:{referenced_headers}" in warm.stderr
     after = receipt.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
@@ -387,12 +392,51 @@ def test_module_receipt_reuses_unchanged_outputs_and_repairs_same_size_header(ar
     repaired = build.compile(hit=True, extra=flags)
     assert f"held-outputs=units:{len(units)},headers:{len(headers) - 1}" in repaired.stderr
     assert header.read_bytes() == original
+    assert f"held-artifacts=units:{referenced_units},headers:{referenced_headers - 1}" in repaired.stderr
+
+    unit = next(Path(path) for path, key in zip(units, manifest["units"][1:-1], strict=True) if key)
+    expected = unit.read_bytes()
+    metadata = unit.stat()
+    replacement = unit.with_suffix(".replacement")
+    replacement.write_bytes(b"!" * len(expected))
+    os.utime(replacement, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    replacement.replace(unit)
+    replaced = build.compile(hit=True, extra=flags)
+    assert f"held-artifacts=units:{referenced_units - 1},headers:{referenced_headers}" in replaced.stderr
+    assert unit.read_bytes() == expected
 
     helper = build.root / "Helper.btrc"
     helper.write_text(helper.read_text().replace("extra() { return 1;", "extra() { return 2;"))
     edit = build.compile(hit=False, extra=flags)
     assert f"held-outputs=units:{len(units)},headers:{len(headers)}" in edit.stderr
     assert header.read_bytes() == original
+
+
+@pytest.mark.parametrize("damage", ["corrupt-header", "missing-unit"])
+def test_held_output_does_not_mask_damaged_module_storage(artifact_build, damage):
+    build = artifact_build
+    flags = ("--module-units", "--strict-imports", "--jobs", "1")
+    build.compile(hit=False, extra=flags)
+    manifest = json.loads(next(build.cache.glob("selfhost-artifacts-v1/*/manifest.json")).read_text())
+    expected = {path: path.read_bytes() for path in [*build.output_files(), *build.root.glob("*.h")]}
+    if damage == "corrupt-header":
+        pairs = zip(manifest["headerHashes"], manifest["headerKeys"], strict=True)
+    else:
+        pairs = zip(manifest["hashes"], manifest["units"], strict=True)
+    digest = next(value for value, key in pairs if key)
+    stored = next(
+        path
+        for path in build.cache.glob("modules-v1/*/unit.c")
+        if hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    )
+    if damage == "corrupt-header":
+        metadata = stored.stat()
+        stored.write_bytes(b"!" * metadata.st_size)
+        os.utime(stored, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    else:
+        stored.unlink()
+    build.compile(hit=False, extra=flags)
+    assert {path: path.read_bytes() for path in expected} == expected
 
 
 @pytest.mark.parametrize("damage", ["content", "missing", "mode"])
