@@ -236,7 +236,9 @@ class StdlibSeed:
                         source.write_text(program + roots)
                     for flags in ((), ("--batch-runtime",)):
                         cls.compile_seed(out, source, destination, owners, flags)
-                source.write_text("".join(f"import Library.{name};\n" for name in INTERFACE_ROOTS))
+                # Effect checks may need a portable owner's real bodies. Give
+                # those clients full syntax alongside the checked unit.
+                source.write_text("".join(f"import Library.{name};\n" for name in INTERFACE_ROOTS) + program)
                 cls.compile_seed(out, source, destination, {}, (), interfaces_only=True)
                 seed = home / "prebuilt"
                 seed.mkdir()

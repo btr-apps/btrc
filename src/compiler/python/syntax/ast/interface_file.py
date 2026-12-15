@@ -27,7 +27,7 @@ class InterfaceFile:
     @staticmethod
     def write(
         declarations: Iterable[Any],
-        callable_body: Callable[[Any], str],
+        callable_body: Callable[[Any], str] | None,
         *,
         line_map: Callable[[int], int] | None = None,
         modular_bodies: bool = False,

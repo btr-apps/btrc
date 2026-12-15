@@ -1173,9 +1173,9 @@ class ModularGroupScan {
 	}
 }
 
-/// Reuses ordinary stdlib groups across unrelated applications. The
-/// receipt binds the dependency interfaces and summaries. The unit compiler
-/// checks the exact C, headers, effects and link fragment before reuse.
+/// Reuses stdlib owners and complete package syntax across applications.
+/// Only stdlib owners can omit bodies. Their receipts bind dependency
+/// interfaces and summaries. A syntax hit still runs every semantic check.
 class PrebuiltStdlib {
 	public ModularGroupScan scan;
 	public Map<string, ModularGroupRecord> records = {};
@@ -1192,6 +1192,9 @@ class PrebuiltStdlib {
 	private Map<string, bool> candidates = {};
 	private Map<string, bool> eligible = {};
 	public Map<string, Vector<Node>> completeInterfaces = {};
+	public int packageHits = 0;
+	private Map<string, string> packageKeys = {};
+	private IBtrccArtifactCache? interfaceStore = null;
 	private Map<string, Bytes> pendingInterfaces = {};
 	private string context = "";
 	private Map<string, Vector<Node>> declarations = {};
@@ -1224,6 +1227,27 @@ class PrebuiltStdlib {
 
 	private class string interfaceKind() { return "stdlib-complete-interface-v1"; }
 
+	private class string packageKind() { return "package-complete-interface-v1"; }
+
+	/// Index exported modules and their private imports for reuse across entry points.
+	public void indexPackages(FeResolvedSource resolved, Map<string, bool> exports, string context) {
+		if (exports.length == 0) { return; }
+		string root = self.scan.groups.groupOfIdentity(FeSourcePathPolicy().identity(resolved.rootSourcePath));
+		for group in self.scan.topoOrder {
+			if (group == root || self.stdlib.has(group)) { continue; }
+			bool exported = false;
+			for path in self.scan.filesByGroup.get(group) {
+				if (exports.has(path)) { exported = true; break; }
+			}
+			if (!exported) { continue; }
+			for dep in self.scan.reached.get(group) {
+				if (dep == root || self.stdlib.has(dep) || self.scan.nativeDigests.has(dep) || self.packageKeys.has(dep)) { continue; }
+				string stamp = self.scan.sourceDigests.get(dep) + self.scan.importEdgeDigests.get(dep);
+				self.packageKeys.put(dep, ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.packageKind() + ":" + context, dep, stamp));
+			}
+		}
+	}
+
 	/* Only the stdlib's own roots can govern declarations in a closed
 	 * stdlib receipt. The application generation and analyzer always use
 	 * the complete package map. Keep that context on any overlap. */
@@ -1239,10 +1263,11 @@ class PrebuiltStdlib {
 		return false;
 	}
 
-	/* BTRI holds every node of these declarations, including template bodies. */
-	private class bool complete(Vector<Node> decls) {
+	/* Accept source declarations whose BTRI contains every node. */
+	private class bool complete(Vector<Node> decls, bool fullBodies = false) {
 		for decl in decls {
 			if (decl.kind == NK_INTERFACE_DECL || decl.kind == NK_ENUM_DECL || decl.kind == NK_STRUCT_DECL || decl.kind == NK_VAR_DECL_STMT) { continue; }
+			if (fullBodies && (decl.kind == NK_FUNCTION_DECL || decl.kind == NK_CLASS_DECL)) { continue; }
 			if (decl.kind == NK_FUNCTION_DECL) {
 				if (decl.gpu == null && decl.dspMode.isEmpty()) { return false; }
 			} else if (decl.kind == NK_CLASS_DECL) {
@@ -1370,16 +1395,28 @@ class PrebuiltStdlib {
 	public bool select(Vector<Node> decls, FeResolvedSource resolved, HostedAbiRepository hostedAbi) {
 		Map<string, Map<string, bool>> templates = {};
 		for decl in decls {
-			if (!hostedAbi.compilerStdlibNode(decl)) { continue; }
 			FeLine? line = resolved.userLineForCombined(decl.line);
 			if (line == null || !self.scan.groupOfFile.has(line.sourceFile)) { continue; }
 			string group = self.scan.groupOfFile.get(line.sourceFile);
+			if (!hostedAbi.compilerStdlibNode(decl) && !self.packageKeys.has(group)) { continue; }
 			if (!self.byGroup.has(group)) { Vector<Node> empty = []; self.byGroup.put(group, empty); }
 			self.byGroup.get(group).push(decl);
 		}
+		int remaining = ModuleUnitInterfaces.maxSnapshotBytes();
 		for group in self.scan.topoOrder {
-			if (!self.candidates.has(group) || !self.byGroup.has(group)) { continue; }
+			if (!self.byGroup.has(group)) { continue; }
 			Vector<Node> own = self.byGroup.get(group);
+			if (self.packageKeys.has(group)) {
+				if (remaining > 0 && !self.completeInterfaces.has(group) && resolved.qualifiedNames.isEmpty() && PrebuiltStdlib.complete(own, true)) {
+					Bytes data = InterfaceFile.write(own, null, self.scan.lineNumbers);
+					if (data.length <= remaining) {
+						self.pendingInterfaces.put(group, data);
+						remaining = remaining - data.length;
+					}
+				}
+				continue;
+			}
+			if (!self.candidates.has(group)) { continue; }
 			if (!self.context.isEmpty() && resolved.qualifiedNames.isEmpty() && !self.completeInterfaces.has(group) && PrebuiltStdlib.complete(own)) {
 				/* Preserve syntax before analysis rewrites templates in place. */
 				self.pendingInterfaces.put(group, InterfaceFile.write(own, ModuleUnitInterfaceSummary(), self.scan.lineNumbers, true));
@@ -1455,21 +1492,33 @@ class PrebuiltStdlib {
 
 	/* Complete interfaces supply syntax only. Dependencies are checked
 	 * against this application's actual visibility and generic demand. */
-	private string interfaceKey(string group) { return ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.interfaceKind() + ":" + self.context, group, self.scan.sourceDigests.get(group)); }
+	private string interfaceKey(string group) {
+		if (self.packageKeys.has(group)) { return self.packageKeys.get(group); }
+		return ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.interfaceKind() + ":" + self.context, group, self.scan.sourceDigests.get(group));
+	}
 
 	private bool loadInterface(IBtrccArtifactCache store, string group) {
-		string digest = ModuleUnitInterfaces.cachedInput(store, self.interfaceKey(group), PrebuiltStdlib.interfaceKind());
+		string kind = self.packageKeys.has(group) ? PrebuiltStdlib.packageKind() : PrebuiltStdlib.interfaceKind();
+		string digest = ModuleUnitInterfaces.cachedInput(store, self.interfaceKey(group), kind);
 		if (digest.isEmpty()) { return false; }
 		Bytes data = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btriKind(), "group:" + group, digest, ModuleUnitInterfaces.maxSnapshotBytes());
 		Map<Node, string> markers = {};
 		Vector<Node> decls = InterfaceIndex(data, self.scan.lineNumbers.merged(group)).decodeAll(markers);
-		if (markers.length > 0 || !PrebuiltStdlib.complete(decls)) { return false; }
+		if (markers.length > 0 || !PrebuiltStdlib.complete(decls, true)) { return false; }
 		self.completeInterfaces.put(group, decls);
+		if (self.packageKeys.has(group)) { self.packageHits++; }
 		return true;
 	}
 
+	private bool tryInterface(string group) {
+		var store = self.interfaceStore;
+		if (store == null) { return false; }
+		bool loaded = false;
+		try { loaded = self.loadInterface(store, group); } catch (string ignored) {}
+		return loaded;
+	}
+
 	private void loadGroup(IBtrccArtifactCache store, string group) {
-		if (self.loadInterface(store, group)) { return; }
 		if (!self.inputs.has(group)) { return; }
 		string receipt = self.inputs.get(group);
 		var payload = store.loadModuleUnit(receipt);
@@ -1523,6 +1572,7 @@ class PrebuiltStdlib {
 
 	public void prepare(IBtrccArtifactCache store, string context, bool reuse, Map<string, bool>? retryGroups = null) {
 		self.context = context;
+		self.interfaceStore = store;
 		for group in self.scan.topoOrder {
 			/* Bind the conditioned source graph before opening the receipt.
 			 * Verify semantic facts separately once analysis finishes. */
@@ -1541,8 +1591,12 @@ class PrebuiltStdlib {
 				}
 				if (valid) { self.inputs.put(group, ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.kind() + ":" + context, group, stamp.toString())); }
 			}
-			if (!self.candidates.has(group) || (!reuse && (retryGroups == null || !retryGroups.has(group)))) { continue; }
-			try { self.loadGroup(store, group); } catch (string ignored) { continue; }
+			if (!reuse && (retryGroups == null || !retryGroups.has(group))) { continue; }
+			if (self.candidates.has(group)) {
+				try { self.loadGroup(store, group); } catch (string ignored) {}
+			}
+			/* Prefer the checked owner when a full copy of the syntax also exists. */
+			if (!self.records.has(group) && (self.candidates.has(group) || self.packageKeys.has(group))) { self.tryInterface(group); }
 		}
 	}
 
@@ -1579,10 +1633,14 @@ class PrebuiltStdlib {
 		}
 		for group in self.declarations.keys() {
 			if (required.has(group)) {
-				ModularParseOutcome outcome = compiler.parseSingleGroup(group, resolved, self.scan);
-				Node? parsed = outcome.program;
-				if (parsed == null) { return false; }
-				for decl in parsed.declarations() { program.declarationsMut().push(decl); }
+				if (self.tryInterface(group)) {
+					for decl in self.completeInterfaces.get(group) { program.declarationsMut().push(decl); }
+				} else {
+					ModularParseOutcome outcome = compiler.parseSingleGroup(group, resolved, self.scan);
+					Node? parsed = outcome.program;
+					if (parsed == null) { return false; }
+					for decl in parsed.declarations() { program.declarationsMut().push(decl); }
+				}
 				self.shards.remove(group);
 				self.records.remove(group);
 				continue;
@@ -1599,7 +1657,8 @@ class PrebuiltStdlib {
 	private void publishInterface(IBtrccArtifactCache store, string group, Bytes data) {
 		string input = self.interfaceKey(group);
 		string payload = ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btriKind(), "group:" + group, data);
-		store.storeModuleUnit(input, BtrccModuleUnitPayload(PrebuiltStdlib.interfaceKind(), ModuleUnitInterfaces.inputReceipt(input, payload)));
+		string kind = self.packageKeys.has(group) ? PrebuiltStdlib.packageKind() : PrebuiltStdlib.interfaceKind();
+		store.storeModuleUnit(input, BtrccModuleUnitPayload(kind, ModuleUnitInterfaces.inputReceipt(input, payload)));
 	}
 
 	/// Publishes only complete syntax. Consumers still check visibility, native bindings and all bodies.
@@ -1623,9 +1682,10 @@ class PrebuiltStdlib {
 			var parsed = compiler.parseSingleGroup(group, resolved, self.scan);
 			Node? program = parsed.program;
 			if (program == null) { throw parsed.diagnostic; }
-			if (!PrebuiltStdlib.complete(program.declarations())) { continue; }
+			if (!PrebuiltStdlib.complete(program.declarations(), true)) { continue; }
 			hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, resolved.rootSourcePath, directory);
-			Bytes data = InterfaceFile.write(program.declarations(), ModuleUnitInterfaceSummary(), self.scan.lineNumbers, true);
+			Bytes data = InterfaceFile.write(program.declarations(), null, self.scan.lineNumbers);
+			if (data.length > ModuleUnitInterfaces.maxSnapshotBytes()) { continue; }
 			for context in contexts {
 				self.context = context;
 				self.publishInterface(store, group, data);

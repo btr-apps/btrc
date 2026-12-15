@@ -52,8 +52,8 @@ class InterfaceFileEntry {
 class InterfaceFile {
 	class int version() { return 1; }
 
-	/// The interface file of `declarations`, with bodies summarized by `summary`.
-	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary summary, IAstLineMap? lines = null, bool modularBodies = false) {
+	/// Writes complete syntax when `summary` is null, otherwise summarizes callable bodies.
+	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary? summary, IAstLineMap? lines = null, bool modularBodies = false) {
 		AstBinaryWriter writer = AstBinaryWriter(summary, lines, modularBodies);
 		Vector<InterfaceFileEntry> entries = [];
 		Map<string, int> ordinals = {};

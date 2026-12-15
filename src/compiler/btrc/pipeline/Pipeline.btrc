@@ -1178,6 +1178,7 @@ class CompilerPipeline {
 				if (dspRoots.length > 0 && !prebuilt.coveredByDspRoot(dspRoots)) {
 					seedContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), {}, "", requireReachability);
 				}
+				prebuilt.indexPackages(resolved, packages.exportedModuleFiles(), modularContext);
 				prebuilt.prepare(store, seedContext, allowPrebuilt, retryGroups);
 			}
 		}
@@ -1439,7 +1440,11 @@ class CompilerPipeline {
 					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces, prebuilt);
 				}
 				if (prebuilt != null && reusedStdlib) { BtrccPhaseTimer.note(f"prebuilt-stdlib={prebuilt.records.length}"); }
-				if (prebuilt != null && prebuilt.completeInterfaces.length > 0) { BtrccPhaseTimer.note(f"prebuilt-stdlib-interfaces={prebuilt.completeInterfaces.length}"); }
+				if (prebuilt != null && prebuilt.completeInterfaces.length > 0) {
+					int stdlibHits = prebuilt.completeInterfaces.length - prebuilt.packageHits;
+					if (stdlibHits > 0) { BtrccPhaseTimer.note(f"prebuilt-stdlib-interfaces={stdlibHits}"); }
+					if (prebuilt.packageHits > 0) { BtrccPhaseTimer.note(f"prebuilt-package-interfaces={prebuilt.packageHits}"); }
+				}
 				BtrccPhaseTimer.print();
 				return moduleResult;
 			}

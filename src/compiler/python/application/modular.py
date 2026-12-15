@@ -1095,15 +1095,15 @@ class ModularGroupScan:
 
 
 class PrebuiltStdlib:
-    """Reuse ordinary stdlib groups across unrelated module builds.
+    """Reuse stdlib owners and complete package syntax across module builds.
 
-    Each receipt holds a group record and the names its bodies reference.
-    Its dependency key binds interfaces and summaries transitively.
-    The module store still checks the exact lowering key, headers and effects.
+    Only stdlib owners can omit bodies. Their dependency keys bind interfaces
+    and summaries transitively. A syntax hit still runs every semantic check.
     """
 
     KIND = "stdlib-prebuilt-v3"
     INTERFACE_KIND = "stdlib-complete-interface-v1"
+    PACKAGE_KIND = "package-complete-interface-v1"
 
     def __init__(self, source: ResolvedSource, frontend: FrontendStage, *, require_reachability: bool = False):
         self.scan = scan = ModularGroupScan(source)
@@ -1124,6 +1124,10 @@ class PrebuiltStdlib:
         self.records: dict[str, ModularGroupRecord] = {}
         self.shards: dict[str, int] = {}
         self.interfaces: dict[str, list[Any]] = {}
+        self.package_keys: dict[str, str] = {}
+        self.package_hits = 0
+        self._store: ModuleUnitStore | None = None
+        self._input_path: str | None = None
         self.pending_interfaces: dict[str, bytes] = {}
         self._context = ""
         self._bodies: dict[str, tuple[list[Any], dict[int, str], Sequence[CallableSummary]]] = {}
@@ -1142,10 +1146,12 @@ class PrebuiltStdlib:
         return False
 
     @staticmethod
-    def _complete(decls: Sequence[Any]) -> bool:
-        """True when BTRI holds every node, including the bodies of templates."""
+    def _complete(decls: Sequence[Any], *, full_bodies: bool = False) -> bool:
+        """Accept source declarations whose BTRI contains every node."""
         for decl in decls:
             if isinstance(decl, (InterfaceDecl, EnumDecl, StructDecl, ast.VarDeclStmt)):
+                continue
+            if full_bodies and isinstance(decl, (FunctionDecl, ClassDecl)):
                 continue
             if isinstance(decl, FunctionDecl):
                 if decl.gpu is None and not decl.dsp_mode:
@@ -1381,13 +1387,29 @@ class PrebuiltStdlib:
         by_group = self._by_group
         for decl in declarations:
             origin = getattr(decl, "source_file", None)
-            if isinstance(origin, CompilerStdlibSource):
-                by_group.setdefault(self.scan.groups.group_of(origin), []).append(decl)
+            group = self.scan.groups.group_of(origin)
+            if isinstance(origin, CompilerStdlibSource) or group in self.package_keys:
+                by_group.setdefault(group, []).append(decl)
         templates: dict[str, set[str]] = {}
+        remaining = ProgramInterface.MAX_SNAPSHOT_BYTES
         for group in self.scan.topo_order:
+            if group not in by_group:
+                continue
+            own = by_group[group]
+            if group in self.package_keys:
+                if (
+                    remaining
+                    and group not in self.interfaces
+                    and group in prepared
+                    and self._complete(own, full_bodies=True)
+                ):
+                    data = InterfaceFile.write(own, None, line_map=self.scan.line_numbers.relative)
+                    if len(data) <= remaining:
+                        self.pending_interfaces[group] = data
+                        remaining -= len(data)
+                continue
             if group not in self.candidates:
                 continue
-            own = by_group.get(group, ())
             if group not in self.interfaces and group in prepared and self._complete(own):
                 self.pending_interfaces[group] = prepared[group].btri
             if self._require_reachability or not self.scan.reached[group] <= self.stdlib or not self._owns_bodies(own):
@@ -1446,15 +1468,39 @@ class PrebuiltStdlib:
         self.retry_groups = frozenset(self.interfaces) | (frozenset(self.records) - stale)
         return False
 
+    def index_packages(self, source: ResolvedSource, context: str) -> None:
+        """Cache exported modules and their private imports across entry points."""
+        if not source.exported_package_files:
+            return
+        scan = self.scan
+        root = scan.groups.group_of(source.root_source_path)
+        for group in scan.topo_order:
+            if group == root or group in self.stdlib:
+                continue
+            if not any(path in source.exported_package_files for path in scan.files_by_group[group]):
+                continue
+            for dep in scan.reached[group]:
+                if dep == root or dep in self.stdlib or dep in scan.native_digests or dep in self.package_keys:
+                    continue
+                self.package_keys[dep] = ProgramInterface.cache_key(
+                    self.PACKAGE_KIND + ":" + context, dep, scan.source_digests[dep] + scan.import_edge_digests[dep]
+                )
+
     def _interface_key(self, group: str) -> str:
         # A complete, pre-analysis interface is syntax only. The importing
         # program still runs visibility, specialization, analysis and lowering.
+        if group in self.package_keys:
+            return self.package_keys[group]
         return ProgramInterface.cache_key(
             self.INTERFACE_KIND + ":" + self._context, group, self.scan.source_digests[group]
         )
 
-    def _load_interface(self, store: ModuleUnitStore, group: str, input_path: str | None) -> bool:
-        digest = ProgramInterface.cached_input(store, self._interface_key(group), self.INTERFACE_KIND, input_path)
+    def _load_interface(self, group: str) -> bool:
+        store, input_path = self._store, self._input_path
+        if store is None:
+            return False
+        kind = self.PACKAGE_KIND if group in self.package_keys else self.INTERFACE_KIND
+        digest = ProgramInterface.cached_input(store, self._interface_key(group), kind, input_path)
         if not digest:
             return False
         data = ProgramInterface.load_binary(
@@ -1467,9 +1513,11 @@ class PrebuiltStdlib:
         )
         markers: dict[int, str] = {}
         decls = InterfaceIndex(data, line_map=self.scan.line_numbers.merged(group)).decode_all(markers)
-        if markers or not self._complete(decls):
+        if markers or not self._complete(decls, full_bodies=True):
             return False
         self.interfaces[group] = decls
+        if group in self.package_keys:
+            self.package_hits += 1
         return True
 
     def prepare(
@@ -1482,6 +1530,7 @@ class PrebuiltStdlib:
     ) -> None:
         """Compute publication keys even on a source retry that replaces a stale record."""
         self._context = context
+        self._store, self._input_path = store, input_path
         scan = self.scan
         for group in scan.topo_order:
             # Bind the entire conditioned source graph before opening a body
@@ -1498,11 +1547,6 @@ class PrebuiltStdlib:
                         + "".join(self._inputs[dep] for dep in deps),
                     )
             if group not in self.candidates or (not reuse and group not in retry_groups):
-                continue
-            try:
-                if self._load_interface(store, group, input_path):
-                    continue
-            except ValueError, OSError, RecursionError, OverflowError:
                 continue
             receipt = self._inputs.get(group)
             if not receipt:
@@ -1570,6 +1614,19 @@ class PrebuiltStdlib:
             self._analysis_keys[group] = key
             self._mentions[group] = tuple(mentions)
             self._bodies[group] = (decls, markers, summaries)
+        # Prefer a checked owner to its full syntax. Load the latter only
+        # on a miss or if this application's effects need the real bodies.
+        for group in scan.topo_order:
+            if group in self.records or (not reuse and group not in retry_groups):
+                continue
+            if group in self.candidates or group in self.package_keys:
+                self._try_interface(group)
+
+    def _try_interface(self, group: str) -> bool:
+        try:
+            return self._load_interface(group)
+        except ValueError, OSError, RecursionError, OverflowError:
+            return False
 
     def restore(self, program: Program, source: ResolvedSource, filename: str) -> None:
         """Give effect checks real bodies only in the groups they can inspect."""
@@ -1591,8 +1648,11 @@ class PrebuiltStdlib:
                     required.update(self.scan.reached[owner])
         for group, (decls, markers, summaries) in self._bodies.items():
             if group in required:
-                parsed = ModularCompiler._parse_single_group(group, source, self.scan, filename)
-                program.declarations.extend(parsed.declarations)
+                if self._try_interface(group):
+                    program.declarations.extend(self.interfaces[group])
+                else:
+                    parsed = ModularCompiler._parse_single_group(group, source, self.scan, filename)
+                    program.declarations.extend(parsed.declarations)
                 del self.records[group]
                 del self.shards[group]
                 continue
@@ -1635,9 +1695,8 @@ class PrebuiltStdlib:
                 self.pending_interfaces[record.group],
                 input_path,
             )
-            store.store_module_unit(
-                receipt, self.INTERFACE_KIND, ProgramInterface.input_receipt(receipt, digest), input_path
-            )
+            kind = self.PACKAGE_KIND if record.group in self.package_keys else self.INTERFACE_KIND
+            store.store_module_unit(receipt, kind, ProgramInterface.input_receipt(receipt, digest), input_path)
             return
         if record.group not in self.eligible or record.group in self.records or record.group not in self._inputs:
             return

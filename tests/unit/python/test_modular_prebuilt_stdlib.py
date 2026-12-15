@@ -21,6 +21,7 @@ from tests.harness.native import NativeBindingPackage
 from tests.unit.python import test_modular_headers
 from tests.unit.python.test_auxiliary_executables import compiler_environment
 from tests.unit.python.test_modular_headers import _run_compile
+from tests.unit.python.test_package_ownership import _export_project
 
 
 def _write_app(root: Path, scalar: str) -> Path:
@@ -36,6 +37,43 @@ def _write_app(root: Path, scalar: str) -> Path:
         "}\n"
     )
     return entry
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_package_interfaces_recheck_private_imports_and_defaults(
+    frontend: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    entry, package = _export_project(tmp_path)
+    private = package / "src/Internal.btrc"
+    private.write_text("int hiddenValue(int value = 42) { return value; }\n")
+
+    def build(name, cache="shared", *, forbidden=False):
+        app = entry.with_name(f"{name}.btrc")
+        call = "hiddenValue" if forbidden else "publicValue"
+        app.write_text(f"import widgets.GUI;\nint main() {{ return {call}() - 42; }}\n")
+        proc, units, headers, primary = _run_compile(
+            frontend, request, app.parent, app.name, tmp_path / f"{name}-{cache}", tmp_path / cache, ["--no-stdlib"]
+        )
+        if forbidden:
+            assert proc.returncode != 0 and "does not import it" in proc.stderr, proc.stderr
+        else:
+            assert proc.returncode == 0, proc.stderr
+        return proc.stderr, (units, headers, primary)
+
+    build("First")
+    log, reused = build("Second")
+    assert "prebuilt-package-interfaces=2" in log, log
+    assert reused == build("Second", "fresh")[1]
+    build("PrivateAccess", forbidden=True)
+
+    # The exported caller still has the same syntax. Its omitted argument
+    # must be resolved again against the private function's changed default.
+    private.write_text("int hiddenValue(int value = 43) { return value; }\n")
+    log, edited = build("Third")
+    assert "prebuilt-package-interfaces=1" in log, log
+    assert edited == build("Third", "clean")[1]
+    gui = next(name for name in reused[0] if name.startswith("program.unit-GUI-"))
+    assert edited[0][gui] != reused[0][gui]
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

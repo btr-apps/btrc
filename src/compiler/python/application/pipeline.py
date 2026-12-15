@@ -1358,6 +1358,7 @@ class CompilationPipeline:
                         (),
                         require_reachability=require_reachability,
                     )
+                prebuilt.index_packages(source, modular_context)
                 prebuilt.prepare(module_store, seed_context, input_path, allow_prebuilt, retry_groups)
                 prebuilt_time = time.perf_counter() - started
 
@@ -1575,7 +1576,11 @@ class CompilationPipeline:
             if profile is not None and prebuilt and prebuilt.records:
                 profile[f"prebuilt-stdlib={len(prebuilt.records)}"] = prebuilt_time
             if profile is not None and prebuilt and prebuilt.interfaces:
-                profile[f"prebuilt-stdlib-interfaces={len(prebuilt.interfaces)}"] = prebuilt_time
+                stdlib_hits = len(prebuilt.interfaces) - prebuilt.package_hits
+                if stdlib_hits:
+                    profile[f"prebuilt-stdlib-interfaces={stdlib_hits}"] = prebuilt_time
+                if prebuilt.package_hits:
+                    profile[f"prebuilt-package-interfaces={prebuilt.package_hits}"] = prebuilt_time
             summary_files = {}
             if summaries is not None:
                 groups = source.graph.compilation_groups(source.root_source_path)

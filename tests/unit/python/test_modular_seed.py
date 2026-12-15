@@ -200,16 +200,25 @@ int main() {
 
 
 @pytest.mark.skipif(os.name != "posix", reason="module publication requires private directories")
-def test_installed_interfaces_match_a_native_client(immutable_btrcc: Path, tmp_path: Path):
-    """The SDK needs no header reader. The consumer still imports the actual bindings."""
-    NativeBindingPackage.require_reader()
+@pytest.mark.parametrize("owner", ["IRecycledRows", "Float"])
+def test_installed_interfaces_match_a_native_client(immutable_btrcc: Path, tmp_path: Path, owner: str):
+    """Check both native consumers and ordinary classes with full method bodies."""
     out, home, binary = _sdk(tmp_path, immutable_btrcc)
     entry = tmp_path / "Main.btrc"
-    entry.write_text(
-        "import Library.UI.Native.IRecycledRows;\n"
-        "int rows(IRecycledRows source) { return source.count(); }\n"
-        "int main() { return 0; }\n"
-    )
+    if owner == "IRecycledRows":
+        NativeBindingPackage.require_reader()
+        imports = "".join(f"import Library.{name};\n" for name in stdlib_seed.INTERFACE_ROOTS)
+        entry.write_text(
+            "import Library.UI.Native.IRecycledRows;\n"
+            "int rows(IRecycledRows source) { return source.count(); }\n"
+            "int main() { return 0; }\n"
+        )
+    else:
+        imports = "import Library.Core.Math.Float;\n"
+        entry.write_text(
+            f"{imports}@nothrow int checked() {{ return 1; }}\n"
+            "int main() { return (int)Float.fromHalf(15360) - checked(); }\n"
+        )
 
     def build(name: str):
         work = tmp_path / name
@@ -232,10 +241,9 @@ def test_installed_interfaces_match_a_native_client(immutable_btrcc: Path, tmp_p
     prepared = tmp_path / "prepared"
     prepared.mkdir()
     source = out / "Imports.btrc"
-    imports = "".join(f"import Library.{name};\n" for name in stdlib_seed.INTERFACE_ROOTS)
     source.write_text(imports + "interface AppOnly { int value(); }\n")
     stdlib_seed.compile_seed(out, source, prepared, {}, (), interfaces_only=True)
-    # Offer exactly one owner. A hit on a prelude interface would mask a missing UI export.
+    # Offer exactly one owner. A prelude hit could mask a missing export.
     seed = home / "prebuilt/modules-v1"
     seed.mkdir(parents=True)
     digest = None
@@ -248,7 +256,11 @@ def test_installed_interfaces_match_a_native_client(immutable_btrcc: Path, tmp_p
         assert not markers
         names = {getattr(decl, "name", "") for decl in declarations}
         assert "AppOnly" not in names
-        if "IRecycledRows" in names:
+        if owner in names:
+            if owner == "Float":
+                cls = next(decl for decl in declarations if getattr(decl, "name", "") == owner)
+                method = next(member for member in cls.members if member.name == "fromHalf")
+                assert method.body.statements
             digest = hashlib.sha256(data).hexdigest()
             shutil.copytree(record.parent, seed / record.parent.name)
     assert digest
