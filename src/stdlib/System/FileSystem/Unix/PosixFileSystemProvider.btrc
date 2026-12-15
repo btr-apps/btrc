@@ -619,18 +619,18 @@ class FileSystemHostProvider {
 			int code = errno;
 			return FileExtentResult.Err(FileSystemHostProvider.errorFromNative("read file position", path, code));
 		}
-		off_t found = lseek(descriptor, (off_t)offset, hole ? (int)SEEK_HOLE : (int)SEEK_DATA);
-		if (found < (off_t)0) {
-			int code = errno;
+		long long found = btrcHeldSeek(descriptor, offset, hole ? 1 : 0);
+		if (found < 0LL) {
+			int code = (int)(-found);
 			if (code == ENXIO) { return FileExtentResult.Err(FileSystemError(FS_NOT_FOUND, "seek extent", path, code, "no matching extent")); }
 			if (code == EINVAL) { return FileExtentResult.Err(FileSystemError.unsupported("seek extent", path)); }
 			return FileExtentResult.Err(FileSystemHostProvider.errorFromNative("seek extent", path, code));
 		}
-		if (found != saved && lseek(descriptor, saved, SEEK_SET) < (off_t)0) {
+		if (found != (long long)saved && lseek(descriptor, saved, SEEK_SET) < (off_t)0) {
 			int code = errno;
 			return FileExtentResult.Err(FileSystemHostProvider.errorFromNative("restore file position", path, code));
 		}
-		return FileExtentResult.Ok((long long)found);
+		return FileExtentResult.Ok(found);
 	}
 
 	class FileSystemError? punchHole(int descriptor, string path, long long offset, long long length) {
