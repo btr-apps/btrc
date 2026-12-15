@@ -247,8 +247,14 @@ struct StreamingVocalTunerState {
 	int medPos;
 	/// Valid sample count in `medMidi`.
 	int medCount;
+	/// Per-hop coefficient for the 60 ms note center.
+	float centerAlpha;
+	/// Per-hop coefficient for the 10 Hz vibrato low-pass.
+	float vibratoAlpha;
 	/// Slow note-center MIDI tracker (`tau ~ 60 ms`) for vibrato separation.
 	float centerMidi;
+	/// Pitch motion in semitones between the note center and the vibrato cutoff.
+	float vibratoSt;
 	/// Currently locked integer scale MIDI note for Schmitt-trigger hysteresis.
 	int lockedScaleMidi;
 	/// Active scale mask when `lockedScaleMidi` was chosen.
@@ -440,9 +446,12 @@ class StreamingVocalTuners {
 		st->hopMask = hop - 1;
 		st->latencySamples = lat;
 		st->lookaheadSamples = lat - hop;
+		float sr = (float)sampleRate;
+		float hopSec = (float)hop / sr;
+		st->centerAlpha = 1.0f - expf(-hopSec / 0.060f);
+		st->vibratoAlpha = 1.0f - expf(-6.283185307179586f * 10.0f * hopSec);
 
 		// Precompute 2nd-order Butterworth 2.5 kHz low-pass biquad coefficients.
-		float sr = (float)sampleRate;
 		float fcLp = 2500.0f;
 		if (fcLp > 0.40f * sr) { fcLp = 0.40f * sr; }
 		float kLp = tanf(3.141592653589793f * fcLp / sr);
@@ -787,6 +796,7 @@ class StreamingVocalTuners {
 		st->medPos = 0;
 		st->medCount = 0;
 		st->centerMidi = 0.0f;
+		st->vibratoSt = 0.0f;
 		st->lockedScaleMidi = -1;
 		st->lockedScaleMask = st->params.scaleMask;
 		st->smoothedShiftSt = 0.0f;
@@ -863,6 +873,11 @@ class StreamingVocalTuners {
 		if (st == null) { return; }
 		int mode = params.mode;
 		if (mode < 0 || mode > 3) { mode = 0; }
+		if (mode != st->params.mode) {
+			st->centerMidi = 0.0f;
+			st->vibratoSt = 0.0f;
+			st->lockedScaleMidi = -1;
+		}
 		st->params.mode = mode;
 		int mask = params.scaleMask & 4095;
 		st->params.scaleMask = mask == 0 ? 4095 : mask;
@@ -1714,7 +1729,7 @@ class StreamingVocalTuners {
 		}
 
 		// 3. Musical scale quantization with Schmitt-trigger hysteresis & vibrato preservation.
-		float targetStrength = 0.0f;
+		float shiftMotionSt = 0.0f;
 		float desiredShiftSt = 0.0f;
 		float targetMidi = trackedMidi;
 		if (isVoiced) {
@@ -1729,13 +1744,17 @@ class StreamingVocalTuners {
 				desiredShiftSt = StreamingVocalTuners.clampF(targetMidi - trackedMidi, -24.0f, 24.0f);
 			} else {
 				// Scale quantization mode with slow note-center & Schmitt-trigger hysteresis.
-				float centerAlpha = 1.0f - expf(-hopSec / 0.060f);
 				if (st->prevVoiced == 0 || fabsf(trackedMidi - st->centerMidi) > 1.6f) {
 					st->centerMidi = trackedMidi;
+					st->vibratoSt = 0.0f;
 				} else {
-					st->centerMidi += centerAlpha * (trackedMidi - st->centerMidi);
+					st->centerMidi += st->centerAlpha * (trackedMidi - st->centerMidi);
 				}
 				float vibDev = StreamingVocalTuners.clampF(trackedMidi - st->centerMidi, -1.5f, 1.5f);
+				// Humanize preserves the singer's 4 to 8 Hz modulation. A 10 Hz
+				// low-pass suppresses detector jitter above the vibrato band.
+				float vibChange = st->vibratoAlpha * (vibDev - st->vibratoSt);
+				st->vibratoSt += vibChange;
 				bool fastHardTune = st->params.retuneSpeedMs < 5.0f && st->params.humanize < 0.05f;
 				float refMidi = fastHardTune ? trackedMidi : st->centerMidi;
 				int candNote = StreamingVocalTuners.nearestScaleMidi(refMidi, st->params.scaleMask);
@@ -1759,11 +1778,13 @@ class StreamingVocalTuners {
 
 				float autoVib = StreamingVocalTuners.clampF((st->params.retuneSpeedMs - 12.0f) * 0.0083333333f, 0.0f, 0.45f);
 				float effVibKeep = st->params.humanize > autoVib ? st->params.humanize : autoVib;
-				float rawTargetMidi = (float)st->lockedScaleMidi + vibDev * effVibKeep;
+				float rawTargetMidi = (float)st->lockedScaleMidi + st->vibratoSt * effVibKeep;
 				float confidence = StreamingVocalTuners.smoothstepF(0.18f, 0.06f, bestDip);
 				float stationarity = StreamingVocalTuners.smoothstepF(0.5f, 0.25f, fabsf(vibDev));
 				float trust = fastHardTune ? 1.0f : confidence * stationarity * StreamingVocalTuners.smoothstepF(0.012f, 0.030f, (float)st->voicedHops * hopSec);
-				targetStrength = trust * (1.0f - effVibKeep);
+				// Follow the change in target minus source pitch before slewing.
+				float drift = StreamingVocalTuners.clampF(st->telemetry.detectedMidi - trackedMidi, -0.10f, 0.10f);
+				shiftMotionSt = trust * (drift + effVibKeep * vibChange);
 				desiredShiftSt = StreamingVocalTuners.clampF(rawTargetMidi - trackedMidi, -12.0f, 12.0f) * trust;
 				targetMidi = trackedMidi + desiredShiftSt;
 			}
@@ -1779,9 +1800,7 @@ class StreamingVocalTuners {
 			if (isVoiced && st->prevVoiced == 0) {
 				st->smoothedShiftSt = desiredShiftSt * (0.35f + 0.65f * slewAlpha);
 			} else if (isVoiced) {
-				// Follow pitch motion immediately while slewing the note center.
-				float drift = StreamingVocalTuners.clampF(st->telemetry.detectedMidi - trackedMidi, -0.10f, 0.10f);
-				st->smoothedShiftSt += targetStrength * drift;
+				st->smoothedShiftSt += shiftMotionSt;
 				st->smoothedShiftSt += slewAlpha * (desiredShiftSt - st->smoothedShiftSt);
 			} else {
 				st->smoothedShiftSt *= 0.85f;

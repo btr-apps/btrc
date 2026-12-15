@@ -587,6 +587,81 @@ int testSibilantBypassExternalTargetAndSoftVoicing() {
 	return 0;
 }
 
+int testHumanizeBand() {
+	int sr = 48000;
+	var tuner = StreamingVocalTuner(sr);
+	var params = StreamingVocalTuners.chromaticParams(18.0f);
+	params.humanize = 0.65f;
+	params.formantPreserve = 0.90f;
+	tuner.setParams(params);
+	var view = tuner.view();
+	int hop = tuner.hopSize();
+	int points = (sr - sr / 5) / hop;
+	Array<float> source = Array(points);
+	Array<float> target = Array(points);
+	double phase = 0.0;
+	int n = 0;
+	for (int i = 0; i < sr; i++) {
+		// Equal pitch excursions at 5 Hz (vibrato) and 25 Hz (jitter).
+		double t = Math.TAUDouble() * (double)i / (double)sr;
+		double midi = 57.28 + 0.12 * (Math.sinDouble(5.0 * t) + Math.sinDouble(25.0 * t));
+		double hz = 440.0 * Math.powDouble(2.0, (midi - 69.0) / 12.0);
+		phase += Math.TAUDouble() * hz / (double)sr;
+		float x = (float)(0.40 * Math.sinDouble(phase) + 0.25 * Math.sinDouble(2.0 * phase));
+		StreamingVocalTuners.processFrame(view, x, x);
+		if (i >= sr / 5 && (i + 1) % hop == 0) {
+			var frame = tuner.telemetry();
+			if (!frame.voiced) { return 186; }
+			source.set(n, frame.detectedMidi - 57.28f);
+			target.set(n, frame.targetMidi - 57.0f);
+			n++;
+		}
+	}
+	int rate = sr / hop;
+	double slow = measureToneAmp(source, 0, n, rate, 5.0);
+	double fast = measureToneAmp(source, 0, n, rate, 25.0);
+	if (slow < 0.05 || fast < 0.05) { return 189; }
+	double vibrato = measureToneAmp(target, 0, n, rate, 5.0) / slow;
+	double jitter = measureToneAmp(target, 0, n, rate, 25.0) / fast;
+	if (vibrato < 0.40 || vibrato > 0.75) { return 187; }
+	if (jitter > 0.35) { return 188; }
+	return 0;
+}
+
+int testZeroCrossingsAndDryTransitions() {
+	int sr = 48000;
+	var tuner = StreamingVocalTuner(sr);
+	var params = StreamingVocalTuners.chromaticParams(18.0f);
+	params.humanize = 0.65f;
+	params.formantPreserve = 0.90f;
+	tuner.setParams(params);
+	var view = tuner.view();
+	int latency = tuner.latencySamples();
+	int hop = tuner.hopSize();
+	Array<float> dry = Array(sr);
+	double phase = 0.0;
+	double last = 0.0;
+	double maxSlope = 0.40 * Math.TAUDouble() * 224.0 / (double)sr;
+	for (int i = 0; i < sr; i++) {
+		// The correction changes sign on each pass through A3.
+		double hz = 220.0 + 4.0 * Math.sinDouble(Math.TAUDouble() * 5.0 * (double)i / (double)sr);
+		phase += Math.TAUDouble() * hz / (double)sr;
+		float x = (float)(0.40 * Math.sinDouble(phase));
+		dry.set(i, x);
+		if (i == sr / 4) { params.mix = 0.0f; tuner.setParams(params); }
+		if (i == sr / 2) { params.mix = 1.0f; tuner.setParams(params); }
+		if (i == 3 * sr / 4) { tuner.setParams(StreamingVocalTuners.bypassParams()); }
+		var frame = StreamingVocalTuners.processFrame(view, x, 0.9f * x);
+		if (Math.absDouble((double)frame.left - last) > 3.0 * maxSlope) { return 190; }
+		last = (double)frame.left;
+		int aligned = i - latency;
+		bool zeroMix = aligned >= sr / 4 + 5 * hop && i < sr / 2;
+		bool bypass = aligned >= 3 * sr / 4 + hop;
+		if ((zeroMix || bypass) && frame.left != dry.get(aligned)) { return 191; }
+	}
+	return 0;
+}
+
 int testVocalContinuity() {
 	int sr = 48000;
 	int n = sr / 2;
@@ -765,6 +840,10 @@ int main() {
 	if (rc != 0) { print(f"FAIL testScaleQuantizationHysteresisAndVibrato rc={rc}"); return rc; }
 	rc = testSibilantBypassExternalTargetAndSoftVoicing();
 	if (rc != 0) { print(f"FAIL testSibilantBypassExternalTargetAndSoftVoicing rc={rc}"); return rc; }
+	rc = testHumanizeBand();
+	if (rc != 0) { print(f"FAIL testHumanizeBand rc={rc}"); return rc; }
+	rc = testZeroCrossingsAndDryTransitions();
+	if (rc != 0) { print(f"FAIL testZeroCrossingsAndDryTransitions rc={rc}"); return rc; }
 	rc = testVocalContinuity();
 	if (rc != 0) { print(f"FAIL testVocalContinuity rc={rc}"); return rc; }
 	rc = testBlockInvarianceStereoAndZeroAllocations();
