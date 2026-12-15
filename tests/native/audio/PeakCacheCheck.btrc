@@ -15,7 +15,7 @@ class WaveformPreview implements IPeakTileSink {
 	}
 }
 
-int checkCache(StreamingSource source, StreamingSource swapped) {
+int checkCache(IWaveformSource source, IWaveformSource swapped) {
 	float left[1001];
 	float right[1001];
 	var preview = WaveformPreview();
@@ -63,6 +63,31 @@ int checkCache(StreamingSource source, StreamingSource swapped) {
 	return 0;
 }
 
+int checkRevision(PcmFileRegion pcm, StreamingSource source, Bytes audio, Bytes saved) {
+	float left[1001];
+	float right[1001];
+	var complete = PeakCacheBuild(pcm, "complete.part");
+	while (!complete.step(Span(left), Span(right))) {}
+	var partial = PeakCacheBuild(pcm, "partial.part");
+	if (partial.step(Span(left), Span(right))) { return 21; }
+	// Replace the source with a different recording of exactly the same length.
+	audio.set(0, 128);
+	if (!FileSystem.writeAtomicBytes("wave.pcm", audio)) { return 22; }
+	var changed = PcmFileRegion("wave.pcm", 0LL, PCM_INT8, 2, 48000, 65537LL);
+	if (complete.publish("wave.cache", pcm) || complete.publish("wave.cache", source) || complete.publish("wave.cache", changed)) { return 23; }
+	complete.cancel();
+	try {
+		partial.step(Span(left), Span(right));
+		return 24;
+	} catch (string error) {
+		if (error != "Cannot decode waveform block") { return 25; }
+	}
+	if (FileSystem.exists("complete.part") || FileSystem.exists("partial.part")) { return 26; }
+	if (PeakCache.open("wave.cache", pcm) != null || PeakCache.open("wave.cache", source) != null || PeakCache.open("wave.cache", changed) != null) { return 27; }
+	if (!saved.equals(FileSystem.readBytes("wave.cache"))) { return 28; }
+	return 0;
+}
+
 int main() {
 	var bytes = Bytes();
 	for (int pair = 0; pair < 32768; pair++) {
@@ -75,6 +100,10 @@ int main() {
 	bytes.append(96);
 	if (!FileSystem.writeBytes("wave.pcm", bytes)) { return 18; }
 	var pcm = PcmFileRegion("wave.pcm", 0LL, PCM_INT8, 2, 48000, 65537LL);
+	int result = checkCache(pcm, pcm.channelPair(1, 0));
+	if (result != 0) { return result; }
+	var saved = FileSystem.readBytes("wave.cache");
+	if (FileSystem.removeFile("wave.cache") != 0) { return 19; }
 	var options = StreamingCacheOptions();
 	options.budgetBytes = 65536LL;
 	options.maximumBudgetBytes = 65536LL;
@@ -82,7 +111,9 @@ int main() {
 	var cache = StreamingCache.open(options).cache();
 	var source = cache.pcmSource(pcm);
 	var swapped = cache.pcmSource(pcm.channelPair(1, 0));
-	int result = checkCache(source, swapped);
+	result = checkCache(source, swapped);
+	if (result == 0 && !saved.equals(FileSystem.readBytes("wave.cache"))) { result = 20; }
+	if (result == 0) { result = checkRevision(pcm, source, bytes, saved); }
 	swapped.close();
 	source.close();
 	cache.close();
