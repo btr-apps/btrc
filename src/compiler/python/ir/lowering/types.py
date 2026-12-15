@@ -1269,10 +1269,14 @@ class CTypeLowerer:
 
     def require_instance_layout(self, concrete: TypeExpr | None) -> None:
         """Keep a dereferenced canonical receiver's layout visible to its module unit."""
-        if self._session.modular_headers and concrete is not None and self.is_generic_class_type(concrete):
+        if not self._session.modular_headers or concrete is None:
+            return
+        if self.is_generic_class_type(concrete):
             self._session.module.required_instance_layouts.add(
                 self._identity.specialization_symbol(concrete.base, concrete.generic_args)
             )
+        elif not concrete.generic_args and concrete.base in self._reference_classes:
+            self._session.module.required_instance_layouts.add(concrete.base)
 
     def is_direct_generic_instance_reference(self, t: TypeExpr | None) -> bool:
         """Whether ``t`` is one generic heap reference, not storage around it."""

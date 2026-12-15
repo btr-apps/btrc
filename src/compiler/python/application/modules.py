@@ -2017,6 +2017,8 @@ class ModularHeaderIndex:
         self.native_defines = tuple(native_defines)
         self.group_order: tuple[str, ...] = groups.names()
         self.group_rank: dict[str, int] = {name: idx for idx, name in enumerate(self.group_order)}
+        self.group_headers = {group: self.group_header_name(group) for group in self.group_order}
+        self.group_by_header = {hdr: group for group, hdr in self.group_headers.items()}
         self.reached: dict[str, frozenset[str]] = {
             name: dependencies.get(name, frozenset({name})) for name in self.group_order
         }
@@ -2509,19 +2511,15 @@ class ModularHeaderIndex:
                         header_mod.function_pointer_typedefs.append(copy.copy(fp))
                         provided[2].add(fp.name)
 
-        # Add guarded forward declarations for any generic class, unit-program struct,
-        # or unreached class/interface (e.g. implicitly injected CallbackScope) referenced
-        # by this header.
+        # Managed classes and interfaces cross a header boundary by reference.
+        # Their implementations need the layout only when dereferencing them.
         header_refs = self._header_referenced_tokens(header_mod)
-        g_reached = self.reached.get(group, frozenset())
         for sym in sorted(header_refs):
             if sym in provided[0]:
                 continue
             needs_fwd = sym in self.all_generic_classes or sym in self.program_header_structs
-            if not needs_fwd and sym in self.class_and_interface_owner:
-                owner = self.class_and_interface_owner[sym]
-                if owner != group and (not owner or owner not in g_reached):
-                    needs_fwd = True
+            if sym in self.class_and_interface_owner and self.class_and_interface_owner[sym] != group:
+                needs_fwd = True
             if needs_fwd:
                 header_mod.struct_forwards.append(IRStructForward(name=sym))
                 provided[0].add(sym)
@@ -2550,10 +2548,12 @@ class ModularHeaderIndex:
             "tagged_union_defs",
             "struct_defs",
             "function_decls",
-            "global_decls",
         ):
             for item in getattr(header_mod, field_name):
                 tokens.update(SharedDeclarations._referenced(item))
+        for item in header_mod.global_decls:
+            # Only the extern declaration crosses the header boundary.
+            tokens.update(SharedDeclarations._referenced((item.c_type, item.array_size)))
         return tokens
 
     def header_is_pure(self, header_mod: IRModule, is_empty: bool) -> bool:
@@ -2585,7 +2585,23 @@ class ModularHeaderIndex:
                 found.add(dep)
             else:
                 pending.extend(self.direct_deps.get(dep, ()))
-        return tuple(self.group_header_name(g) for g in sorted(found, key=self.group_rank.__getitem__))
+        return tuple(self.group_headers[g] for g in sorted(found, key=self.group_rank.__getitem__))
+
+    def _public_dependencies(self, header_name: str, dep_headers: Sequence[str], tokens: set[str]) -> Sequence[str]:
+        """Keep the actual owners of public types and constants in a group header."""
+        group = self.group_by_header.get(header_name)
+        if group is None or not dep_headers:
+            # Program and generic headers have their own dependency rules.
+            return dep_headers
+        owners = {
+            owner
+            for token in tokens
+            if token not in self.class_and_interface_owner
+            and (owner := self.group_by_symbol.get(token))
+            and owner != group
+            and owner in self.reached[group]
+        }
+        return tuple(self.group_headers[g] for g in sorted(owners, key=self.group_rank.__getitem__))
 
     def resolve_instance_dep_headers(
         self, kind: str, symbol: str, owner_group: str, empty_groups: frozenset[str]
@@ -2728,7 +2744,7 @@ class ModularHeaderIndex:
             if inc not in preproc:
                 preproc.append(inc)
         del allow_program_header
-        for hdr in dep_headers:
+        for hdr in self._public_dependencies(header_name, dep_headers, tokens):
             if hdr and hdr != header_name:
                 inc = IRInclude(header=hdr, is_system=False)
                 if inc not in preproc:
@@ -2886,9 +2902,11 @@ class ModularHeaderIndex:
             omit_helpers=not unit.freestanding,
             header_guards=True,
         )
-        used = set(IROptimizer.identifier_tokens(draft_text))
+        members: set[str] = set()
+        used = set(IROptimizer.identifier_tokens(draft_text, members=members))
+        used.update(unit.required_instance_layouts)
         if body_text:
-            used.update(IROptimizer.identifier_tokens(body_text))
+            used.update(IROptimizer.identifier_tokens(body_text, members=members))
 
         # Assemble final 10-step prologue in exact deterministic order.
         final_preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
@@ -2912,35 +2930,36 @@ class ModularHeaderIndex:
                         added_headers.add(hdr)
                         final_preproc.append(IRInclude(header=hdr, is_system=False))
         else:
+            # Preserve the source's direct imports in its implementation.
+            # Its header no longer imports those on behalf of every consumer.
+            for hdr in dep_headers:
+                if hdr and hdr not in added_headers:
+                    added_headers.add(hdr)
+                    final_preproc.append(IRInclude(header=hdr, is_system=False))
             if own_header:
                 added_headers.add(own_header)
                 final_preproc.append(IRInclude(header=own_header, is_system=False))
-            else:
-                for hdr in dep_headers:
-                    if hdr and hdr not in added_headers:
-                        added_headers.add(hdr)
-                        final_preproc.append(IRInclude(header=hdr, is_system=False))
             group_reached = self.reached.get(group, frozenset())
             extra_groups: set[str] = set()
             for tok in used:
                 owner = self.group_by_symbol.get(tok)
                 if (
                     owner
-                    and owner not in group_reached
+                    and owner != group
                     and owner not in empty_groups
-                    and (not self.strict_imports or owner in self.stdlib_groups)
+                    and (owner in group_reached or not self.strict_imports or owner in self.stdlib_groups)
                 ):
                     extra_groups.add(owner)
             for g in sorted(extra_groups, key=self.group_rank.__getitem__):
-                hdr = self.group_header_name(g)
+                hdr = self.group_headers[g]
                 if hdr not in added_headers:
                     added_headers.add(hdr)
                     final_preproc.append(IRInclude(header=hdr, is_system=False))
 
+        # Native macros may still expand a member name.
+        used.update(members)
         # Step 8: Generic instance headers (class headers first, then method headers).
-        class_inst_hdrs = {
-            self.inst_header_by_class[sym] for sym in unit.required_instance_layouts if sym in self.inst_header_by_class
-        }
+        class_inst_hdrs: set[str] = set()
         method_inst_hdrs: set[str] = set()
         for hdr in owned_inst_headers:
             if hdr:
@@ -3143,7 +3162,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v3")
+        cls._append_key_field(digest, "m4-headers-v4")
         return digest.hexdigest()
 
     @classmethod
@@ -5009,11 +5028,16 @@ class ModuleUnitCompiler:
         ]
         final_helpers = tuple(sorted(defn.name for defn in helper_defs))
         preamble_preproc: list[IRInclude | IRMacroDef | IRMacroUndef] = []
+        shard_deps = list(dep_headers)
         for entry in sorted(extra_includes):
             is_sys = entry.startswith("1:")
             hdr = entry[2:]
             if not is_sys and hdr in header_index.instance_layout_headers:
                 owned_inst_headers.append(hdr)
+                continue
+            if not is_sys and hdr in header_index.group_by_header:
+                if hdr != own_header and hdr not in shard_deps:
+                    shard_deps.append(hdr)
                 continue
             inc = IRInclude(header=hdr, is_system=is_sys)
             if inc not in preamble_preproc:
@@ -5035,7 +5059,7 @@ class ModuleUnitCompiler:
             preamble,
             group=shard.base_group,
             own_header=own_header,
-            dep_headers=dep_headers,
+            dep_headers=shard_deps,
             pkg_headers=pkg_headers,
             empty_groups=empty_groups,
             header_provided=None,
@@ -5616,10 +5640,16 @@ class ModuleUnitWorker:
             if kept:
                 payload = CEmitter().emit_fragment(unit, header_provided, skip_includes, header_guards=True)
                 # Shard assembly sees the cached C sections, not the typed receiver.
-                layouts = self._header_index.inst_header_by_class
-                payload.extra_includes += tuple(
-                    f"0:{layouts[sym]}" for sym in unit.required_instance_layouts if sym in layouts
-                )
+                idx = self._header_index
+                layouts = []
+                for sym in unit.required_instance_layouts:
+                    if sym in idx.inst_header_by_class:
+                        layouts.append("0:" + idx.inst_header_by_class[sym])
+                    else:
+                        owner = idx.class_and_interface_owner.get(sym)
+                        if owner and owner not in request["empty_groups"]:
+                            layouts.append("0:" + idx.group_headers[owner])
+                payload.extra_includes += tuple(layouts)
                 text = payload.encode()
             pkg_headers = ()
         else:

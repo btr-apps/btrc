@@ -965,6 +965,8 @@ class ModularHeaderIndex {
 	public StdlibArchivePartition? stdlibArchive;
 	public Vector<string> groupOrder = [];
 	public Map<string, int> groupRank = {};
+	public Map<string, string> groupHeaders = {};
+	public Map<string, string> groupByHeader = {};
 	public Map<string, Map<string, bool>> reached = {};
 	public Map<string, Vector<string>> directDeps = {};
 	public Map<string, string> groupPackage = {};
@@ -1002,6 +1004,9 @@ class ModularHeaderIndex {
 		for (int idx = 0; idx < self.groupOrder.length; idx++) {
 			string name = self.groupOrder.get(idx);
 			self.groupRank.put(name, idx);
+			string hdrName = ModularHeaderIndex.groupHeaderName(name);
+			self.groupHeaders.put(name, hdrName);
+			self.groupByHeader.put(hdrName, name);
 			if (reachedGroups.has(name)) {
 				self.reached.put(name, reachedGroups.get(name));
 			} else {
@@ -1640,15 +1645,13 @@ class ModularHeaderIndex {
 		}
 
 		Map<string, bool> headerRefs = ModularHeaderIndex.headerReferencedTokens(headerMod);
-		Map<string, bool>? gReached = self.reached.has(group) ? self.reached.get(group) : null;
+		/* Managed classes and interfaces cross a header boundary by reference.
+		 * Their implementations need the layout only when dereferencing them. */
 		Vector<string> fwdNames = [];
 		for tok in headerRefs.keys() {
 			if (provided.get(0).has(tok)) { continue; }
 			bool needsFwd = self.allGenericClasses.has(tok) || self.programHeaderStructs.has(tok);
-			if (!needsFwd && self.classAndInterfaceOwner.has(tok)) {
-				string owner = self.classAndInterfaceOwner.get(tok);
-				if (owner != group && (owner.isEmpty() || gReached == null || !gReached.has(owner))) { needsFwd = true; }
-			}
+			if (self.classAndInterfaceOwner.has(tok) && self.classAndInterfaceOwner.get(tok) != group) { needsFwd = true; }
 			if (needsFwd) { fwdNames.push(tok); }
 		}
 		fwdNames.sort();
@@ -1697,7 +1700,24 @@ class ModularHeaderIndex {
 		}
 		Vector<string> ordered = self.sortGroupsByRank(found.keys());
 		Vector<string> headers = [];
-		for g in ordered { headers.push(ModularHeaderIndex.groupHeaderName(g)); }
+		for g in ordered { headers.push(self.groupHeaders.get(g)); }
+		return headers;
+	}
+
+	/* Keep the actual owners of public types and constants in a group header.
+	 * Program and generic headers have their own dependency rules. */
+	private Vector<string> publicDependencies(string headerName, Vector<string> depHeaders, Map<string, bool> tokens) {
+		if (!self.groupByHeader.has(headerName) || depHeaders.length == 0) { return depHeaders; }
+		string group = self.groupByHeader.get(headerName);
+		Map<string, bool> reached = self.reached.get(group);
+		Map<string, bool> owners = {};
+		for tok in tokens.keys() {
+			if (self.classAndInterfaceOwner.has(tok) || !self.groupBySymbol.has(tok)) { continue; }
+			string owner = self.groupBySymbol.get(tok);
+			if (owner != group && reached.has(owner)) { owners.put(owner, true); }
+		}
+		Vector<string> headers = [];
+		for g in self.sortGroupsByRank(owners.keys()) { headers.push(self.groupHeaders.get(g)); }
 		return headers;
 	}
 
@@ -1839,7 +1859,7 @@ class ModularHeaderIndex {
 		for hdr in sortedSys { preproc.push(IRPreprocessorDecl.include(hdr, true)); }
 		Map<string, bool> seenLocal = {};
 		seenLocal.put(ModularHeaderIndex.runtimeHeader(), true);
-		for hdr in depHeaders {
+		for hdr in self.publicDependencies(headerName, depHeaders, tokens) {
 			if (!hdr.isEmpty() && hdr != headerName && !seenLocal.has(hdr)) {
 				seenLocal.put(hdr, true);
 				preproc.push(IRPreprocessorDecl.include(hdr, false));
@@ -1981,8 +2001,10 @@ class ModularHeaderIndex {
 		unit.preprocessorDecls = basePreproc;
 		string draftText = emitter.emitModuleUnit(unit, extraExported, provided, true, true);
 		Map<string, bool> used = {};
-		RuntimeReferenceCollector.collectIdentifiers(draftText, used);
-		if (!bodyText.isEmpty()) { RuntimeReferenceCollector.collectIdentifiers(bodyText, used); }
+		Map<string, bool> members = {};
+		RuntimeReferenceCollector.collectIdentifiers(draftText, used, null, members);
+		for sym in unit.requiredInstanceLayouts.keys() { used.put(sym, true); }
+		if (!bodyText.isEmpty()) { RuntimeReferenceCollector.collectIdentifiers(bodyText, used, null, members); }
 
 		Vector<IRPreprocessorDecl> finalPreproc = [];
 		for d in basePreproc { finalPreproc.push(d); }
@@ -2003,27 +2025,28 @@ class ModularHeaderIndex {
 				}
 			}
 		} else {
+			/* Preserve the source's direct imports in its implementation.
+			 * Its header no longer imports those on behalf of every consumer. */
+			for hdr in depHeaders {
+				if (!hdr.isEmpty() && !addedHeaders.has(hdr)) {
+					addedHeaders.put(hdr, true);
+					finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
+				}
+			}
 			if (!ownHeader.isEmpty()) {
 				addedHeaders.put(ownHeader, true);
 				finalPreproc.push(IRPreprocessorDecl.include(ownHeader, false));
-			} else {
-				for hdr in depHeaders {
-					if (!hdr.isEmpty() && !addedHeaders.has(hdr)) {
-						addedHeaders.put(hdr, true);
-						finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
-					}
-				}
 			}
 			Map<string, bool> groupReached = self.reached.has(group) ? self.reached.get(group) : {};
 			Map<string, bool> extraGroups = {};
 			for tok in used.keys() {
 				if (self.groupBySymbol.has(tok)) {
 					string owner = self.groupBySymbol.get(tok);
-					if (!groupReached.has(owner) && !emptyGroups.has(owner) && (!self.strictImports || self.stdlibGroups.has(owner))) { extraGroups.put(owner, true); }
+					if (owner != group && !emptyGroups.has(owner) && (groupReached.has(owner) || !self.strictImports || self.stdlibGroups.has(owner))) { extraGroups.put(owner, true); }
 				}
 			}
 			for g in self.sortGroupsByRank(extraGroups.keys()) {
-				string hdr = ModularHeaderIndex.groupHeaderName(g);
+				string hdr = self.groupHeaders.get(g);
 				if (!addedHeaders.has(hdr)) {
 					addedHeaders.put(hdr, true);
 					finalPreproc.push(IRPreprocessorDecl.include(hdr, false));
@@ -2031,11 +2054,10 @@ class ModularHeaderIndex {
 			}
 		}
 
+		/* Native macros may still expand a member name. */
+		for tok in members.keys() { used.put(tok, true); }
 		Map<string, bool> classInstHdrs = {};
 		Map<string, bool> methodInstHdrs = {};
-		for sym in unit.requiredInstanceLayouts.keys() {
-			if (self.instHeaderByClass.has(sym)) { classInstHdrs.put(self.instHeaderByClass.get(sym), true); }
-		}
 		for hdr in ownedInstHeaders { if (!hdr.isEmpty()) { classInstHdrs.put(hdr, true); } }
 		for tok in used.keys() {
 			if (self.instClassHeaderBySymbol.has(tok)) { classInstHdrs.put(self.instClassHeaderBySymbol.get(tok), true); }
@@ -2899,7 +2921,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
-		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v3");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v4");
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
@@ -4549,6 +4571,10 @@ class ModuleUnitCompiler {
 				ownedInstHeaders.push(hdr);
 				continue;
 			}
+			if (!isSys && headerIndex.groupByHeader.has(hdr)) {
+				if (hdr != ownHeader && !depHeaders.contains(hdr)) { depHeaders.push(hdr); }
+				continue;
+			}
 			if (!preamble.hasInclude(hdr, isSys)) { preamble.preprocessorDecls.push(IRPreprocessorDecl.include(hdr, isSys)); }
 		}
 
@@ -5568,6 +5594,11 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 				for sym in unit.requiredInstanceLayouts.keys() {
 					if (self.headerIndex.instHeaderByClass.has(sym)) {
 						payload.extraIncludes.push("0:" + self.headerIndex.instHeaderByClass.get(sym));
+					} else if (self.headerIndex.classAndInterfaceOwner.has(sym)) {
+						string layoutGroup = self.headerIndex.classAndInterfaceOwner.get(sym);
+						if (!layoutGroup.isEmpty() && !emptyGroups.has(layoutGroup)) {
+							payload.extraIncludes.push("0:" + self.headerIndex.groupHeaders.get(layoutGroup));
+						}
 					}
 				}
 				text = payload.encode();
