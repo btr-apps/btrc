@@ -67,8 +67,8 @@ class RuntimeReferenceCollector {
 	}
 
 	/* C dependencies exclude comments and quoted data. Module-unit header
-	 * selection uses the same scan without a known helper-name filter. */
-	class void collectIdentifiers(string source, Map<string, bool> references, Map<string, bool>? candidates = null) {
+	 * selection can separate the emitter's .field and ->field selectors. */
+	class void collectIdentifiers(string source, Map<string, bool> references, Map<string, bool>? candidates = null, Map<string, bool>? members = null) {
 		if (candidates != null && candidates.length == 0) { return; }
 		int length = source.length;
 		int index = 0;
@@ -94,7 +94,11 @@ class RuntimeReferenceCollector {
 				}
 				string identifier = source.substring(index, end - index);
 				if (candidates == null || candidates.has(identifier)) {
-					references.put(identifier, true);
+					if (members != null && ((index > 0 && source[index - 1] == '.') || (index > 1 && source[index - 2] == '-' && source[index - 1] == '>'))) {
+						members.put(identifier, true);
+					} else {
+						references.put(identifier, true);
+					}
 				}
 				index = end;
 			} else {

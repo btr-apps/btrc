@@ -3323,11 +3323,14 @@ class ExpressionLowerer {
 		return self.calls.materializeArguments(plan, evaluated);
 	}
 
-	/* Preserve a generic receiver's concrete layout even when C only spells
+	/* Preserve a receiver's concrete layout even when C only spells
 	 * the field names, as in owner->items->len. */
 	private void requireInstanceLayout(Node? receiver) {
-		if (self.context.modularHeaders && receiver != null && receiver.genericArgs().length > 0 && self.analyzed.isGenericClass(receiver.base)) {
+		if (!self.context.modularHeaders || receiver == null) { return; }
+		if (receiver.genericArgs().length > 0 && self.analyzed.isGenericClass(receiver.base)) {
 			self.context.activeModule().requiredInstanceLayouts.put(TypeIdentity.mangleGenericType(receiver.base, receiver.genericArgs()), true);
+		} else if (receiver.genericArgs().length == 0 && (self.analyzed.isClass(receiver.base) || self.analyzed.isInterface(receiver.base))) {
+			self.context.activeModule().requiredInstanceLayouts.put(receiver.base, true);
 		}
 	}
 

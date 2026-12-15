@@ -27,6 +27,7 @@ import pytest
 from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
+from src.compiler.python.ir.optimization.optimizer import IROptimizer
 from src.runtime.link_plan.native_plan import NativePlanBuilder, _ObjectCache, _PreludeAccelerator
 from tests.harness.module_records import RecordingCache
 from tests.harness.native import NativeBindingPackage
@@ -208,6 +209,82 @@ def _write_heavy_multishard_file(path: Path, import_line: str, call_expr: str, b
     methods.append(f"\tpublic int runAll(int x) {{ return {call_expr} + self.work0(x) + self.work9(x); }}")
     body = f"{import_line}\nclass HeavyController {{\n" + "\n".join(methods) + "\n}\n"
     path.write_text(body, encoding="utf-8")
+
+
+def test_member_selectors_do_not_hide_a_separate_function_reference() -> None:
+    """A function pointer initializer still requires the function's declaration."""
+    members: set[str] = set()
+    body = "int (*fn)(void) = readScore; x->payload.score += (*ops->readScore)();"
+    names = IROptimizer.identifier_tokens(body, members=members)
+    assert members == {"payload", "score", "readScore"}
+    assert names == {"int", "fn", "void", "readScore", "x", "ops"}
+    assert IROptimizer.identifier_tokens(body) == names | members
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_public_header_separates_layout_and_implementation_dependencies(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Only a by-value field needs its owner's complete definition in the public header."""
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+    (src / "Layout.btrc").write_text("struct Pair { int left; int right; };\n")
+    helper = src / "Helper.btrc"
+    helper.write_text("int score() { return 7; }\n")
+    (src / "Value.btrc").write_text("class Value { public int score; public Value(int n) { self.score = n; } }\n")
+    (src / "Model.btrc").write_text(
+        'import "./Layout.btrc";\nimport "./Value.btrc";\nimport "./Helper.btrc";\n'
+        "class Model {\n"
+        "    public Pair pair;\n"
+        "    public Value payload;\n"
+        "    public Model() { self.payload = Value(score()); }\n"
+        "}\n"
+    )
+    (src / "Use.btrc").write_text(
+        'import "./Model.btrc";\nint readScore() { Model m = Model(); return m.payload.score; }\n'
+    )
+    (src / "Main.btrc").write_text('import "./Use.btrc";\nint main() { return readScore(); }\n')
+
+    def emit(label: str, store: Path):
+        proc, units, headers, primary = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"]
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, units, headers, primary
+
+    _, units, headers, _ = emit("cold", cache)
+    model = next(name for name in headers if name.startswith("unit-Model-"))
+    assert '#include "unit-Layout-' in headers[model]
+    assert "typedef struct Value Value;" in headers[model]
+    assert "unit-Value-" not in headers[model] and "unit-Helper-" not in headers[model]
+    owner = next(text for name, text in units.items() if ".unit-Model-" in name)
+    assert "unit-Helper-" in owner
+    consumer = next(text for name, text in units.items() if ".unit-Use-" in name)
+    assert "unit-Value-" in consumer and "unit-Helper-" not in consumer
+    syntax = subprocess.run(
+        [
+            *configured_c_compiler(),
+            "-std=c11",
+            "-pedantic-errors",
+            "-fsyntax-only",
+            "-x",
+            "c",
+            str(tmp_path / "cold" / model),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert syntax.returncode == 0, syntax.stderr
+    assert _compile_and_run(tmp_path / "cold", "-pedantic-errors") == 7
+
+    helper.write_text("int score(int value = 9) { return value; }\n")
+    log, changed, changed_headers, primary = emit("edited", cache)
+    assert _parse_modular(log), log
+    assert changed_headers[model] == headers[model]
+    assert _compile_and_run(tmp_path / "edited", "-pedantic-errors") == 9
+    assert (changed, changed_headers, primary) == emit("clean", tmp_path / "clean-cache")[1:]
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

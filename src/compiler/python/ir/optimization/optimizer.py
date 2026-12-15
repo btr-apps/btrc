@@ -454,9 +454,16 @@ class IROptimizer:
         return frozenset(IROptimizer._IDENTIFIER_TOKEN.findall(IROptimizer._C_NON_CODE.sub(" ", text)))
 
     @classmethod
-    def identifier_tokens(cls, text: str) -> frozenset[str]:
-        """Identifier tokens of C text outside comments and literals."""
-        return cls._code_identifiers(text)
+    def identifier_tokens(cls, text: str, *, members: set[str] | None = None) -> frozenset[str]:
+        """Optionally separate the emitter's .field and ->field selectors from ordinary C names."""
+        if members is None:
+            return cls._code_identifiers(text)
+        code = cls._C_NON_CODE.sub(" ", text)
+        ordinary: set[str] = set()
+        for match in cls._IDENTIFIER_TOKEN.finditer(code):
+            names = members if code.endswith((".", "->"), 0, match.start()) else ordinary
+            names.add(match.group())
+        return frozenset(ordinary)
 
     @staticmethod
     def _scan_identifiers(
