@@ -391,7 +391,7 @@ def run_btrcc_units(
 
 
 def assert_units_identical(prefix2: str, prefix3: str) -> int:
-    """Assert byte-for-byte fixed-point identity across primary C, normalized link plan, and all units."""
+    """Compare primary C, the normalized link plan, every unit and its emitted headers."""
     p2 = os.path.abspath(prefix2)
     p3 = os.path.abspath(prefix3)
     c2, c3 = f"{p2}.c", f"{p3}.c"
@@ -455,6 +455,16 @@ def assert_units_identical(prefix2: str, prefix3: str) -> int:
         assert filecmp.cmp(unit2, unit3, shallow=False), (
             f"bootstrap not at a fixed point: unit {suffix} differs ({unit2} != {unit3})"
         )
+
+    # The link plan lists translation units. A change confined to an included
+    # declaration can leave every .c file and every digest in the plan unchanged.
+    stage2, stage3 = Path(p2).parent, Path(p3).parent
+    headers2 = {path.name for path in stage2.glob("*.h")}
+    headers3 = {path.name for path in stage3.glob("*.h")}
+    assert headers2, "bootstrap stage 2 did not emit modular headers"
+    assert headers2 == headers3, f"bootstrap header sets differ: {sorted(headers2 ^ headers3)}"
+    for name in sorted(headers2):
+        assert filecmp.cmp(stage2 / name, stage3 / name, shallow=False), f"bootstrap header {name} differs"
 
     return len(units2)
 
