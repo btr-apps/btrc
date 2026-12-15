@@ -1322,13 +1322,10 @@ class WebButton extends WebDomView implements IButton {
 	/// Sets the button's semantic role for visual emphasis.
 	public void setRole(ButtonRole role) {
 		self.requireOpen();
+		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_RECORD) { throw "Invalid native button role"; }
 		self._naturalWidth = -1.0;
 		self._role = role;
-		int code = 0;
-		if (role == BUTTON_ROLE_PRIMARY) { code = 1; }
-		else if (role == BUTTON_ROLE_DESTRUCTIVE) { code = 2; }
-		else if (role == BUTTON_ROLE_SUBTLE) { code = 3; }
-		btrcWebDomElementSetButtonRole(self.elementId(), code);
+		btrcWebDomElementSetButtonRole(self.elementId(), (int)role);
 	}
 
 	/// Returns the semantic role last assigned to this button.

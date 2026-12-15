@@ -732,6 +732,14 @@ EM_JS(void, btrcJsInstallStyles, (void), {
 		"dialog.btrc-sheet{padding:0;border:none;border-radius:10px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 16px 40px rgba(0,0,0,0.35);overflow:hidden;}" +
 		"dialog.btrc-sheet::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);}" +
 		"[data-btrc-id][hidden]{display:none!important;}" +
+		/* Inline buttons retain their native hit area, font and focus ring.
+		 * Do not restyle an app's explicit borderless or transparent surface. */
+		"button[data-btrc-id]:enabled[data-btrc-role=subtle]:not(:hover,:focus-visible,[aria-pressed=true]){background-color:transparent;border-color:transparent;}" +
+		"button[data-btrc-id]:enabled[data-btrc-role=record]:not([aria-pressed=true]){background-color:Canvas;color:light-dark(#a72820,#ff8881);}" +
+		"button[data-btrc-id]:enabled:is([data-btrc-role=primary],[aria-pressed=true]):not(.btrc-borderless,.btrc-transparent){background-color:#0864c2;background-color:color-mix(in srgb,var(--btrc-accent,#0a84ff) 76%,black);color:#fff;}" +
+		"button[data-btrc-id]:enabled:is([data-btrc-role=destructive],[data-btrc-role=record][aria-pressed=true]):not(.btrc-borderless,.btrc-transparent){background-color:#bc3028;color:#fff;}" +
+		"button[data-btrc-id]:enabled[aria-pressed=true]:not(.btrc-borderless,.btrc-transparent){border-style:inset;box-shadow:inset 0 0 0 1px currentColor;}" +
+		"@media (forced-colors:active){button[data-btrc-id]:enabled[aria-pressed=true]:not(.btrc-borderless,.btrc-transparent){outline:2px solid Highlight;outline-offset:-4px;}button[data-btrc-id]:enabled[aria-pressed=true]:focus-visible{outline-offset:2px;}}" +
 		".btrc-borderless{border:none!important;background:transparent!important;outline:none!important;box-shadow:none!important;}" +
 		".btrc-progress{accent-color:var(--btrc-spinner-color,var(--btrc-accent,#0a84ff));}" +
 		".btrc-slider{appearance:none;-webkit-appearance:none;height:6px;border-radius:999px;background:var(--btrc-slider-bg,var(--btrc-border,#d2d2d7));}";
@@ -2259,7 +2267,7 @@ EM_JS(void, btrcJsElementSetButtonRole, (int elementId, int role), {
 	if (!el) {
 		return;
 	}
-	el.dataset.btrcRole = role === 1 ? "primary" : (role === 2 ? "destructive" : (role === 3 ? "subtle" : "default"));
+	el.dataset.btrcRole = ["default", "primary", "destructive", "subtle", "record"][role];
 	el.style.overflow = "hidden";
 	el.style.textOverflow = "ellipsis";
 	el.style.whiteSpace = "nowrap";
@@ -2314,6 +2322,7 @@ EM_JS(void, btrcJsElementSetTransparent, (int elementId, int transparent), {
 	}
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (el) {
+		el.classList.toggle("btrc-transparent", !!transparent);
 		el.style.background = transparent ? "transparent" : "";
 	}
 });
@@ -4066,20 +4075,24 @@ static void btrcHostCompositeSubtree(
 			btrcHostFillRect(dst, dstW, dstH, sx0, ry + 2, sw, rh > 4 ? rh - 4 : rh, pr, pr, nodeDark ? 92 : 255, 255);
 		}
 	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_BUTTON && rw > 0 && rh > 0) {
-		if (!node->transparent) {
+		bool subtle = node->enabled && node->buttonRole == 3 && !node->selected;
+		if (!node->transparent && !subtle) {
 			int br = 224, bg = 224, bb = 228;
-			if (node->buttonRole == 1) {
-				br = 10; bg = 132; bb = 255;
+			if (node->enabled && (node->buttonRole == 2 || (node->buttonRole == 4 && node->selected))) {
+				br = 188; bg = 48; bb = 40;
 				fgR = 255; fgG = 255; fgB = 255;
-			} else if (node->buttonRole == 2) {
-				br = 255; bg = 69; bb = 58;
+			} else if (node->enabled && (node->buttonRole == 1 || node->selected)) {
+				br = 8; bg = 100; bb = 194;
 				fgR = 255; fgG = 255; fgB = 255;
+			} else if (node->enabled && node->buttonRole == 4) {
+				br = bg = bb = nodeDark ? 18 : 255;
+				fgR = nodeDark ? 255 : 167; fgG = nodeDark ? 136 : 40; fgB = nodeDark ? 129 : 32;
 			} else if (nodeDark) {
 				br = 58; bg = 58; bb = 62;
 			}
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, br, bg, bb, 255);
 		}
-		if (node->bordered) {
+		if (node->bordered && !subtle) {
 			btrcHostStrokeRect(dst, dstW, dstH, rx, ry, rw, rh, 1, 120, 120, 128, 255);
 		}
 		btrcHostDrawText(dst, dstW, dstH, node->text, rx + 2, ry, rw > 4 ? rw - 4 : rw, rh, node->fontSize * scale, node->bold, 1, fgR, fgG, fgB, fgA);
@@ -5323,7 +5336,7 @@ void btrcWebDomElementSetButtonRole(int elementId, int role) {
 	if (node == NULL) {
 		return;
 	}
-	node->buttonRole = (role >= 0 && role <= 3) ? role : 0;
+	node->buttonRole = (role >= 0 && role <= 4) ? role : 0;
 #ifdef __EMSCRIPTEN__
 	btrcJsElementSetButtonRole(elementId, node->buttonRole);
 #endif

@@ -1,7 +1,7 @@
 /* The DOM provider's composite views from BTRC: a window with a toolbar, a
  * split layout whose sidebar is a navigation list, and in its content pane
- * a tab view, a table of 100,000 rows and two buttons, Details showing a
- * popover and Remove a content dialog.
+ * a tab view, a table of 100,000 rows and an inline command group. Details
+ * shows a popover and Remove opens a content dialog.
  *
  * tests/unit/python/test_ui_web_composites.py builds this for web-wasm32
  * through both compilers and the link plan and drives it in
@@ -23,6 +23,7 @@ import Library.UI.Native.ITabView;
 import Library.UI.Native.IToolbar;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.Menu;
+import Library.UI.Native.ToolbarGroup;
 
 /* The table's rows, which records every row it is asked for. */
 class Rows implements ITableViewDataSource {
@@ -126,12 +127,26 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		content.attach(self.tabs);
 		self.tabs.arrange(0.0, 0.0, 600.0, 120.0);
 
+		self.details.setRole(BUTTON_ROLE_PRIMARY);
+		self.remove.setRole(BUTTON_ROLE_DESTRUCTIVE);
 		content.attach(self.details);
 		self.details.arrange(620.0, 10.0, 120.0, 32.0);
 		self.details.onAction(ShowPopover(self), self.scope);
 		content.attach(self.remove);
 		self.remove.arrange(620.0, 50.0, 120.0, 32.0);
 		self.remove.onAction(ShowDialog(self), self.scope);
+
+		var commands = ToolbarGroup(content, 44.0);
+		var cycle = GUI.createButton("");
+		commands.appendButton(cycle, "Cycle", "repeat", "Cycle");
+		cycle.setSelected(false);
+		cycle.onAction(ToggleButton(cycle), self.scope);
+		var record = GUI.createButton("");
+		record.setRole(BUTTON_ROLE_RECORD);
+		commands.appendButton(record, "Record", "record.circle", "Record");
+		record.setSelected(false);
+		record.onAction(ToggleButton(record), self.scope);
+		commands.move(620.0, 94.0);
 
 		self.table.addColumn("name", "Name", 300.0, (int)TABLE_COLUMN_SORTABLE | (int)TABLE_COLUMN_RESIZABLE | (int)TABLE_COLUMN_EDITABLE);
 		self.table.addColumn("done", "Done", 80.0, (int)TABLE_COLUMN_CHECK_BOX);
@@ -218,6 +233,15 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		if (event.button == CONTENT_DIALOG_SECONDARY) { button = "secondary"; }
 		print(f"dialog dismissed {button}, shown {self.dialog.isShown()}");
 	}
+}
+
+/* Persistent selection belongs to the command, independent of keyboard focus. */
+class ToggleButton implements IButtonAction {
+	private IButton _button;
+
+	public ToggleButton(IButton button) { self._button = button; }
+
+	public void invoke() { self._button.setSelected(!self._button.isSelected()); }
 }
 
 /* The Details button shows the popover below itself. */
