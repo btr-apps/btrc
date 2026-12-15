@@ -992,9 +992,7 @@ class FeManifestBlock {
 			FePackageFailure.fail(f"{self.context()}.{field} must not be empty");
 		}
 		string canonicalRoot = FeCanonicalPath.absolute(root);
-		string prefix = canonicalRoot.endsWith(Platform.pathSeparator()) ? canonicalRoot : canonicalRoot + Platform.pathSeparator();
 		string comparedRoot = Platform.isWindows() ? canonicalRoot.toLower() : canonicalRoot;
-		string comparedPrefix = Platform.isWindows() ? prefix.toLower() : prefix;
 		/* A package without a src/ directory cannot hold modules there, so
 		 * one directory probe replaces one failed file probe per module. */
 		string sourceRoot = PathTools.join(root, "src");
@@ -1014,7 +1012,7 @@ class FeManifestBlock {
 			}
 			string canonical = FeCanonicalPath.absolute(selected);
 			string compared = Platform.isWindows() ? canonical.toLower() : canonical;
-			if (compared != comparedRoot && !compared.startsWith(comparedPrefix)) {
+			if (!FeSourcePathPolicy.rootOwns(compared, comparedRoot)) {
 				FePackageFailure.fail(f"{self.context()}.{field} module '{module}' escapes " + f"package root '{canonicalRoot}'");
 			}
 			result.push(canonical);
@@ -1031,11 +1029,9 @@ class FeManifestBlock {
 		}
 		string canonicalRoot = FeCanonicalPath.absolute(root);
 		string candidate = FeCanonicalPath.absolute(PathTools.join(root, relative));
-		string prefix = canonicalRoot.endsWith(Platform.pathSeparator()) ? canonicalRoot : canonicalRoot + Platform.pathSeparator();
 		string comparedRoot = Platform.isWindows() ? canonicalRoot.toLower() : canonicalRoot;
 		string comparedCandidate = Platform.isWindows() ? candidate.toLower() : candidate;
-		string comparedPrefix = Platform.isWindows() ? prefix.toLower() : prefix;
-		if (comparedCandidate != comparedRoot && !comparedCandidate.startsWith(comparedPrefix)) {
+		if (!FeSourcePathPolicy.rootOwns(comparedCandidate, comparedRoot)) {
 			FePackageFailure.fail(f"{self.context()}.{key} escapes package root '{canonicalRoot}'");
 		}
 		bool present = false;
@@ -3460,6 +3456,10 @@ class FePackageManifestParser {
 		for item in nativeDeclarations {
 			if (item.auxiliary != null && parsed.exportedModules.contains(item.value)) { FePackageFailure.fail("package cannot export an executable entry"); }
 		}
+		/* Discovery keeps the finished manifest for graph traversal. Release
+		 * the consumed native tables and parser before loading source files. */
+		parsed.nativeBlocks = [];
+		parsed.finisher = null;
 	}
 }
 
@@ -3757,7 +3757,7 @@ class FeNativeLinkPlan {
 			while (packageIndex < packages.length) {
 				FePackageNode candidate = packages.get(packageIndex);
 				string root = roots.get(candidate.name);
-				if (FeNativeLinkPlan.rootOwns(source, root) && root.length > ownerLength) {
+				if (root.length > ownerLength && FeSourcePathPolicy.rootOwns(source, root)) {
 					owner = candidate;
 					ownerLength = root.length;
 				}
@@ -3767,11 +3767,6 @@ class FeNativeLinkPlan {
 			sourceIndex++;
 		}
 		return reached;
-	}
-
-	class bool rootOwns(string source, string root) {
-		string prefix = root.endsWith(Platform.pathSeparator()) ? root : root + Platform.pathSeparator();
-		return source == root || source.startsWith(prefix);
 	}
 
 	public void restrictToSources(Vector<string> sourcePaths) {
@@ -4570,17 +4565,15 @@ class FeResolvedPackages {
 
 	private FePackageNode? ownerFor(string sourcePath) {
 		string source = FeCanonicalPath.absolute(sourcePath);
+		string comparedSource = Platform.isWindows() ? source.toLower() : source;
 		Vector<string> names = self.nodes.keys();
 		FePackageNode? best = null;
 		int bestLength = -1;
 		int index = 0;
 		while (index < names.length) {
 			FePackageNode package = self.nodes.get(names.get(index));
-			string prefix = package.root.endsWith(Platform.pathSeparator()) ? package.root : package.root + Platform.pathSeparator();
-			string comparedSource = Platform.isWindows() ? source.toLower() : source;
 			string comparedRoot = Platform.isWindows() ? package.root.toLower() : package.root;
-			string comparedPrefix = Platform.isWindows() ? prefix.toLower() : prefix;
-			if ((comparedSource == comparedRoot || comparedSource.startsWith(comparedPrefix)) && package.root.length > bestLength) {
+			if (package.root.length > bestLength && FeSourcePathPolicy.rootOwns(comparedSource, comparedRoot)) {
 				best = package;
 				bestLength = package.root.length;
 			}

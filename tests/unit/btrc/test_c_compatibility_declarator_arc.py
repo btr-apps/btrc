@@ -58,7 +58,8 @@ WITNESSED_HELPERS = (
     ("__btrc_arc_destroy_slot", 5, "object", SLOT_READ),
     ("__btrc_string_retain", 3, "value", None),
     ("__btrc_string_release", 4, "value", None),
-    ("__btrc_string_adopt", 6, "value", None),
+    # Inline allocations and external adoptions share the registry insertion.
+    ("__btrc_register_string", 6, "value", "    *slot = candidate;\n"),
 )
 
 # Each scenario's counts. Two fresh declarators are adopted, not retained; a
@@ -141,7 +142,7 @@ def test_each_declarator_owns_exactly_its_own_references(semantic_btrcc: Path, t
         assert "__btrc_arc_retain" in witnessed, frontend
         assert witnessed & {"__btrc_arc_replace_edge", "__btrc_arc_replace_edge_acyclic"}, frontend
         assert witnessed & {"__btrc_arc_release", "__btrc_arc_release_acyclic", "__btrc_arc_release_stack"}, frontend
-        assert {"__btrc_string_retain", "__btrc_string_release"} <= witnessed, frontend
+        assert {"__btrc_register_string", "__btrc_string_retain", "__btrc_string_release"} <= witnessed, frontend
         tracked_strict_matrix(
             (frontend, generated),
             tmp_path,

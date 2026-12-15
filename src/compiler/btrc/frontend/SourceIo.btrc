@@ -48,6 +48,15 @@ class FeSourcePathPolicy {
 
 	public bool isSeparatorFor(char value, bool windows) { return value == '/' || (windows && value == '\\'); }
 
+	/* Compare canonical paths or source identities at a component boundary.
+	 * Windows identities use '/', while native paths can use either separator. */
+	class bool rootOwnsFor(string source, string root, bool windows) {
+		if (root.isEmpty() || !source.startsWith(root)) { return false; }
+		return source.length == root.length || PathTools.isSeparatorFor(root[root.length - 1], windows) || PathTools.isSeparatorFor(source[root.length], windows);
+	}
+
+	class bool rootOwns(string source, string root) { return FeSourcePathPolicy.rootOwnsFor(source, root, Platform.isWindows()); }
+
 	public bool hasDriveFor(string path, bool windows) {
 		if (!windows || path == null || path.length < 2) { return false; }
 		char drive = path[0];

@@ -97,6 +97,9 @@ class GpuLibraryProgram:
             "BTRC_HOME": str(ROOT / "src"),
         }
         common = ["--strict-imports", "--target", target_text, "--emit-link-plan", str(plan)]
+        if self.fake:
+            # The recording driver advertises Metal on every host.
+            common.extend(["--gpu-target", "msl"])
         if frontend == "python":
             command = [
                 sys.executable,
