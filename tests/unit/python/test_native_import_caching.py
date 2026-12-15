@@ -16,6 +16,73 @@ from tests.unit.python.native_import_fixtures import native_compile as native_co
 from tests.unit.python.native_import_fixtures import native_project as native_project
 
 
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_native_reader_projects_each_plan_once_in_declaration_order(monkeypatch, use_cache):
+    from src.compiler.python.frontend.native_imports import (
+        NativeDeclarationImporter,
+        NativeHeaderRead,
+        NativeHeaderSession,
+    )
+    from src.compiler.python.frontend.packages import (
+        NativeBinding,
+        NativeDeclaration,
+        NativeLinkPlan,
+        PackageNode,
+        PackageTarget,
+    )
+
+    target = PackageTarget.parse("macos-aarch64")
+    sdk = "btrc_stdlib_test"
+    declarations = (
+        NativeDeclaration("pkg-config", "dep", "z"),
+        NativeDeclaration("include-directory", "app", "first"),
+        NativeDeclaration("define", sdk, "PRIVATE"),
+        NativeDeclaration("pkg-config", sdk, "sdk"),
+        NativeDeclaration("pkg-config", "app", "a"),
+        NativeDeclaration("define", "dep", "LEVEL", "3"),
+        NativeDeclaration("pkg-config", "app", "z"),
+        NativeDeclaration("include-directory", "dep", "second"),
+        NativeDeclaration("define", "app", "OTHER_OS", operating_systems=("linux",)),
+    )
+
+    def package(name, symbol):
+        binding = NativeBinding(name, symbol, "Shared.h", "c", "c11", (symbol,))
+        return PackageNode(name, "/src", {}, {}, "", bindings=(binding,))
+
+    packages = (package("app", "one"), package(sdk, "two"), package("dep", "three"))
+    importer = NativeDeclarationImporter()
+    selected = []
+    original = NativeDeclaration.selected_for
+
+    def select(item, target):
+        selected.append(item)
+        return original(item, target)
+
+    def answer(request, environment):
+        if not request.payload:
+            return json.dumps({"symbol": request.arguments[1].removeprefix("--symbol=")})
+        results = [
+            {"id": item["id"], "errors": [], "document": {"symbol": item["symbols"][0]}}
+            for item in json.loads(request.payload)["requests"]
+        ]
+        return json.dumps({"schema": "btrc.native-responses.v1", "results": results})
+
+    monkeypatch.setattr(NativeDeclaration, "selected_for", select)
+    monkeypatch.setattr(NativeHeaderRead, "read", answer)
+    monkeypatch.setattr(NativeHeaderSession, "prepare", staticmethod(lambda requests, environment: {}))
+    for items in (declarations, ()):
+        plan = NativeLinkPlan(target, packages, items)
+        selected.clear()
+        reads = list(importer._read_headers(plan, "reader", target.row.triple, "/sdk", {}, use_cache=use_cache))
+        assert selected == list(items)
+        assert [json.loads(source)["symbol"] for _, _, source in reads] == ["one", "two", "three"]
+        for binding, arguments, _ in reads:
+            packages_expected = ["--pkg-config=sdk"] if binding.package == sdk else ["--pkg-config=a", "--pkg-config=z"]
+            options = ["-DPRIVATE"] if binding.package == sdk else ["-I", "first", "-DLEVEL=3", "-I", "second"]
+            assert arguments[2 : arguments.index("Shared.h")] == (packages_expected if items else [])
+            assert arguments[arguments.index("/sdk") + 1 :] == (options if items else [])
+
+
 def test_native_imports_do_not_reuse_stale_header_cache(native_project, monkeypatch):
     source, _, _ = native_project
     header = source.parent.parent / "Foundation.h"
