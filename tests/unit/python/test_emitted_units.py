@@ -3,13 +3,13 @@
 import hashlib
 import json
 import os
-import platform
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.toolchains import TOOL_TIMEOUT, default_toolchain
 
@@ -200,8 +200,6 @@ def test_debug_split_build_preserves_escaped_source_and_output_paths(tmp_path, r
         if frontend == "btrcpy"
         else [str(request.getfixturevalue("immutable_btrcc"))]
     )
-    host_os = "macos" if sys.platform == "darwin" else "linux"
-    host_arch = "arm64" if platform.machine() in {"arm64", "aarch64"} else "x64"
     result = subprocess.run(
         [
             *command,
@@ -209,7 +207,7 @@ def test_debug_split_build_preserves_escaped_source_and_output_paths(tmp_path, r
             "--strict-imports",
             "--no-stdlib",
             "--target",
-            f"{host_os}-{host_arch}",
+            PackageTarget.parse(None).label,
             "--debug",
             "--emit-units",
             str(output),
@@ -271,6 +269,7 @@ def _compile(
     *extra: str,
     units_prefix: str | None = None,
     program: Path = PROGRAM,
+    target: str = "linux-x86_64",
 ) -> None:
     env = {**os.environ, "BTRC_HOME": str(ROOT / "src"), "BTRC_UNIT_LINES": "120"}
     if frontend == "btrcpy":
@@ -281,7 +280,7 @@ def _compile(
             "--no-cache",
             "--strict-imports",
             "--target",
-            "linux-x86_64",
+            target,
             "--emit-link-plan",
             str(plan),
             "--emit-units",
@@ -296,7 +295,7 @@ def _compile(
             str(request.getfixturevalue("immutable_btrcc")),
             "--strict-imports",
             "--target",
-            "linux-x86_64",
+            target,
             "--emit-link-plan",
             str(plan),
             "--emit-units",
@@ -394,13 +393,13 @@ def runtime_program(tmp_path, request):
     return program, f"_Thread_local {state}"
 
 
-@pytest.mark.skipif(sys.platform != "linux" or TOOLCHAIN is None, reason="needs a Linux C toolchain")
+@pytest.mark.skipif(TOOLCHAIN is None, reason="needs a C toolchain")
 @pytest.mark.parametrize("frontend", ["btrcpy", "btrcc"])
 def test_split_units_link_and_run_like_one(tmp_path, request, frontend, runtime_program):
     program, state = runtime_program
     out = tmp_path / "program.c"
     plan = tmp_path / "program.json"
-    _compile(frontend, out, plan, request, program=program)
+    _compile(frontend, out, plan, request, program=program, target=PackageTarget.parse(None).label)
     units = sorted(tmp_path.glob("program.c.unit-*.c"))
     assert len(units) >= 1, "a 120-line target must split this program"
     plan_text = plan.read_text()
