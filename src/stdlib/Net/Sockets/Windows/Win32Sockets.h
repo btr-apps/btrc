@@ -1,7 +1,11 @@
-/* Private primitive ABI; native SOCKET values never cross this boundary. */
+/* Private primitive ABI. Only native providers exchange a pointer-width SOCKET. */
 #pragma once
+#include <stdint.h>
 
 void** btrcWinSocketDefaultRegistry(void);
+int btrcWinSocketAdoptNative(void** registry, uintptr_t handle, int listener);
+uintptr_t btrcWinSocketAcceptNative(void** registry, int listener);
+int btrcWinSocketWaitReady(void** registry, const int* tokens, const int* eventMasks, int count, int milliseconds, int* observed);
 int btrcWinSocketListen(void** registry, int port, int bindAny, int backlog, int* token);
 int btrcWinSocketListenAddress(void** registry, long long addressHostOrder, int port, int backlog, int* token);
 int btrcWinSocketAccept(void** registry, int listener, int* token);

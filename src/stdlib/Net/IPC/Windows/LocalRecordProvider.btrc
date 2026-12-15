@@ -1,28 +1,72 @@
-/* Windows has no Unix peer UID. Fail closed before opening any path. */
+/* Winsock AF_UNIX streams use the same bounded frames as Apple. Keep the
+ * socket registry token separate from the endpoint's unique owner. */
 import Library.Core.Bytes;
+import Library.Net.Sockets.TCPStream;
+import Library.System.FileSystem.FileSystemHandles;
 
 class LocalRecordProvider {
-	class bool prepareDirectory(string directory) { return false; }
+	private BtrcWinRecord? _record;
+	private int token = -1;
 
-	class LocalRecordProvider? open(string path, bool listener, bool lengthPrefixed) { return null; }
+	private LocalRecordProvider(BtrcWinRecord record) {
+		self.token = btrcIpcWinRecordToken(record);
+		self._record = record;
+	}
 
-	public LocalRecordProvider? accept() { return null; }
+	class bool prepareDirectory(string directory) {
+		PrivateDirectoryOpen opened = PrivateDirectory.openAbsoluteLeaf(directory);
+		return opened.ok() && opened.value().close().ok();
+	}
 
-	public bool isOpen() { return false; }
+	class LocalRecordProvider? open(string path, bool listener, bool lengthPrefixed) {
+		int slash = path.lastIndexOf("/");
+		int backslash = path.lastIndexOf("\\");
+		if (backslash > slash) { slash = backslash; }
+		if (slash <= 0 || slash == path.length - 1) { return null; }
+		string name = path.substring(slash + 1, path.length - slash - 1);
+		if (__btrc_win_fs_valid_component(name) == 0) { return null; }
+		PrivateDirectoryOpen parent = PrivateDirectory.openAbsoluteLeaf(path.substring(0, slash));
+		if (!parent.ok()) { return null; }
+		var record = btrcIpcWinRecordOpen(path, listener ? 1 : 0);
+		parent.value().close();
+		if (record == null) { return null; }
+		return LocalRecordProvider(record);
+	}
 
-	public bool framed() { return false; }
+	public LocalRecordProvider? accept() {
+		var record = btrcIpcWinRecordAccept(self.token);
+		if (record == null) { return null; }
+		return LocalRecordProvider(record);
+	}
+
+	public bool isOpen() { return self.token >= 0; }
+
+	public bool framed() { return true; }
 
 	public long peerUid() { return -1L; }
 
-	public void close() {}
+	public void close() {
+		self.token = -1;
+		self._record = null;
+	}
 
-	public int read(Bytes data, int offset) { return -1; }
+	public int read(Bytes data, int offset) {
+		if (offset < 0 || offset >= data.length) { return -1; }
+		return btrcIpcWinRecordReceive(self.token, (char*)data.rawPointer() + offset, data.length - offset);
+	}
 
-	public void appendText(Bytes data, string text) {}
+	public void appendText(Bytes data, string text) { data.appendRaw((char*)text, text.length); }
 
-	public bool writable(int milliseconds) { return false; }
+	public bool writable(int milliseconds) { return btrcIpcWinRecordWritable(self.token, milliseconds) != 0; }
 
-	public int write(Bytes data, int offset) { return -1; }
+	public int write(Bytes data, int offset) {
+		if (offset < 0 || offset >= data.length) { return -1; }
+		return btrcIpcWinRecordSend(self.token, (char*)data.rawPointer() + offset, data.length - offset);
+	}
 
-	class int wait(LocalRecordProvider? first, LocalRecordProvider? second, int external, bool writeFirst, bool writeSecond, int milliseconds) { return 0; }
+	class int wait(LocalRecordProvider? first, LocalRecordProvider? second, int external, bool writeFirst, bool writeSecond, int milliseconds) {
+		int a = first == null ? -1 : first.token;
+		int b = second == null ? -1 : second.token;
+		return btrcIpcWinRecordWait(a, b, external, writeFirst ? 1 : 0, writeSecond ? 1 : 0, milliseconds);
+	}
 }

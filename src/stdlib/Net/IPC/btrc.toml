@@ -6,6 +6,7 @@ exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalRecor
 
 [dependencies]
 Core = { path = "../../Core" }
+Net_Sockets = { path = "../Sockets" }
 System_FileSystem = { path = "../../System/FileSystem" }
 
 [[package.providers]]
@@ -16,6 +17,38 @@ os = ["linux", "android", "macos", "ios"]
 [[package.providers]]
 module = "LocalRecordChannel"
 implementation = "Windows.LocalRecordProvider"
+os = ["windows"]
+
+[[native.bindings]]
+module = "Windows.LocalRecordProvider"
+header = "Windows/RecordSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "BtrcWinRecord",
+    "btrcIpcWinRecordOpen",
+    "btrcIpcWinRecordAccept",
+    "btrcIpcWinRecordToken",
+    "btrcIpcWinRecordRelease",
+    "btrcIpcWinRecordReceive",
+    "btrcIpcWinRecordSend",
+    "btrcIpcWinRecordWritable",
+    "btrcIpcWinRecordWait",
+]
+owned-results = ["btrcIpcWinRecordOpen", "btrcIpcWinRecordAccept"]
+borrowed-parameters = ["btrcIpcWinRecordToken.record"]
+read-only-borrows = ["btrcIpcWinRecordOpen.path"]
+os = ["windows"]
+
+[native.bindings.resources.BtrcWinRecord]
+ownership = "unique"
+release = "btrcIpcWinRecordRelease"
+
+[[native.sources]]
+path = "Windows/RecordSocket.c"
+language = "c"
+standard = "c11"
+modules = ["Windows.LocalRecordProvider"]
 os = ["windows"]
 
 [[native.bindings]]
@@ -144,7 +177,7 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "advapi32"
-modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel", "LocalSession"]
+modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel", "LocalSession", "Windows.LocalRecordProvider"]
 os = ["windows"]
 
 [[native.bindings]]
@@ -185,7 +218,7 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "ws2_32"
-modules = ["LocalApplicationChannel", "LocalSession"]
+modules = ["LocalApplicationChannel", "LocalSession", "Windows.LocalRecordProvider"]
 os = ["windows"]
 
 # The session: one framing core for every system, and one file per family for

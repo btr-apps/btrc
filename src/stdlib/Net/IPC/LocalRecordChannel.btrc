@@ -1,10 +1,10 @@
 //! Same-user UTF-8 records for local services that reconnect independently.
 //!
 //! Linux and Android preserve message boundaries with Unix sequenced packets.
-//! Apple systems use a four-byte big-endian length followed by the UTF-8
+//! Windows and Apple systems use a four-byte big-endian length followed by the UTF-8
 //! payload. Set lengthPrefixed on both ends to use this stream format on Linux.
 //!
-//! @platform windows partial Portable callers can import the module. The Windows provider refuses to open endpoints.
+//! Windows checks both peers against the user SID of the current process.
 //! @platform web unsupported Browsers do not expose local sockets.
 import Library.Core.Bytes;
 import Library.Core.Text.Strings;
@@ -13,8 +13,6 @@ import Library.Core.Time.Timer;
 /// A listener or one connected peer. Use an endpoint from one event loop at
 /// a time. Sending, receiving and accepting never wait. A stream keeps at most
 /// one partial record in each direction.
-///
-/// @platform windows unsupported Windows sockets cannot verify a numeric Unix peer ID.
 class LocalRecordChannel {
 	private LocalRecordProvider socket;
 	private bool listener;
@@ -41,16 +39,15 @@ class LocalRecordChannel {
 	}
 
 	/// Prepares a dedicated private directory before its first endpoint
-	/// opens. Creates the final directory if missing, or sets its mode to
-	/// 0700 after verifying ownership on the opened directory.
+	/// opens. Creates the final directory if missing. Unix sets mode 0700
+	/// after verifying ownership. Windows requires a protected, user-only ACL.
 	///
 	/// @returns false for a relative path, symlink, shared writable directory
 	/// or other failure
 	class bool prepareDirectory(string directory) { return LocalRecordProvider.prepareDirectory(directory); }
 
-	/// Listens at an absolute socket path with mode 0600. The final parent
-	/// directory must belong to the caller. It is created or tightened to
-	/// mode 0700. Use a dedicated directory.
+	/// Listens at an absolute socket path in a dedicated private directory.
+	/// Unix sets mode 0600. Windows verifies user-only access to the socket.
 	///
 	/// @param maxBytes largest accepted UTF-8 record in bytes, from 1 to 65536
 	/// @returns null for an unsafe path, active listener or setup failure
@@ -70,7 +67,8 @@ class LocalRecordChannel {
 		return LocalRecordChannel(peer, false, self.maximum);
 	}
 
-	/// Returns the effective UID of a verified peer, or -1 for a listener or closed endpoint.
+	/// Returns the effective UID of a verified Unix peer, or -1 for a listener,
+	/// closed endpoint or Windows peer. Windows checks the SID at connection time.
 	public long peerUid() { return self.socket.peerUid(); }
 
 	/// Whether the endpoint still owns its socket.
@@ -194,7 +192,8 @@ class LocalRecordChannel {
 	/// A partial frame also counts as readable. Pending writes make progress
 	/// during the wait.
 	///
-	/// @param external borrowed Unix descriptor for another event source, or -1
+	/// @param external borrowed Unix descriptor or Windows socket registry
+	/// token for another event source, or -1
 	/// @param milliseconds maximum wait, with zero or negative for a single poll
 	/// @returns bits 1, 2 and 4 for first, second and external respectively
 	class int wait(LocalRecordChannel? first, LocalRecordChannel? second, int external, int milliseconds) {

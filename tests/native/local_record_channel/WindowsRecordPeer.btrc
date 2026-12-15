@@ -1,0 +1,44 @@
+import Library.Core.Text.Strings;
+import Library.Net.IPC.LocalRecordChannel;
+import Library.Net.Sockets.TCPStream;
+
+int main(int argc, char** argv) {
+	if (argc != 3) { return 1; }
+	string directory = Strings.copy(argv[1]);
+	string path = Strings.copy(argv[2]);
+	if (LocalRecordChannel.prepareDirectory("relative") || !LocalRecordChannel.prepareDirectory(directory)) { return 2; }
+	if (LocalRecordChannel.listen(directory + "/nul.sock") != null || LocalRecordChannel.listen(path + ":stream") != null) { return 17; }
+	LocalRecordChannel? listener = LocalRecordChannel.listen(path);
+	if (listener == null || listener.accept() != null || LocalRecordChannel.listen(path) != null) { return 3; }
+	if (LocalRecordChannel.wait(null, listener, -1, 0) != 0) { return 4; }
+	for (int i = 0; i < 2; i++) {
+		LocalRecordChannel? client = LocalRecordChannel.connect(path);
+		if (client == null || LocalRecordChannel.wait(null, listener, -1, 1000) != 2) { return 5; }
+		LocalRecordChannel? server = listener.accept();
+		if (server == null || server.peerUid() != -1L || client.peerUid() != -1L) { return 6; }
+		if (!server.receiveWithin(1).isEmpty() || !server.isOpen()) { return 7; }
+		if (client.send("") || client.send(Strings.repeat("x", 65537)) || !client.send("héllo") || !client.send("next")) { return 8; }
+		if (LocalRecordChannel.wait(server, listener, -1, 1000) != 1 || server.receiveWithin(1000) != "héllo" || server.receiveWithin(1000) != "next") { return 9; }
+		if (!server.send("done") || !server.flushWithin(200)) { return 10; }
+		server.close();
+		if (client.receiveWithin(1000) != "done" || !client.receiveWithin(1000).isEmpty() || client.isOpen()) { return 11; }
+	}
+	TCPStreamPair pair = TCPStream.localPair();
+	int token = pair.second.handle();
+	if (TCPStream.sendStringSliceDescriptor(pair.first.handle(), "x", 0, 1) != 1) { return 12; }
+	if (LocalRecordChannel.wait(null, listener, token, 1000) != 4) { return 13; }
+	int waiting = pair.first.handle();
+	Thread<int> waiter = spawn(() => { return LocalRecordChannel.wait(null, null, waiting, 3000); });
+	LocalRecordChannel.wait(null, null, -1, 30);
+	pair.first.close();
+	if (waiter.join() != 4) { return 18; }
+	pair.second.close();
+	if (LocalRecordChannel.wait(listener, null, token, 1000) != 4) { return 14; }
+	listener.close();
+	listener.close();
+	if (LocalRecordChannel.connect(path) != null) { return 15; }
+	LocalRecordChannel? replacement = LocalRecordChannel.listen(path);
+	if (replacement == null) { return 16; }
+	replacement.close();
+	return 0;
+}

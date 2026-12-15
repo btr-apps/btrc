@@ -18,9 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef SIO_AF_UNIX_GETPEERPID
-#define SIO_AF_UNIX_GETPEERPID _WSAIOR(IOC_VENDOR, 256)
-#endif
+#include "PeerProcess.h"
 
 struct BtrcIpcLock {
 	HANDLE gate;
@@ -70,44 +68,6 @@ static SOCKET newSocket(void) {
 	ioctlsocket(socketHandle, FIONBIO, &on);
 	SetHandleInformation((HANDLE)socketHandle, HANDLE_FLAG_INHERIT, 0);
 	return socketHandle;
-}
-
-/* The user SID of a process's token, allocated; NULL when it cannot be read. */
-static TOKEN_USER *processUser(HANDLE process) {
-	HANDLE token = NULL;
-	if (!OpenProcessToken(process, TOKEN_QUERY, &token)) { return NULL; }
-	DWORD needed = 0;
-	GetTokenInformation(token, TokenUser, NULL, 0, &needed);
-	TOKEN_USER *user = needed > 0 ? (TOKEN_USER *)malloc(needed) : NULL;
-	if (user != NULL && !GetTokenInformation(token, TokenUser, user, needed, &needed)) {
-		free(user);
-		user = NULL;
-	}
-	CloseHandle(token);
-	return user;
-}
-
-/* The peer's process, opened to check its account and to duplicate handles
- * into it; NULL when it runs as another account or cannot be opened. */
-static HANDLE peerProcess(SOCKET socketHandle, int *foreign) {
-	*foreign = 0;
-	DWORD pid = 0;
-	DWORD returned = 0;
-	if (WSAIoctl(socketHandle, SIO_AF_UNIX_GETPEERPID, NULL, 0, &pid, sizeof pid, &returned, NULL, NULL) != 0 || pid == 0) { return NULL; }
-	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE, FALSE, pid);
-	if (process == NULL) { process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); }
-	if (process == NULL) { return NULL; }
-	TOKEN_USER *mine = processUser(GetCurrentProcess());
-	TOKEN_USER *theirs = processUser(process);
-	int same = mine != NULL && theirs != NULL && EqualSid(mine->User.Sid, theirs->User.Sid);
-	free(mine);
-	free(theirs);
-	if (!same) {
-		*foreign = 1;
-		CloseHandle(process);
-		return NULL;
-	}
-	return process;
 }
 
 /* ---- endpoints ---- */
@@ -209,7 +169,7 @@ int btrcIpcListenerAccept(BtrcIpcListener *listener, int *errorKind, int *system
 	ioctlsocket(peer, FIONBIO, &on);
 	SetHandleInformation((HANDLE)peer, HANDLE_FLAG_INHERIT, 0);
 	int foreign = 0;
-	HANDLE process = peerProcess(peer, &foreign);
+	HANDLE process = btrcIpcPeerProcess(peer, PROCESS_DUP_HANDLE, &foreign);
 	if (process == NULL) {
 		*errorKind = foreign ? BTRC_IPC_ENDPOINT_FOREIGN_PEER : BTRC_IPC_ENDPOINT_SYSTEM;
 		*systemError = foreign ? 0 : (int)GetLastError();
@@ -255,7 +215,7 @@ int btrcIpcConnect(const char *path, int timeoutMilliseconds, int *errorKind, in
 		}
 	}
 	int foreign = 0;
-	HANDLE process = peerProcess(socketHandle, &foreign);
+	HANDLE process = btrcIpcPeerProcess(socketHandle, PROCESS_DUP_HANDLE, &foreign);
 	if (process == NULL) {
 		*errorKind = foreign ? BTRC_IPC_ENDPOINT_FOREIGN_PEER : BTRC_IPC_ENDPOINT_SYSTEM;
 		*systemError = foreign ? 0 : (int)GetLastError();
@@ -328,7 +288,7 @@ void *btrcIpcPlatformPeerOpen(int descriptor, int *failed, int *systemError) {
 	/* Without the peer's process the session still carries bytes; only a
 	 * send with handles fails. */
 	int foreign = 0;
-	return (void *)peerProcess((SOCKET)descriptor, &foreign);
+	return (void *)btrcIpcPeerProcess((SOCKET)descriptor, PROCESS_DUP_HANDLE, &foreign);
 }
 
 void btrcIpcPlatformPeerClose(void *peer) {
