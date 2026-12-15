@@ -250,6 +250,7 @@ bool btrcWebDomElementPixelCursorSize(int elementId, double* width, double* heig
 void btrcWebDomElementSetFont(int elementId, double sizePoints, bool bold);
 void btrcWebDomElementSetText(int elementId, const char* text);
 const char* btrcWebDomElementText(int elementId);
+void btrcWebDomElementSetSearch(int elementId, bool decorated);
 void btrcWebDomElementSetPlaceholder(int elementId, const char* placeholder);
 void btrcWebDomElementSetTooltip(int elementId, const char* tooltip);
 void btrcWebDomElementSetAccessibilityLabel(int elementId, const char* label);

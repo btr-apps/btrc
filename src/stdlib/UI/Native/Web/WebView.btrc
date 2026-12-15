@@ -1756,8 +1756,8 @@ class WebLabel extends WebDomView implements ILabel {
 	}
 }
 
-/// Browser DOM `<input type="text">` control implementing `ITextField`.
-class WebTextField extends WebDomView implements ITextField {
+/// Browser text or search input with native selection and composition.
+class WebTextField extends WebDomView implements ISearchEditor {
 	private string _text;
 	private string _baseline;
 	private TextAlignment _alignment = TEXT_ALIGN_LEADING;
@@ -1772,15 +1772,25 @@ class WebTextField extends WebDomView implements ITextField {
 	private WebCallbackRegistration? _cancelRegistration = null;
 
 	/// Creates a text input element initialized with text and placeholder.
-	public WebTextField(string text, string placeholder) {
+	public WebTextField(string text, string placeholder, bool search = false) {
 		self._text = text == null ? "" : text;
 		self._baseline = self._text;
 		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_TEXT_INPUT, self._text));
+		if (search) { btrcWebDomElementSetSearch(self.elementId(), true); }
 		WebDomView.registerView(self);
 		if (placeholder != null && !placeholder.isEmpty()) {
 			btrcWebDomElementSetPlaceholder(self.elementId(), placeholder);
 		}
 	}
+
+	/// Updates the live query without replacing the focused DOM node.
+	public void replaceQuery(string text) { self.setText(text); }
+
+	/// Keeps search semantics while handing the clear action to the composite.
+	public void useSeparateClearButton() { self.requireOpen(); btrcWebDomElementSetSearch(self.elementId(), false); }
+
+	/// Uses the composite's decorations with the same DOM editor.
+	public void useCustomSearchAppearance() { self.useSeparateClearButton(); self.setBorderless(true); }
 
 	private TextControlEvent makeEvent(ControlPhase phase, ControlOrigin origin, ControlCancelReason reason) {
 		self._sequence++;

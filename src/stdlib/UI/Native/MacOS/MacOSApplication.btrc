@@ -487,7 +487,7 @@ class MacOSDriverHost implements IUIAppDriverHost {
 
 /* One application owner on the main thread. Desktop run() configures AppKit;
  * attachHost() preserves the host's delegate and existing native loop. */
-class MacOSApplication implements IMacOSApplication {
+class MacOSApplication implements IMacOSApplication, ISearchFieldProvider {
 	private ApplicationActivity _activity = APPLICATION_ACTIVITY_UNKNOWN;
 	private NSApplication _application;
 	private bool _running = false;
@@ -771,6 +771,8 @@ class MacOSApplication implements IMacOSApplication {
 	public ISegmentedControl createSegmentedControl(Vector<string> labels, int selectedIndex = 0) { self.requireCreation(); var seg = MacOSSegmentedControl(labels, selectedIndex); self.rememberView(seg); return seg; }
 
 	public ITextField createTextField(string text, string placeholder) { self.requireCreation(); var field = MacOSTextField(text, placeholder); self.rememberView(field); return field; }
+
+	public ISearchEditor createSearchEditor(string placeholder) { self.requireCreation(); var field = MacOSTextField("", placeholder, true); self.rememberView(field); return field; }
 
 	public IContainer createContainer() { self.requireCreation(); var container = MacOSContainer(); self.rememberView(container); return container; }
 

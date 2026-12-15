@@ -482,8 +482,11 @@ standard = "c11"
 symbols = [
 	"-[NSTextStorage editedRange]",
 	"-[NSTextField initWithFrame:]", "-[NSTextField becomeFirstResponder]", "-[NSTextField selectText:]", "-[NSTextField mouseDown:]",
+	"-[NSSearchField initWithFrame:]", "-[NSSearchField becomeFirstResponder]", "-[NSSearchField selectText:]", "-[NSSearchField mouseDown:]",
+	"-[NSSearchFieldCell setSearchButtonCell:]", "-[NSSearchFieldCell setCancelButtonCell:]",
 	"-[NSTextField cell]", "-[NSTextFieldCell setWraps:]", "-[NSTextFieldCell setScrollable:]",
 	"-[NSTextField currentEditor]",
+	"-[NSTextField setTarget:]", "-[NSTextField target]", "-[NSTextField setAction:]", "-[NSTextField action]",
 	"-[NSTextField setDelegate:]", "-[NSTextField delegate]", "-[NSControl stringValue]", "-[NSControl abortEditing]",
 	"-[NSTextFieldDelegate control:textShouldBeginEditing:]", "-[NSTextFieldDelegate control:textView:doCommandBySelector:]",
 	"-[NSTextFieldDelegate controlTextDidChange:]", "-[NSTextFieldDelegate controlTextDidEndEditing:]",
@@ -513,6 +516,29 @@ superclass = "NSTextField"
 overrides = ["-[NSTextField becomeFirstResponder]", "-[NSTextField selectText:]", "-[NSTextField mouseDown:]"]
 cancellation = "entry-barrier"
 super-admission = { "-[NSTextField becomeFirstResponder]" = { before = "beforeBecomeFirstResponder", after = "afterBecomeFirstResponder" }, "-[NSTextField selectText:]" = { before = "beforeSelectText", after = "afterSelectText" }, "-[NSTextField mouseDown:]" = { before = "beforeMouseDown", after = "afterMouseDown" } }
+
+[native.bindings.callbacks."-[NSSearchField initWithFrame:].self"]
+interface = "IAppKitSearchAdmission"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSSearchField"
+overrides = ["-[NSSearchField becomeFirstResponder]", "-[NSSearchField selectText:]", "-[NSSearchField mouseDown:]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSSearchField becomeFirstResponder]" = { before = "beforeBecomeFirstResponder", after = "afterBecomeFirstResponder" }, "-[NSSearchField selectText:]" = { before = "beforeSelectText", after = "afterSelectText" }, "-[NSSearchField mouseDown:]" = { before = "beforeMouseDown", after = "afterMouseDown" } }
+
+[native.bindings.callbacks."-[NSTextField setTarget:].target"]
+interface = "IAppKitSearchAction"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSTextField setTarget:]"
+slot-getter = "-[NSTextField target]"
+action-setter = "-[NSTextField setAction:]"
+action-getter = "-[NSTextField action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
 
 [native.bindings.callbacks."-[NSTextField setDelegate:].delegate"]
 interface = "IAppKitTextEvents"
@@ -2131,7 +2157,7 @@ symbols = [
 	"btrcWebDomElementInsertBefore", "btrcWebDomElementRemoveChild", "btrcWebDomElementSetRect",
 	"btrcWebDomElementSetVisible", "btrcWebDomElementSetEnabled", "btrcWebDomElementSetCursor",
 	"btrcWebDomElementSetPixelCursor",
-	"btrcWebDomElementSetFont", "btrcWebDomElementSetText", "btrcWebDomElementSetPlaceholder",
+	"btrcWebDomElementSetFont", "btrcWebDomElementSetText", "btrcWebDomElementSetPlaceholder", "btrcWebDomElementSetSearch",
 	"btrcWebDomElementSetTooltip", "btrcWebDomElementSetAccessibilityLabel", "btrcWebDomElementFocus",
 	"btrcWebDomElementSetButtonRole", "btrcWebDomElementSetButtonSymbol", "btrcWebDomElementButtonSize", "btrcWebDomElementSetMonospacedDigits", "btrcWebDomElementSetTextColor",
 	"btrcWebDomElementSetAlignment", "btrcWebDomElementSetSelected", "btrcWebDomElementSetCentered",

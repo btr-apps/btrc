@@ -270,6 +270,7 @@ int main() {
 
 
 PROVIDER_GUI_FIXTURES = {
+    "controls/macos/NativeSearch",
     "controls/macos/ButtonAlignment",
     "NativePanel",
     "NativeButtons",
@@ -285,6 +286,7 @@ PROVIDER_GUI_FIXTURES = {
 @pytest.mark.parametrize(
     "fixture_name, expected",
     [
+        ("controls/macos/NativeSearch", "native search appearance and editing"),
         ("controls/macos/WindowToolbar", "native window toolbar, search, overflow and scoped delivery"),
         ("controls/macos/ButtonAlignment", "native button alignment survives title and symbol changes"),
         ("NativePanel", "rounded child clipping"),
@@ -321,6 +323,17 @@ def test_macos_panel_and_progress_controls(
     source, _sdk, _triple = native_project
     root = source.parent.parent
     source.write_text((REPO / f"tests/native/gui/{fixture_name}.btrc").read_text())
+    if fixture_name == "controls/macos/NativeSearch":
+        for name in ("SearchProbe.h", "SearchProbe.m"):
+            (root / name).write_text((REPO / "tests/native/gui/controls/macos" / name).read_text())
+        manifest = root / "btrc.toml"
+        manifest.write_text(
+            manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "SearchProbe.h"\n'
+            'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
+            'symbols = ["+[SearchProbe systemStyle:]", "+[SearchProbe typeDraft:]", "+[SearchProbe sameEditor:]", '
+            '"+[SearchProbe clear:]", "+[SearchProbe command:submit:]", "+[SearchProbe customStyle:]"]\n'
+            '[[native.sources]]\npath = "SearchProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
+        )
     if fixture_name == "controls/macos/WindowToolbar":
         for name in ("ToolbarProbe.h", "ToolbarProbe.m"):
             (root / name).write_text((REPO / "tests/native/gui/controls/macos" / name).read_text())

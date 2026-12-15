@@ -1373,10 +1373,21 @@ EM_JS(void, btrcJsInstallElementBindings, (void), {
 		} else if (kind === 5) {
 			el.addEventListener("input", function() { w.pushEvent(13, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
 			el.addEventListener("keydown", function(ev) {
+				if (el.dataset.btrcSearch) {
+					if (ev.isComposing) return;
+					if (ev.key === "Escape") {
+						ev.preventDefault();
+						if (el.value) {
+							el.value = "";
+							w.pushEvent(13, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, "");
+						}
+						return;
+					}
+				}
 				if (ev.key === "Enter") w.pushEvent(14, id, 0, 0, 0, 0, 0, 13, w.modifiers, 0, 0, el.value);
 				else if (ev.key === "Escape") w.pushEvent(15, id, 0, 0, 0, 0, 0, 27, w.modifiers, 0, 0, "");
 			});
-			el.addEventListener("blur", function() { w.pushEvent(14, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
+			el.addEventListener("blur", function() { if (!el.dataset.btrcSearch) w.pushEvent(14, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
 		} else if (kind === 10) {
 			el.addEventListener("input", function() {
 				w.updateSliderTrack(el);
@@ -1544,7 +1555,7 @@ EM_JS(void, btrcJsInstallCapturePrimitives, (void), {
 	};
 	w.paintControlLeaf = function(ctx, el, cs, rx, ry, rw, rh) {
 		var tag = el.tagName;
-		if (tag === "BUTTON" || tag === "SPAN" || (tag === "INPUT" && el.type === "text") || tag === "SELECT") {
+		if (tag === "BUTTON" || tag === "SPAN" || (tag === "INPUT" && (el.type === "text" || el.type === "search")) || tag === "SELECT") {
 			var txt = tag === "INPUT" ? (el.value || el.placeholder || "") : (tag === "SELECT" && el.selectedIndex >= 0 && el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : (el.textContent || ""));
 			if (txt) {
 				ctx.save();
@@ -2180,6 +2191,16 @@ EM_JS(void, btrcJsElementSetButtonSymbol, (int elementId, const char* namePtr, c
 		lbl.textContent = title;
 		el.appendChild(lbl);
 	}
+});
+
+EM_JS(void, btrcJsElementSetSearch, (int elementId, int decorated), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) return;
+	var el = window.__btrcWebDom.nodes[elementId];
+	if (!el) return;
+	el.dataset.btrcSearch = "1";
+	el.type = decorated ? "search" : "text";
+	if (!decorated) el.setAttribute("role", "searchbox");
+	el.setAttribute("enterkeyhint", "search");
 });
 
 EM_JS(void, btrcJsElementSetPlaceholder, (int elementId, const char* textPtr), {
@@ -5243,6 +5264,15 @@ void btrcWebDomElementSetText(int elementId, const char* text) {
 const char* btrcWebDomElementText(int elementId) {
 	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
 	return node != NULL ? node->text : "";
+}
+
+void btrcWebDomElementSetSearch(int elementId, bool decorated) {
+#ifdef __EMSCRIPTEN__
+	btrcJsElementSetSearch(elementId, decorated ? 1 : 0);
+#else
+	(void)elementId;
+	(void)decorated;
+#endif
 }
 
 void btrcWebDomElementSetPlaceholder(int elementId, const char* placeholder) {

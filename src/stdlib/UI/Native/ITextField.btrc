@@ -53,3 +53,20 @@ interface ITextControlEventHandler {
 	/// Receives a native text interaction snapshot.
 	@ui void textEvent(TextControlEvent event);
 }
+
+/// Optional provider capability for native search controls. Plain text fields
+/// retain the accepted-baseline and cancellation behavior of ITextField.
+interface ISearchFieldProvider {
+	/// Creates a platform search editor with its own clear affordance.
+	ISearchEditor createSearchEditor(string placeholder);
+}
+
+/// A text editor with native search decoration, composition and focus.
+interface ISearchEditor extends ITextField {
+	/// Replaces the live query even if the requested text matches the accepted baseline.
+	void replaceQuery(string text);
+	/// Defers the clear action to an independently configurable button.
+	void useSeparateClearButton();
+	/// Lets an explicit custom style own the search and clear icons.
+	void useCustomSearchAppearance();
+}
