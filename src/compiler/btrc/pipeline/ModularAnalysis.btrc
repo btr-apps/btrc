@@ -1996,6 +1996,19 @@ class ModularCompiler {
 				}
 			}
 
+			/* Source records exclude synthesized declarations. Shard layout,
+			 * cycle rows and weak detach keys must use the analyzed program
+			 * including any callback classes generated for this group. */
+			Map<string, Vector<Node>> shardDecls = {};
+			for member in batch { shardDecls.put(member, []); }
+			for decl in subProgram.declarations() {
+				if (analyzed.isNativeDeclaration(decl)) { continue; }
+				FeLine? line = resolved.userLineForCombined(decl.line);
+				if (line == null || !scan.groupOfFile.has(line.sourceFile)) { continue; }
+				string owner = scan.groupOfFile.get(line.sourceFile);
+				if (shardDecls.has(owner)) { shardDecls.get(owner).push(decl); }
+			}
+
 			/* Publish per group in topological order. Each key sees its own
 			 * dependencies' fresh summaries and excludes unrelated siblings. */
 			for member in batch {
@@ -2013,7 +2026,7 @@ class ModularCompiler {
 				records.put(member, freshRec);
 				btriCache.put(member, freshBuilt.btri);
 				try { btrsCache.put(member, SummaryFile.read(freshBuilt.btrs)); } catch (string ignored) {}
-				analyzedGroups.put(member, ModularAnalyzedGroup(member, subProgram, analyzed, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), declarations, freshBuilt.header, freshRec, freshBuilt.btri, freshBuilt.btrs, freshKey));
+				analyzedGroups.put(member, ModularAnalyzedGroup(member, subProgram, analyzed, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), shardDecls.get(member), freshBuilt.header, freshRec, freshBuilt.btri, freshBuilt.btrs, freshKey));
 				analyzedCount++;
 
 				if (priorGen != null) {
@@ -2520,17 +2533,24 @@ class ModularCompiler {
 		for name in priorGen.interfaceDigests.keys() { interfaces.put(name, priorGen.interfaceDigests.get(name)); }
 		Map<string, Vector<string>> cycles = {};
 		for name in priorGen.cycleRows.keys() { cycles.put(name, priorGen.cycleRows.get(name)); }
-		for grp in sigChangedGroups.keys() {
+		for grp in analyzedGroups.keys() {
 			ModularAnalyzedGroup changed = analyzedGroups.get(grp);
-			if (changed.ownDeclarations.length > 0) { interfaces.put("group:" + grp, changed.record.headerHash); }
-			else { interfaces.remove("group:" + grp); }
+			if (sigChangedGroups.has(grp)) {
+				if (changed.ownDeclarations.length > 0) { interfaces.put("group:" + grp, changed.record.headerHash); }
+				else { interfaces.remove("group:" + grp); }
+			}
 			Vector<string> rows = [];
 			for decl in changed.ownDeclarations {
 				if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
 					rows.push(decl.name + (priorVisSet.has(decl.name) ? ":1" : ":0"));
 				}
 			}
-			cycles.put(grp, rows);
+			/* A body can add or remove a callback class without changing
+			 * the interface. Its untouched importers still have old keys. */
+			Vector<string> previousRows = cycles.has(grp) ? cycles.get(grp) : [];
+			if (!sigChangedGroups.has(grp) && !self.sameStrings(rows, previousRows)) { return self.scopedMiss("body-cycle-rows", grp); }
+			if (rows.length > 0) { cycles.put(grp, rows); }
+			else { cycles.remove(grp); }
 		}
 		Map<string, string> scopeIds = {};
 		Map<string, string> shardDigests = {};

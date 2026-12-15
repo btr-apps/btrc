@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.compiler import Compiler
+from src.compiler.python.application.modular import ModularGenerationRecord
 from src.compiler.python.application.results import CompilerOptions
 from tests.harness.module_records import RecordingCache
 from tests.unit.python.test_module_record_interchange import (
@@ -286,6 +287,53 @@ def test_cross_compiler_modular_cache_interchange(
     assert py_clean.successful
     assert py_inc.c_source == py_clean.c_source
     assert py_inc.c_units == py_clean.c_units
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_callback_shard_facts_match_clean_after_signature_edit(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """An implicit callback class contributes to the same keys as an explicit class."""
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+    (src / "Callback.btrc").write_text(
+        "interface Callback { int apply(int value); }\nint invoke(Callback callback) { return callback.apply(7); }\n"
+    )
+    (src / "Main.btrc").write_text('import "./Provider.btrc";\nint main() { return Provider.run(); }\n')
+    provider = src / "Provider.btrc"
+    base = 'import "./Callback.btrc";\nclass Provider {\n\tclass int run() { return invoke((x) => x + 2); }\n'
+    provider.write_text(base + "}\n")
+
+    def generations(store: Path) -> set[Path]:
+        return {
+            entry.with_name("unit.c")
+            for entry in store.glob("modules-v1/*/record.txt")
+            if entry.read_text().split("\n", 3)[-1] == ModularGenerationRecord.RECORD_KIND
+        }
+
+    def compile_group(label: str, store: Path):
+        before = generations(store)
+        result, units, primary = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"]
+        )
+        assert result.returncode == 0, result.stderr
+        (path,) = generations(store) - before
+        gen = ModularGenerationRecord.from_text(path.read_text())
+        assert gen is not None
+        keys = {
+            row.state_name: (row.shard_program_digest, row.scoped_program_identity, row.unit_key)
+            for row in gen.unit_rows
+        }
+        assert any(name.startswith("BtrcSam_") for rows in gen.cycle_rows.values() for name in rows)
+        return result.stderr, (gen.cycle_rows, keys, units, primary)
+
+    compile_group("cold", cache)
+    provider.write_text(base + "\tclass int spare() { return 4; }\n}\n")
+    log, incremental = compile_group("edited", cache)
+    assert _parse_modular(log) is not None, log
+    _, clean = compile_group("clean", tmp_path / "clean_cache")
+    assert incremental == clean
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

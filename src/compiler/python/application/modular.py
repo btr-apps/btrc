@@ -2139,6 +2139,14 @@ class ModularCompiler:
                 if not prior_generic_set.issuperset(self.canonical_generic_demands(analyzed)):
                     return miss
 
+            # Keep source-only interface records, but include synthetic callback
+            # classes in shard layout, cycle rows and weak detach keys.
+            shard_decls: dict[str, list[Any]] = {member: [] for member in owned}
+            for decl in analyzed.program.declarations:
+                owner = scan.groups.group_of(getattr(decl, "source_file", None))
+                if owner in shard_decls:
+                    shard_decls[owner].append(decl)
+
             # Finish in topological order so each key sees the fresh summaries
             # of its own dependencies and never depends on an unrelated sibling.
             for member, declarations in owned.items():
@@ -2164,7 +2172,7 @@ class ModularCompiler:
                 btri_cache[member] = btri
                 btrs_cache[member] = SummaryFile.read(btrs)
                 analyzed_groups[member] = ModularAnalyzedGroup(
-                    member, sub_program, analyzed, declarations, hdr, fresh_rec, btri, btrs, fresh_key
+                    member, sub_program, analyzed, shard_decls[member], hdr, fresh_rec, btri, btrs, fresh_key
                 )
                 analyzed_count += 1
 
@@ -2593,17 +2601,25 @@ class ModularCompiler:
         # that were used to lower it, including when undo restores an old key.
         interfaces = dict(prior_gen.interface_digests)
         cycles = dict(prior_gen.cycle_rows)
-        for grp in sig_changed_groups:
-            changed = analyzed_groups[grp]
-            if changed.own_declarations:
-                interfaces["group:" + grp] = changed.record.header_hash
-            else:
-                interfaces.pop("group:" + grp, None)
-            cycles[grp] = tuple(
+        for grp, changed in analyzed_groups.items():
+            if grp in sig_changed_groups:
+                if changed.own_declarations:
+                    interfaces["group:" + grp] = changed.record.header_hash
+                else:
+                    interfaces.pop("group:" + grp, None)
+            rows = tuple(
                 f"{decl.name}:{int(decl.name in prior_vis_set)}"
                 for decl in changed.own_declarations
                 if isinstance(decl, ClassDecl) and not decl.generic_params and not decl.is_aspect
             )
+            # Body-only edits can change the callback classes included in
+            # untouched importers' keys without changing a source signature.
+            if grp not in sig_changed_groups and cycles.get(grp, ()) != rows:
+                return None
+            if rows:
+                cycles[grp] = rows
+            else:
+                cycles.pop(grp, None)
 
         scope_ids: dict[str, str] = {}
         shard_digests: dict[str, str] = {}
