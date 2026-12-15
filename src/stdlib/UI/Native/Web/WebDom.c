@@ -731,6 +731,7 @@ EM_JS(void, btrcJsInstallStyles, (void), {
 		".btrc-menu-sep{height:1px;margin:4px 8px;background:var(--btrc-border,#d2d2d7);}" +
 		"dialog.btrc-sheet{padding:0;border:none;border-radius:10px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 16px 40px rgba(0,0,0,0.35);overflow:hidden;}" +
 		"dialog.btrc-sheet::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);}" +
+		"[data-btrc-id][hidden]{display:none!important;}" +
 		".btrc-borderless{border:none!important;background:transparent!important;outline:none!important;box-shadow:none!important;}" +
 		".btrc-progress{accent-color:var(--btrc-spinner-color,var(--btrc-accent,#0a84ff));}" +
 		".btrc-slider{appearance:none;-webkit-appearance:none;height:6px;border-radius:999px;background:var(--btrc-slider-bg,var(--btrc-border,#d2d2d7));}";
@@ -2050,6 +2051,7 @@ EM_JS(int, btrcJsButtonSize, (int elementId, int* outW, int* outH), {
 	if (!button) return 0;
 	var sample = button.cloneNode(true);
 	sample.removeAttribute("id");
+	sample.hidden = false;
 	sample.setAttribute("aria-hidden", "true");
 	sample.tabIndex = -1;
 	Object.assign(sample.style, {
@@ -2408,7 +2410,8 @@ EM_JS(void, btrcJsElementSetGridCell, (int elementId, int column, int row, int h
 	el.style.top = "";
 	el.style.gridColumn = String(column + 1);
 	el.style.gridRow = String(row + 1);
-	el.style.display = hidden ? "none" : "";
+	/* Grid visibility is independent of a button, grid or flex layout. */
+	el.hidden = !!hidden;
 });
 
 EM_JS(void, btrcJsElementSetSliderDefault, (int elementId, int hasDefault, double defaultValue), {
