@@ -1078,31 +1078,66 @@ int main() { try { middle(1); } catch (string e) { print(e); } return independen
     _lowered(incremental, 3)
 
 
-def test_external_function_values_share_a_thunk_after_its_first_owner_changes(compiler, request, tmp_path, monkeypatch):
-    files = {
+def _thunk_program(owner: str) -> dict[str, str]:
+    pick_a = "target" if owner == "A" else "null"
+    return {
         "Target.btrc": 'int target(int x) { if (x > 0) { throw "target"; } return x; }',
-        "A.btrc": "import ./Target.btrc;\nCFunction<int, int>? pickA() { return target; }",
+        "A.btrc": f"import ./Target.btrc;\nCFunction<int, int>? pickA() {{ return {pick_a}; }}",
         "B.btrc": "import ./Target.btrc;\nCFunction<int, int>? pickB() { return target; }",
         "Main.btrc": """import ./A.btrc;
 import ./B.btrc;
 int main() { CFunction<int, int>? a = pickA(); CFunction<int, int>? b = pickB(); return a != b ? 1 : 0; }""",
     }
+
+
+def _assert_thunk_owner(build: _Build, owner: str) -> None:
+    definitions = [
+        name
+        for name, text in build.units.items()
+        if any("__btrc_entry_target(" in line and line.rstrip().endswith("{") for line in text.splitlines())
+    ]
+    assert len(definitions) == 1 and f".unit-{owner}-" in definitions[0], definitions
+
+
+def test_external_function_values_share_a_thunk_after_its_first_owner_changes(compiler, request, tmp_path):
     cold, edited, _ = _incremental_matches_clean(
         compiler,
         request,
         tmp_path,
-        files,
+        _thunk_program("A"),
         {"A.btrc": ("return target;", "return null;")},
         "--no-stdlib",
     )
-    for build in (cold, edited):
-        definitions = [
-            name
-            for name, text in build.units.items()
-            if any("__btrc_entry_target(" in line and line.rstrip().endswith("{") for line in text.splitlines())
-        ]
-        assert len(definitions) == 1, definitions
-    assert any("__btrc_entry_target(" in text for name, text in edited.units.items() if ".unit-B-" in name)
+    _assert_thunk_owner(cold, "A")
+    _assert_thunk_owner(edited, "B")
+
+
+@pytest.mark.parametrize(("before", "after"), [("B", "A"), ("A", "B")])
+def test_reverting_a_unit_does_not_restore_its_old_thunk_ownership(compiler, request, tmp_path, before, after):
+    """Changing B's source keeps its old cache key available as the thunk moves between A and B."""
+    root = tmp_path.resolve()
+    source = root / "program"
+    source.mkdir()
+    files = _thunk_program(before)
+    for name, text in files.items():
+        (source / name).write_text(text)
+    command = _command(compiler, request)
+    output = root / "out"
+    cache = root / "cache"
+    flags = ("--no-stdlib", "--strict-imports")
+    _assert_thunk_owner(_build(command, source, output, cache, *flags), before)
+
+    (source / "A.btrc").write_text(_thunk_program(after)["A.btrc"])
+    (source / "B.btrc").write_text(files["B.btrc"] + "\n// New revision of B.\n")
+    _assert_thunk_owner(_build(command, source, output, cache, *flags), after)
+
+    (source / "B.btrc").write_text(files["B.btrc"])
+    reverted = _build(command, source, output, cache, *flags)
+    _assert_thunk_owner(reverted, after)
+    clean = _build(command, source, output, root / "fresh-cache", *flags)
+    assert reverted.units == clean.units
+    assert reverted.headers == clean.headers
+    assert reverted.diagnostics == clean.diagnostics
 
 
 # One program for the edit kinds an incremental build must get exactly right.
