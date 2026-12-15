@@ -3323,16 +3323,15 @@ class NativePlanBuilder:
                         return 0
 
                 lpt_order = sorted(range(len(work)), key=lambda i: -_source_size(work[i]))
-                # Fully prepared receipts leave file copying/hashing and native
-                # subprocesses, so threads avoid redundant interpreter startup.
-                # Ordinary Python validation still uses the process pool.
+                # Budget for Python dependency checks by counting unresolved
+                # keys. One round fits the restore threads. More work can
+                # amortize starting separate interpreters.
                 compile_one = lambda job: self._compile(cache, *job)  # noqa: E731
                 if (
                     self._process_workers
                     and cache is not None
                     and jobs > 1
-                    and len(work) > jobs
-                    and any(probe is None or probe.key is None for probe in prepared)
+                    and sum(probe is None or probe.key is None for probe in prepared) > jobs
                 ):
                     from concurrent.futures import ProcessPoolExecutor
                     from concurrent.futures.process import BrokenProcessPool

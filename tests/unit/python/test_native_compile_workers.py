@@ -93,11 +93,14 @@ def project(tmp_path):
             ["--" + {"plan_path": "plan", "generated_c": "generated-c"}.get(flag, flag.replace("_", "-")), str(value)]
         )
 
-    # These proofs are about the workers that preprocess to validate a cached
-    # object, so a warm build must not name its objects from direct records.
-    environment = {**os.environ, "BTRC_NATIVE_DIRECT_RECORDS": "0"}
-
-    def run():
+    def run(*, direct_records=False):
+        # Force ordinary preprocessing for misses. Most proofs need that
+        # validation on every unit, even when all objects are already cached.
+        environment = {
+            **os.environ,
+            "BTRC_NATIVE_DIRECT_RECORDS": "1" if direct_records else "0",
+            "BTRC_NATIVE_OBSERVED_COMPILES": "0",
+        }
         log.write_text("")
         child = subprocess.Popen(
             command, cwd=REPO, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -146,6 +149,27 @@ def test_cli_reuses_objects_with_bounded_separate_workers(project):
         assert payload["reused_units"] == 4 - compiled
         assert payload["units"][0]["source"] == str(options["generated_c"])
         assert subprocess.check_output([str(options["output"])], text=True, timeout=RUN_TIMEOUT) == "3\n"
+
+
+def test_sparse_edits_only_spawn_when_validation_exceeds_the_worker_count(project):
+    options, parts, _, _, report, run, _ = project
+    _, cold, _ = run(direct_records=True)
+    assert cold.returncode == 0, cold.stderr
+    values = list(range(len(parts)))
+    for changed in (1, options["jobs"], options["jobs"] + 1):
+        for index, path in enumerate(parts[:changed]):
+            values[index] += 1
+            path.write_text(f"int part{index}(void) {{ return {values[index]}; }}\n")
+        parent, result, workers = run(direct_records=True)
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(report.read_text())
+        assert payload["direct_hits"] == len(payload["units"]) - changed
+        assert payload["compiled_units"] == changed
+        if changed <= options["jobs"]:
+            assert workers == {parent}
+        else:
+            assert workers - {parent}
+        assert subprocess.check_output([str(options["output"])], text=True, timeout=RUN_TIMEOUT) == f"{sum(values)}\n"
 
 
 @pytest.mark.parametrize("failure", ["compiler", "worker"])
