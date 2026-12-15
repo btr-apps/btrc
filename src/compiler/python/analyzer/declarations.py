@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import sys
 from dataclasses import fields, is_dataclass, replace
 from types import MappingProxyType
@@ -3583,7 +3584,8 @@ class StateAndLambdaLowerer:
         self.session = session
         self.index = index
         self.declarations = declarations
-        self._sam_counter = 0
+        self._sam_prefix = ""
+        self._sam_ordinal = 0
         self._state_fields: dict[tuple[str, str], TypeExpr] = {}
         self._state_globals: dict[str, tuple[TypeExpr, str]] = {}
         self._synthetic_decls: list = []
@@ -3951,6 +3953,11 @@ class StateAndLambdaLowerer:
                 expected_return=ret_type,
             )
         if need_lambda:
+            if owner is None:
+                self._begin_sam_body(f"function:{callable_.name}")
+            else:
+                kind = "constructor" if isinstance(callable_, MethodDecl) and callable_.is_constructor else "method"
+                self._begin_sam_body(f"{kind}:{owner.name}:{callable_.name}")
             enclosing_gparams = list(owner.generic_params) if owner is not None else []
             if isinstance(callable_, MethodDecl) and callable_.generic_params:
                 for gp in callable_.generic_params:
@@ -3992,6 +3999,8 @@ class StateAndLambdaLowerer:
                 expected_return=ret_type,
             )
         if need_lambda:
+            kind = "setter" if is_setter else "getter"
+            self._begin_sam_body(f"{kind}:{owner.name}:{prop.name}")
             body.statements = self._lower_lambda_stmts(
                 body.statements,
                 scope_types=dict(scope_types),
@@ -5479,6 +5488,13 @@ class StateAndLambdaLowerer:
                     setattr(node, f.name, rewritten)
         return node
 
+    def _begin_sam_body(self, owner: str) -> None:
+        # Scoped analysis can omit preceding callables. Number adapters within
+        # one named body so unrelated edits cannot renumber another unit.
+        owner_key = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:24]
+        self._sam_prefix = f"BtrcSam_{owner_key}_"
+        self._sam_ordinal = 0
+
     def _synthesize_sam_class(
         self,
         lam: LambdaExpr,
@@ -5492,9 +5508,8 @@ class StateAndLambdaLowerer:
         enclosing_gparams: list[str],
         source_file,
     ) -> NewExpr:
-        sam_id = self._sam_counter
-        self._sam_counter += 1
-        sam_name = f"BtrcSam_{sam_id}"
+        sam_name = f"{self._sam_prefix}{self._sam_ordinal}"
+        self._sam_ordinal += 1
         ln, cl = lam.line, lam.col
 
         captured_names = self._collect_free_captures(lam, local_names, is_instance)

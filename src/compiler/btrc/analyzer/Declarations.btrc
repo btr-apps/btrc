@@ -5,6 +5,7 @@ import Library.Core.Text.Strings;
 
 import ../generated/ast/Node.btrc;
 import ../frontend/Models.btrc;
+import ../frontend/Timing.btrc;
 import ../syntax/Identity.btrc;
 import ../syntax/Literals.btrc;
 import ./Exports.btrc;
@@ -2167,7 +2168,8 @@ class AspectWeaver {
 class StateAndLambdaLowerer {
 	private Analyzed analyzed;
 	private DeclarationRegistry declarations;
-	private int samCounter = 0;
+	private string samPrefix = "";
+	private int samOrdinal = 0;
 	private Map<string, Node> stateFields = {};
 	private Map<string, string> stateGlobalGetters = {};
 	private Vector<Node> syntheticDecls = [];
@@ -2601,6 +2603,12 @@ class StateAndLambdaLowerer {
 			callable.bodyNode.statementsStorage = self.rewriteStateStmts(callable.bodyNode.statements(), stateVars, StateAndLambdaLowerer.copyTypeMap(scopeTypes), owner, callable.returnType);
 		}
 		if (needLambda) {
+			if (owner == null) {
+				self.beginSamBody(f"function:{callable.name}");
+			} else {
+				string kind = callable.isConstructor ? "constructor" : "method";
+				self.beginSamBody(f"{kind}:{owner.name}:{callable.name}");
+			}
 			Vector<string> enclosingGparams = [];
 			if (owner != null) {
 				for gp in owner.genericParams() { enclosingGparams.push(gp); }
@@ -2641,6 +2649,8 @@ class StateAndLambdaLowerer {
 			body.statementsStorage = self.rewriteStateStmts(body.statements(), stateVars, StateAndLambdaLowerer.copyTypeMap(scopeTypes), owner, retType);
 		}
 		if (needLambda) {
+			string kind = isSetter ? "setter" : "getter";
+			self.beginSamBody(f"{kind}:{owner.name}:{prop.name}");
 			Vector<string> enclosingGparams = [];
 			for gp in owner.genericParams() { enclosingGparams.push(gp); }
 			body.statementsStorage = self.lowerLambdaStmts(body.statements(), StateAndLambdaLowerer.copyTypeMap(scopeTypes), StateAndLambdaLowerer.copyFlagMap(localNames), owner, isInstance, retType, enclosingGparams);
@@ -3787,10 +3797,16 @@ class StateAndLambdaLowerer {
 		return false;
 	}
 
+	/* Scoped analysis can omit preceding callables. Number adapters within
+	 * one named body so unrelated edits cannot renumber another unit. */
+	private void beginSamBody(string owner) {
+		self.samPrefix = "BtrcSam_" + BtrccFastDigest.digest(owner).substring(0, 24) + "_";
+		self.samOrdinal = 0;
+	}
+
 	private Node synthesizeSamClass(Node lam, string ifaceName, Node sig, Map<string, Node> scopeTypes, Map<string, bool> localNames, Node? owner, bool isInstance, Vector<string> enclosingGparams) {
-		int samId = self.samCounter;
-		self.samCounter = samId + 1;
-		string samName = "BtrcSam_" + Strings.fromInt(samId);
+		string samName = self.samPrefix + Strings.fromInt(self.samOrdinal);
+		self.samOrdinal = self.samOrdinal + 1;
 		int ln = lam.line;
 		int cl = lam.col;
 
