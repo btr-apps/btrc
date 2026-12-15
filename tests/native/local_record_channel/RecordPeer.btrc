@@ -50,6 +50,12 @@ int main(int argc, char** argv) {
 	if (mode == "exercise") { return exercise(path, framed); }
 	if (mode == "reject") { return LocalRecordChannel.listen(path) == null ? 0 : 2; }
 	if (mode == "refuse") { return LocalRecordChannel.connect(path) == null ? 0 : 3; }
+	if (mode == "foreign") {
+		LocalRecordChannel? listener = LocalRecordChannel.listen(path);
+		if (listener == null || LocalRecordChannel.connect(path) != null) { return 32; }
+		if (LocalRecordChannel.wait(listener, null, -1, 1000) != 1 || listener.accept() != null) { return 33; }
+		return listener.isOpen() ? 0 : 34;
+	}
 	if (mode == "listen") {
 		LocalRecordChannel? listener = LocalRecordChannel.listen(path, 65536, framed);
 		if (listener == null || LocalRecordChannel.wait(listener, null, -1, 5000) != 1) { return 4; }
