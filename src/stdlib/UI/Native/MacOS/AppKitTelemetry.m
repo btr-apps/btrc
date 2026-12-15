@@ -19,6 +19,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <float.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
@@ -37,6 +38,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <xlocale.h>
 
 #include "../../../../runtime/gpu/gpu_telemetry_bridge.h"
 
@@ -173,11 +175,11 @@ static void btrcJsonAppendFmt(BtrcJsonBuf* buf, const char* fmt, ...) {
 	buf->len += (size_t)needed;
 }
 
-static void btrcJsonAppendEscaped(BtrcJsonBuf* buf, const char* text) {
+static void btrcJsonAppendEscapedBytes(BtrcJsonBuf* buf, const char* text, size_t length) {
 	btrcJsonAppendRaw(buf, "\"", 1u);
 	if (text != NULL) {
-		for (const unsigned char* p = (const unsigned char*)text; *p != '\0'; p++) {
-			unsigned char c = *p;
+		for (size_t i = 0; i < length; i++) {
+			unsigned char c = (unsigned char)text[i];
 			if (c == '"') {
 				btrcJsonAppendRaw(buf, "\\\"", 2u);
 			} else if (c == '\\') {
@@ -203,11 +205,32 @@ static void btrcJsonAppendEscaped(BtrcJsonBuf* buf, const char* text) {
 	btrcJsonAppendRaw(buf, "\"", 1u);
 }
 
-static void btrcJsonAppendDouble(BtrcJsonBuf* buf, double value) {
-	if (!isfinite(value)) {
-		value = 0.0;
+static void btrcJsonAppendEscaped(BtrcJsonBuf* buf, const char* text) {
+	btrcJsonAppendEscapedBytes(buf, text, text != NULL ? strlen(text) : 0u);
+}
+
+/* NSString can contain a NUL. Emit it as a JSON escape and keep the
+ * rest of the label. Never publish a partial string on encoding failure. */
+static void btrcInspectString(BtrcJsonBuf* buf, NSString* text) {
+	NSUInteger length = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+	const char* utf8 = text.UTF8String;
+	if ((utf8 == NULL || length == 0) && text.length != 0) {
+		buf->failed = true;
+		return;
 	}
-	btrcJsonAppendFmt(buf, "%.4f", value);
+	btrcJsonAppendEscapedBytes(buf, utf8, length);
+}
+
+static void btrcJsonAppendDouble(BtrcJsonBuf* buf, double value) {
+	/* JSON always uses a decimal point, regardless of the host locale.
+	 * Allow a sign, DBL_MAX_10_EXP + 1 digits, a point, four digits and NUL. */
+	char bytes[DBL_MAX_10_EXP + 8];
+	int length = snprintf_l(bytes, sizeof(bytes), LC_C_LOCALE, "%.4f", isfinite(value) ? value : 0.0);
+	if (length < 0 || (size_t)length >= sizeof(bytes)) {
+		buf->failed = true;
+		return;
+	}
+	btrcJsonAppendRaw(buf, bytes, (size_t)length);
 }
 
 static BtrcTelemetryBuffer* btrcJsonIntoBuffer(BtrcJsonBuf* buf) {
@@ -1788,6 +1811,9 @@ static NSTouchPhase btrcDriverTouchPhase(int touchPhase) {
 
 static void btrcInspectViewRecursive(BtrcJsonBuf* j, NSView* view, NSView* content, int depth) {
 	if (view == nil || depth > 32) {
+		/* The caller has begun an array element. Reject this snapshot
+		 * as a whole instead of emitting a missing child or a stray comma. */
+		j->failed = true;
 		return;
 	}
 	NSRect r = [view convertRect:view.bounds toView:content];
@@ -1890,7 +1916,7 @@ static void btrcInspectViewRecursive(BtrcJsonBuf* j, NSView* view, NSView* conte
 	btrcJsonAppendStr(j, "{\"role\":");
 	btrcJsonAppendEscaped(j, role);
 	btrcJsonAppendStr(j, ",\"className\":");
-	btrcJsonAppendEscaped(j, clsName != nil ? [clsName UTF8String] : "");
+	btrcInspectString(j, clsName);
 	btrcJsonAppendStr(j, ",\"x\":");
 	btrcJsonAppendDouble(j, x);
 	btrcJsonAppendStr(j, ",\"y\":");
@@ -1905,15 +1931,15 @@ static void btrcInspectViewRecursive(BtrcJsonBuf* j, NSView* view, NSView* conte
 	}
 	if (titleStr != nil && titleStr.length > 0u) {
 		btrcJsonAppendStr(j, ",\"title\":");
-		btrcJsonAppendEscaped(j, [titleStr UTF8String]);
+		btrcInspectString(j, titleStr);
 	}
 	if (textStr != nil && textStr.length > 0u) {
 		btrcJsonAppendStr(j, ",\"text\":");
-		btrcJsonAppendEscaped(j, [textStr UTF8String]);
+		btrcInspectString(j, textStr);
 	}
 	if (valueStr != nil && valueStr.length > 0u) {
 		btrcJsonAppendStr(j, ",\"value\":");
-		btrcJsonAppendEscaped(j, [valueStr UTF8String]);
+		btrcInspectString(j, valueStr);
 	}
 	if (hasNumericValue) {
 		btrcJsonAppendStr(j, ",\"numericValue\":");
@@ -1921,11 +1947,11 @@ static void btrcInspectViewRecursive(BtrcJsonBuf* j, NSView* view, NSView* conte
 	}
 	if (accLabel != nil && accLabel.length > 0u) {
 		btrcJsonAppendStr(j, ",\"accessibilityLabel\":");
-		btrcJsonAppendEscaped(j, [accLabel UTF8String]);
+		btrcInspectString(j, accLabel);
 	}
 	if (tip != nil && tip.length > 0u) {
 		btrcJsonAppendStr(j, ",\"toolTip\":");
-		btrcJsonAppendEscaped(j, [tip UTF8String]);
+		btrcInspectString(j, tip);
 	}
 
 	btrcJsonAppendStr(j, ",\"children\":[");
@@ -1949,6 +1975,7 @@ static void btrcInspectViewRecursive(BtrcJsonBuf* j, NSView* view, NSView* conte
 		}
 		firstChild = false;
 		btrcInspectViewRecursive(j, child, content, depth + 1);
+		if (j->failed) { return; }
 	}
 	btrcJsonAppendStr(j, "]}");
 }
@@ -1959,7 +1986,7 @@ BtrcTelemetryBuffer* btrcDriverInspectWindowsJson(void) {
 		btrcJsonInit(&j, 2048u);
 		btrcJsonAppendStr(&j, "[");
 		NSArray<NSWindow*>* wins = btrcDriverAppWindows();
-		for (NSUInteger i = 0u; i < wins.count; i++) {
+		for (NSUInteger i = 0u; !j.failed && i < wins.count; i++) {
 			if (i > 0u) {
 				btrcJsonAppendRaw(&j, ",", 1u);
 			}
@@ -1968,7 +1995,7 @@ BtrcTelemetryBuffer* btrcDriverInspectWindowsJson(void) {
 			NSRect bounds = content != nil ? content.bounds : NSZeroRect;
 			NSString* title = win.title != nil ? win.title : @"";
 			btrcJsonAppendFmt(&j, "{\"index\":%lu,\"title\":", (unsigned long)i);
-			btrcJsonAppendEscaped(&j, [title UTF8String]);
+			btrcInspectString(&j, title);
 			btrcJsonAppendStr(&j, ",\"x\":0.0,\"y\":0.0,\"w\":");
 			btrcJsonAppendDouble(&j, (double)bounds.size.width);
 			btrcJsonAppendStr(&j, ",\"h\":");
@@ -1982,7 +2009,7 @@ BtrcTelemetryBuffer* btrcDriverInspectWindowsJson(void) {
 				win.keyWindow ? "true" : "false"
 			);
 			if (content != nil) {
-				for (NSUInteger s = 0u; s < content.subviews.count; s++) {
+				for (NSUInteger s = 0u; !j.failed && s < content.subviews.count; s++) {
 					if (s > 0u) {
 						btrcJsonAppendRaw(&j, ",", 1u);
 					}
