@@ -97,7 +97,7 @@ class FeStdlibRepository {
 		}
 	}
 
-	private Vector<string> manifestExportedFiles() {
+	private Vector<string> manifestExportedFiles(Map<string, FeParsedPackageManifest> deferred) {
 		Vector<string> collected = [];
 		string absRoot = FeCanonicalPath.absolute(self.directoryPath);
 		string canonicalRoot = self.sourcePaths.slashFormFor(absRoot, Platform.isWindows());
@@ -114,6 +114,7 @@ class FeStdlibRepository {
 			string packageDir = PathTools.dirname(manifestPath);
 			string source = self.sourceFiles.readRequired(manifestPath);
 			FeParsedPackageManifest parsed = FePackageManifestParser(source, manifestPath, packageDir).parse(true);
+			deferred.put(manifestPath, parsed);
 			if (parsed.restrictedExports) {
 				for modulePath in parsed.exportPaths(packageDir) {
 					string rel = self.relativePosixPath(canonicalRoot, rootIdentity, modulePath);
@@ -139,11 +140,13 @@ class FeStdlibRepository {
 		Vector<string> ordered = [];
 		if (!FileSystem.isDir(self.directoryPath)) { return ordered; }
 		string rootManifest = self.sourcePaths.join(self.directoryPath, "btrc.toml");
-		Vector<string> rawFiles = FileSystem.isFile(rootManifest) ? self.manifestExportedFiles() : self.sourceDirectories.sortedNamesWithSuffix(self.directoryPath, ".btrc");
+		/* Only this discovery walk can consume the unfinished manifests. */
+		Map<string, FeParsedPackageManifest> deferred = {};
+		Vector<string> rawFiles = FileSystem.isFile(rootManifest) ? self.manifestExportedFiles(deferred) : self.sourceDirectories.sortedNamesWithSuffix(self.directoryPath, ".btrc");
 		Vector<string> files = [];
 		Map<string, bool> seen = {};
 		for name in rawFiles {
-			if (!seen.has(name) && !entryPolicy.executableEntry(self.sourcePaths.join(self.directoryPath, name))) {
+			if (!seen.has(name) && !entryPolicy.executableEntry(self.sourcePaths.join(self.directoryPath, name), deferred)) {
 				seen.put(name, true);
 				files.push(name);
 			}

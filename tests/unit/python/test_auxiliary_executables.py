@@ -192,8 +192,32 @@ def test_executable_entry_is_not_importable(frontend, library_import, request, t
     source.write_text(
         ("import Library.Leaf;\n" if library_import else "import ./Leaf.btrc;\n") + "int main() { return 0; }\n"
     )
+    diagnostic = _import_failure(source, library if library_import else None, frontend, request)
+    assert "executable entry" in diagnostic and "cannot be imported" in diagnostic, diagnostic
+
+
+@pytest.mark.parametrize("frontend", ["reference", "selfhost"])
+@pytest.mark.parametrize("alias_arch", ["x86_64", "aarch64"])
+def test_stdlib_discovery_validates_aliased_executable_selectors(frontend, alias_arch, request, tmp_path):
+    library = tmp_path / "data/stdlib"
+    package(library)
+    (library / "Alias.btrc").symlink_to("Leaf.btrc")
+    manifest = library / "btrc.toml"
+    text = manifest.read_text()
+    entry = text[text.index("[[native.auxiliary-executables]]") :].replace("Leaf.btrc", "Alias.btrc")
+    manifest.write_text(text + 'arch = ["x86_64"]\n' + entry + f'arch = ["{alias_arch}"]\n')
+    source = tmp_path / "Main.btrc"
+    source.write_text("import Library.Alias;\nint main() { return 0; }\n")
+    diagnostic = _import_failure(source, library, frontend, request)
+    if alias_arch == "x86_64":
+        assert "duplicates" in diagnostic and "native declaration" in diagnostic, diagnostic
+    else:
+        assert "executable entry" in diagnostic and "cannot be imported" in diagnostic, diagnostic
+
+
+def _import_failure(source: Path, library: Path | None, frontend, request) -> str:
     if frontend == "reference":
-        frontend_stage = FrontendStage(StdlibRepository(directory=str(library))) if library_import else FrontendStage()
+        frontend_stage = FrontendStage(StdlibRepository(directory=str(library))) if library else FrontendStage()
         result = Compiler(CompilationPipeline(frontend=frontend_stage)).compile(
             source.read_text(), str(source), CompilerOptions(include_stdlib=False, use_cache=False)
         )
@@ -203,14 +227,14 @@ def test_executable_entry_is_not_importable(frontend, library_import, request, t
         result = subprocess.run(
             [str(request.getfixturevalue("immutable_btrcc")), str(source), "--no-stdlib", "--no-cache"],
             cwd=REPO,
-            env=compiler_environment(library if library_import else None),
+            env=compiler_environment(library),
             capture_output=True,
             text=True,
             timeout=TRANSPILE_TIMEOUT,
         )
         assert result.returncode != 0
         diagnostic = result.stderr
-    assert "executable entry" in diagnostic and "cannot be imported" in diagnostic, diagnostic
+    return diagnostic
 
 
 @pytest.mark.parametrize("frontend", ["reference", "selfhost"])
