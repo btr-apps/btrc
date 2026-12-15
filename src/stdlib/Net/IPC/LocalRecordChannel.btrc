@@ -7,6 +7,7 @@
 //! @platform windows unsupported Windows cannot verify a numeric Unix peer ID.
 //! @platform web unsupported Browsers do not expose local sockets.
 import Library.Core.Bytes;
+import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
 
 /// A listener or one connected peer. Use an endpoint from one event loop at
@@ -36,6 +37,14 @@ class LocalRecordChannel {
 		if (socket == null) { return null; }
 		return LocalRecordChannel(socket, listener, maximum);
 	}
+
+	/// Prepares a dedicated private directory before its first endpoint
+	/// opens. Creates the final directory if missing, or sets its mode to
+	/// 0700 after verifying ownership on the opened directory.
+	///
+	/// @returns false for a relative path, symlink, shared writable directory
+	/// or other failure
+	class bool prepareDirectory(string directory) { return LocalRecordProvider.prepareDirectory(directory); }
 
 	/// Listens at an absolute socket path with mode 0600. The final parent
 	/// directory must belong to the caller. It is created or tightened to
@@ -111,7 +120,7 @@ class LocalRecordChannel {
 	/// A true result may leave a partial stream write for flush, wait or the
 	/// next call to send or receive.
 	public bool send(string text) {
-		if (text.isEmpty() || text.length > self.maximum || !self.flush()) { return false; }
+		if (text.isEmpty() || text.length > self.maximum || !UTF8.valid(text, text.length) || !self.flush()) { return false; }
 		if (self.socket.framed()) { self.output.appendU32BE((uint)text.length); }
 		self.socket.appendText(self.output, text);
 		if (self.flush() || self.sent > 0) { return true; }
