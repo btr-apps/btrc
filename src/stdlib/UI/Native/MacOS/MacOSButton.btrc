@@ -55,7 +55,7 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 			self._view = MacOSView(button);
 			button.setTitle(AppKitText.nativeValue(normalized));
 			button.setButtonType(NSButtonTypeMomentaryPushIn);
-			button.setBezelStyle(NSBezelStyleRounded);
+			/* AppKit chooses the bezel from the content and placement until a toolbar takes over. */
 			button.setContinuous(false);
 			button.btrcConfigureTruncation();
 			if (binding != null) {
@@ -192,7 +192,7 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 		var button = self.control();
 		if (self._bordered && size > ButtonTypography.borderedMaximumSize()) { throw "Native bordered buttons support font sizes up to 20 points"; }
 		if (self._fontApplied && size == self._fontSize) { return; }
-		/* Rounded bezels keep a fixed native height even in a taller frame. */
+		/* The control size sets native metrics independently of the assigned frame. */
 		button.setControlSize(size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
 		button.setFont(NSFont.systemFontOfSize(size));
 		self._fontSize = size;
