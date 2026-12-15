@@ -495,6 +495,26 @@ def test_apple_native_cases_require_the_exact_platform_reason(runner):
             "requires a Metal device",
         ),
     ]
+    if runner in ("linux", "linux-devcontainer"):
+        cases.extend(
+            [
+                (
+                    "tests/unit/btrc/test_gpu_worker_context.py::test_shared_context_upload_and_frame_readback",
+                    "requires macOS CGL",
+                ),
+                (
+                    "tests/unit/python/test_adaptive_ui_toml_presets.py::test_stage_hud_icon_buttons_and_reactive_overlay_drawer_appkit",
+                    "macOS AppKit live mount test runs on macOS",
+                ),
+            ]
+        )
+        cases.extend(
+            (
+                f"tests/unit/python/test_modular_headers.py::test_shared_native_owner_follows_sibling_binding_and_body_edits[{frontend}]",
+                "requires the Objective-C Foundation SDK",
+            )
+            for frontend in ("python", "btrcc")
+        )
     for node, reason in cases:
         rule = manifest.classify(node, reason)
         assert rule and rule.category == "platform" and rule.covered_by == ("macos-hosted",)
@@ -891,6 +911,7 @@ def test_web_gui_skips_require_the_browser_prerequisite_and_a_known_node(runner)
     for node in (
         "test_native_ui_material_web.py::test_a_backdrop_filter_material_shows_through_a_premultiplied_canvas",
         "test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[python]",
+        "test_native_ui_web_sineater.py::test_web_dom_menu_keyboard",
     ):
         path = f"tests/unit/python/{node}"
         assert manifest.classify(path, reason).id == "webgpu-browser-bound"

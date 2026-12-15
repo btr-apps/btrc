@@ -826,7 +826,9 @@
         "tests/unit/python/test_modular_headers.py"
       ],
       "nodes": [
-        "tests/unit/python/test_modular_headers.py::test_native_binding_consumers_share_adapters_and_forward_opaque_parameters[[]*]"
+        "tests/unit/python/test_modular_headers.py::test_native_binding_consumers_share_adapters_and_forward_opaque_parameters[[]*]",
+        "tests/unit/python/test_modular_headers.py::test_shared_native_owner_follows_sibling_binding_and_body_edits[[]python]",
+        "tests/unit/python/test_modular_headers.py::test_shared_native_owner_follows_sibling_binding_and_body_edits[[]btrcc]"
       ],
       "reason": "^requires the Objective-C Foundation SDK$",
       "category": "platform",
@@ -849,6 +851,21 @@
         "macos-hosted"
       ],
       "note": "The fallback fixture links the Darwin backing store to the native request queue without mounting a volume."
+    },
+    {
+      "id": "darwin-cgl-worker-context",
+      "files": [
+        "tests/unit/btrc/test_gpu_worker_context.py"
+      ],
+      "nodes": [
+        "*::test_shared_context_upload_and_frame_readback"
+      ],
+      "reason": "^requires macOS CGL$",
+      "category": "platform",
+      "covered_by": [
+        "macos-hosted"
+      ],
+      "note": "The worker shares an OpenGL context with the host through macOS CGL."
     },
     {
       "id": "gpu-metal-device",
@@ -997,6 +1014,7 @@
       ],
       "nodes": [
         "*::test_toml_template_live_mount_reactive_and_resize_appkit",
+        "tests/unit/python/test_adaptive_ui_toml_presets.py::test_stage_hud_icon_buttons_and_reactive_overlay_drawer_appkit",
         "*::test_macos_live_viewport_metrics_and_context_action_subscription"
       ],
       "reason": "^(macOS AppKit live mount test runs on macOS|macOS AppKit live host verification)$",
@@ -1024,6 +1042,7 @@
         "tests/unit/python/test_media_dsp_parity.py",
         "tests/unit/python/test_native_ui_material_web.py",
         "tests/unit/python/test_native_ui_theme_appearance_web.py",
+        "tests/unit/python/test_native_ui_web_sineater.py",
         "tests/unit/python/test_ui_surface_web.py",
         "tests/unit/python/test_ui_web_accessibility.py",
         "tests/unit/python/test_ui_web_composites.py",
@@ -1035,6 +1054,7 @@
         "tests/unit/python/test_media_dsp_parity.py::test_media_dsp_compiles_for_web_wasm32",
         "tests/unit/python/test_native_ui_material_web.py::test_a_backdrop_filter_material_shows_through_a_premultiplied_canvas",
         "tests/unit/python/test_native_ui_theme_appearance_web.py::test_web_appearance_monitor_follows_emulated_media_changes[[]*]",
+        "tests/unit/python/test_native_ui_web_sineater.py::test_web_dom_menu_keyboard",
         "tests/unit/python/test_ui_surface_web.py::*",
         "tests/unit/python/test_ui_web_accessibility.py::*",
         "tests/unit/python/test_ui_web_composites.py::test_web_composite_views_from_btrc_take_a_persons_input[[]*]",
