@@ -8,6 +8,7 @@ import Library.UI.Native.ToolbarGroup;
 import Library.UI.Native.MacOS.MacOSActionQueue;
 import Library.UI.Native.MacOS.MacOSButton;
 import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.AppKitText;
 
 
 void verifyAlignment(MacOSButton button, bool centered) { Expect.isTrue(ButtonAlignmentProbe.alignment(button.nativeView()) == (centered ? NSTextAlignmentCenter : NSTextAlignmentLeft)); }
@@ -32,7 +33,10 @@ void verifyExplicitAlignment(bool centered, bool symbolFirst) {
 	verifySymbol(button, centered, false);
 	button.setTitle("Library restored");
 	verifySymbol(button, centered, true);
+	button.setRole(BUTTON_ROLE_PRIMARY);
+	verifySymbol(button, centered, true);
 	button.setCentered(!centered);
+	button.setRole(BUTTON_ROLE_DEFAULT);
 	verifySymbol(button, !centered, true);
 	button.setTitle("");
 	verifySymbol(button, !centered, false);
@@ -44,7 +48,36 @@ void verifyExplicitAlignment(bool centered, bool symbolFirst) {
 	Expect.isTrue(!button.isOpen());
 }
 
+void verifyPrimaryAlignment() {
+	var native = NSButton.new();
+	var image = NSImage.imageWithSystemSymbolName(AppKitText.nativeValue("play.fill"), null);
+	if (native == null || image == null) { throw "Cannot create the native Play button"; }
+	native.setTitle(AppKitText.nativeValue("Play"));
+	native.setImage(image);
+	native.setImagePosition(NSImageLeading);
+	native.setImageHugsTitle(true);
+	bool centered = ButtonAlignmentProbe.alignment(native) == NSTextAlignmentCenter;
+	Expect.isTrue(centered, "AppKit centers the image and title together");
+
+	var play = MacOSButton("Play");
+	play.setRole(BUTTON_ROLE_PRIMARY);
+	play.setSystemSymbol("play.fill");
+	verifySymbol(play, centered, true);
+	play.setRole(BUTTON_ROLE_DEFAULT);
+	verifySymbol(play, false, true);
+	play.setRole(BUTTON_ROLE_PRIMARY);
+	verifySymbol(play, centered, true);
+	play.setTitle("");
+	verifySymbol(play, true, false);
+	play.setTitle("Resume");
+	verifySymbol(play, centered, true);
+	play.setSystemSymbol("");
+	verifyAlignment(play, centered);
+	play.close();
+}
+
 void verifyDefaultAlignment() {
+	verifyPrimaryAlignment();
 	var button = MacOSButton("Library");
 	Expect.isTrue(ButtonAlignmentProbe.usesDefaultBezel(button.nativeView(), false));
 	button.setTitle("Open\nLibrary");

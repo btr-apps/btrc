@@ -241,16 +241,15 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 		return MacOSButton.symbolSupported(name);
 	}
 
-	/* By default, a symbol without a title is centered instead of hugging an
-	 * empty leading title. Explicit alignment survives either presentation. */
+	/* AppKit centers a primary action's image and title as one unit.
+	 * Ordinary titled actions lead unless the caller chose an alignment. */
 	private void placeSymbol() {
 		var button = self.control();
 		if (!self._symbol) { return; }
 		bool titled = !self.title().isEmpty();
 		button.setImagePosition(titled ? NSImageLeading : NSImageOnly);
 		button.setImageHugsTitle(titled);
-		bool centered = !titled;
-		if (self._explicitAlignment) { centered = self._centered; }
+		bool centered = self._explicitAlignment ? self._centered : !titled || self._role == BUTTON_ROLE_PRIMARY;
 		button.setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft);
 	}
 
@@ -286,6 +285,7 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 		if (role == self._role) { return; }
 		self._role = role;
 		self.updateSelectionAppearance();
+		if (self._symbol && !self._explicitAlignment) { self.placeSymbol(); }
 	}
 
 	public ButtonRole role() { self.control(); return self._role; }
