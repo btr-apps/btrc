@@ -48,6 +48,7 @@ exports = [
 	"Text.Regex",
 	"Text.StringBuilder",
 	"Text.Strings",
+	"Text.Unicode",
 	"Time.DateTime",
 	"Time.Timer",
 ]
