@@ -25,6 +25,8 @@ class FeStdlibRepository {
 	private FeSourceDirectoryScanner sourceDirectories;
 	private FeSourceFileReader sourceFiles;
 	private FeSourcePathPolicy sourcePaths;
+	private FeStdlibRootSnapshot? indexedSnapshot = null;
+	private Map<string, int> snapshotIndices = {};
 
 	public FeStdlibRepository(string directory, FeSourceFileReader sourceFiles) {
 		self.sourcePaths = FeSourcePathPolicy();
@@ -36,15 +38,18 @@ class FeStdlibRepository {
 	public string directory() { return self.directoryPath; }
 
 	private int snapshotIndexOf(FeStdlibRootSnapshot snapshot, string path) {
-		string identity = self.sourcePaths.identity(path);
-		int index = 0;
-		while (index < snapshot.count()) {
-			if (self.sourcePaths.identity(snapshot.pathAt(index)) == identity) {
-				return index;
+		/* Snapshot positions belong to this capture only. Preserve the first
+		 * spelling when two entries resolve to the same canonical file. */
+		if (self.indexedSnapshot != snapshot) {
+			Map<string, int> indices = {};
+			for (int index = 0; index < snapshot.count(); index++) {
+				string identity = self.sourcePaths.identity(snapshot.pathAt(index));
+				if (!indices.has(identity)) { indices.put(identity, index); }
 			}
-			index++;
+			self.snapshotIndices = indices;
+			self.indexedSnapshot = snapshot;
 		}
-		return -1;
+		return self.snapshotIndices.getOrDefault(self.sourcePaths.identity(path), -1);
 	}
 
 	public bool snapshotContains(FeStdlibRootSnapshot snapshot, string path) { return self.snapshotIndexOf(snapshot, path) >= 0; }

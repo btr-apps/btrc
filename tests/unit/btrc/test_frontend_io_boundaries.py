@@ -548,6 +548,17 @@ def test_stdlib_repository_instances_reuse_their_own_isolated_state(
     (stdlib_a / "Vector.btrc").write_text("import Library.Zeta;\nclass Alpha { }\n", encoding="utf-8")
     (stdlib_a / "Zeta.btrc").write_text("class Zeta { }\n", encoding="utf-8")
     (stdlib_b / "Strings.btrc").write_text("class Beta { }\n", encoding="utf-8")
+    strict_root = tmp_path / "strict"
+    core = strict_root / "Core"
+    core.mkdir(parents=True)
+    (core / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "core"\nexports = ["Prelude"]\nprelude = ["Prelude"]\n',
+        encoding="utf-8",
+    )
+    (core / "Prelude.btrc").write_text("class Prelude { }\n", encoding="utf-8")
+    (tmp_path / "helper.btrc").write_text("class Helper { }\n", encoding="utf-8")
+    (tmp_path / "alias.btrc").write_text("class Alias { }\n", encoding="utf-8")
+    strict_source = '#include "helper.btrc"\n#include "./alias.btrc"\n'
     first_input = tmp_path / "first_input.btrc"
     second_input = tmp_path / "second_input.btrc"
     first_input.write_bytes(b"\xef\xbb\xbfalpha\r\n")
@@ -593,6 +604,27 @@ def test_stdlib_repository_instances_reuse_their_own_isolated_state(
         '            || firstSource.contains("import Library.Zeta")) { return 6; }\n'
         '    if (!secondResolver.sourceAtSnapshot("int userValue;\\n", secondSnapshot).contains("class Beta")) { return 7; }\n'
         '    if (secondResolver.sourceAtSnapshot("class Beta { }\\n", secondSnapshot).contains("class Beta")) { return 8; }\n'
+        # A same-size snapshot with overlapping canonical paths must have its own positions.
+        "    string vectorPath = firstSnapshot.pathAt(0);\n"
+        "    string zetaPath = firstSnapshot.pathAt(1);\n"
+        '    string vectorAlias = PathTools.join(first.directory(), "./Vector.btrc");\n'
+        '    var aliases = FeStdlibRootSnapshot([vectorAlias, vectorPath], ["first", "second"]);\n'
+        '    if (first.readSourceForCompilation(vectorPath, aliases) != "first") { return 15; }\n'
+        "    if (first.snapshotContains(aliases, zetaPath)\n"
+        "            || first.readSourceForCompilation(zetaPath, aliases) != firstSnapshot.sourceAt(1)) { return 16; }\n"
+        "    if (!first.snapshotContains(firstSnapshot, zetaPath)\n"
+        "            || first.readSourceForCompilation(vectorAlias, firstSnapshot) != firstSnapshot.sourceAt(0)) { return 17; }\n"
+        # The prelude scan and graph share conditioned text, but each original spelling
+        # still needs its own source binding for output validation.
+        f"    var strictRoot = FeStdlibRepository({json.dumps(str(strict_root))}, sourceFiles);\n"
+        "    var strictResolver = FeFrontendResolver(grammar, strictRoot, true, true);\n"
+        f"    var strictSource = strictResolver.resolve({json.dumps(strict_source)}, {json.dumps(str(tmp_path / 'entry.btrc'))});\n"
+        '    if (!strictSource.userSource.contains("class Prelude")\n'
+        '            || !strictSource.userSource.contains("class Helper")\n'
+        '            || !strictSource.userSource.contains("class Alias")) { return 18; }\n'
+        "    bool originalRead = false;\n"
+        '    for path in sourceFiles.inputPaths() { if (path.endsWith("./alias.btrc")) { originalRead = true; } }\n'
+        "    if (!originalRead) { return 19; }\n"
         "    if (!sourceFiles.validateInputs().isEmpty()) { return 9; }\n"
         f'    if (!FileSystem.writeText({json.dumps(str(first_input))}, "updated\\n")) {{ return 10; }}\n'
         f"    string updatedRead = sourceFiles.readRequired({json.dumps(str(first_input))});\n"

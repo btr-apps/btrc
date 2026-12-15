@@ -2437,6 +2437,7 @@ class FeFrontendResolver {
 	}
 
 	private Map<string, FeConditionedSource> conditionedCache = {};
+	private Map<string, bool> shadowReads = {};
 	private Map<string, Vector<FeDirective>> directivesCache = {};
 	private Map<string, Map<string, bool>> definedTypesCache = {};
 
@@ -2446,6 +2447,18 @@ class FeFrontendResolver {
 		FeConditionedSource result = self.conditionals().condition(source, absPath);
 		self.conditionedCache.put(id, result);
 		return result;
+	}
+
+	/* The reader validates each requested path at publication. A canonical
+	 * cache hit alone cannot stand in for a read through another spelling. */
+	private string readForShadowing(string path) {
+		self.shadowReads.put(path, true);
+		return self.stdlib.readSourceForCompilation(path, self.stdlibSnapshot);
+	}
+
+	private string sourceForGraph(string path, string absolute) {
+		if (self.shadowReads.has(path) && self.conditionedCache.has(self.sourcePaths.identity(absolute))) { return ""; }
+		return self.stdlib.readSourceForCompilation(path, self.stdlibSnapshot);
 	}
 
 	private Vector<FeDirective> cachedDirectives(string conditionedText, string absPath) {
@@ -2571,7 +2584,7 @@ class FeFrontendResolver {
 			return;
 		}
 		if (!self.beginSource(absolute)) { return; }
-		string content = self.stdlib.readSourceForCompilation(dependency.path, self.stdlibSnapshot);
+		string content = self.sourceForGraph(dependency.path, absolute);
 		stack.push(self.openFrame(content, absolute));
 	}
 
@@ -2606,6 +2619,7 @@ class FeFrontendResolver {
 		self.included = {};
 		self.conditionalTests = [];
 		self.conditionedCache = {};
+		self.shadowReads = {};
 		self.directivesCache = {};
 		self.definedTypesCache = {};
 		FeResolvedPackages? packages = self.packages;
@@ -2799,20 +2813,17 @@ class FeFrontendResolver {
 		if (self.isStdlibPath(rootAbs)) { return; }
 		Map<string, bool> seen = {};
 		Vector<string> pendingPaths = [rootAbs];
-		Vector<string> pendingTexts = [source];
-		Vector<bool> hasExplicitText = [true];
 		int cursor = 0;
 		while (cursor < pendingPaths.length) {
 			string path = pendingPaths.get(cursor);
-			string explicitText = pendingTexts.get(cursor);
-			bool hasText = hasExplicitText.get(cursor);
+			bool hasText = cursor == 0;
 			cursor++;
 			string identity = self.sourcePaths.identity(path);
 			if (seen.has(identity) || path.endsWith(".c") || self.isStdlibPath(path)) { continue; }
 			seen.put(identity, true);
 			userFiles.push(path);
-			string raw = hasText ? explicitText : (FileSystem.isFile(path) ? self.stdlib.readSourceForCompilation(path, self.stdlibSnapshot) : "");
-			if (raw.isEmpty() && !hasText && !FileSystem.isFile(path)) { continue; }
+			if (!hasText && !FileSystem.isFile(path)) { continue; }
+			string raw = hasText ? source : self.readForShadowing(path);
 			FeConditionedSource conditioned = self.conditionedResult(raw, path);
 			if (conditioned.failure != null) { continue; }
 			Map<string, bool> defined = self.cachedDefinedTypeNames(conditioned.text, path);
@@ -2823,15 +2834,11 @@ class FeFrontendResolver {
 					string target = self.importResolver.resolveIncludePath(directive.payload, dir);
 					if (!target.isEmpty() && !target.endsWith(".c") && !self.isStdlibPath(target)) {
 						pendingPaths.push(self.sourcePaths.absolute(target));
-						pendingTexts.push("");
-						hasExplicitText.push(false);
 					}
 				} else {
 					for target in self.importResolver.resolveSpec(directive.payload, dir, false) {
 						if (!target.endsWith(".c") && !self.isStdlibPath(target)) {
 							pendingPaths.push(self.sourcePaths.absolute(target));
-							pendingTexts.push("");
-							hasExplicitText.push(false);
 						}
 					}
 				}
@@ -2840,7 +2847,7 @@ class FeFrontendResolver {
 	}
 
 	private bool preludeClosureShadowed(string preludePath, Map<string, bool> userNames) {
-		if (userNames.keys().length == 0) { return false; }
+		if (userNames.isEmpty()) { return false; }
 		Map<string, bool> seen = {};
 		Vector<string> pending = [preludePath];
 		while (pending.length > 0) {
@@ -2849,7 +2856,7 @@ class FeFrontendResolver {
 			if (seen.has(identity) || self.included.has(identity) || path.endsWith(".c")) { continue; }
 			seen.put(identity, true);
 			if (!FileSystem.isFile(path)) { continue; }
-			string raw = self.conditionedCache.has(identity) ? "" : self.stdlib.readSourceForCompilation(path, self.stdlibSnapshot);
+			string raw = self.conditionedCache.has(identity) ? "" : self.readForShadowing(path);
 			string content = self.conditioned(raw, path, false);
 			if (self.namesIntersect(self.cachedDefinedTypeNames(content, path), userNames)) { return true; }
 			for implementation in self.importPolicy.providersFor(path) { pending.push(implementation); }
@@ -2878,7 +2885,7 @@ class FeFrontendResolver {
 			string canonicalPrelude = self.sourcePaths.absolute(preludePath);
 			for userFile in userFiles { self.dependencies.addImport(userFile, canonicalPrelude); }
 			if (!self.included.has(self.sourcePaths.identity(canonicalPrelude))) {
-				self.resolveGraph(self.stdlib.readSourceForCompilation(canonicalPrelude, self.stdlibSnapshot), canonicalPrelude, out);
+				self.resolveGraph(self.sourceForGraph(canonicalPrelude, canonicalPrelude), canonicalPrelude, out);
 			}
 		}
 	}
