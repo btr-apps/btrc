@@ -29,6 +29,7 @@ from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, _ObjectCache, _PreludeAccelerator
 from tests.harness.module_records import RecordingCache
+from tests.harness.native import NativeBindingPackage
 from tests.harness.toolchains import configured_c_compiler
 from tests.unit.python.test_module_record_interchange import (
     _driver,
@@ -291,6 +292,57 @@ def test_signature_edits_and_revert_stay_modular_and_match_clean(
     assert mod3[0] == 3 and mod3[1] == 2, f"unexpected revert stats {mod3}:\n{r3.stderr}"
     assert u3 == u0 and h3 == h0 and p3 == p0
     assert _compile_and_run(tmp_path / "revert") == (4 * 2 + 4 * 3) + ((3 + 1) * 2)
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_multishard_edit_keeps_sibling_native_headers(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """An unparsed sibling's native symbols still affect the edited group's C header."""
+    NativeBindingPackage.require_reader()
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+    manifest = 'manifest-version = 1\n[package]\nname = "siblingHeaders"\n'
+    for header, symbol in (("Width", "measureWidth"), ("Height", "measureHeight")):
+        (tmp_path / f"{header}.h").write_text(f"static inline int {symbol}(void) {{ return 1; }}\n")
+        manifest += (
+            f'[[native.bindings]]\nmodule = "Peer"\nheader = "{header}.h"\n'
+            f'language = "c"\nstandard = "c11"\nsymbols = ["{symbol}"]\n'
+        )
+    (tmp_path / "btrc.toml").write_text(manifest)
+    (src / "Peer.btrc").write_text("int peerValue() { return measureWidth() + measureHeight(); }\n")
+    (src / "Main.btrc").write_text(
+        'import "./Heavy.btrc";\nimport "./Peer.btrc";\n'
+        "int main() { return (new HeavyController()).runAll(peerValue()); }\n"
+    )
+    # Public fields and C function names can coincide without an import.
+    # Include selection reads identifiers in the emitted public declarations.
+    heavy = src / "Heavy.btrc"
+    _write_heavy_multishard_file(heavy, "", "x")
+    original = heavy.read_text().replace(
+        "class HeavyController {", "class HeavyController {\n\tpublic int measureWidth;\n\tpublic int measureHeight;"
+    )
+    heavy.write_text(original)
+
+    def emit(label: str, store: Path):
+        return _run_compile(frontend, request, src, "Main.btrc", tmp_path / label, store, ["--no-stdlib"])
+
+    cold, units, headers, _ = emit("cold", cache)
+    assert cold.returncode == 0, cold.stderr
+    assert len([name for name in units if "Heavy" in name]) >= 2
+    header = next(text for name, text in headers.items() if "Heavy" in name)
+    assert "Width.h" in header and "Height.h" in header
+
+    heavy.write_text(original.replace("x + 0;", "x + 19;"))
+    edited, changed, edited_headers, primary = emit("edited", cache)
+    assert edited.returncode == 0, edited.stderr
+    assert _parse_modular(edited.stderr) == (1, 2, 1), edited.stderr
+    assert changed != units
+    clean, fresh, clean_headers, fresh_primary = emit("clean", tmp_path / "clean_cache")
+    assert clean.returncode == 0, clean.stderr
+    assert (changed, edited_headers, primary) == (fresh, clean_headers, fresh_primary)
+    assert edited_headers == headers
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

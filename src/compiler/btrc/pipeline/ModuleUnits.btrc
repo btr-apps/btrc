@@ -992,7 +992,7 @@ class ModularHeaderIndex {
 	public Map<string, string> classAndInterfaceOwner = {};
 	private string prologueDigestCache = "";
 
-	public ModularHeaderIndex(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi) {
+	public ModularHeaderIndex(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>>? seededNatives = null) {
 		self.runtimeHelpers = runtimeHelpers;
 		self.strictImports = resolved.strictImports;
 		self.stdlibArchive = stdlibArchive;
@@ -1028,7 +1028,21 @@ class ModularHeaderIndex {
 		for name in self.groupOrder {
 			self.groupPackage.put(name, ModularHeaderIndex.discoverGroupPackage(name, pkgCache));
 		}
-		self.configureNativeHeaders(analyzed.nativeDeclarations);
+		/* Scope changes the set of declarations in memory, not the program's
+		 * native headers. Restore their complete symbol sets before deciding
+		 * which directives are user-authored and which headers are pure. */
+		if (seededNatives == null) {
+			self.configureNativeHeaders(analyzed.nativeDeclarations);
+		} else {
+			for hdr in seededNatives.keys() {
+				Map<string, bool> names = {};
+				for sym in seededNatives.get(hdr) {
+					names.put(sym, true);
+					self.allNativeNames.put(sym, true);
+				}
+				self.nativeHeaderNames.put(hdr, names);
+			}
+		}
 		Vector<string> noParams = [];
 		if (!nativeDefines.has("_DEFAULT_SOURCE")) { self.featureMacros.push(IRPreprocessorDecl.macro("_DEFAULT_SOURCE", false, noParams, "")); }
 		Vector<string> noParams2 = [];
@@ -1047,13 +1061,24 @@ class ModularHeaderIndex {
 			if (!nativeByDecl.has(identity)) { nativeByDecl.put(identity, imported); }
 		}
 		Map<string, bool> seenNatives = {};
-		for decl in program.declarations() {
-			string key = AstIdentity.key(decl);
-			if (!nativeByDecl.has(key)) { continue; }
-			FeNativeImportedDeclaration imp = nativeByDecl.get(key);
-			if ((imp.language == "c" || imp.language == "java") && !seenNatives.has(imp.header)) {
-				seenNatives.put(imp.header, true);
-				self.nativeIncludes.push(IRPreprocessorDecl.include(imp.header, false));
+		if (seededNatives != null) {
+			/* The serialized symbol table is sorted by name. Include order
+			 * comes from the program preprocessor, including absent siblings. */
+			for inc in programUnitDirectives {
+				if (self.isNativeInclude(inc) && !seenNatives.has(inc.header)) {
+					seenNatives.put(inc.header, true);
+					self.nativeIncludes.push(inc);
+				}
+			}
+		} else {
+			for decl in program.declarations() {
+				string key = AstIdentity.key(decl);
+				if (!nativeByDecl.has(key)) { continue; }
+				FeNativeImportedDeclaration imp = nativeByDecl.get(key);
+				if ((imp.language == "c" || imp.language == "java") && !seenNatives.has(imp.header)) {
+					seenNatives.put(imp.header, true);
+					self.nativeIncludes.push(IRPreprocessorDecl.include(imp.header, false));
+				}
 			}
 		}
 		self.userDirectives = self.extractUserDirectives(programUnitDirectives);
@@ -1067,20 +1092,7 @@ class ModularHeaderIndex {
 
 	/// Lightweight constructor for M2/M4 scoped lowering of a single analyzed subprogram.
 	class ModularHeaderIndex forScoped(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, Map<string, Map<string, bool>> reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>> seededNatives, Vector<string> programHeaderSymbols, Vector<string> programHeaderStructs, bool hasProgramHeader, Map<string, string> groupPackages) {
-		ModularHeaderIndex idx = ModularHeaderIndex(analyzed, program, resolved, groups, groupOfFile, facts, reachedGroups, nativeDefines, stdlibArchive, programUnitDirectives, runtimeHelpers, hostedAbi);
-		for hdr in seededNatives.keys() {
-			if (!idx.nativeHeaderNames.has(hdr)) {
-				idx.nativeHeaderNames.put(hdr, {});
-				bool hasInc = false;
-				for existing in idx.nativeIncludes { if (existing.header == hdr) { hasInc = true; break; } }
-				if (!hasInc) { idx.nativeIncludes.push(IRPreprocessorDecl.include(hdr, false)); }
-			}
-			Map<string, bool> names = idx.nativeHeaderNames.get(hdr);
-			for sym in seededNatives.get(hdr) {
-				names.put(sym, true);
-				idx.allNativeNames.put(sym, true);
-			}
-		}
+		ModularHeaderIndex idx = ModularHeaderIndex(analyzed, program, resolved, groups, groupOfFile, facts, reachedGroups, nativeDefines, stdlibArchive, programUnitDirectives, runtimeHelpers, hostedAbi, seededNatives);
 		for g in groupPackages.keys() { idx.groupPackage.put(g, groupPackages.get(g)); }
 		Map<string, bool> symMap = {};
 		for s in programHeaderSymbols { symMap.put(s, true); }

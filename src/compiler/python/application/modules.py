@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection, wait
-from typing import NoReturn, Protocol, TypedDict
+from typing import NoReturn, Protocol, TypedDict, TypeGuard
 
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.exports import ExportAnalyzer
@@ -2009,6 +2009,7 @@ class ModularHeaderIndex:
         freestanding: bool,
         stdlib_archive: StdlibArchivePartition | None,
         program_unit_directives: Sequence[IRInclude | IRMacroDef | IRMacroUndef],
+        seeded_native_headers: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         self.freestanding = freestanding
         self.strict_imports = bool(source.strict_imports)
@@ -2036,7 +2037,10 @@ class ModularHeaderIndex:
         }
 
         self.native_header_names: dict[str, set[str]] = {}
-        self._configure_native_headers(analyzed.program.declarations)
+        if seeded_native_headers is None:
+            self._configure_native_headers(analyzed.program.declarations)
+        else:
+            self.native_header_names = {header: set(names) for header, names in seeded_native_headers.items()}
 
         # Split leading feature macros, standard includes, native includes, and user directives.
         native_define_names = {name for name, _ in self.native_defines}
@@ -2052,12 +2056,20 @@ class ModularHeaderIndex:
 
         self.native_includes: list[IRInclude] = []
         seen_natives: set[str] = set()
-        for decl in analyzed.program.declarations:
-            src = getattr(decl, "source_file", None)
-            if isinstance(src, NativeHeaderSource) and src.language in ("c", "java"):
-                if src.header not in seen_natives:
-                    seen_natives.add(src.header)
-                    self.native_includes.append(IRInclude(header=src.header, is_system=False))
+        if seeded_native_headers is not None:
+            # Restore whole-program include order before classifying user
+            # directives. The serialized native table is sorted by header name.
+            for inc in program_unit_directives:
+                if self._is_native_include(inc) and inc.header not in seen_natives:
+                    seen_natives.add(inc.header)
+                    self.native_includes.append(inc)
+        else:
+            for decl in analyzed.program.declarations:
+                src = getattr(decl, "source_file", None)
+                if isinstance(src, NativeHeaderSource) and src.language in ("c", "java"):
+                    if src.header not in seen_natives:
+                        seen_natives.add(src.header)
+                        self.native_includes.append(IRInclude(header=src.header, is_system=False))
 
         # Program user directives (everything after leading feature macros + standard includes + native includes).
         self.user_directives: list[IRInclude | IRMacroDef | IRMacroUndef] = self._extract_user_directives(
@@ -2148,7 +2160,7 @@ class ModularHeaderIndex:
             return "M:" + decl.name + ":" + decl.replacement
         return "U:" + decl.name
 
-    def _is_native_include(self, decl: object) -> bool:
+    def _is_native_include(self, decl: object) -> TypeGuard[IRInclude]:
         return isinstance(decl, IRInclude) and not decl.is_system and decl.header in self.native_header_names
 
     def _extract_user_directives(

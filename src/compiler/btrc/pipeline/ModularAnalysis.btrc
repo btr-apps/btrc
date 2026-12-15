@@ -2718,9 +2718,7 @@ class ModularCompiler {
 					headerPure = hi.headerIsPure(extracted.module, extracted.isEmpty);
 					ownHdr = !extracted.isEmpty ? ModularHeaderIndex.groupHeaderName(grp) : "";
 					bool oldHadHdr = oldRow.headers.length > 0;
-					bool oldHdrPure = oldHadHdr ? oldRow.headers.get(0).pure : false;
 					if (!ownHdr.isEmpty() != oldHadHdr) { return self.scopedMiss("header-presence", grp); }
-					if (headerPure != oldHdrPure) { return self.scopedMiss("header-purity", grp); }
 					groupOwnHdr = ownHdr;
 					depHdrs = hi.resolveDepHeaders(grp, emptyGroups);
 					extHdr = extracted;
@@ -2835,6 +2833,14 @@ class ModularCompiler {
 			if (!su.ownHdr.isEmpty() && extHdr != null) {
 				headerText = su.headerIndex.emitHeader(extHdr.module, su.ownHdr, su.depHdrs, extHdr.exported);
 				ModuleHeaderRef storedH = ModularHeaderIndex.headerIdentity(su.ownHdr, headerText, su.headerPure);
+				/* Keep the whole-program purity decision only for identical
+				 * header bytes and identical preprocessor inputs. */
+				ModuleHeaderRef previous = oldRow.headers.get(0);
+				if (storedH.pure != previous.pure) {
+					if (extHdr.module.gpuDescriptors.length > 0 || previous.name != storedH.name || previous.digest != storedH.digest || previous.key != storedH.key) { return self.scopedMiss("header-purity", grp); }
+					if (su.headerIndex.prologueDigest() != priorGen.programDeclarationTable) { return self.scopedMiss("header-prologue", grp); }
+					storedH.pure = previous.pure;
+				}
 				var headerPayload = BtrccModuleUnitPayload(ModularHeaderIndex.headerBlobKind(), headerText);
 				headerPayload.textDigest = storedH.digest;
 				pendingHeaders.put(storedH.key, headerPayload);

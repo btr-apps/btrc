@@ -2784,9 +2784,8 @@ class ModularCompiler:
                         freestanding=options.freestanding,
                         stdlib_archive=None,
                         program_unit_directives=prior_gen.program_preprocessor,
+                        seeded_native_headers=prior_gen.program_native_headers,
                     )
-                    for nh, syms in prior_gen.program_native_headers.items():
-                        header_index.native_header_names.setdefault(nh, set()).update(syms)
                     header_index.set_program_header_symbols(prior_prog_syms, has_prog_hdr, prior_prog_structs)
                     shared[program_id] = (facts, header_index)
                 if shard == 0:
@@ -2813,8 +2812,7 @@ class ModularCompiler:
                     header_pure = header_index.header_is_pure(header_mod, is_empty)
                     own_hdr = ModularHeaderIndex.group_header_name(grp) if not is_empty else ""
                     old_had_hdr = bool(old_row.headers)
-                    old_hdr_pure = old_row.headers[0][3] if old_row.headers else False
-                    if bool(own_hdr) != old_had_hdr or header_pure != old_hdr_pure:
+                    if bool(own_hdr) != old_had_hdr:
                         return None
                     group_own_hdr = own_hdr
                     dep_hdrs = header_index.resolve_dep_headers(grp, empty_groups)
@@ -2953,8 +2951,17 @@ class ModularCompiler:
                     self._freestanding_runtime,
                 )
                 hdigest, hkey = ModularHeaderIndex.header_identity(su.own_hdr, header_text)
+                # The whole-program purity decision is reusable only for
+                # identical header bytes and identical preprocessor inputs.
+                previous = old_row.headers[0]
+                if su.header_pure != previous[3] and (
+                    su.header_mod.gpu_descriptors
+                    or previous[:3] != (su.own_hdr, hdigest, hkey)
+                    or su.header_index.prologue_digest() != prior_gen.program_declaration_table
+                ):
+                    return None
                 pending_headers.append((hkey, header_text))
-                rec_headers = ((su.own_hdr, hdigest, hkey, su.header_pure),)
+                rec_headers = ((su.own_hdr, hdigest, hkey, previous[3]),)
                 updated_header_texts[su.own_hdr] = header_text
 
             text = ""
