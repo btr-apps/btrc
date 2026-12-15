@@ -2673,6 +2673,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			} else {
 				Node? receiver = self.genericClosureExpressionType(callee.obj, substitutions, self.analyzed, self.operators, variables);
 				if (receiver != null && self.analyzed.isGenericClass(receiver.base)) {
+					if (call.kind == NK_CALL_EXPR) { self.demandCallable(receiver, "method", callee.field, unresolved); }
 					declaration = self.analyzed.genericClassMethod(receiver.base, callee.field);
 					bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, receiver, callee.field);
 				} else if (receiver != null && self.analyzed.isClass(receiver.base)) {
@@ -2750,6 +2751,14 @@ class GenericSpecializer implements IParallelBodyTask {
 		}
 	}
 
+	/* Class methods can be passed as values. An instance field may share
+	 * its name with a method, which only the enclosing call selects. */
+	private bool isClassMethodReference(Node node, Node? receiver) {
+		if (node.obj == null || node.obj.kind != NK_GENERIC_TYPE_REF || receiver == null) { return false; }
+		Node? method = self.analyzed.genericClassMethod(receiver.base, node.field);
+		return method != null && method.access == "class";
+	}
+
 	private void demandExpressionCallable(Node node, Map<string, Node> substitutions, Map<string, bool> unresolved, Map<string, Node> variables, bool write, bool read) {
 		Node? receiver = null;
 		if (node.obj != null && node.obj.kind == NK_GENERIC_TYPE_REF && node.obj.type != null) {
@@ -2761,7 +2770,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			if (write) { self.demandCallable(receiver, "set", node.field, unresolved); }
 			if (read) {
 				self.demandCallable(receiver, "get", node.field, unresolved);
-				self.demandCallable(receiver, "method", node.field, unresolved);
+				if (self.isClassMethodReference(node, receiver)) { self.demandCallable(receiver, "method", node.field, unresolved); }
 			}
 		} else if (node.kind == NK_INDEX_EXPR) {
 			if (write) { self.demandCallable(receiver, "method", "set", unresolved); }
@@ -3398,6 +3407,7 @@ class GenericSpecializer implements IParallelBodyTask {
 				Node? receiver = self.genericClosureExpressionType(callee.obj, substitutions, self.analyzed, self.operators, variables);
 				if (self.isBareTemplateParam(receiver, templateParams)) { plan.needsConcreteFallback = true; return; }
 				if (receiver != null && self.analyzed.isGenericClass(receiver.base)) {
+					if (call.kind == NK_CALL_EXPR) { self.symbolicDemandCallable(plan, receiver, "method", callee.field, templateParams, unresolved); }
 					declaration = self.analyzed.genericClassMethod(receiver.base, callee.field);
 					bindings = SemanticTypeSystem.methodTypeMap(self.analyzed, receiver, callee.field);
 				} else if (receiver != null && self.analyzed.isClass(receiver.base)) {
@@ -3488,7 +3498,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			if (write) { self.symbolicDemandCallable(plan, receiver, "set", node.field, templateParams, unresolved); }
 			if (read) {
 				self.symbolicDemandCallable(plan, receiver, "get", node.field, templateParams, unresolved);
-				self.symbolicDemandCallable(plan, receiver, "method", node.field, templateParams, unresolved);
+				if (self.isClassMethodReference(node, receiver)) { self.symbolicDemandCallable(plan, receiver, "method", node.field, templateParams, unresolved); }
 			}
 		} else if (node.kind == NK_INDEX_EXPR) {
 			if (write) { self.symbolicDemandCallable(plan, receiver, "method", "set", templateParams, unresolved); }
