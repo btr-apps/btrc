@@ -1410,6 +1410,11 @@ def test_native_includes_are_include_once_blocks(compiler: str, tmp_path, reques
     assert all("BTRC_INCLUDE_" not in line for text in units.values() for line in text.split("\n") if "<" in line)
 
 
+# Module units cannot prove the whole program is single-threaded. Give both
+# builds a foreign entry so even the runtime helper bodies must match.
+_THREADED_ENTRY = '@noThrow @export("foreign_entry") int foreignEntry() { return 0; }\n'
+
+
 _CYCLE_PROGRAM = {
     "Model/Node.btrc": """import Library.Core.Collections.Vector;
 
@@ -1467,7 +1472,7 @@ def test_module_units_emit_the_whole_program_functions(compiler: str, tmp_path, 
     source = (tmp_path / "program").resolve()
     for name, text in _CYCLE_PROGRAM.items():
         (source / name).parent.mkdir(parents=True, exist_ok=True)
-        (source / name).write_text(text)
+        (source / name).write_text(text + _THREADED_ENTRY if name == "Main.btrc" else text)
 
     def build(output: Path, *mode: str) -> list[Path]:
         output.mkdir(parents=True)
@@ -2262,7 +2267,7 @@ def test_an_effect_changing_edit_matches_a_clean_build(compiler: str, tmp_path, 
     source = (tmp_path / "program").resolve()
     source.mkdir()
     for name, text in _EFFECTS_PROGRAM.items():
-        (source / name).write_text(text)
+        (source / name).write_text(text + _THREADED_ENTRY if name == "Main.btrc" else text)
 
     def build(output: Path, cache: Path, monkeypatch, module_units: bool = True) -> tuple[dict[str, str], set[str]]:
         output.mkdir(parents=True)

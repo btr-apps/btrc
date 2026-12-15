@@ -383,12 +383,24 @@ def test_a_change_confined_to_a_secondary_unit_changes_the_primary_outputs(tmp_p
     ]
 
 
+@pytest.fixture(params=[False, True], ids=["single-threaded", "threaded"])
+def runtime_program(tmp_path, request):
+    """An exported entry can run on a foreign thread, so only it needs TLS."""
+    state = "__btrc_tls_record __btrc_tls;"
+    if not request.param:
+        return PROGRAM, state
+    program = tmp_path / "Threaded.btrc"
+    program.write_text(PROGRAM.read_text() + '\n@noThrow @export("read_pings") int readPings() { return pings; }\n')
+    return program, f"_Thread_local {state}"
+
+
 @pytest.mark.skipif(sys.platform != "linux" or TOOLCHAIN is None, reason="needs a Linux C toolchain")
 @pytest.mark.parametrize("frontend", ["btrcpy", "btrcc"])
-def test_split_units_link_and_run_like_one(tmp_path, request, frontend):
+def test_split_units_link_and_run_like_one(tmp_path, request, frontend, runtime_program):
+    program, state = runtime_program
     out = tmp_path / "program.c"
     plan = tmp_path / "program.json"
-    _compile(frontend, out, plan, request)
+    _compile(frontend, out, plan, request, program=program)
     units = sorted(tmp_path.glob("program.c.unit-*.c"))
     assert len(units) >= 1, "a 120-line target must split this program"
     plan_text = plan.read_text()
@@ -397,12 +409,14 @@ def test_split_units_link_and_run_like_one(tmp_path, request, frontend):
     ]
     assert json.loads(plan_text)["schema"] == 5
     primary = out.read_text()
-    assert "\n_Thread_local __btrc_tls_record __btrc_tls;" in primary
-    assert "static _Thread_local __btrc_tls_record __btrc_tls" not in primary
-    secondary = units[0].read_text()
-    assert "\nextern _Thread_local __btrc_tls_record __btrc_tls;" in secondary
-    assert "\n_Thread_local __btrc_tls_record __btrc_tls;" not in secondary
-    assert "static void* __btrc_cleanup_take" not in secondary
+    assert primary.splitlines().count(state) == 1
+    assert f"static {state}" not in primary
+    for unit in units:
+        secondary = unit.read_text()
+        assert secondary.splitlines().count(f"extern {state}") == 1
+        assert state not in secondary.splitlines()
+        assert f"static {state}" not in secondary
+        assert "static void* __btrc_cleanup_take" not in secondary
     executable = tmp_path / "program"
     NativePlanBuilder().build(plan_path=plan, generated_c=out, output=executable, cc=TOOLCHAIN[0], cxx=TOOLCHAIN[1])
     result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60)
@@ -410,7 +424,8 @@ def test_split_units_link_and_run_like_one(tmp_path, request, frontend):
     assert result.stdout == GOLDEN.read_text()
 
 
-def test_single_unit_output_keeps_static_runtime_state(tmp_path):
+def test_single_unit_output_keeps_static_runtime_state(tmp_path, runtime_program):
+    program, state = runtime_program
     out = tmp_path / "program.c"
     env = {**os.environ, "BTRC_HOME": str(ROOT / "src")}
     command = [
@@ -421,15 +436,15 @@ def test_single_unit_output_keeps_static_runtime_state(tmp_path):
         "--strict-imports",
         "--target",
         "linux-x86_64",
-        str(PROGRAM),
+        str(program),
         "-o",
         str(out),
     ]
     completed = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
     assert completed.returncode == 0, completed.stderr
     text = out.read_text()
-    assert "static _Thread_local __btrc_tls_record __btrc_tls;" in text
-    assert "extern _Thread_local" not in text
+    assert text.splitlines().count(f"static {state}") == 1
+    assert f"extern {state}" not in text
     assert not list(tmp_path.glob("program.c.unit-*.c"))
 
 
