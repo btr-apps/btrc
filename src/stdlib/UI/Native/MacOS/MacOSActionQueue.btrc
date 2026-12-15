@@ -11,8 +11,9 @@ import Library.UI.Native.MacOS.MacOSRunLoop;
 /* The provider's projection of a queued action, compared by identity. */
 interface IMacOSAction extends IQueuedAction { void discard(); long long ineligibleCount(); }
 
-/* The native cell has already toggled when AppKit dispatches its action. */
-interface IMacOSButtonFeedback { void selectionChanged(); }
+/* AppKit advances the cell state before dispatching the action. The button
+ * decides whether this is a toggle or a momentary press. */
+interface IMacOSButtonFeedback { void buttonActivated(); }
 
 /* Every entered activation owns one reservation until its native target
  * captures the action. Nested clicks during mouse tracking reserve separately. */
@@ -33,7 +34,7 @@ class MacOSAction implements IMacOSAction, IAppKitButtonAction, IAppKitButtonAdm
 	private CallbackContext<IButtonAction, MacOSAction>? _handler;
 	private CallbackContext<IButtonAction, MacOSAction>? _closingHandler;
 	private bool _admitted = false;
-	public IMacOSButtonFeedback? feedback;
+	public weak IMacOSButtonFeedback? feedback;
 	private Vector<MacOSButtonEntry> _entries = [];
 
 	public MacOSAction(MacOSActionMailbox mailbox, MacOSViewState? state = null, bool admitted = false) { mailbox.requireMainThread(); self._mailbox = mailbox; self._state = state; self._admitted = admitted; }
@@ -106,7 +107,7 @@ class MacOSAction implements IMacOSAction, IAppKitButtonAction, IAppKitButtonAdm
 	public void invoke() {
 		self._mailbox.requireMainThread(); if (!self._open) { return; }
 		var feedback = self.feedback;
-		if (feedback != null) { try { feedback.selectionChanged(); } catch (string error) { self.failed(error); } }
+		if (feedback != null) { try { feedback.buttonActivated(); } catch (string error) { self.failed(error); } }
 		if (!self._admitted) { self._mailbox.enqueue(self, self._generation); return; }
 		try {
 			if (self._entries.length == 0) { throw "Native button action has no admitted activation"; }

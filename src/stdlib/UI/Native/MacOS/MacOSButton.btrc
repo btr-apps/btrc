@@ -10,18 +10,7 @@ interface IMacOSToolbarAction {
 	void useToolbarStyle();
 }
 
-class MacOSButtonFeedback implements IMacOSButtonFeedback {
-	private weak MacOSButton? _owner;
-
-	public MacOSButtonFeedback(MacOSButton owner) { self._owner = owner; }
-
-	public void selectionChanged() {
-		var owner = self._owner;
-		if (owner != null) { owner.updateSelectionAppearance(); }
-	}
-}
-
-class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
+class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSButtonFeedback {
 	private NSButton? _button;
 	private MacOSView _view;
 	private MacOSActionQueue? _actions;
@@ -59,7 +48,11 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 			button.setContinuous(false);
 			button.btrcConfigureTruncation();
 			if (binding != null) {
-				var action = binding.action(); action.attachState(self._view.stateNode()); self._action = action; self._view.bindEligibility(action);
+				var action = binding.action();
+				action.attachState(self._view.stateNode());
+				action.feedback = self;
+				self._action = action;
+				self._view.bindEligibility(action);
 			}
 		} catch (string error) { if (actions != null) { actions.unbind(button); } throw error; }
 	}
@@ -212,7 +205,10 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 		if (self._toolbar || self._role == BUTTON_ROLE_RECORD) { self.updateSelectionAppearance(); }
 	}
 
-	public bool isSelected() { return self.control().state() == NSControlStateValueOn; }
+	public bool isSelected() {
+		var button = self.control();
+		return self._selectable && button.state() == NSControlStateValueOn;
+	}
 
 	public void setSystemSymbol(string name) {
 		var button = self.control();
@@ -255,12 +251,20 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 		self.updateSelectionAppearance();
 	}
 
-	public void updateSelectionAppearance() {
-		var button = self.control();
-		var action = self._action;
-		if (action != null && action.feedback == null && (self._toolbar || self._role == BUTTON_ROLE_RECORD)) {
-			action.feedback = MacOSButtonFeedback(self);
+	/* A momentary NSButton can still advance its cell state on performClick.
+	 * Clear it before the action is delivered or the bezel reads it as selection.
+	 * Only setSelected opts a control into persistent state. */
+	public void buttonActivated() {
+		if (!self._selectable) {
+			var button = self.control();
+			if (button.state() != NSControlStateValueOff) { button.setState(NSControlStateValueOff); }
+			return;
 		}
+		if (self._toolbar || self._role == BUTTON_ROLE_RECORD) { self.updateSelectionAppearance(); }
+	}
+
+	private void updateSelectionAppearance() {
+		var button = self.control();
 		if (self._toolbar) { button.setBezelStyle(NSBezelStyleToolbar); }
 		button.btrcSetButtonRole((int)self._role, self._bordered);
 		self._fittingValid = false;
@@ -285,7 +289,7 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction {
 		var control = self.control();
 		if (!control.isEnabled()) { return false; }
 		control.performClick(null);
-		if (self._action == null && (self._toolbar || self._role == BUTTON_ROLE_RECORD)) { self.updateSelectionAppearance(); }
+		if (self._action == null) { self.buttonActivated(); }
 		return true;
 	}
 
