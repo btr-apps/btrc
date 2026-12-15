@@ -88,6 +88,7 @@ def test_runtime_is_product_neutral_and_keeps_callback_mechanics_private() -> No
     assert "BTRGuitar" not in public_api + private_runtime
     exports = tomllib.loads(MANIFEST.read_text())["package"]["exports"]
     assert exports == [
+        "PeakCache",
         "RealtimeClipPractice",
         "RealtimeClipStream",
         "RealtimeClipTransport",

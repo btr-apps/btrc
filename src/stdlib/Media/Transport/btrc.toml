@@ -2,10 +2,12 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_transport"
-exports = ["RealtimeClipPractice", "RealtimeClipStream", "RealtimeClipTransport", "StreamingCache", "StreamingClip"]
+exports = ["PeakCache", "RealtimeClipPractice", "RealtimeClipStream", "RealtimeClipTransport", "StreamingCache", "StreamingClip"]
 
 [dependencies]
 core = { path = "../../Core" }
+crypto_hash = { path = "../../Crypto/Hash" }
+media_dsp = { path = "../DSP" }
 media_realtime = { path = "../Realtime" }
 media_audio = { path = "../Audio" }
 interop_callback = { path = "../../Interop/Callback" }

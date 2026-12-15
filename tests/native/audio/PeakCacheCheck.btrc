@@ -1,0 +1,92 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Media.DSP.PeakPyramid;
+import Library.Media.Transport.PeakCache;
+import Library.Media.Transport.StreamingCache;
+import Library.System.FileSystem;
+
+class WaveformPreview implements IPeakTileSink {
+	public int published = 0;
+	public bool firstReady = false;
+
+	public void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets) {
+		if (self.published == 0) { self.firstReady = level == 0 && tile == 0LL && buckets == 1024 && data[offset] == -32767; }
+		self.published++;
+	}
+}
+
+int checkCache(StreamingSource source, StreamingSource swapped) {
+	float left[1001];
+	float right[1001];
+	var preview = WaveformPreview();
+	var build = PeakCacheBuild(source, "wave.part", preview);
+	if (build.publish("wave.cache", source)) { return 1; }
+	while (!build.step(Span(left), Span(right))) {
+		if (build.framesDone() >= 16384LL && !preview.firstReady) { return 2; }
+	}
+	if (build.framesDone() != source.frames() || preview.published != 12) { return 3; }
+	if (build.publish("wave.cache", swapped) || !build.publish("wave.cache", source)) { return 4; }
+	if (PeakCache.open("wave.cache", swapped) != null) { return 5; }
+	var reader = PeakCache.open("wave.cache", source);
+	if (reader == null) { return 6; }
+	Array<short> tile = Array(4096);
+	for (int level = 0; level < 7; level++) {
+		int count = 65536 / PeakPyramid.framesPerBucket(level);
+		for (int t = 0; t <= count / 1024; t++) {
+			int buckets = reader.copyTile(level, (long long)t, tile);
+			int expected = count + 1 - 1024 * t;
+			if (buckets != (expected > 1024 ? 1024 : expected)) { return 7; }
+			for (int i = 0; i < buckets; i++) {
+				bool tail = t * 1024 + i == count;
+				int base = i * 4;
+				if (tile[base] != (tail ? 8192 : -32767) || tile[base + 1] != (tail ? 8192 : 16384)) { return 8; }
+				if (tile[base + 2] != (tail ? -8192 : -16384) || tile[base + 3] != (tail ? -8192 : 8192)) { return 9; }
+			}
+		}
+	}
+	if (reader.copyTile(7, 0LL, tile) != 0 || reader.copyTile(0, 9223372036854775807LL, tile) != 0 || reader.copyTile(0, 0LL, Array(10)) != 0) { return 10; }
+	var stale = PeakCacheBuild(swapped, "wave.part");
+	if (stale.step(Span(left), Span(right))) { return 11; }
+	stale.cancel();
+	if (FileSystem.exists("wave.part") || reader.copyTile(0, 0LL, tile) != 1024) { return 12; }
+	reader.close();
+	if (reader.copyTile(0, 0LL, tile) != 0) { return 13; }
+	var saved = FileSystem.readBytes("wave.cache");
+	saved.set(saved.length - 1, saved.get(saved.length - 1) ^ 1);
+	if (!FileSystem.writeBytes("damaged.cache", saved)) { return 14; }
+	var damaged = PeakCache.open("damaged.cache", source);
+	if (damaged == null || damaged.copyTile(0, 0LL, tile) != 1024) { return 15; }
+	if (damaged.copyTile(6, 0LL, tile) != 0 || tile[0] != -32767) { return 16; }
+	damaged.close();
+	saved.resize(saved.length - 1);
+	if (!FileSystem.writeBytes("truncated.cache", saved) || PeakCache.open("truncated.cache", source) != null) { return 17; }
+	return 0;
+}
+
+int main() {
+	var bytes = Bytes();
+	for (int pair = 0; pair < 32768; pair++) {
+		bytes.append(0);
+		bytes.append(64);
+		bytes.append(192);
+		bytes.append(160);
+	}
+	bytes.append(160);
+	bytes.append(96);
+	if (!FileSystem.writeBytes("wave.pcm", bytes)) { return 18; }
+	var pcm = PcmFileRegion("wave.pcm", 0LL, PCM_INT8, 2, 48000, 65537LL);
+	var options = StreamingCacheOptions();
+	options.budgetBytes = 65536LL;
+	options.maximumBudgetBytes = 65536LL;
+	options.blockFrames = 1024;
+	var cache = StreamingCache.open(options).cache();
+	var source = cache.pcmSource(pcm);
+	var swapped = cache.pcmSource(pcm.channelPair(1, 0));
+	int result = checkCache(source, swapped);
+	swapped.close();
+	source.close();
+	cache.close();
+	if (result != 0) { return result; }
+	print("PASS");
+	return 0;
+}

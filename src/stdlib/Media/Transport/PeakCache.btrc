@@ -1,0 +1,245 @@
+//! Incremental waveform sidecars for streamed audio. Run a build one
+//! decoded block at a time on the scheduler's I/O lane. A tile sink may
+//! forward the completed tiles to a viewport while the build continues.
+//! Reopening maps the sidecar and reads only the requested tiles.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Crypto.Hash.CRC32;
+import Library.Crypto.Hash.SHA256;
+import Library.Media.DSP.PeakPyramid;
+import Library.Media.Transport.StreamingCache;
+import Library.System.FileSystem;
+import Library.System.FileSystem.IO;
+import Library.System.FileSystem.MappedFile;
+
+/// A sidecar begins with the digest of the version and source identity.
+/// Tiles follow in PeakPyramid delivery order, each ending in a CRC-32.
+/// A custom decoder must change its registration key when the audio changes.
+class PeakCacheLayout {
+	private long long _frames;
+	private Bytes _header;
+	private long long _size;
+
+	/// Captures the registered revision without reading the audio.
+	public PeakCacheLayout(StreamingSource source) {
+		var format = source.format();
+		self._frames = source.frames();
+		self._header = SHA256.digestRawBytes(Bytes.fromString(f"PeakCache/1/{self._frames}/{format.sampleRate()}/{format.channels()}/{source.key()}"));
+		self._size = (long long)self._header.length;
+		for (int i = 0; i < 7; i++) { self._size += self.levelBytes(i); }
+	}
+
+	/// Exact file length, including the final partial tiles.
+	public long long size() { return self._size; }
+
+	/// The version and revision token.
+	public Bytes header() { return self._header; }
+
+	private long long buckets(int level) { return (self._frames - 1LL) / (long long)PeakPyramid.framesPerBucket(level) + 1LL; }
+
+	/// Count of tiles covering the source at this level.
+	public long long tileCount(int level) { return level < 0 || level > 6 ? 0LL : (self.buckets(level) - 1LL) / 1024LL + 1LL; }
+
+	private long long levelBytes(int level) { return self.buckets(level) * 8LL + self.tileCount(level) * 4LL; }
+
+	/// Valid buckets in this tile, or zero for an invalid address.
+	public int bucketCount(int level, long long tile) {
+		if (tile < 0LL || tile >= self.tileCount(level)) { return 0; }
+		long long remaining = self.buckets(level) - tile * 1024LL;
+		return remaining < 1024LL ? (int)remaining : 1024;
+	}
+
+	/// Tile offsets need no index proportional to the duration. A child
+	/// precedes its parent when both end on the same frame, including EOF.
+	public long long offset(int level, long long tile) {
+		if (self.bucketCount(level, tile) == 0) { return -1LL; }
+		long long width = (long long)PeakPyramid.framesPerBucket(level) * 1024LL;
+		long long end = tile < self._frames / width ? (tile + 1LL) * width : self._frames;
+		long long result = (long long)self._header.length;
+		for (int i = 0; i < 7; i++) {
+			if (i < level && end == self._frames) {
+				result += self.levelBytes(i);
+			} else {
+				long long through = i < level ? end : end - 1LL;
+				long long stride = (long long)PeakPyramid.framesPerBucket(i) * 1024LL;
+				result += (through / stride) * 8196LL;
+			}
+		}
+		return result;
+	}
+}
+
+/// An append-only sink for a single build. Create a new staging file in
+/// the destination directory. Never truncate a file held by a reader.
+class PeakCacheWriter implements IPeakTileSink {
+	private PeakCacheLayout _layout;
+	private File _file;
+	private string _path;
+	private Bytes _bytes;
+	private CRC32 _crc;
+	private IPeakTileSink? _preview;
+	private long long _written = 0LL;
+	private bool _pending = false;
+
+	/// Opens an exclusive staging file, failing if the name is in use.
+	public PeakCacheWriter(PeakCacheLayout layout, string staging, IPeakTileSink? preview = null) {
+		self._layout = layout;
+		self._path = staging;
+		self._preview = preview;
+		self._crc = CRC32();
+		self._bytes = Bytes();
+		self._bytes.reserve(8196);
+		self._file = File(staging, "wbx");
+		if (!self._file.ok()) { throw "Cannot create waveform staging file"; }
+		self._pending = true;
+		if (!self._file.writeBytes(layout.header())) {
+			self.cancel();
+			throw "Cannot write waveform header";
+		}
+		self._written = (long long)layout.header().length;
+	}
+
+	/// Accepts complete tiles in order and forwards each one to the preview.
+	@blocking(io)
+	public void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets) {
+		if (!self._pending || self._layout.offset(level, tile) != self._written || buckets != self._layout.bucketCount(level, tile) || offset < 0 || offset > data.length - buckets * 4) { throw "Invalid waveform tile"; }
+		self._bytes.clear();
+		for (int i = 0; i < buckets * 4; i++) { self._bytes.appendU16LE((int)data[offset + i]); }
+		self._bytes.appendU32LE(self._crc.crc(self._bytes, 0, self._bytes.length));
+		if (!self._file.writeBytes(self._bytes)) { throw "Cannot write waveform tile"; }
+		self._written += (long long)self._bytes.length;
+		var preview = self._preview;
+		if (preview != null) { preview.writePeakTile(level, tile, data, offset, buckets); }
+	}
+
+	/// Publish only a complete file for the current source revision.
+	@blocking(io)
+	public bool publish(string destination, StreamingSource current) {
+		if (!self._pending || self._written != self._layout.size() || destination == self._path) { return false; }
+		var revision = PeakCacheLayout(current);
+		if (!self._layout.header().equals(revision.header())) { return false; }
+		if (!self._file.close() || self._file.failed() || FileSystem.rename(self._path, destination) != 0) { return false; }
+		self._pending = false;
+		return true;
+	}
+
+	/// Discards only the unpublished staging file.
+	public void cancel() {
+		if (!self._pending) { return; }
+		self._pending = false;
+		self._file.close();
+		FileSystem.removeFile(self._path);
+	}
+
+	public void __del__() { self.cancel(); }
+}
+
+/// One incremental decode job. The caller owns the source and scratch spans.
+/// Requeue between steps, dropping stale jobs by calling cancel on the worker.
+class PeakCacheBuild {
+	private StreamingSource _source;
+	private PeakCacheWriter _writer;
+	private PeakPyramid _pyramid;
+	private long long _next = 0LL;
+	private bool _closed = false;
+
+	/// Start a build in a new sibling file. Keep the source open through the build.
+	public PeakCacheBuild(StreamingSource source, string staging, IPeakTileSink? preview = null) {
+		self._source = source;
+		self._writer = PeakCacheWriter(PeakCacheLayout(source), staging, preview);
+		self._pyramid = PeakPyramid(self._writer);
+	}
+
+	/// Number of source frames reduced so far.
+	public long long framesDone() { return self._next; }
+
+	/// Decodes at most one pair of scratch spans. Returns true at EOF.
+	/// Decode and sink errors abandon the build without replacing a sidecar.
+	@blocking(io)
+	public bool step(Span<float> left, Span<float> right) {
+		if (self._closed || !left.isValid() || !right.isValid() || left.length == (size_t)0 || left.length != right.length || left.length > (size_t)2147483647) { throw "Invalid waveform build step"; }
+		long long remaining = self._source.frames() - self._next;
+		if (remaining == 0LL) { return true; }
+		size_t want = remaining < (long long)left.length ? (size_t)remaining : left.length;
+		try {
+			int got = self._source.decodeInto(self._next, left.slice((size_t)0, want), right.slice((size_t)0, want));
+			if (got <= 0 || (size_t)got > want) { throw "Cannot decode waveform block"; }
+			self._pyramid.pushStereo(left.slice((size_t)0, (size_t)got), right.slice((size_t)0, (size_t)got));
+			self._next += (long long)got;
+			if (self._next < self._source.frames()) { return false; }
+			self._pyramid.finish();
+			return true;
+		} catch (string error) {
+			self.cancel();
+			throw error;
+		}
+	}
+
+	/// After the last step, publish from the owner while its revision is current.
+	@blocking(io)
+	public bool publish(string destination, StreamingSource current) {
+		if (self._closed || self._next != self._source.frames() || !self._writer.publish(destination, current)) { return false; }
+		self._closed = true;
+		return true;
+	}
+
+	/// Abandon queued work without affecting the previous revision.
+	public void cancel() {
+		self._closed = true;
+		self._writer.cancel();
+	}
+}
+
+/// Worker-side random access to the completed waveform. Copy a requested
+/// tile into a recycled slot and publish it using the viewport's lease.
+class PeakCache {
+	private PeakCacheLayout _layout;
+	private MappedFile _file;
+	private CRC32 _crc;
+	private Array<int> _words;
+	private Bytes _bytes;
+
+	private PeakCache(PeakCacheLayout layout, MappedFile file) {
+		self._layout = layout;
+		self._file = file;
+		self._crc = CRC32();
+		self._words = Array(2048);
+		self._bytes = Bytes();
+		self._bytes.reserve(8192);
+	}
+
+	/// Returns null for a missing, stale or incomplete sidecar. No tile is
+	/// decoded until copyTile is called.
+	@blocking(io)
+	class PeakCache? open(string path, StreamingSource source) {
+		var layout = PeakCacheLayout(source);
+		try {
+			var file = MappedFile.openReadOnly(path);
+			if (file.size() == layout.size() && layout.header().equals(file.sliceBytes(0LL, layout.header().length))) { return PeakCache(layout, file); }
+			file.close();
+		} catch (string error) { return null; }
+		return null;
+	}
+
+	/// Copies min L, max L, min R, max R. Returns the valid bucket count
+	/// or zero when unavailable or corrupt. Never exposes a partial tile.
+	@blocking(io)
+	public int copyTile(int level, long long tile, Array<short> destination) {
+		int count = self._layout.bucketCount(level, tile);
+		if (count == 0 || !self._file.isOpen() || destination.length < count * 4) { return 0; }
+		long long offset = self._layout.offset(level, tile);
+		self._file.copyToIntArray(offset, self._words, count * 2);
+		self._bytes.clear();
+		for (int i = 0; i < count * 2; i++) { self._bytes.appendU32LE((uint)self._words[i]); }
+		if (self._file.readU32LE(offset + (long long)self._bytes.length) != self._crc.crc(self._bytes, 0, self._bytes.length)) { return 0; }
+		for (int i = 0; i < count * 4; i++) {
+			int value = self._bytes.readU16LE(i * 2);
+			destination[i] = (short)(value < 32768 ? value : value - 65536);
+		}
+		return count;
+	}
+
+	/// Releases the mapping after the last worker read.
+	public void close() { self._file.close(); }
+}

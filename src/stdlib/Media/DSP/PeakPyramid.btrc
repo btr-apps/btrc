@@ -9,7 +9,7 @@ import Library.Core.Collections.Array;
 /// as signed 16-bit samples with full scale 32767.
 interface IPeakTileSink {
 	/// Writes `buckets` (1 to 1024) starting at `offset` shorts in `data`.
-	void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets);
+	@blocking(io) void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets);
 }
 
 /// Half-open bucket and tile ranges for one source and zoom level.
@@ -117,21 +117,27 @@ class PeakPyramid {
 		self.fold(0, false);
 	}
 
+	private void sample(float l, float r) {
+		if (l != l) { l = 0.0f; }
+		if (r != r) { r = 0.0f; }
+		if (self._partial == 0 || l < self._lowL) { self._lowL = l; }
+		if (self._partial == 0 || l > self._highL) { self._highL = l; }
+		if (self._partial == 0 || r < self._lowR) { self._lowR = r; }
+		if (self._partial == 0 || r > self._highR) { self._highR = r; }
+		self._partial++;
+		if (self._partial == 16) { self.bucket(); }
+	}
+
 	/// Appends planar samples. Blocks may start or end inside a bucket.
 	public void push(const float* left, const float* right, int frames) {
 		if (self._publishing || self._finished || frames < 0 || (left == null && frames != 0)) { throw "Invalid waveform input"; }
-		for (int i = 0; i < frames; i++) {
-			float l = left[i];
-			float r = right == null ? l : right[i];
-			if (l != l) { l = 0.0f; }
-			if (r != r) { r = 0.0f; }
-			if (self._partial == 0 || l < self._lowL) { self._lowL = l; }
-			if (self._partial == 0 || l > self._highL) { self._highL = l; }
-			if (self._partial == 0 || r < self._lowR) { self._lowR = r; }
-			if (self._partial == 0 || r > self._highR) { self._highR = r; }
-			self._partial++;
-			if (self._partial == 16) { self.bucket(); }
-		}
+		for (int i = 0; i < frames; i++) { self.sample(left[i], right == null ? left[i] : right[i]); }
+	}
+
+	/// Appends equally sized stereo decoder outputs.
+	public void pushStereo(Span<float> left, Span<float> right) {
+		if (self._publishing || self._finished || !left.isValid() || !right.isValid() || left.length != right.length) { throw "Invalid waveform input"; }
+		for (size_t i = 0; i < left.length; i++) { self.sample(left[i], right[i]); }
 	}
 
 	/// Flushes the final partial bucket and tiles. Repeated calls do nothing.
