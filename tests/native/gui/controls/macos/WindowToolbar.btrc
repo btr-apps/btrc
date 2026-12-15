@@ -1,0 +1,98 @@
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.Menu;
+
+class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler {
+	private IWindow _window;
+	private IToolbar _toolbar;
+	private CallbackScope _scope = CallbackScope();
+	private CallbackScope _menus = CallbackScope();
+	private Vector<ToolbarEvent> _events = [];
+	private int _command = 0;
+	private int _step = 0;
+
+	public ToolbarJourney(IWindow window) {
+		self._window = window;
+		var bar = GUI.createToolbar(window);
+		self._toolbar = bar;
+		Expect.isTrue(bar.isAvailable() && bar.isOpen() && bar.contentInset() == 0.0);
+		bool rejected = false;
+		try { GUI.createToolbar(window); } catch (string error) { rejected = true; }
+		Expect.isTrue(rejected, "A window cannot have two toolbars");
+		bar.addButton("play", "Play", "play.fill", "Start playback");
+		bar.addSpace(false);
+		bar.addToggle("repeat", "Repeat", "repeat", false);
+		bar.addSeparator();
+		bar.addMenu("actions", "Actions", "ellipsis", Menu().add(21, "Export"), self, self._menus);
+		bar.addSpace(true);
+		bar.addSearch("find", "Search");
+		bar.onItemPressed(self, self._scope);
+		bar.onToggleChanged(self, self._scope);
+		bar.onSearchChanged(self, self._scope);
+		bar.setItemEnabled("play", false);
+		bar.setItemChecked("repeat", true);
+		bar.setItemLabel("play", "Start");
+		bar.setItemLabel("find", "Find songs");
+		Expect.isTrue(bar.hasItem("play") && bar.hasItem("repeat") && bar.hasItem("find") && !bar.hasItem("other"));
+		rejected = false;
+		try { bar.addSearch("play", "Duplicate"); } catch (string error) { rejected = true; }
+		Expect.isTrue(rejected, "Toolbar ids are unique across item kinds");
+	}
+
+	public void toolbarEvent(ToolbarEvent event) { self._events.push(event); }
+
+	public void menuItemChosen(int id) { self._command = id; }
+
+	public void run() {
+		if (self._step == 0) {
+			Expect.isTrue(ToolbarProbe.verifySetup(), "native item kinds, enabled state and labels");
+			Expect.isTrue(self._events.isEmpty(), "setters are silent");
+			self._window.setContentSize(240.0, 320.0);
+		} else if (self._step == 1) {
+			Expect.isTrue(ToolbarProbe.verifyOverflow(), "AppKit overflows the narrow title bar");
+			self._toolbar.setItemEnabled("play", true);
+			Expect.isTrue(ToolbarProbe.sendActions(), "toolbar and menu actions have native targets");
+			Expect.isTrue(self._events.isEmpty() && self._command == 0, "delivery waits for the executor");
+			self._window.setContentSize(1024.0, 320.0);
+		} else if (self._step == 2) {
+			Expect.isTrue(self._events.length == 3 && self._command == 21, "one event per action");
+			var play = self._events.get(0);
+			var toggle = self._events.get(1);
+			var search = self._events.get(2);
+			Expect.isTrue(play.kind == TOOLBAR_ITEM_PRESSED && play.itemId == "play");
+			Expect.isTrue(toggle.kind == TOOLBAR_TOGGLE_CHANGED && toggle.itemId == "repeat" && !toggle.checked);
+			Expect.isTrue(search.kind == TOOLBAR_SEARCH_CHANGED && search.itemId == "find" && search.text == "Guitare");
+			self._menus.cancel();
+			Expect.isTrue(ToolbarProbe.verifyCancelled(), "the menu scope removes its target");
+			Expect.isTrue(ToolbarProbe.press());
+			self._scope.cancel();
+			Expect.isTrue(self._toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
+			self._toolbar = GUI.createToolbar(self._window);
+			self._toolbar.addButton("late", "Later", "unknown.symbol", "");
+		} else {
+			Expect.isTrue(self._events.length == 3, "cancelled click was discarded");
+			GUI.requestQuit();
+			return;
+		}
+		self._step++;
+		GUI.postAfter(0.04, self);
+	}
+
+	public void verifyClosed() { Expect.isTrue(!self._toolbar.isOpen() && self._toolbar.pollClose() == CALLBACK_CANCELLATION_COMPLETE); }
+}
+
+int main() {
+	GUI.initialize();
+	var window = GUI.createWindow("Toolbar test", 1024.0, 320.0);
+	var journey = ToolbarJourney(window);
+	window.show();
+	GUI.postAfter(0.04, journey);
+	GUI.run();
+	journey.verifyClosed();
+	GUI.close();
+	print("PASS: native window toolbar, search, overflow and scoped delivery");
+	return 0;
+}

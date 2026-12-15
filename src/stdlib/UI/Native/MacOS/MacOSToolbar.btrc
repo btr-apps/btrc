@@ -1,0 +1,231 @@
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.ControlEventQueue;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.Menu;
+import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.MacOSMenu;
+import Library.UI.Native.MacOS.MacOSViewState;
+
+/* AppKit targets only capture state. Each subscription receives its own
+ * ordered records through the window's semantic queue after native dispatch. */
+class MacOSToolbarItem implements IAppKitToolbarAction, IAppKitToolbarSearch {
+	private weak MacOSToolbar? _owner;
+	private string _id;
+	private string _lastText = "";
+	public NSToolbarItem native;
+	public ToolbarEventKind kind;
+
+	public MacOSToolbarItem(MacOSToolbar owner, string id, NSToolbarItem item, ToolbarEventKind kind) {
+		self._owner = owner;
+		self._id = id;
+		self.native = item;
+		self.kind = kind;
+	}
+
+	public void invoke() {
+		var owner = self._owner;
+		if (owner == null || !owner.isOpen() || !self.native.isEnabled()) { return; }
+		try {
+			var field = self.native.btrcSearchField();
+			if (field != null) {
+				string text = AppKitText.ownedValue(field.stringValue());
+				if (self._lastText == text) { return; }
+				self._lastText = text;
+			}
+			bool checked = self.kind == TOOLBAR_TOGGLE_CHANGED && self.native.btrcChecked();
+			owner.capture(ToolbarEvent(self.kind, self._id, checked, self._lastText));
+		} catch (string error) { owner.failed(error); }
+	}
+}
+
+class MacOSToolbarSubscription {
+	public ToolbarEventKind kind;
+	public ControlEventChannel<IToolbarHandler, ToolbarEvent> channel;
+
+	public MacOSToolbarSubscription(ToolbarEventKind kind, ControlEventChannel<IToolbarHandler, ToolbarEvent> channel) {
+		self.kind = kind;
+		self.channel = channel;
+	}
+}
+
+class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarget {
+	private weak IApplication? _application;
+	private NSWindow? _window;
+	private BTRCWindowToolbar _bar;
+	private MacOSViewContext _context;
+	private ControlEventQueue _queue;
+	private CallbackScope _scope = CallbackScope();
+	private Map<string, MacOSToolbarItem> _items = {};
+	private Vector<MacOSToolbarSubscription> _subscriptions = [];
+	private long long _interaction = 0LL;
+
+	public MacOSToolbar(IApplication application, NSWindow window, MacOSViewContext context, ControlEventQueue queue) {
+		var bar = BTRCWindowToolbar.new();
+		if (bar == null) { throw "Cannot create an AppKit toolbar"; }
+		if (!bar.attachToWindow(window)) { throw "This window already has a toolbar"; }
+		self._application = application;
+		self._context = context;
+		self._queue = queue;
+		self._window = window;
+		self._bar = bar;
+	}
+
+	public bool isAvailable() { return true; }
+
+	public string limitation() { return ""; }
+
+	/* AppKit reserves the title bar outside the NSWindow content view. */
+	public double contentInset() { return 0.0; }
+
+	public bool isOpen() { return self._window != null; }
+
+	private void requireOpen() {
+		if (!NSThread.isMainThread()) { throw "AppKit toolbars require the main thread"; }
+		if (!self.isOpen()) { throw "The toolbar is closed"; }
+	}
+
+	private NSString identifier(string id) {
+		self.requireOpen();
+		if (id == null || id.isEmpty()) { throw "A toolbar item needs an id"; }
+		if (self._items.has(id)) { throw f"The toolbar already has an item '{id}'"; }
+		return AppKitText.nativeValue(f"btrc.command.{id}");
+	}
+
+	private MacOSToolbarItem item(string id) {
+		self.requireOpen();
+		if (!self._items.has(id)) { throw f"The toolbar has no item '{id}'"; }
+		return self._items.get(id);
+	}
+
+	class NSImage? symbolImage(string symbol, string label) {
+		if (symbol == null || symbol.isEmpty()) { return null; }
+		return NSImage.imageWithSystemSymbolName(AppKitText.nativeValue(symbol), AppKitText.nativeValue(label));
+	}
+
+	private void append(string id, NSToolbarItem item, ToolbarEventKind kind, bool menu = false) {
+		var target = MacOSToolbarItem(self, id, item, kind);
+		var field = item.btrcSearchField();
+		if (field != null) { field.setTarget(target, self._scope); }
+		else if (!menu) { item.setTarget(target, self._scope); }
+		self._bar.appendItem(item);
+		self._items.put(id, target);
+	}
+
+	public void addButton(string id, string label, string symbol, string toolTip) {
+		var item = NSToolbarItem.btrcCommand(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), false);
+		if (toolTip != null && !toolTip.isEmpty()) { item.setToolTip(AppKitText.nativeValue(toolTip)); }
+		self.append(id, item, TOOLBAR_ITEM_PRESSED);
+	}
+
+	public void addToggle(string id, string label, string symbol, bool checked) {
+		var item = NSToolbarItem.btrcCommand(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), true);
+		item.btrcSetChecked(checked);
+		self.append(id, item, TOOLBAR_TOGGLE_CHANGED);
+	}
+
+	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) {
+		var identifier = self.identifier(id);
+		if (menu == null || owner == null) { throw "A toolbar menu needs a menu and callback scope"; }
+		menu.validate();
+		var application = self._application;
+		if (application == null) { throw "The toolbar's application is closed"; }
+		var session = MacOSMenuSession(application, handler);
+		try {
+			owner.track(session);
+			self._scope.track(session);
+			var item = NSToolbarItem.btrcMenu(identifier, session.build(menu));
+			item.setImage(MacOSToolbar.symbolImage(symbol, label));
+			item.btrcSetLabel(AppKitText.nativeValue(label));
+			self.append(id, item, TOOLBAR_ITEM_PRESSED, true);
+		} catch (string error) { session.cancel(); throw error; }
+		return session;
+	}
+
+	public void addSearch(string id, string placeholder) {
+		var item = NSToolbarItem.btrcSearch(self.identifier(id));
+		item.btrcSetLabel(AppKitText.nativeValue(placeholder));
+		self.append(id, item, TOOLBAR_SEARCH_CHANGED);
+	}
+
+	public void addSpace(bool flexible) { self.requireOpen(); self._bar.appendSpace(flexible); }
+
+	/* AppKit ignores the deprecated toolbar separator. A fixed space
+	 * separates adjacent groups and lets the system style them. */
+	public void addSeparator() { self.addSpace(false); }
+
+	public void setItemEnabled(string id, bool enabled) {
+		var native = self.item(id).native;
+		native.setEnabled(enabled);
+		var field = native.btrcSearchField();
+		if (field != null) { field.setEnabled(enabled); }
+	}
+
+	public void setItemChecked(string id, bool checked) {
+		var item = self.item(id);
+		if (item.kind != TOOLBAR_TOGGLE_CHANGED) { throw f"Toolbar item '{id}' is not a toggle"; }
+		item.native.btrcSetChecked(checked);
+	}
+
+	public void setItemLabel(string id, string label) { self.item(id).native.btrcSetLabel(AppKitText.nativeValue(label)); }
+
+	public bool hasItem(string id) { return self._items.has(id); }
+
+	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) { return self.observe(TOOLBAR_ITEM_PRESSED, handler, owner); }
+
+	public ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner) { return self.observe(TOOLBAR_TOGGLE_CHANGED, handler, owner); }
+
+	public ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner) { return self.observe(TOOLBAR_SEARCH_CHANGED, handler, owner); }
+
+	private ICallbackRegistration observe(ToolbarEventKind kind, IToolbarHandler handler, CallbackScope owner) {
+		self.requireOpen();
+		self._context.requireSemanticRegistration();
+		self._scope.pollCompletion();
+		for (int i = self._subscriptions.length - 1; i >= 0; i--) {
+			if (self._subscriptions.get(i).channel.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._subscriptions.remove(i); }
+		}
+		var channel = new ControlEventChannel<IToolbarHandler, ToolbarEvent>(self._queue, self, handler, MacOSToolbar.deliver, owner, self._queue.captureEnabled() ? CONTROL_CAPTURE_TERMINAL : CONTROL_CAPTURE_LEGACY);
+		try {
+			self._scope.track(channel);
+			self._subscriptions.push(MacOSToolbarSubscription(kind, channel));
+		} catch (string error) { channel.cancel(); throw error; }
+		return channel;
+	}
+
+	class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
+
+	public ControlEventDisposition admission(long long generation) { return self.isOpen() ? CONTROL_EVENT_DELIVERED : CONTROL_EVENT_CLOSED; }
+
+	public void failed(string error) { self._context.recordNativeFailure(error); }
+
+	public void capture(ToolbarEvent event) {
+		self._interaction++;
+		for entry in self._subscriptions {
+			if (entry.kind != event.kind || !entry.channel.isOpen()) { continue; }
+			var ticket = entry.channel.beginInteraction();
+			if (ticket == null) { throw "Toolbar event capacity exhausted"; }
+			try { entry.channel.publishTerminal(event, 1LL, self._interaction, ticket); }
+			catch (string error) { ticket.retire(); throw error; }
+		}
+	}
+
+	public CallbackCancellation close() {
+		if (!NSThread.isMainThread()) { throw "AppKit toolbars require the main thread"; }
+		var window = self._window;
+		if (window != null) {
+			self._window = null;
+			self._bar.detachFromWindow(window);
+			self._subscriptions.clear();
+			self._items.clear();
+		}
+		return self._scope.cancel();
+	}
+
+	public CallbackCancellation pollClose() { return self._scope.pollCompletion(); }
+
+	public CallbackCancellation cancel() { return self.close(); }
+
+	public CallbackCancellation pollCompletion() { return self.pollClose(); }
+}

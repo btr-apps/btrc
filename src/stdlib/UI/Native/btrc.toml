@@ -537,7 +537,7 @@ read-only-borrows = ["sel_registerName.str"]
 
 [[native.frameworks]]
 name = "AppKit"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSDirectoryPicker", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSegmentedControl", "MacOS.MacOSSelect", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSDirectoryPicker", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSegmentedControl", "MacOS.MacOSSelect", "MacOS.MacOSToolbar", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -923,6 +923,55 @@ failure = "abort"
 executor = "caller"
 superclass = "NSMenuItem"
 overrides = ["-[NSMenuItem accessibilityPerformPress]", "-[NSMenuItem accessibilityPerformPick]", "-[NSMenuItem accessibilityPerformCancel]", "-[NSMenuItem accessibilityPerformAction:]"]
+
+[[native.sources]]
+modules = ["MacOS.MacOSToolbar"]
+path = "MacOS/AppKitToolbar.m"
+language = "objective-c"
+standard = "c11"
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.MacOSToolbar"
+header = "MacOS/AppKitToolbar.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]", "+[NSImage imageWithSystemSymbolName:accessibilityDescription:]",
+	"+[BTRCWindowToolbar new]", "-[BTRCWindowToolbar attachToWindow:]", "-[BTRCWindowToolbar detachFromWindow:]",
+	"-[BTRCWindowToolbar appendItem:]", "-[BTRCWindowToolbar appendSpace:]",
+	"+[NSToolbarItem btrcCommand:label:image:toggle:]", "+[NSToolbarItem btrcMenu:menu:]", "+[NSToolbarItem btrcSearch:]",
+	"-[NSToolbarItem btrcSearchField]", "-[NSToolbarItem btrcSetLabel:]", "-[NSToolbarItem btrcChecked]", "-[NSToolbarItem btrcSetChecked:]",
+	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]",
+	"-[NSToolbarItem setTarget:]", "-[NSToolbarItem target]", "-[NSToolbarItem setAction:]", "-[NSToolbarItem action]",
+	"-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]",
+	"-[NSSearchField setTarget:]", "-[NSSearchField target]", "-[NSSearchField setAction:]", "-[NSSearchField action]"
+]
+os = ["macos"]
+
+[native.bindings.callbacks."-[NSToolbarItem setTarget:].target"]
+interface = "IAppKitToolbarAction"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSToolbarItem setTarget:]"
+slot-getter = "-[NSToolbarItem target]"
+action-setter = "-[NSToolbarItem setAction:]"
+action-getter = "-[NSToolbarItem action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."-[NSSearchField setTarget:].target"]
+interface = "IAppKitToolbarSearch"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSSearchField setTarget:]"
+slot-getter = "-[NSSearchField target]"
+action-setter = "-[NSSearchField setAction:]"
+action-getter = "-[NSSearchField action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSMenu"

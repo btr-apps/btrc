@@ -285,6 +285,7 @@ PROVIDER_GUI_FIXTURES = {
 @pytest.mark.parametrize(
     "fixture_name, expected",
     [
+        ("controls/macos/WindowToolbar", "native window toolbar, search, overflow and scoped delivery"),
         ("controls/macos/ButtonAlignment", "native button alignment survives title and symbol changes"),
         ("NativePanel", "rounded child clipping"),
         ("NativeProgressIndicator", "native progress appearance"),
@@ -320,6 +321,17 @@ def test_macos_panel_and_progress_controls(
     source, _sdk, _triple = native_project
     root = source.parent.parent
     source.write_text((REPO / f"tests/native/gui/{fixture_name}.btrc").read_text())
+    if fixture_name == "controls/macos/WindowToolbar":
+        for name in ("ToolbarProbe.h", "ToolbarProbe.m"):
+            (root / name).write_text((REPO / "tests/native/gui/controls/macos" / name).read_text())
+        manifest = root / "btrc.toml"
+        manifest.write_text(
+            manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "ToolbarProbe.h"\n'
+            'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
+            'symbols = ["+[ToolbarProbe verifySetup]", "+[ToolbarProbe verifyOverflow]", '
+            '"+[ToolbarProbe sendActions]", "+[ToolbarProbe press]", "+[ToolbarProbe verifyCancelled]"]\n'
+            '[[native.sources]]\npath = "ToolbarProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
+        )
     if fixture_name == "controls/macos/ButtonAlignment":
         # Read the actual NSButton properties without exposing test-only API
         # on MacOSButton or requiring an unqualified Objective-C downcast.

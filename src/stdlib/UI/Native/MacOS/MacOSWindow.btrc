@@ -1,3 +1,6 @@
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.MacOS.MacOSToolbar;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.ControlEventQueue;
 import Library.Core.Math;
@@ -332,6 +335,15 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (self._window == null) { throw "Window is closed"; }
 		if (self._closing || self._events.closed) { throw "Window shutdown has started"; }
 		return self._window;
+	}
+
+	public IToolbar createToolbar(IApplication application) {
+		var window = self.mutationWindow();
+		self._callbacks.pollCompletion();
+		var toolbar = MacOSToolbar(application, window, self.semanticContext(), self.semanticQueue());
+		try { self._callbacks.track(toolbar); }
+		catch (string error) { toolbar.close(); throw error; }
+		return toolbar;
 	}
 
 	private NSWindow mutationWindow() {
