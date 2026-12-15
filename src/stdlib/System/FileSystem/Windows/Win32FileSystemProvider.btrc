@@ -351,6 +351,8 @@ class NativeFileState {
 
 	public NativeFileState(void* handle) { self.handle = handle; }
 
+	public int unixDescriptor() { return -1; }
+
 	public bool isOpen() { return self.handle != null; }
 }
 
@@ -548,7 +550,8 @@ class FileSystemHostProvider {
 		return described;
 	}
 
-	class NativeFileOpen openFileExact(string path) {
+	class NativeFileOpen openFileExact(string path, bool writable = false) {
+		if (writable) { return NativeFileOpen.Err(FileSystemError.unsupported("open writable file", path)); }
 		if (path == null || path.isEmpty()) {
 			return NativeFileOpen.Err(FileSystemError.invalid("open exact file", path));
 		}
@@ -617,6 +620,20 @@ class FileSystemHostProvider {
 		free(raw);
 		return FileReadResult.Data(buffer);
 	}
+
+	class FileReadResult readAttribute(int descriptor, string path, string name, int maximumBytes) { return FileReadResult.Failed(FileSystemError.unsupported("read attribute", path)); }
+
+	class FileSystemError? setAttribute(int descriptor, string path, string name, Bytes value) { return FileSystemError.unsupported("set attribute", path); }
+
+	class FileSystemError? removeAttribute(int descriptor, string path, string name) { return FileSystemError.unsupported("remove attribute", path); }
+
+	class FileExtentResult seekExtent(int descriptor, string path, long long offset, bool hole) { return FileExtentResult.Err(FileSystemError.unsupported("seek extent", path)); }
+
+	class FileSystemError? punchHole(int descriptor, string path, long long offset, long long length) { return FileSystemError.unsupported("punch hole", path); }
+
+	class FileSystemError? cloneFile(int descriptor, string path, int source) { return FileSystemError.unsupported("clone file", path); }
+
+	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire) { return FileSystemError.unsupported("lock file", path); }
 
 	class FileSystemCloseResult closeFile(NativeFileState state, string path) {
 		if (!state.isOpen()) { return FileSystemCloseResult.AlreadyClosed(); }

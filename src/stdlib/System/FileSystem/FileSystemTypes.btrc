@@ -306,7 +306,7 @@ class FileReadResult {
 
 	/// The bytes read.
 	///
-	/// @returns the bytes, never empty for a data result
+	/// @returns the bytes, possibly empty for an extended attribute
 	/// @throws "file read has no data" for an end or failed result
 	public Bytes bytes() {
 		Bytes? b = self._bytes;
@@ -321,6 +321,46 @@ class FileReadResult {
 	public FileSystemError error() {
 		FileSystemError? e = self._error;
 		if (e == null) { throw "file read has no error"; }
+		return e;
+	}
+}
+
+/// The location of the next data or hole in a held file.
+///
+/// @see FileHandle.seekData
+/// @see FileHandle.seekHole
+class FileExtentResult {
+	private long long _offset;
+	private FileSystemError? _error;
+
+	private FileExtentResult(long long offset, FileSystemError? error) {
+		self._offset = offset;
+		self._error = error;
+	}
+
+	/// Wraps the offset reported by the file system.
+	class FileExtentResult Ok(long long offset) { return FileExtentResult(offset, null); }
+
+	/// Wraps a failed search.
+	class FileExtentResult Err(FileSystemError error) { return FileExtentResult(-1LL, error); }
+
+	/// Whether the file system found the requested extent.
+	public bool ok() { return self._error == null; }
+
+	/// The byte offset of the extent.
+	///
+	/// @throws "file extent search failed" when the search failed
+	public long long offset() {
+		if (!self.ok()) { throw "file extent search failed"; }
+		return self._offset;
+	}
+
+	/// Why the search failed, including `FS_NOT_FOUND` when no such extent remains.
+	///
+	/// @throws "file extent search succeeded" when the search succeeded
+	public FileSystemError error() {
+		FileSystemError? e = self._error;
+		if (e == null) { throw "file extent search succeeded"; }
 		return e;
 	}
 }

@@ -54,6 +54,15 @@ modules = ["Unix.IOHostProvider", "Unix.PosixFileSystemProvider"]
 os = ["android", "linux"]
 
 [[native.bindings]]
+module = "Unix.PosixFileSystemProvider"
+header = "Unix/HeldFile.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcHeldGet", "btrcHeldSet", "btrcHeldRemove", "btrcHeldPunch", "btrcHeldClone"]
+read-only-borrows = ["btrcHeldGet.name", "btrcHeldSet.name", "btrcHeldRemove.name"]
+os = ["android", "ios", "linux", "macos"]
+
+[[native.bindings]]
 module = "MappedFile"
 header = "MappedFileNative.h"
 language = "c"
