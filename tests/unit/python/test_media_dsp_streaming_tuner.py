@@ -323,27 +323,7 @@ int testPureSinePrecisionThdAndFlatAmplitude() {
 	return 0;
 }
 
-int testFormantPreservationAndFormantShift() {
-	int sr = 48000;
-	int n = 19200;
-	double f0 = 220.0;
-	Array<float> dry = synthFormantVocal(n, sr, f0, 0.20);
-	StreamingVocalTuner tuner = StreamingVocalTuner(sr);
-
-	// 1. Shift +3 st with formantPreserve = 1.0: target harmonics must trace `formantMag(k * fTgt)`!
-	struct StreamingVocalTunerParams pPres = StreamingVocalTuners.fixedShiftParams(3.0f, 0.0f);
-	pPres.formantPreserve = 1.0f;
-	tuner.setParams(pPres);
-	Array<float> wetPres = runDelayCompensated(tuner, dry, 128);
-
-	// Compare against tape-style (`formantPreserve = 0.0`).
-	tuner.reset();
-	struct StreamingVocalTunerParams pTape = StreamingVocalTuners.fixedShiftParams(3.0f, 0.0f);
-	pTape.formantPreserve = 0.0f;
-	tuner.setParams(pTape);
-	Array<float> wetTape = runDelayCompensated(tuner, dry, 128);
-
-	double fTgt = f0 * Math.powDouble(2.0, 3.0 / 12.0);
+bool closerToFormants(Array<float> wetPres, Array<float> wetTape, int sr, double fTgt, double relativeLimit) {
 	double sumDiffPres = 0.0;
 	double sumDiffTape = 0.0;
 	Array<double> dPres = Array(14);
@@ -370,8 +350,45 @@ int testFormantPreservationAndFormantShift() {
 	}
 	rmsePres = Math.sqrtDouble(rmsePres / 14.0);
 	rmseTape = Math.sqrtDouble(rmseTape / 14.0);
-	if (rmsePres > 1.5) { return 100; }
-	if (rmsePres >= rmseTape * 0.65) { return 101; }
+	return rmsePres <= 1.5 && rmsePres < rmseTape * relativeLimit;
+}
+
+int testFormantPreservationAndFormantShift() {
+	int sr = 48000;
+	int n = 19200;
+	double f0 = 220.0;
+	Array<float> dry = synthFormantVocal(n, sr, f0, 0.20);
+	StreamingVocalTuner tuner = StreamingVocalTuner(sr);
+
+	// 1. Shift +3 st with formantPreserve = 1.0: target harmonics must trace `formantMag(k * fTgt)`!
+	struct StreamingVocalTunerParams pPres = StreamingVocalTuners.fixedShiftParams(3.0f, 0.0f);
+	pPres.formantPreserve = 1.0f;
+	tuner.setParams(pPres);
+	Array<float> wetPres = runDelayCompensated(tuner, dry, 128);
+
+	// Compare against tape-style (`formantPreserve = 0.0`).
+	tuner.reset();
+	struct StreamingVocalTunerParams pTape = StreamingVocalTuners.fixedShiftParams(3.0f, 0.0f);
+	pTape.formantPreserve = 0.0f;
+	tuner.setParams(pTape);
+	Array<float> wetTape = runDelayCompensated(tuner, dry, 128);
+
+	double fTgt = f0 * Math.powDouble(2.0, 3.0 / 12.0);
+	if (!closerToFormants(wetPres, wetTape, sr, fTgt, 0.65)) { return 100; }
+
+	// In scale mode the formant control must improve the measured envelope
+	// even when the detuning is less than half a semitone.
+	var detuned = synthFormantVocal(n, sr, 224.0, 0.20);
+	var natural = StreamingVocalTuners.chromaticParams(15.0f);
+	natural.formantPreserve = 0.85f;
+	tuner.reset();
+	tuner.setParams(natural);
+	var corrected = runDelayCompensated(tuner, detuned, 128);
+	natural.formantPreserve = 0.0f;
+	tuner.reset();
+	tuner.setParams(natural);
+	var tape = runDelayCompensated(tuner, detuned, 128);
+	if (!closerToFormants(corrected, tape, sr, 220.0, 1.0)) { return 101; }
 
 	// 2. Independent formant shift (+3 st, 0 st pitch): pitch stays locked, spectral centroid rises!
 	tuner.reset();
@@ -570,6 +587,62 @@ int testSibilantBypassExternalTargetAndSoftVoicing() {
 	return 0;
 }
 
+int testVocalContinuity() {
+	int sr = 48000;
+	int n = sr / 2;
+	Array<float> input = Array(n);
+	double w = Math.TAUDouble() * 224.0 / (double)sr;
+	for (int i = 0; i < n; i++) {
+		double phase = w * (double)i;
+		double air = 0.035 * Math.sinDouble(Math.TAUDouble() * 7600.0 * (double)i / (double)sr);
+		input.set(i, (float)(0.43 * Math.sinDouble(phase) + 0.25 * Math.sinDouble(phase * 2.0) + air));
+	}
+	var tuner = StreamingVocalTuner(sr);
+	struct StreamingVocalTunerParams natural = StreamingVocalTuners.chromaticParams(15.0f);
+	natural.formantPreserve = 0.85f;
+	tuner.setParams(natural);
+	var wet = runDelayCompensated(tuner, input, 128);
+	// Measure the fundamental directly. The preserved air is deliberately
+	// inharmonic and would pull a whole-band autocorrelation toward it.
+	double center = measureToneAmp(wet, sr / 4, 8192, sr, 220.0);
+	double left = measureToneAmp(wet, sr / 4, 8192, sr, 219.5);
+	double right = measureToneAmp(wet, sr / 4, 8192, sr, 220.5);
+	if (center < 0.38 || center < left || center < right) { return 180; }
+	double air = measureToneAmp(wet, sr / 4, 8192, sr, 7600.0);
+	if (Math.absDouble(20.0 * Math.log10Double(air / 0.035)) > 0.15) { return 181; }
+
+	// A vowel's second harmonic can dominate for many periods. A real
+	// octave change must still be recognized when the fundamental stops.
+	tuner.reset();
+	var view = tuner.view();
+	int hop = tuner.hopSize();
+	int voiced = 0;
+	for (int i = 0; i < n; i++) {
+		double phase = w * (double)i;
+		double body = i < sr / 8 ? 0.45 : (i < sr / 4 ? 0.055 : 0.0);
+		float x = (float)(body * Math.sinDouble(phase) + 0.40 * Math.sinDouble(phase * 2.0));
+		StreamingVocalTuners.processFrame(view, x, x);
+		if (i >= sr / 8 && i < sr / 4 && (i + 1) % hop == 0) {
+			struct StreamingVocalTunerTelemetry tel = tuner.telemetry();
+			if (tel.voiced) {
+				if (Math.absDouble((double)tel.detectedHz - 224.0) > 5.0) { return 182; }
+				voiced++;
+			}
+		}
+	}
+	if (voiced * hop < sr / 10) { return 183; }
+	if (Math.absDouble((double)tuner.telemetry().detectedHz - 448.0) > 5.0) { return 184; }
+
+	tuner.setParams(StreamingVocalTuners.bypassParams());
+	int latency = tuner.latencySamples();
+	for (int i = 0; i < n; i++) {
+		float x = input.get(i);
+		struct StreamingVocalFrame frame = StreamingVocalTuners.processFrame(view, x, -x);
+		if (i > latency + hop && (frame.left != input.get(i - latency) || frame.right != -input.get(i - latency))) { return 185; }
+	}
+	return 0;
+}
+
 int testBlockInvarianceStereoAndZeroAllocations() {
 	int sr = 48000;
 	int n = 8192;
@@ -692,6 +765,8 @@ int main() {
 	if (rc != 0) { print(f"FAIL testScaleQuantizationHysteresisAndVibrato rc={rc}"); return rc; }
 	rc = testSibilantBypassExternalTargetAndSoftVoicing();
 	if (rc != 0) { print(f"FAIL testSibilantBypassExternalTargetAndSoftVoicing rc={rc}"); return rc; }
+	rc = testVocalContinuity();
+	if (rc != 0) { print(f"FAIL testVocalContinuity rc={rc}"); return rc; }
 	rc = testBlockInvarianceStereoAndZeroAllocations();
 	if (rc != 0) { print(f"FAIL testBlockInvarianceStereoAndZeroAllocations rc={rc}"); return rc; }
 	print("PASS: StreamingVocalTuner");

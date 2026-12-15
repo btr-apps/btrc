@@ -1,30 +1,20 @@
 //! Low-latency streaming vocal pitch correction and formant-preserving harmonic
 //! resynthesis for realtime audio callbacks and identical offline bounces.
 //!
-//! `StreamingVocalTuner` combines four studio-grade subsystems inside a single
-//! preallocated state block with zero heap allocation, locks, or I/O in its
-//! processing calls:
+//! The tuner uses causal FFT YIN to track pitch and compares alternate periods
+//! when a vowel's second harmonic dominates. A hysteresis band keeps the
+//! scale target stable. Retune speed and humanize control how much of a
+//! singer's vibrato reaches the output.
 //!
-//! 1. **Causal SIMD FFT YIN + 2-way spectral octave rejection**: time-reversed
-//!    O(N log N) difference analysis over a 2.5 kHz low-passed ring buffer,
-//!    paired with continuous soft voicing and sibilance confidence (`0..1`) so
-//!    unvoiced consonants and breaths bypass cleanly without binary gating
-//!    chatter.
-//! 2. **Scale quantization with Schmitt-trigger note hysteresis and natural
-//!    vibrato preservation**: 12-bit pitch-class scale masks, fixed-shift, and
-//!    external-target MIDI modes with configurable retune slew (`0..200 ms`),
-//!    boundary hold hysteresis in cents, and slow pitch-center separation that
-//!    never amplifies natural vocal vibrato.
-//! 3. **2-period pitch-synchronous harmonic/aperiodic decomposition + Röbel
-//!    True Envelope**: phase-locked 1024-pt SIMD FFT extraction with exact
-//!    Hann sidelobe cancellation for mid-harmonic aperiodicity and Wiener
-//!    masking, plus a 3-iteration cepstral True Envelope and causal minimum
-//!    phase for natural formant preservation and independent formant shifting.
-//! 4. **Residual-delta McAulay-Quatieri resynthesis**: subtracts original
-//!    masked harmonics and adds phase-continuous, formant-matched target
-//!    harmonics (`out = dry - h_orig + h_target`), preserving breaths and
-//!    sibilants untouched, delivering exact `0-st` bypass transparency, and
-//!    producing bit-identical output across any callback block size.
+//! Scale correction shifts the vocal band along the measured pitch periods.
+//! A cepstral envelope filter compensates for the formant shift. The upper
+//! band stays on the original timeline so consonants retain their timing.
+//! Fixed shifts, independent formant shifts and external MIDI targets use
+//! phase-continuous harmonic resynthesis with a shared stereo mask.
+//!
+//! The tuner allocates its rings and FFTs during preparation. Processing
+//! advances at a fixed hop independent of callback size. Bypass preserves
+//! the input samples at the same latency as correction.
 //!
 //! A realtime audio callback cannot hold a managed object, so it takes the
 //! tuner's plain-data `view()` and calls `StreamingVocalTuners`.
@@ -247,9 +237,9 @@ struct StreamingVocalTunerState {
 	int prevVoiced;
 	/// Last accepted tracked MIDI pitch.
 	float lastTrackedMidi;
-	/// Pending octave-jump candidate MIDI pitch.
+	/// Pending large interval in MIDI notes.
 	float octCandMidi;
-	/// Consecutive hops confirming an octave jump.
+	/// Consecutive hops confirming a large interval.
 	int octConfirmCount;
 	/// 3-frame median filter ring for tracked MIDI pitch.
 	float medMidi[3];
@@ -267,7 +257,7 @@ struct StreamingVocalTunerState {
 	float smoothedShiftSt;
 	/// Smoothed formant shift in semitones.
 	float smoothedFmtSt;
-	/// Previous hop's latched edit-activity state (`0` = bypass, `1` = active).
+	/// Remaining hops to hold correction through near-zero pitch crossings.
 	int editLatched;
 	/// Previous hop's effective delta blend weight (`voiceGate * editAct * mix`).
 	float prevBlend;
@@ -279,6 +269,12 @@ struct StreamingVocalTunerState {
 	int prevOrigCount;
 	/// Previous hop's active harmonic count (target).
 	int prevTgtCount;
+	/// Whether the last hop used the band-limited scale renderer.
+	bool scaleActive;
+	/// Fractional sample offset of the shared scale-mode read head.
+	float correctionDelay;
+	/// Previous hop's pitch ratio minus one.
+	float prevRate;
 	/// Continuous target fundamental phase accumulator in radians.
 	double synFundPhase;
 	/// True when `synFundPhase` is phase-locked and active.
@@ -291,6 +287,18 @@ struct StreamingVocalTunerState {
 	float ringR[4096];
 	/// Mono sum delay ring (`4096` samples).
 	float ringMono[4096];
+	/// Symmetric vocal passband coefficients.
+	float voiceFilter[25];
+	/// Time-varying formant correction taps.
+	float tractFilter[25];
+	/// Left donor with spectral compensation.
+	float donorL[4096];
+	/// Right donor with spectral compensation.
+	float donorR[4096];
+	/// Low-frequency left donor waveform.
+	float bandL[4096];
+	/// Low-frequency right donor waveform.
+	float bandR[4096];
 	/// Low-passed mono analysis ring (`4096` samples).
 	float ringLp[4096];
 	/// High-passed mono sibilance analysis ring (`4096` samples).
@@ -449,6 +457,16 @@ class StreamingVocalTuners {
 		// Precompute 1st-order ~3.2 kHz high-pass coefficient for sibilance tracking.
 		float fcHp = 3200.0f;
 		if (fcHp > 0.42f * sr) { fcHp = 0.42f * sr; }
+		float norm = 0.0f;
+		// A 49-tap symmetric FIR separates the voice from consonants.
+		float wc = 6.283185307179586f * 4950.0f / sr;
+		for (int j = 0; j < 25; j++) {
+			float coeff = j == 0 ? wc : sinf(wc * (float)j) / (float)j;
+			coeff *= 0.5f + 0.5f * cosf(3.14159265359f * (float)j / 25.0f);
+			st->voiceFilter[j] = coeff;
+			norm += j == 0 ? coeff : 2.0f * coeff;
+		}
+		for (int j = 0; j < 25; j++) { st->voiceFilter[j] /= norm; }
 		st->hpAlpha = expf(-6.283185307179586f * fcHp / sr);
 		StreamingVocalTuners.reset(view);
 		return true;
@@ -779,6 +797,10 @@ class StreamingVocalTuners {
 		st->prevTgtHz = 0.0f;
 		st->prevOrigCount = 0;
 		st->prevTgtCount = 0;
+		st->scaleActive = false;
+		st->correctionDelay = 0.0f;
+		st->prevRate = 0.0f;
+		for (int j = 0; j < 25; j++) { st->tractFilter[j] = 0.0f; }
 		st->synFundPhase = 0.0;
 		st->synPhaseActive = 0;
 		st->stereoDiffEnergy = 0.0f;
@@ -795,6 +817,10 @@ class StreamingVocalTuners {
 			st->ringL[i] = 0.0f;
 			st->ringR[i] = 0.0f;
 			st->ringMono[i] = 0.0f;
+			st->donorL[i] = 0.0f;
+			st->donorR[i] = 0.0f;
+			st->bandL[i] = 0.0f;
+			st->bandR[i] = 0.0f;
 			st->ringLp[i] = 0.0f;
 			st->ringHp[i] = 0.0f;
 			st->outRingL[i] = 0.0f;
@@ -953,12 +979,9 @@ class StreamingVocalTuners {
 				float noisePow = 0.5f * (nLoRe * nLoRe + nLoIm * nLoIm + nHiRe * nHiRe + nHiIm * nHiIm);
 				float sigPow = reC * reC + imC * imC;
 				float mask = sigPow / (sigPow + 1.5f * noisePow + 1e-12f);
-				// Keep upper vocal air & sibilance (> 5.5 kHz) naturally intact in the residual.
+				// Leave the sibilant band in the residual when tuning a vocal.
 				float fk = (float)(k + 1) * f0Hz;
-				if (fk > 5500.0f) {
-					float hfFade = StreamingVocalTuners.clampF(1.0f - (fk - 5500.0f) / 5000.0f, 0.0f, 1.0f);
-					mask *= hfFade;
-				}
+				mask *= StreamingVocalTuners.smoothstepF(5000.0f, 4000.0f, fk);
 				// Protect upper harmonics from phase extrapolation drift on deep bass (`T0 > lookahead`).
 				if (phaseShiftSamples > 1.0) {
 					float extFrac = (float)(phaseShiftSamples / period);
@@ -1294,6 +1317,100 @@ class StreamingVocalTuners {
 		}
 	}
 
+	/// Correct the vocal envelope before time scaling. A source component at
+	/// f is replayed at f * ratio, so its gain is E(f * ratio / formant) / E(f).
+	@realtime
+	private class void updateVocalFilter(struct StreamingVocalTunerState* st, double t1, float pitch, float ratio) {
+		int count = StreamingVocalTuners.extractHarmonics(st, st->ringMono, t1, pitch, st->currOrigAmpL, st->currOrigPhiL, true);
+		StreamingVocalTuners.estimateTrueEnvelope(st, st->currOrigAmpL, count, pitch);
+		float sr = (float)st->sampleRate;
+		for (int i = 0; i < 257; i++) {
+			float f = (float)i * sr / 512.0f;
+			float gain = 0.0f;
+			if (f < 5000.0f) {
+				float e = StreamingVocalTuners.evalEnvBin(st->envLog, f * ratio, sr) - st->envLog[i];
+				gain = expf(StreamingVocalTuners.clampF(e, -0.69f, 0.69f)) - 1.0f;
+				gain *= StreamingVocalTuners.smoothstepF(5000.0f, 3500.0f, f);
+			}
+			st->envSpec[2 * i] = gain;
+			st->envSpec[2 * i + 1] = 0.0f;
+		}
+		RealFfts.inverse(st->fftEnv, st->envSpec, st->envCep);
+		for (int j = 0; j < 25; j++) {
+			float h = st->envCep[j] * (0.5f + 0.5f * cosf(3.14159265359f * (float)j / 25.0f));
+			st->tractFilter[j] += 0.2f * (h - st->tractFilter[j]);
+		}
+	}
+
+	/// Advance the shared pitch-synchronous read head and replace only the vocal band.
+	@realtime
+	private class void renderScaleHop(struct StreamingVocalTunerState* st, long long t0, float trackedHz, float targetHz, float effFmtSt, bool isVoiced, bool isTrueStereo, float currBlend) {
+		float sr = (float)st->sampleRate;
+		int hop = st->hopSize;
+		long long t1 = t0 + (long long)hop;
+		long long outWriteBase = t0 + (long long)st->latencySamples;
+		if (isVoiced && currBlend > 0.0f) {
+			float spectralRatio = expf((st->smoothedShiftSt - effFmtSt) * 0.057762265046662105f);
+			StreamingVocalTuners.updateVocalFilter(st, (double)t1, trackedHz, spectralRatio);
+		}
+		float f0 = trackedHz > 30.0f ? trackedHz : st->prevSrcHz;
+		float endPeriod = sr / f0;
+		float prevPeriod = st->prevSrcHz > 30.0f && st->prevBlend > 0.0f ? sr / st->prevSrcHz : endPeriod;
+		// On a new note, fade out the previous period before seeding another.
+		if (fabsf(prevPeriod - endPeriod) > 0.1f * endPeriod && st->prevBlend > 0.0f) {
+			endPeriod = prevPeriod;
+			currBlend = 0.0f;
+		}
+		float period = prevPeriod;
+		float prior = st->prevBlend > 0.0f ? st->prevRate : 0.0f;
+		float rate = isVoiced ? targetHz / trackedHz - 1.0f : 0.0f;
+		st->prevRate = rate;
+		float invHop = 1.0f / (float)hop;
+		float blend = st->prevBlend;
+		float dBlend = (currBlend - blend) * invHop;
+		float delay = st->correctionDelay;
+		// Keep the centered FIR and both cubic interpolation taps inside
+		// the lookahead. Splice one period apart before wrapping the read head.
+		float bound = (float)st->lookaheadSamples - 27.0f;
+		for (int s = 0; s < hop; s++) {
+			period += (endPeriod - prevPeriod) * invHop;
+			float upper = period * 0.75f < bound ? period * 0.75f : bound;
+			float width = 0.70f * upper;
+			delay -= period * floorf((delay - upper) / period + 1.0f);
+			float mix = StreamingVocalTuners.smoothstepF(upper - width, upper, delay);
+			int rIdx = (int)((t0 + (long long)s) & 4095LL);
+			int wIdx = (int)((outWriteBase + (long long)s) & 4095LL);
+			double pos = (double)t0 + (double)s + (double)delay;
+			float a = StreamingVocalTuners.readRingCubic(st->donorL, pos);
+			float b = StreamingVocalTuners.readRingCubic(st->donorL, pos - (double)period);
+			float wet = a + mix * (b - a);
+			st->outRingL[wIdx] = st->ringL[rIdx] + blend * (wet - st->bandL[rIdx]);
+			if (isTrueStereo) {
+				a = StreamingVocalTuners.readRingCubic(st->donorR, pos);
+				b = StreamingVocalTuners.readRingCubic(st->donorR, pos - (double)period);
+				wet = a + mix * (b - a);
+				st->outRingR[wIdx] = st->ringR[rIdx] + blend * (wet - st->bandR[rIdx]);
+			} else {
+				st->outRingR[wIdx] = st->outRingL[wIdx];
+			}
+			delay += prior + (rate - prior) * ((float)s * invHop);
+			blend += dBlend;
+		}
+		st->scaleActive = currBlend > 1e-6f;
+		st->correctionDelay = st->scaleActive ? delay : 0.0f;
+		if (!st->scaleActive) {
+			for (int j = 0; j < 25; j++) { st->tractFilter[j] = 0.0f; }
+		}
+		st->prevBlend = currBlend;
+		st->prevVoiced = isVoiced ? 1 : 0;
+		st->prevSrcHz = isVoiced ? trackedHz : 0.0f;
+		st->prevTgtHz = isVoiced ? targetHz : 0.0f;
+		st->prevOrigCount = 0;
+		st->prevTgtCount = 0;
+		st->synPhaseActive = 0;
+		st->envPhaseSeeded = 0;
+	}
+
 	/// Runs the fixed-hop causal pitch, voicing, formant, and residual-delta step.
 	@realtime
 	private class void processHop(struct StreamingVocalTunerState* st) {
@@ -1525,25 +1642,40 @@ class StreamingVocalTuners {
 		}
 		st->vConf += vAlpha * (voicingRaw - st->vConf);
 		st->sibConf += 0.45f * (sibRaw - st->sibConf);
-		bool isVoiced = st->vConf > 0.12f && candHz >= st->params.minHz * 0.95f && candHz <= st->params.maxHz * 1.05f;
+		bool isVoiced = st->vConf > 0.12f && bestDip < 0.48f && candHz >= st->params.minHz * 0.95f && candHz <= st->params.maxHz * 1.05f;
 		float trackedHz = st->prevSrcHz;
 		float trackedMidi = st->lastTrackedMidi;
 
 		if (isVoiced) {
 			float rawMidi = StreamingVocalTuners.hzToMidi(candHz, st->params.referenceA4Hz);
 
-			// 3-hop confirmation gate for +-12 st octave flips.
+			// Wait for a consistent pitch before accepting a large interval.
 			bool acceptMidi = true;
-			if (st->prevVoiced != 0 && st->voicedHops >= 2 && fabsf(fabsf(rawMidi - st->lastTrackedMidi) - 12.0f) < 1.5f) {
-				if (fabsf(rawMidi - st->octCandMidi) < 1.0f) {
-					st->octConfirmCount++;
-				} else {
-					st->octCandMidi = rawMidi;
-					st->octConfirmCount = 1;
+			if (st->prevVoiced != 0 && fabsf(rawMidi - st->lastTrackedMidi) > 5.0f) {
+				float interval = rawMidi - st->lastTrackedMidi;
+				bool octave = fabsf(fabsf(interval) - 12.0f) < 2.0f;
+				if (octave) {
+					// Compare the two periods on the same analysis window. A strong
+					// second harmonic can dominate for an entire vowel.
+					float alternate = interval > 0.0f ? 2.0f * sr / candHz : 0.5f * sr / candHz;
+					int lag = (int)(alternate + 0.5f);
+					if (lag > minLag && lag < maxLag - 2 && st->yinCmndf[lag] < bestDip + 0.12f && (interval < 0.0f || bestDip > 0.003f)) {
+						rawMidi += interval > 0.0f ? -12.0f : 12.0f;
+					}
 				}
-				if (st->octConfirmCount < 5) {
-					acceptMidi = false;
-					rawMidi = st->lastTrackedMidi;
+				if (fabsf(rawMidi - st->lastTrackedMidi) > 5.0f) {
+					if (fabsf(rawMidi - st->octCandMidi) < 1.0f) {
+						st->octConfirmCount++;
+					} else {
+						st->octCandMidi = rawMidi;
+						st->octConfirmCount = 1;
+					}
+					if ((float)st->octConfirmCount * hopSec < 0.024f) {
+						acceptMidi = false;
+						rawMidi = st->lastTrackedMidi;
+					}
+				} else {
+					st->octConfirmCount = 0;
 				}
 			} else {
 				st->octConfirmCount = 0;
@@ -1582,6 +1714,7 @@ class StreamingVocalTuners {
 		}
 
 		// 3. Musical scale quantization with Schmitt-trigger hysteresis & vibrato preservation.
+		float targetStrength = 0.0f;
 		float desiredShiftSt = 0.0f;
 		float targetMidi = trackedMidi;
 		if (isVoiced) {
@@ -1627,7 +1760,11 @@ class StreamingVocalTuners {
 				float autoVib = StreamingVocalTuners.clampF((st->params.retuneSpeedMs - 12.0f) * 0.0083333333f, 0.0f, 0.45f);
 				float effVibKeep = st->params.humanize > autoVib ? st->params.humanize : autoVib;
 				float rawTargetMidi = (float)st->lockedScaleMidi + vibDev * effVibKeep;
-				desiredShiftSt = StreamingVocalTuners.clampF(rawTargetMidi - trackedMidi, -12.0f, 12.0f);
+				float confidence = StreamingVocalTuners.smoothstepF(0.18f, 0.06f, bestDip);
+				float stationarity = StreamingVocalTuners.smoothstepF(0.5f, 0.25f, fabsf(vibDev));
+				float trust = fastHardTune ? 1.0f : confidence * stationarity * StreamingVocalTuners.smoothstepF(0.012f, 0.030f, (float)st->voicedHops * hopSec);
+				targetStrength = trust * (1.0f - effVibKeep);
+				desiredShiftSt = StreamingVocalTuners.clampF(rawTargetMidi - trackedMidi, -12.0f, 12.0f) * trust;
 				targetMidi = trackedMidi + desiredShiftSt;
 			}
 		}
@@ -1642,6 +1779,9 @@ class StreamingVocalTuners {
 			if (isVoiced && st->prevVoiced == 0) {
 				st->smoothedShiftSt = desiredShiftSt * (0.35f + 0.65f * slewAlpha);
 			} else if (isVoiced) {
+				// Follow pitch motion immediately while slewing the note center.
+				float drift = StreamingVocalTuners.clampF(st->telemetry.detectedMidi - trackedMidi, -0.10f, 0.10f);
+				st->smoothedShiftSt += targetStrength * drift;
 				st->smoothedShiftSt += slewAlpha * (desiredShiftSt - st->smoothedShiftSt);
 			} else {
 				st->smoothedShiftSt *= 0.85f;
@@ -1667,24 +1807,33 @@ class StreamingVocalTuners {
 		st->telemetry.voiced = isVoiced;
 		st->telemetry.latencySamples = st->latencySamples;
 
-		// 4. Determine exact 0-st bypass / voice gate blend (`0.0` => bit-exact dry passthrough!).
+		// 4. Determine exact 0-st bypass / voice gate blend for the next hop.
 		float sibBypass = 1.0f - StreamingVocalTuners.smoothstepF(0.24f, 0.52f, sibRaw);
 		float voiceGate = isVoiced ? (StreamingVocalTuners.smoothstepF(0.12f, 0.38f, st->vConf) * sibBypass) : 0.0f;
+		if (st->params.mode != (int)SVT_MODE_SCALE) {
+			// A held candidate is useful for choosing the next note, but its
+			// partials no longer describe the input during a pitch transition.
+			float harmonicConfidence = StreamingVocalTuners.smoothstepF(0.40f, 0.85f, st->vConf);
+			voiceGate *= harmonicConfidence * StreamingVocalTuners.smoothstepF(4.0f, 0.0f, (float)st->octConfirmCount);
+		}
 		float editMag = fabsf(st->smoothedShiftSt) + fabsf(effFmtSt);
 		if (st->params.mode == (int)SVT_MODE_BYPASS) {
 			st->editLatched = 0;
 		} else if (editMag > 0.025f) {
-			st->editLatched = 1;
-		} else if (editMag < 0.010f) {
-			st->editLatched = 0;
+			st->editLatched = st->params.mode == (int)SVT_MODE_SCALE ? 10 : 1;
+		} else if (editMag < 0.010f && (st->params.mode != (int)SVT_MODE_SCALE || fabsf(desiredShiftSt) < 0.01f)) {
+			if (st->editLatched > 0) { st->editLatched--; }
 		}
 		float editAct = st->editLatched != 0 ? 1.0f : 0.0f;
 		float currBlend = voiceGate * editAct * st->params.mix;
+		if (st->params.mode == (int)SVT_MODE_SCALE && isVoiced && editAct > 0.0f) {
+			currBlend = st->prevBlend + StreamingVocalTuners.clampF(currBlend - st->prevBlend, -0.25f, 0.18f);
+		}
 		bool isTrueStereo = st->stereoDiffEnergy > 1e-10f;
 		long long outWriteBase = t0 + (long long)st->latencySamples;
 
 		if (currBlend <= 1e-6f && st->prevBlend <= 1e-6f) {
-			// Bit-exact delay-matched dry passthrough (`> 140 dB` 0-st SNR, zero CPU!).
+			// Copy dry samples at the same latency as the corrected signal.
 			for (int s = 0; s < hop; s++) {
 				int rIdx = (int)((t0 + (long long)s) & 4095LL);
 				int wIdx = (int)((outWriteBase + (long long)s) & 4095LL);
@@ -1698,6 +1847,18 @@ class StreamingVocalTuners {
 			st->prevOrigCount = 0;
 			st->prevTgtCount = 0;
 			st->synPhaseActive = 0;
+			return;
+		}
+
+		// Cross the dry signal over one hop when a change of mode requires
+		// a different renderer. The two renderers do not share phase state.
+		bool scale = st->params.mode == (int)SVT_MODE_SCALE && fabsf(st->smoothedFmtSt) < 0.0001f;
+		if (st->prevBlend > 1e-6f && scale != st->scaleActive) {
+			currBlend = 0.0f;
+			scale = st->scaleActive;
+		}
+		if (scale && (trackedHz > 30.0f || st->prevSrcHz > 30.0f)) {
+			StreamingVocalTuners.renderScaleHop(st, t0, trackedHz, targetHz, effFmtSt, isVoiced, isTrueStereo, currBlend);
 			return;
 		}
 
@@ -1798,6 +1959,28 @@ class StreamingVocalTuners {
 		st->prevTgtCount = currTgtCount;
 	}
 
+	/// Store the dry and compensated vocal band at the FIR center sample.
+	@realtime
+	private class void pushVocalBand(struct StreamingVocalTunerState* st, int idx) {
+		int mid = (idx - 24) & 4095;
+		float sumL = st->ringL[mid] * st->voiceFilter[0];
+		float sumR = st->ringR[mid] * st->voiceFilter[0];
+		float adjL = st->ringL[mid] * st->tractFilter[0];
+		float adjR = st->ringR[mid] * st->tractFilter[0];
+		for (int j = 1; j < 25; j++) {
+			int l = (mid - j) & 4095;
+			int r = (mid + j) & 4095;
+			sumL += (st->ringL[l] + st->ringL[r]) * st->voiceFilter[j];
+			sumR += (st->ringR[l] + st->ringR[r]) * st->voiceFilter[j];
+			adjL += (st->ringL[l] + st->ringL[r]) * st->tractFilter[j];
+			adjR += (st->ringR[l] + st->ringR[r]) * st->tractFilter[j];
+		}
+		st->donorL[mid] = sumL + adjL;
+		st->donorR[mid] = sumR + adjR;
+		st->bandL[mid] = sumL;
+		st->bandR[mid] = sumR;
+	}
+
 	/// Processes one stereo frame. Both channels share one pitch and phase estimate.
 	///
 	/// @param view borrowed tuner state
@@ -1824,6 +2007,7 @@ class StreamingVocalTuners {
 		st->ringL[idx] = left;
 		st->ringR[idx] = right;
 		st->ringMono[idx] = mono;
+		StreamingVocalTuners.pushVocalBand(st, idx);
 		st->stereoDiffEnergy = 0.995f * st->stereoDiffEnergy + 0.005f * (diff * diff);
 
 		// Butterworth low-pass for pitch tracking and high-pass for sibilance.
