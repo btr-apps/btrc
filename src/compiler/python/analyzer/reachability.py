@@ -227,6 +227,12 @@ IMPLIED_METHOD_NAMES = frozenset(
 )
 
 
+class PrebuiltStdlibSource(CompilerStdlibSource):
+    """A stdlib group emitted in full, with the names its bodies need."""
+
+    mentions: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class StdlibReachabilityPlan:
     """The closure's answer: which stdlib declarations and method names a program reaches.
@@ -341,6 +347,11 @@ class StdlibReachability:
         implementers: dict[str, list[ClassDecl]] = {}
         worklist: list[object] = []
         for declaration in declarations:
+            origin = getattr(declaration, "source_file", None)
+            if isinstance(origin, PrebuiltStdlibSource):
+                if origin.mentions:
+                    worklist.append(declaration)
+                continue
             if not StdlibReachability.is_prunable_declaration(declaration):
                 worklist.append(declaration)
                 continue
@@ -368,7 +379,11 @@ class StdlibReachability:
         while worklist:
             node = worklist.pop()
             fresh: set[str] = set()
-            StdlibReachability.mentioned_names(node, fresh)
+            origin = getattr(node, "source_file", None)
+            if isinstance(origin, PrebuiltStdlibSource):
+                fresh.update(origin.mentions)
+            else:
+                StdlibReachability.mentioned_names(node, fresh)
             fresh -= self._names
             if not fresh:
                 continue
@@ -449,7 +464,8 @@ class StdlibReachability:
 
     @staticmethod
     def is_stdlib_declaration(declaration: object) -> bool:
-        return isinstance(getattr(declaration, "source_file", None), CompilerStdlibSource)
+        origin = getattr(declaration, "source_file", None)
+        return isinstance(origin, CompilerStdlibSource) and not isinstance(origin, PrebuiltStdlibSource)
 
     @staticmethod
     def is_stdlib_native_declaration(declaration: object) -> bool:

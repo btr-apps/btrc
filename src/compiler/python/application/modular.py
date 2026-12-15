@@ -1,7 +1,7 @@
 """Per-group modular frontend, bottom-up DAG analysis with early cutoff, and scoped incremental lowering (M2).
 
 Mirrors `src/compiler/btrc/pipeline/ModularAnalysis.btrc` with identical flat-text wire format
-(`btrc-modgrp-v3` / `btrc-modgen-v7`) and identical cache keys so `btrcpy` and `btrcc` share
+(`btrc-modgrp-v4` / `btrc-modgen-v9`) and identical cache keys so `btrcpy` and `btrcc` share
 modular analysis and unit caches seamlessly.
 """
 
@@ -11,14 +11,14 @@ import hashlib
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.exports import ExportAnalyzer
 from ..analyzer.ownership import OwnershipAnalyzer
 from ..analyzer.program import AnalyzedProgram
-from ..analyzer.reachability import StdlibReachability
+from ..analyzer.reachability import PrebuiltStdlibSource, StdlibReachability
 from ..analyzer.types import TypeIdentity
 from ..backend.c_emitter import CEmitter
 from ..frontend.imports import (
@@ -45,6 +45,7 @@ from ..ir.optimization.optimizer import IROptimizer
 from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
+from ..syntax.ast import generated as ast
 from ..syntax.ast.codec import AstCanonicalRenderer
 from ..syntax.ast.generated import (
     AnnotationDecl,
@@ -229,6 +230,10 @@ class ModularGroupRecord:
     qualifiable_names: list[str] = field(default_factory=list)
     qualifiable_files: list[str] = field(default_factory=list)
     warnings: list[ModularCachedWarning] = field(default_factory=list)
+    entry_shape: str = ""
+    entry_hashes: list[str] = field(default_factory=list)
+    used_entries: list[str] = field(default_factory=list)
+    exposed_entries: list[str] = field(default_factory=list)
 
     def write_to(self, w: ModularTextWriter) -> None:
         w.write_str(self.group)
@@ -252,6 +257,10 @@ class ModularGroupRecord:
         w.write_strings(self.type_files)
         w.write_strings(self.qualifiable_names)
         w.write_strings(self.qualifiable_files)
+        w.write_str(self.entry_shape)
+        w.write_strings(self.entry_hashes)
+        w.write_strings(self.used_entries)
+        w.write_strings(self.exposed_entries)
         w.write_int(len(self.warnings))
         for warn in self.warnings:
             w.write_str(warn.message)
@@ -285,12 +294,19 @@ class ModularGroupRecord:
         rec.type_files = r.read_strings()
         rec.qualifiable_names = r.read_strings()
         rec.qualifiable_files = r.read_strings()
+        rec.entry_shape = r.read_str()
+        rec.entry_hashes = r.read_strings()
+        rec.used_entries = r.read_strings()
+        rec.exposed_entries = r.read_strings()
         if (
             not r.ok
             or len(rec.preproc_files) != len(rec.preproc_texts)
             or len(rec.symbol_names) != len(rec.symbol_files)
             or len(rec.type_names) != len(rec.type_files)
             or len(rec.qualifiable_names) != len(rec.qualifiable_files)
+            or bool(rec.entry_shape) != bool(rec.entry_hashes)
+            or (rec.entry_shape and (len(rec.entry_shape) != 64 or len(rec.entry_hashes) != len(rec.symbol_names)))
+            or any(len(digest) != 64 for digest in rec.entry_hashes)
         ):
             return None
         wn = r.read_int()
@@ -310,14 +326,14 @@ class ModularGroupRecord:
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgrp-v3")
+        w.write_str("btrc-modgrp-v4")
         self.write_to(w)
         return w.finish()
 
     @classmethod
     def from_text(cls, text: str) -> ModularGroupRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgrp-v3" or not r.ok:
+        if r.read_str() != "btrc-modgrp-v4" or not r.ok:
             return None
         rec = cls.read_from(r)
         return rec if rec is not None and r.at_end() else None
@@ -442,6 +458,7 @@ class ModularGenerationRecord:
     program_retained_helpers: list[str] = field(default_factory=list)
     program_generated_units: list[ModularGenNativeUnitRow] = field(default_factory=list)
     program_exports: list[str] = field(default_factory=list)
+    program_module_roots: list[str] = field(default_factory=list)
     program_native_headers: dict[str, list[str]] = field(default_factory=dict)
     program_lexical_type_names: list[str] = field(default_factory=list)
     file_order_digest: str = ""
@@ -465,7 +482,7 @@ class ModularGenerationRecord:
 
     def to_text(self) -> str:
         w = ModularTextWriter()
-        w.write_str("btrc-modgen-v7")
+        w.write_str("btrc-modgen-v9")
         w.write_str(self.context)
         w.write_str(self.stdlib_source_digest)
         w.write_str(self.native_identity)
@@ -508,6 +525,7 @@ class ModularGenerationRecord:
             w.write_str(row.realtime_digest)
             w.write_strings(row.instance_refs)
             w.write_strings(row.helpers)
+            w.write_strings(row.module_roots)
             w.write_strings(row.consulted_sources)
             w.write_int(len(row.headers))
             for hname, hdigest, hkey, hpure in row.headers:
@@ -547,6 +565,7 @@ class ModularGenerationRecord:
             w.write_str(g.key)
             w.write_str(g.digest)
         w.write_strings(self.program_exports)
+        w.write_strings(self.program_module_roots)
         nhkeys = sorted(self.program_native_headers)
         w.write_int(len(nhkeys))
         for k in nhkeys:
@@ -589,7 +608,7 @@ class ModularGenerationRecord:
     @classmethod
     def from_text(cls, text: str) -> ModularGenerationRecord | None:
         r = ModularTextReader(text)
-        if r.read_str() != "btrc-modgen-v7" or not r.ok:
+        if r.read_str() != "btrc-modgen-v9" or not r.ok:
             return None
         rec = cls()
         rec.context = r.read_str()
@@ -648,6 +667,7 @@ class ModularGenerationRecord:
             rtd = r.read_str()
             irefs = tuple(r.read_strings())
             hlps = tuple(r.read_strings())
+            module_roots = tuple(r.read_strings())
             csrcs = tuple(r.read_strings())
             hn = r.read_int()
             if not r.ok or hn < 0:
@@ -676,6 +696,7 @@ class ModularGenerationRecord:
                     realtime_digest=rtd,
                     instance_refs=irefs,
                     helpers=hlps,
+                    module_roots=module_roots,
                     consulted_sources=csrcs,
                     headers=tuple(hdrs),
                     pkg_headers=pkghs,
@@ -733,6 +754,7 @@ class ModularGenerationRecord:
                 return None
             rec.program_generated_units.append(g)
         rec.program_exports = r.read_strings()
+        rec.program_module_roots = r.read_strings()
         nhn = r.read_int()
         if not r.ok or nhn < 0:
             return None
@@ -802,6 +824,22 @@ class ModularPreparedInterface:
     interface_content_hash: str
     btri: bytes
     btri_digest: str
+    declaration_hashes: list[str]
+
+
+@dataclass(frozen=True)
+class ModularPreparedSummary:
+    """One owner's verified summary, reused when publishing the generation."""
+
+    btrs: bytes
+    digest: str
+    rows: list[CallableSummary]
+
+    @classmethod
+    def prepare(cls, declarations: Sequence[Any], analyzed: AnalyzedProgram) -> ModularPreparedSummary:
+        rows = ModularCompiler.summaries_for_declarations(declarations, analyzed)
+        data = SummaryFile.write(rows)
+        return cls(data, ModularTextWriter.sha256_bytes(data), rows)
 
 
 @dataclass
@@ -967,6 +1005,14 @@ class ModularGroupScan:
             if grp not in color:
                 self._visit_topo(grp, color)
 
+    def invocation_owners(self, source: ResolvedSource) -> set[str]:
+        owners: set[str] = set()
+        for decl in source.native_declarations:
+            origin = getattr(decl, "source_file", None)
+            if isinstance(origin, NativeHeaderSource) and origin.invocation:
+                owners.add(self.groups.group_of(str(origin)))
+        return owners
+
     def _visit_topo(self, grp: str, color: dict[str, int]) -> None:
         color[grp] = 1
         for dep in sorted(self.outgoing[grp]):
@@ -974,6 +1020,496 @@ class ModularGroupScan:
                 self._visit_topo(dep, color)
         color[grp] = 2
         self.topo_order.append(grp)
+
+
+class PrebuiltStdlib:
+    """Reuse ordinary stdlib groups across unrelated module builds.
+
+    Each receipt holds a group record and the names its bodies reference.
+    Its dependency key binds interfaces and summaries transitively.
+    The module store still checks the exact lowering key, headers and effects.
+    """
+
+    KIND = "stdlib-prebuilt-v2"
+    INTERFACE_KIND = "stdlib-complete-interface-v1"
+
+    def __init__(self, source: ResolvedSource, frontend: FrontendStage, *, require_reachability: bool = False):
+        self.scan = scan = ModularGroupScan(source)
+        self._require_reachability = require_reachability
+        self.stdlib = {
+            group
+            for group, files in scan.files_by_group.items()
+            if files and all(frontend._compiler_resolved_stdlib_import(source, path) for path in files)
+        }
+        self.candidates = self.stdlib - scan.native_digests.keys()
+        self._inputs: dict[str, str] = {}
+        self._analysis_keys: dict[str, str] = {}
+        self._mentions: dict[str, tuple[str, ...]] = {}
+        self._by_group: dict[str, list[Any]] = {}
+        self.verified_summaries: dict[str, ModularPreparedSummary] = {}
+        self.eligible: set[str] = set()
+        self.records: dict[str, ModularGroupRecord] = {}
+        self.interfaces: dict[str, list[Any]] = {}
+        self.pending_interfaces: dict[str, bytes] = {}
+        self._context = ""
+        self._bodies: dict[str, tuple[list[Any], dict[int, str], Sequence[CallableSummary]]] = {}
+        self.elided: dict[int, str] = {}
+        self.blocking: dict[str, str] = {}
+        self.realtime: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+        self.diverges: set[str] = set()
+        self.borrow: dict[str, frozenset[int]] = {}
+
+    @staticmethod
+    def _complete(decls: Sequence[Any]) -> bool:
+        """True when BTRI holds every node, including the bodies of templates."""
+        for decl in decls:
+            if isinstance(decl, (InterfaceDecl, EnumDecl, StructDecl, ast.VarDeclStmt)):
+                continue
+            if isinstance(decl, FunctionDecl):
+                if decl.gpu is None and not decl.dsp_mode:
+                    return False
+            elif isinstance(decl, ClassDecl):
+                if not (decl.generic_params or decl.generic_value_params) and any(
+                    not isinstance(member, ast.FieldDecl) for member in decl.members
+                ):
+                    return False
+            else:
+                return False
+        return bool(decls)
+
+    @staticmethod
+    def _owns_bodies(decls: Sequence[Any]) -> bool:
+        """Only a group with no template definitions can own all of its bodies.
+
+        Concrete uses of imported templates still need live analysis. A mixed
+        owner can have new instance fragments in a later importing app.
+        """
+        has_body = False
+        for decl in decls:
+            if isinstance(decl, (ast.ImportDecl, EnumDecl, StructDecl)):
+                continue
+            if isinstance(decl, ClassDecl):
+                if (
+                    decl.generic_params
+                    or decl.generic_value_params
+                    or decl.parent
+                    or decl.interfaces
+                    or decl.is_aspect
+                    or decl.decorators
+                    or decl.is_ui
+                    or decl.dsp_mode
+                    or decl.is_abstract
+                ):
+                    return False
+                members = decl.members
+            elif isinstance(decl, FunctionDecl):
+                members = (decl,)
+            else:
+                return False
+            for member in members:
+                if isinstance(member, ast.FieldDecl):
+                    continue
+                if isinstance(member, MethodDecl) and (
+                    member.generic_params or member.generic_value_params or member.is_abstract or member.is_override
+                ):
+                    return False
+                if (
+                    not isinstance(member, (FunctionDecl, MethodDecl))
+                    or member.body is None
+                    or member.gpu
+                    or member.dsp_mode
+                    or member.decorators
+                    or member.is_realtime
+                    or member.is_ui
+                    or member.name in ("main", "btrc_main", "__del__")
+                ):
+                    return False
+                has_body = True
+        return has_body and not ModularCompiler.declarations_need_foreign_bodies(decls)
+
+    @staticmethod
+    def _elidable(decls: Sequence[Any]) -> bool:
+        # No app-dependent dispatch, synthesized bodies, foreign body reads
+        # or implicit generic demands may be hidden behind an elided body.
+        pending = []
+        local_types = {decl.name for decl in decls if isinstance(decl, (ClassDecl, EnumDecl))}
+        for decl in decls:
+            if isinstance(decl, ast.ImportDecl):
+                continue
+            if isinstance(decl, ClassDecl):
+                if decl.must_close:
+                    return False
+                for member in decl.members:
+                    if isinstance(member, ast.FieldDecl) and (
+                        member.is_weak
+                        or member.is_state
+                        or member.is_private_static
+                        or member.access == "class"
+                        or member.decorators
+                    ):
+                        return False
+                    pending.append(member)
+            elif isinstance(decl, FunctionDecl):
+                pending.append(decl)
+            elif isinstance(decl, EnumDecl) and not decl.decorators:
+                pending.extend(decl.values)
+            else:
+                return False
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.SizeofType):
+                # sizeof(local) is syntactically ambiguous until name resolution.
+                if node.type.generic_args or node.type.is_array or node.type.pointer_depth:
+                    return False
+                continue
+            elif isinstance(node, TypeExpr):
+                if (
+                    node.pointer_depth
+                    or node.is_array
+                    or node.generic_args
+                    or (
+                        node.base not in local_types
+                        and node.base
+                        not in {
+                            "void",
+                            "string",
+                            "bool",
+                            "char",
+                            "unsigned char",
+                            "signed char",
+                            "size_t",
+                            "short",
+                            "int",
+                            "uint",
+                            "long",
+                            "long long",
+                            "unsigned int",
+                            "unsigned long",
+                            "unsigned long long",
+                            "float",
+                            "double",
+                        }
+                    )
+                ):
+                    return False
+            elif isinstance(node, ast.VarDeclStmt):
+                if node.type is None or node.is_state or node.is_weak:
+                    return False
+            elif not isinstance(
+                node,
+                (
+                    FunctionDecl,
+                    MethodDecl,
+                    ast.Param,
+                    ast.FieldDecl,
+                    ast.EnumValue,
+                    ast.SelfExpr,
+                    ast.StringLiteral,
+                    ast.NullLiteral,
+                    ast.ThrowStmt,
+                    ast.IndexExpr,
+                    ast.Block,
+                    ast.ReturnStmt,
+                    ast.IfStmt,
+                    ast.ElseBlock,
+                    ast.ElseIf,
+                    ast.WhileStmt,
+                    ast.DoWhileStmt,
+                    ast.CForStmt,
+                    ast.ForInitVar,
+                    ast.ForInitExpr,
+                    ast.BreakStmt,
+                    ast.ContinueStmt,
+                    ast.ExprStmt,
+                    ast.IntLiteral,
+                    ast.FloatLiteral,
+                    ast.BoolLiteral,
+                    ast.CharLiteral,
+                    ast.Identifier,
+                    ast.BinaryExpr,
+                    ast.UnaryExpr,
+                    ast.CallExpr,
+                    ast.FieldAccessExpr,
+                    ast.CastExpr,
+                    ast.SizeofExpr,
+                    ast.SizeofExprOp,
+                    ast.TernaryExpr,
+                    ast.AssignExpr,
+                ),
+            ):
+                return False
+            for item in fields(node):
+                value = getattr(node, item.name)
+                if isinstance(value, list):
+                    pending.extend(v for v in value if is_dataclass(v))
+                elif is_dataclass(value):
+                    pending.append(value)
+        return True
+
+    @staticmethod
+    def _template_names(decls: Sequence[Any]) -> set[str]:
+        """Conservatively exclude calls that can induce an instance without spelling its arguments."""
+        names: set[str] = set()
+        for decl in decls:
+            if isinstance(decl, (ClassDecl, InterfaceDecl)) and (decl.generic_params or decl.generic_value_params):
+                names.add(decl.name)
+            members = (
+                decl.members
+                if isinstance(decl, ClassDecl)
+                else decl.methods
+                if isinstance(decl, InterfaceDecl)
+                else (decl,)
+            )
+            for member in members:
+                if isinstance(member, MethodDecl) and (member.generic_params or member.generic_value_params):
+                    names.add(member.name)
+                if isinstance(member, (FunctionDecl, MethodDecl, ast.MethodSig)) and (
+                    member.return_type.generic_args or any(p.type.generic_args for p in member.params)
+                ):
+                    names.add(member.name)
+                if isinstance(member, (ast.FieldDecl, PropertyDecl)) and member.type.generic_args:
+                    names.add(member.name)
+        return names
+
+    def select(self, declarations: Sequence[Any], prepared: Mapping[str, ModularPreparedInterface]) -> None:
+        """Choose identical complete units with or without a writable cache."""
+        by_group = self._by_group
+        for decl in declarations:
+            origin = getattr(decl, "source_file", None)
+            if isinstance(origin, CompilerStdlibSource):
+                by_group.setdefault(self.scan.groups.group_of(origin), []).append(decl)
+        templates: dict[str, set[str]] = {}
+        for group in self.scan.topo_order:
+            if group not in self.candidates:
+                continue
+            own = by_group.get(group, ())
+            if group not in self.interfaces and group in prepared and self._complete(own):
+                self.pending_interfaces[group] = prepared[group].btri
+            if self._require_reachability or not self.scan.reached[group] <= self.stdlib or not self._owns_bodies(own):
+                continue
+            linked = self.scan.reached[group] - {group} - self.eligible
+            if group not in self.records:
+                names: set[str] = set()
+                if linked:
+                    StdlibReachability.mentioned_names(list(own), names)
+                self._mentions[group] = tuple(sorted(names))
+            mentions = self._mentions[group]
+            if self._elidable(own):
+                for dep in linked:
+                    if dep not in templates:
+                        templates[dep] = self._template_names(by_group.get(dep, ()))
+                if all(templates[dep].isdisjoint(mentions) for dep in linked):
+                    self.eligible.add(group)
+            # Emit every ordinary owner in full even when it must be analyzed
+            # live. Its importers cannot change the set of methods it supplies.
+            for index, decl in enumerate(own):
+                decl.source_file = PrebuiltStdlibSource(decl.source_file)
+                if index == 0:
+                    decl.source_file.mentions = mentions
+                CompilerStdlibSource.stamp_nested(decl)
+
+    def verify(self, analyzed: AnalyzedProgram, prepared: Mapping[str, ModularPreparedInterface]) -> bool:
+        """Verify fresh dependency facts before any speculative result can enter the unit store."""
+        actual = dict(self.records)
+        for group in self.records:
+            for dep in self.scan.reached[group] - actual.keys():
+                if dep not in prepared:
+                    return False
+                summary = ModularPreparedSummary.prepare(self._by_group.get(dep, ()), analyzed)
+                self.verified_summaries[dep] = summary
+                actual[dep] = ModularGroupRecord(
+                    interface_content_hash=prepared[dep].interface_content_hash,
+                    btrs_digest=summary.digest,
+                    native_digest=self.scan.native_digests.get(dep, ""),
+                )
+            key = ModularCompiler.group_analysis_key(self._context, group, self.scan, actual, False, "")
+            if not key or key != self._analysis_keys[group]:
+                return False
+        return True
+
+    def _interface_key(self, group: str) -> str:
+        # A complete, pre-analysis interface is syntax only. The importing
+        # program still runs visibility, specialization, analysis and lowering.
+        return ProgramInterface.cache_key(
+            self.INTERFACE_KIND + ":" + self._context, group, self.scan.source_digests[group]
+        )
+
+    def _load_interface(self, store: ModuleUnitStore, group: str, input_path: str | None) -> bool:
+        digest = ProgramInterface.cached_input(store, self._interface_key(group), self.INTERFACE_KIND, input_path)
+        if not digest:
+            return False
+        data = ProgramInterface.load_binary(
+            store,
+            ModularGroupRecord.BTRI_KIND,
+            "group:" + group,
+            digest,
+            ProgramInterface.MAX_SNAPSHOT_BYTES,
+            input_path,
+        )
+        markers: dict[int, str] = {}
+        decls = InterfaceIndex(data, line_map=self.scan.line_numbers.merged(group)).decode_all(markers)
+        if markers or not self._complete(decls):
+            return False
+        self.interfaces[group] = decls
+        return True
+
+    def prepare(self, store: ModuleUnitStore, context: str, input_path: str | None, reuse: bool) -> None:
+        """Compute publication keys even on a source retry that replaces a stale record."""
+        self._context = context
+        scan = self.scan
+        for group in scan.topo_order:
+            # Bind the entire conditioned source graph before opening a body
+            # receipt. Semantic facts are checked separately after analysis.
+            if not self._require_reachability and group in self.stdlib:
+                deps = sorted(scan.outgoing[group] - {group})
+                if all(dep in self._inputs for dep in deps):
+                    self._inputs[group] = ProgramInterface.cache_key(
+                        self.KIND + ":" + context,
+                        group,
+                        scan.source_digests[group]
+                        + scan.import_edge_digests[group]
+                        + scan.native_digests.get(group, "")
+                        + "".join(self._inputs[dep] for dep in deps),
+                    )
+            if not reuse or group not in self.candidates:
+                continue
+            try:
+                if self._load_interface(store, group, input_path):
+                    continue
+            except ValueError, OSError, RecursionError, OverflowError:
+                continue
+            receipt = self._inputs.get(group)
+            if not receipt:
+                continue
+            payload = store.load_module_unit(receipt, input_path)
+            if not payload or payload[0] != self.KIND or len(payload[1]) <= 128:
+                continue
+            text = payload[1][128:]
+            if payload[1][:128] != ProgramInterface.input_receipt(receipt, ModularTextWriter.sha256_text(text)):
+                continue
+            reader = ModularTextReader(text)
+            key = reader.read_str()
+            mentions = reader.read_strings()
+            record = ModularGroupRecord.read_from(reader)
+            if (
+                record is None
+                or not reader.at_end()
+                or not key
+                or record.group != group
+                or record.source_digest != scan.source_digests[group]
+                or record.has_pruned_bodies
+                or record.needs_foreign_bodies
+                or record.warnings
+                or record.weak_targets
+            ):
+                continue
+            markers: dict[int, str] = {}
+            try:
+                data = ProgramInterface.load_binary(
+                    store,
+                    ModularGroupRecord.BTRI_KIND,
+                    "group:" + group,
+                    record.btri_digest,
+                    ProgramInterface.MAX_SNAPSHOT_BYTES,
+                    input_path,
+                )
+                decls = InterfaceIndex(data, line_map=scan.line_numbers.merged(group)).decode_all(markers)
+                summaries = SummaryFile.read(
+                    ProgramInterface.load_binary(
+                        store,
+                        ModularGroupRecord.BTRS_KIND,
+                        "group:" + group,
+                        record.btrs_digest,
+                        ProgramInterface.MAX_SNAPSHOT_BYTES,
+                        input_path,
+                    )
+                )
+                if (
+                    not markers
+                    or len(summaries) != len(markers)
+                    or not self._owns_bodies(decls)
+                    or not self._elidable(decls)
+                ):
+                    continue
+            except ValueError, OSError, RecursionError, OverflowError:
+                continue
+            self.records[group] = record
+            self._analysis_keys[group] = key
+            self._mentions[group] = tuple(mentions)
+            self._bodies[group] = (decls, markers, summaries)
+
+    def restore(self, program: Program, source: ResolvedSource, filename: str) -> None:
+        """Give effect checks real bodies only in the groups they can inspect."""
+        for decls in self.interfaces.values():
+            program.declarations.extend(decls)
+        required: set[str] = set()
+        if self.records:
+            invocations = self.scan.invocation_owners(source)
+            for decl in program.declarations:
+                direct = ModularCompiler.declarations_need_foreign_bodies((decl,))
+                if not direct and not (invocations and ModularCompiler.declarations_need_foreign_bodies((decl,), True)):
+                    continue
+                pos = source.map_line(decl.line, "combined")
+                owner = self.scan.group_of_file.get(pos[0]) if pos else None
+                if not owner or isinstance(decl, AnnotationDecl):
+                    required.update(self.records)
+                    break
+                if direct or "" in invocations or not invocations.isdisjoint(self.scan.reached[owner]):
+                    required.update(self.scan.reached[owner])
+        for group, (decls, markers, summaries) in self._bodies.items():
+            if group in required:
+                parsed = ModularCompiler._parse_single_group(group, source, self.scan, filename)
+                program.declarations.extend(parsed.declarations)
+                del self.records[group]
+                continue
+            program.declarations.extend(decls)
+            self.elided.update(markers)
+            for row in summaries:
+                if row.blocking:
+                    self.blocking[row.label] = row.blocking
+                if row.realtime_category:
+                    self.realtime[row.label] = (row.realtime_category, row.realtime_operation, tuple(row.realtime_path))
+                if row.diverges:
+                    self.diverges.add(row.label)
+                if row.borrow_only:
+                    self.borrow[row.label] = frozenset(row.borrow_only)
+        program.declarations.sort(key=lambda declaration: declaration.line)
+
+    def remaining_source(self) -> str | None:
+        if not self.records and not self.interfaces:
+            return None
+        lines = self.scan.user_lines.copy()
+        for group in self.records.keys() | self.interfaces.keys():
+            for start, end in self.scan.line_spans_by_group[group]:
+                lines[start:end] = [""] * (end - start)
+        return "\n".join(lines)
+
+    def publish(self, store: ModuleUnitStore, record: ModularGroupRecord, key: str, input_path: str | None) -> None:
+        if self._context and record.group in self.pending_interfaces:
+            receipt = self._interface_key(record.group)
+            digest = ProgramInterface.store_binary(
+                store,
+                ModularGroupRecord.BTRI_KIND,
+                "group:" + record.group,
+                self.pending_interfaces[record.group],
+                input_path,
+            )
+            store.store_module_unit(
+                receipt, self.INTERFACE_KIND, ProgramInterface.input_receipt(receipt, digest), input_path
+            )
+            return
+        if record.group not in self.eligible or record.group in self.records or record.group not in self._inputs:
+            return
+        if record.has_pruned_bodies or record.needs_foreign_bodies or record.warnings or record.weak_targets:
+            return
+        receipt = self._inputs[record.group]
+        writer = ModularTextWriter()
+        writer.write_str(key)
+        writer.write_strings(self._mentions[record.group])
+        record.write_to(writer)
+        text = writer.finish()
+        bound = ProgramInterface.input_receipt(receipt, ModularTextWriter.sha256_text(text))
+        store.store_module_unit(receipt, self.KIND, bound + text, input_path)
 
 
 class ModularCompiler:
@@ -1048,8 +1584,10 @@ class ModularCompiler:
         native_defines: Sequence[tuple[str, str]],
         dsp_only_roots: Sequence[tuple[str, str]],
         stdlib_archive_digest: str = "",
+        *,
+        require_reachability: bool = False,
     ) -> str:
-        h = hashlib.sha256(b"btrc-modular-context-v1\n")
+        h = hashlib.sha256(b"btrc-modular-context-v2\n")
         base_ctx = ModuleUnitCompiler._cache_context(options, target, native_defines, stdlib_archive_digest)
         ModuleUnitCompiler._append_key_field(h, base_ctx)
         for flag in (
@@ -1065,6 +1603,8 @@ class ModularCompiler:
         for k in dsp_keys:
             ModuleUnitCompiler._append_key_field(h, k)
             ModuleUnitCompiler._append_key_field(h, dsp_map[k])
+        if require_reachability:
+            ModuleUnitCompiler._append_key_field(h, "stdlib-source-reachability")
         return h.hexdigest()
 
     @staticmethod
@@ -1090,14 +1630,24 @@ class ModularCompiler:
         return loaded[1]
 
     @staticmethod
-    def declarations_need_foreign_bodies(declarations: Sequence[Any]) -> bool:
+    def declarations_need_foreign_bodies(declarations: Sequence[Any], include_realtime: bool = False) -> bool:
         for decl in declarations:
             if isinstance(decl, FunctionDecl):
-                if decl.is_nothrow or decl.is_noalloc or decl.is_alloc_arena:
+                if (
+                    decl.is_nothrow
+                    or decl.is_noalloc
+                    or decl.is_alloc_arena
+                    or (include_realtime and (decl.is_realtime or decl.dsp_mode == "elementwise"))
+                ):
                     return True
             elif isinstance(decl, ClassDecl):
                 for m in decl.members:
-                    if isinstance(m, MethodDecl) and (m.is_nothrow or m.is_noalloc or m.is_alloc_arena):
+                    if isinstance(m, MethodDecl) and (
+                        m.is_nothrow
+                        or m.is_noalloc
+                        or m.is_alloc_arena
+                        or (include_realtime and (m.is_realtime or m.dsp_mode == "elementwise"))
+                    ):
                         return True
             elif isinstance(decl, AnnotationDecl):
                 for tag in decl.forbids:
@@ -1106,11 +1656,13 @@ class ModularCompiler:
         return False
 
     @staticmethod
-    def compute_group_interface(declarations: Sequence[Any]) -> tuple[str, str, str]:
+    def compute_group_interface(
+        declarations: Sequence[Any], declaration_hashes: list[str] | None = None
+    ) -> tuple[str, str, str]:
         iface_renderer = AstCanonicalRenderer.interface_renderer(ProgramInterface.callable_body)
         body_renderer = AstCanonicalRenderer.position_free_renderer()
         header_parts = [ProgramInterface.HEADER]
-        hdr_digests: list[str] = []
+        hdr_digests: list[str] = declaration_hashes if declaration_hashes is not None else []
         extra_bodies: list[str] = []
         for decl in declarations:
             rendered = iface_renderer.render(decl)
@@ -1192,14 +1744,17 @@ class ModularCompiler:
         declarations: Sequence[Any],
         line_numbers: GroupLineNumbers,
     ) -> ModularPreparedInterface:
-        header, hdr_hash, mod_hash = cls.compute_group_interface(declarations)
+        declaration_hashes: list[str] = []
+        header, hdr_hash, mod_hash = cls.compute_group_interface(declarations, declaration_hashes)
         btri = InterfaceFile.write(
             declarations,
             ProgramInterface.callable_body,
             line_map=line_numbers.relative,
             modular_bodies=True,
         )
-        return ModularPreparedInterface(header, hdr_hash, mod_hash, btri, ModularTextWriter.sha256_bytes(btri))
+        return ModularPreparedInterface(
+            header, hdr_hash, mod_hash, btri, ModularTextWriter.sha256_bytes(btri), declaration_hashes
+        )
 
     @classmethod
     def prepare_whole_program_interfaces(
@@ -1222,6 +1777,103 @@ class ModularCompiler:
                 decls_by_group[grp].append(decl)
         return {grp: cls.prepare_group_interface(decls_by_group[grp], scan.line_numbers) for grp in scan.topo_order}
 
+    @staticmethod
+    def _index_entries(
+        rec: ModularGroupRecord,
+        declarations: Sequence[Any],
+        prepared: ModularPreparedInterface,
+        summary: ModularPreparedSummary,
+    ) -> None:
+        """Split only explicitly named callables. The ordered inventory guards unsuccessful lookups."""
+        if not declarations or len(declarations) != len(rec.symbol_names) or rec.has_pruned_bodies:
+            return
+        shape = ModularTextWriter()
+        owners: dict[str, int] = {}
+        labels: dict[str, int] = {}
+        for index, decl in enumerate(declarations):
+            if not isinstance(decl, (FunctionDecl, ClassDecl)) or not decl.name or decl.name in owners:
+                return
+            if decl.name != rec.symbol_names[index] or decl.name.startswith("__") or decl.name in ("main", "btrc_main"):
+                return
+            owners[decl.name] = index
+            shape.write_str(decl.name)
+            if isinstance(decl, ClassDecl):
+                if (
+                    decl.parent
+                    or decl.interfaces
+                    or decl.generic_params
+                    or decl.generic_value_params
+                    or decl.is_aspect
+                    or decl.is_abstract
+                    or decl.is_ui
+                    or decl.decorators
+                    or not decl.members
+                ):
+                    return
+                members = decl.members
+                shape.write_str("class")
+            else:
+                members = [decl]
+                shape.write_str("function")
+            shape.write_int(len(members))
+            for member in members:
+                if isinstance(decl, ClassDecl) and (
+                    not isinstance(member, MethodDecl)
+                    or member.access != "class"
+                    or member.is_constructor
+                    or member.generic_params
+                    or member.generic_value_params
+                    or member.name.startswith("__")
+                ):
+                    return
+                if member.body is None or member.decorators or member.gpu is not None or member.dsp_mode:
+                    return
+                label = decl.name + "." + member.name if isinstance(decl, ClassDecl) else decl.name
+                if label in labels:
+                    return
+                labels[label] = index
+                shape.write_str(label)
+        # Attach all effects and ownership facts to the same declaration as its signature.
+        if len(labels) != len(summary.rows) or len(declarations) != len(prepared.declaration_hashes):
+            return
+        rows: list[list[CallableSummary]] = [[] for _ in declarations]
+        for row in summary.rows:
+            if row.label not in labels:
+                return
+            rows[labels[row.label]].append(row)
+        rec.entry_shape = ModularTextWriter.sha256_text(shape.finish())
+        for digest, own in zip(prepared.declaration_hashes, rows):
+            effect = summary.digest if len(rows) == 1 else ModularTextWriter.sha256_bytes(SummaryFile.write(own))
+            rec.entry_hashes.append(ModularTextWriter.sha256_text(digest + effect))
+
+    @staticmethod
+    def _record_uses(
+        rec: ModularGroupRecord,
+        declarations: Sequence[Any],
+        header: str,
+        scan: ModularGroupScan,
+        records: Mapping[str, ModularGroupRecord],
+    ) -> None:
+        """Keep named reads and references which callers can inherit through defaults, types or templates."""
+        candidates: set[str] = set()
+        for dep in scan.reached[rec.group]:
+            if dep != rec.group and (source := records.get(dep)) is not None and source.entry_shape:
+                candidates.update(source.symbol_names)
+        # Redeclaring a visible name reads its overload family even without a call.
+        names = candidates.intersection(rec.symbol_names)
+        if rec.entry_shape and len(rec.symbol_names) > 1:
+            candidates.update(rec.symbol_names)
+        if not candidates:
+            return
+        StdlibReachability.mentioned_names(list(declarations), names)
+        used = sorted(candidates if rec.preproc_texts else candidates & names)
+        rec.used_entries = used
+        rec.exposed_entries = [
+            name
+            for name in used
+            if rec.preproc_texts or rec.header_hash != rec.interface_content_hash or f'"{name}"' in header
+        ]
+
     @classmethod
     def build_group_record(
         cls,
@@ -1233,6 +1885,7 @@ class ModularCompiler:
         source: ResolvedSource,
         line_numbers: GroupLineNumbers,
         prepared: ModularPreparedInterface | None = None,
+        summary: ModularPreparedSummary | None = None,
     ) -> tuple[ModularGroupRecord, str, bytes, bytes]:
         rec = ModularGroupRecord(group=group, source_digest=source_digest, native_digest=native_digest)
         if prepared is None:
@@ -1242,9 +1895,10 @@ class ModularCompiler:
         rec.interface_content_hash = prepared.interface_content_hash
         btri = prepared.btri
         rec.btri_digest = prepared.btri_digest
-        sum_entries = cls.summaries_for_declarations(declarations, analyzed)
-        btrs = SummaryFile.write(sum_entries)
-        rec.btrs_digest = ModularTextWriter.sha256_bytes(btrs)
+        if summary is None:
+            summary = ModularPreparedSummary.prepare(declarations, analyzed)
+        btrs = summary.btrs
+        rec.btrs_digest = summary.digest
         rec.needs_foreign_bodies = cls.declarations_need_foreign_bodies(declarations)
         rec.has_realtime_safe = False
         unreached = analyzed.unreached_stdlib_bodies
@@ -1317,6 +1971,8 @@ class ModularCompiler:
             u_idx = diag.line - stdlib_lines - 1
             text_line = user_lines[u_idx] if 0 <= u_idx < len(user_lines) else ""
             rec.warnings.append(ModularCachedWarning(diag.message, pos[0], pos[1], diag.col, text_line, True))
+        if not any(isinstance(getattr(d, "source_file", None), CompilerStdlibSource) for d in declarations):
+            cls._index_entries(rec, declarations, prepared, summary)
         return rec, header, btri, btrs
 
     @staticmethod
@@ -1327,8 +1983,9 @@ class ModularCompiler:
         records: Mapping[str, ModularGroupRecord],
         needs_foreign_bodies: bool,
         stdlib_digest: str,
+        consumer: ModularGroupRecord | None = None,
     ) -> str:
-        h = hashlib.sha256(b"btrc-group-analysis-input-v1\n")
+        h = hashlib.sha256(b"btrc-group-analysis-input-v2\n")
         ModuleUnitCompiler._append_key_field(h, mod_context)
         ModuleUnitCompiler._append_key_field(h, group)
         ModuleUnitCompiler._append_key_field(h, scan.source_digests[group])
@@ -1337,6 +1994,11 @@ class ModularCompiler:
         ModuleUnitCompiler._append_key_field(h, stdlib_digest)
         ModuleUnitCompiler._append_key_field(h, "1" if needs_foreign_bodies else "0")
         deps = sorted(scan.reached[group])
+        consumer = consumer or records.get(group)
+        used = set(consumer.used_entries) if consumer is not None else set()
+        for dep in deps:
+            if dep != group and dep in records:
+                used.update(records[dep].exposed_entries)
         ModuleUnitCompiler._append_key_field(h, str(len(deps)))
         for dep in deps:
             if dep == group:
@@ -1345,8 +2007,13 @@ class ModularCompiler:
             if dep_rec is None:
                 return ""
             ModuleUnitCompiler._append_key_field(h, dep)
-            ModuleUnitCompiler._append_key_field(h, dep_rec.interface_content_hash)
-            ModuleUnitCompiler._append_key_field(h, dep_rec.btrs_digest)
+            if dep_rec.entry_shape and consumer is not None and not needs_foreign_bodies:
+                ModuleUnitCompiler._append_key_field(h, dep_rec.entry_shape)
+                for name, digest in zip(dep_rec.symbol_names, dep_rec.entry_hashes):
+                    ModuleUnitCompiler._append_key_field(h, digest if name in used else "")
+            else:
+                ModuleUnitCompiler._append_key_field(h, dep_rec.interface_content_hash)
+                ModuleUnitCompiler._append_key_field(h, dep_rec.btrs_digest)
             ModuleUnitCompiler._append_key_field(h, dep_rec.native_digest)
             if needs_foreign_bodies:
                 ModuleUnitCompiler._append_key_field(h, dep_rec.source_digest)
@@ -1541,13 +2208,14 @@ class ModularCompiler:
         input_path: str | None,
         native_plan: NativeLinkPlan,
         prepared_interfaces: Mapping[str, ModularPreparedInterface] | None = None,
+        prebuilt: PrebuiltStdlib | None = None,
     ) -> None:
         snap = build.generation_snapshot
         if snap is None or source.stdlib_source or options.stdlib_archive is not None:
             return
         if native_plan.generated_units and options.package_archives:
             return
-        scan = ModularGroupScan(source)
+        scan = prebuilt.scan if prebuilt is not None else ModularGroupScan(source)
         if len(scan.topo_order) >= ProgramInterface.MAX_SNAPSHOT_GROUPS:
             return
         decls_by_group: dict[str, list[Any]] = {grp: [] for grp in scan.topo_order}
@@ -1559,12 +2227,7 @@ class ModularCompiler:
             if grp in decls_by_group:
                 decls_by_group[grp].append(decl)
 
-        groups_with_native_invoc: set[str] = set()
-        for decl in source.native_declarations:
-            origin = getattr(decl, "source_file", None)
-            if isinstance(origin, NativeHeaderSource) and getattr(origin, "invocation", ""):
-                owner = scan.groups.group_of(SourceDependencyGraph.canonical_file(str(origin))) if str(origin) else ""
-                groups_with_native_invoc.add(owner)
+        groups_with_native_invoc = scan.invocation_owners(source)
 
         prev_gen = self._load_latest_generation(store, context, source.root_source_path, input_path)
         prior_rows = {row.group: row for row in prev_gen.group_rows} if prev_gen is not None else {}
@@ -1573,6 +2236,9 @@ class ModularCompiler:
         built_btris: dict[str, bytes] = {}
         built_btrss: dict[str, bytes] = {}
         for grp in scan.topo_order:
+            if prebuilt is not None and grp in prebuilt.records:
+                built_records[grp] = prebuilt.records[grp]
+                continue
             rec, _hdr, btri, btrs = self.build_group_record(
                 grp,
                 scan.source_digests[grp],
@@ -1582,10 +2248,12 @@ class ModularCompiler:
                 source,
                 scan.line_numbers,
                 prepared=prepared_interfaces.get(grp) if prepared_interfaces is not None else None,
+                summary=prebuilt.verified_summaries.get(grp) if prebuilt is not None else None,
             )
             if not rec.needs_foreign_bodies and rec.has_realtime_safe:
                 if "" in groups_with_native_invoc or any(dep in groups_with_native_invoc for dep in scan.reached[grp]):
                     rec.needs_foreign_bodies = True
+            self._record_uses(rec, decls_by_group[grp], _hdr, scan, built_records)
             built_records[grp] = rec
             built_btris[grp] = btri
             built_btrss[grp] = btrs
@@ -1594,11 +2262,11 @@ class ModularCompiler:
         for grp in scan.topo_order:
             rec = built_records[grp]
             prow = prior_rows.get(grp)
-            if prow is None or prow.btri_digest != rec.btri_digest:
+            if grp in built_btris and (prow is None or prow.btri_digest != rec.btri_digest):
                 ProgramInterface.store_binary(
                     store, ModularGroupRecord.BTRI_KIND, "group:" + grp, built_btris[grp], input_path
                 )
-            if prow is None or prow.btrs_digest != rec.btrs_digest:
+            if grp in built_btrss and (prow is None or prow.btrs_digest != rec.btrs_digest):
                 ProgramInterface.store_binary(
                     store, ModularGroupRecord.BTRS_KIND, "group:" + grp, built_btrss[grp], input_path
                 )
@@ -1609,6 +2277,8 @@ class ModularCompiler:
                 if prow is None or prow.analysis_key != akey:
                     store.store_module_unit(akey, ModularGroupRecord.RECORD_KIND, rec.to_text(), input_path)
                 analysis_keys[grp] = akey
+                if prebuilt is not None and not source.qualified_names:
+                    prebuilt.publish(store, rec, akey, input_path)
 
         gen = ModularGenerationRecord()
         gen.context = context
@@ -1678,6 +2348,7 @@ class ModularCompiler:
                 )
             )
         gen.program_exports = list(native_plan.exports)
+        gen.program_module_roots = list(snap.program_module_roots)
         gen.program_native_headers = {k: list(v) for k, v in snap.program_native_headers.items()}
         gen.program_lexical_type_names = self.collect_lexical_type_names(analyzed)
         gen.file_order_digest = scan.file_order_digest
@@ -1715,7 +2386,8 @@ class ModularCompiler:
             input_path,
         )
 
-    def _parse_single_group(self, group: str, source: ResolvedSource, scan: ModularGroupScan, filename: str) -> Program:
+    @staticmethod
+    def _parse_single_group(group: str, source: ResolvedSource, scan: ModularGroupScan, filename: str) -> Program:
         spans = scan.line_spans_by_group.get(group)
         if not spans:
             return Program(declarations=[])
@@ -1804,6 +2476,7 @@ class ModularCompiler:
         analyzed_groups: dict[str, ModularAnalyzedGroup] = {}
         reverted_groups: dict[str, str] = {}
         sig_changed_groups: set[str] = set()
+        projected_changes: dict[str, set[str]] = {}
         btri_cache: dict[str, bytes] = {}
         btrs_cache: dict[str, tuple[CallableSummary, ...]] = {}
         analyzed_count = 0
@@ -1844,10 +2517,17 @@ class ModularCompiler:
 
             prev_rec = prior_group_records.get(grp)
             prev_needs_foreign = prev_rec.needs_foreign_bodies if prev_rec is not None else False
+            # A stable inventory permits a precise lookup once its dependencies
+            # have current records. Structural changes retain the broad batch.
+            broad_change = deferred and any(
+                dep not in projected_changes for dep in sig_changed_groups & scan.reached[grp]
+            )
             akey = (
                 ""
-                if deferred
-                else self.group_analysis_key(context, grp, scan, records, prev_needs_foreign, scan.stdlib_source_digest)
+                if broad_change
+                else self.group_analysis_key(
+                    context, grp, scan, records, prev_needs_foreign, scan.stdlib_source_digest, prev_rec
+                )
             )
             dep_source_changed = False
             if grp in prior_group_rows:
@@ -1864,7 +2544,7 @@ class ModularCompiler:
             if akey:
                 if prow is not None and prow.analysis_key == akey and prev_rec is not None:
                     cached_rec = prev_rec
-                else:
+                elif not deferred:
                     loaded = store.load_module_unit(akey, input_path)
                     if loaded is not None and loaded[0] == ModularGroupRecord.RECORD_KIND:
                         cached_rec = ModularGroupRecord.from_text(loaded[1])
@@ -1897,9 +2577,14 @@ class ModularCompiler:
             # Keep independent edits and groups requiring foreign bodies separate.
             batch = [grp]
             if deferred and len(sig_changed_groups) == 1 and prev_rec is not None and not prev_needs_foreign:
+                changed_entries = projected_changes.get(next(iter(sig_changed_groups)))
                 while cursor < len(work):
                     candidate = prior_group_records.get(work[cursor])
                     if candidate is None or candidate.needs_foreign_bodies:
+                        break
+                    # Only batch known misses. A downstream group may cut off
+                    # once its real caller has published a fresh summary.
+                    if changed_entries is not None and changed_entries.isdisjoint(candidate.used_entries):
                         break
                     batch.append(work[cursor])
                     cursor += 1
@@ -2161,10 +2846,11 @@ class ModularCompiler:
                     prepared=prepared_own[member],
                 )
                 fresh_rec.needs_foreign_bodies = needs_foreign
+                self._record_uses(fresh_rec, declarations, hdr, scan, records)
                 ProgramInterface.store_binary(store, ModularGroupRecord.BTRI_KIND, "group:" + member, btri, input_path)
                 ProgramInterface.store_binary(store, ModularGroupRecord.BTRS_KIND, "group:" + member, btrs, input_path)
                 fresh_key = self.group_analysis_key(
-                    context, member, scan, records, fresh_rec.needs_foreign_bodies, scan.stdlib_source_digest
+                    context, member, scan, records, fresh_rec.needs_foreign_bodies, scan.stdlib_source_digest, fresh_rec
                 )
                 if fresh_key:
                     store.store_module_unit(fresh_key, ModularGroupRecord.RECORD_KIND, fresh_rec.to_text(), input_path)
@@ -2187,6 +2873,27 @@ class ModularCompiler:
                             or prow.header_hash != fresh_rec.header_hash
                         ):
                             sig_changed_groups.add(member)
+                            before = prior_group_records.get(member)
+                            if (
+                                before is not None
+                                and fresh_rec.entry_shape
+                                and before.entry_shape == fresh_rec.entry_shape
+                            ):
+                                changed_entries = {
+                                    name
+                                    for name, old, new in zip(
+                                        fresh_rec.symbol_names, before.entry_hashes, fresh_rec.entry_hashes
+                                    )
+                                    if old != new
+                                }
+                                # A family spread across owners can change overload resolution
+                                # outside this provider's own subprogram.
+                                if any(
+                                    other.group != member and not changed_entries.isdisjoint(other.symbol_names)
+                                    for other in prior_gen.group_records
+                                ):
+                                    return miss
+                                projected_changes[member] = changed_entries
 
         if profile is not None:
             counts = (
@@ -2736,6 +3443,7 @@ class ModularCompiler:
                     realtime_digest=old_row.realtime_digest,
                     instance_refs=tuple(rev_inst_refs),
                     helpers=tuple(rev_rec.helpers),
+                    module_roots=rev_rec.declaration_roots,
                     consulted_sources=tuple(sorted(rev_rec.consulted_sources)),
                     headers=rev_rec.headers,
                     pkg_headers=rev_rec.pkg_headers,
@@ -2756,12 +3464,53 @@ class ModularCompiler:
                 continue
             shards = prior_group_rows[grp].shards
             program_id = id(ag.sub_program)
-            header_index: ModularHeaderIndex | None = None
             if program_id in shared:
                 facts, header_index = shared[program_id]
             else:
                 ag.analyzed.external_lexical_type_names.update(next_lexical_set)
                 facts = ProgramLoweringFacts()
+                # As in a cold build, visiting every callable signature for
+                # error analysis must not register types in the first shard.
+                planner = self._lowerer(
+                    ag.analyzed,
+                    filename,
+                    options,
+                    source_map,
+                    groups=scan.groups,
+                    owned_group="",
+                    program_facts=facts,
+                    modular_headers=True,
+                    native_defines=native_defines,
+                )
+                self._seed_cycles(planner.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
+                try:
+                    planner.prepare_program_facts()
+                except CodegenError:
+                    return None
+                header_index = ModularHeaderIndex(
+                    ag.analyzed,
+                    source,
+                    scan.groups,
+                    facts,
+                    reached_frozen,
+                    native_defines,
+                    freestanding=options.freestanding,
+                    stdlib_archive=None,
+                    program_unit_directives=prior_gen.program_preprocessor,
+                    seeded_native_headers=prior_gen.program_native_headers,
+                )
+                header_index.set_program_header_symbols(prior_prog_syms, has_prog_hdr, prior_prog_structs)
+                shared[program_id] = (facts, header_index)
+            if grp in sig_changed_groups:
+                expected_hdr = ModularHeaderIndex.group_header_name(grp)
+                has_inc = f'#include "{expected_hdr}"' in primary_text
+                should_inc = (grp not in empty_groups) and bool(
+                    primary_tokens & header_index.group_symbols.get(grp, set())
+                )
+                if has_inc != should_inc:
+                    return None
+            if grp in cache_hits:
+                continue
             group_own_hdr = ""
             dep_hdrs: tuple[str, ...] = ()
 
@@ -2785,36 +3534,6 @@ class ModularCompiler:
                     native_defines=native_defines,
                 )
                 self._seed_cycles(unit_lowerer.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
-                if header_index is None:
-                    try:
-                        unit_lowerer.prepare_program_facts()
-                    except CodegenError:
-                        return None
-                    header_index = ModularHeaderIndex(
-                        ag.analyzed,
-                        source,
-                        scan.groups,
-                        facts,
-                        reached_frozen,
-                        native_defines,
-                        freestanding=options.freestanding,
-                        stdlib_archive=None,
-                        program_unit_directives=prior_gen.program_preprocessor,
-                        seeded_native_headers=prior_gen.program_native_headers,
-                    )
-                    header_index.set_program_header_symbols(prior_prog_syms, has_prog_hdr, prior_prog_structs)
-                    shared[program_id] = (facts, header_index)
-                if shard == 0:
-                    if grp in sig_changed_groups:
-                        expected_hdr = ModularHeaderIndex.group_header_name(grp)
-                        has_inc = f'#include "{expected_hdr}"' in primary_text
-                        should_inc = (grp not in empty_groups) and bool(
-                            primary_tokens & header_index.group_symbols.get(grp, set())
-                        )
-                        if has_inc != should_inc:
-                            return None
-                    if grp in cache_hits:
-                        break
                 try:
                     unit = unit_lowerer.lower()
                 except CodegenError:
@@ -2823,7 +3542,6 @@ class ModularCompiler:
                     return None
 
                 if shard == 0:
-                    assert header_index is not None
                     header_mod, header_provided, header_exported, is_empty = header_index.extract_header_ir(unit, grp)
                     header_pure = header_index.header_is_pure(header_mod, is_empty)
                     own_hdr = ModularHeaderIndex.group_header_name(grp) if not is_empty else ""
@@ -3027,7 +3745,9 @@ class ModularCompiler:
                 graph=su.graph,
                 kept_instances=frozenset(),
                 consulted_sources=consulted_groups,
-                declaration_roots=(),
+                declaration_roots=(
+                    () if grp in su.header_index.stdlib_groups else ModuleUnitCompiler.module_roots(unit)
+                ),
                 declaration_digest="",
                 declaration_table=prior_gen.program_declaration_table or su.header_index.prologue_digest(),
                 headers=rec_headers,
@@ -3053,6 +3773,7 @@ class ModularCompiler:
                 realtime_digest=old_row.realtime_digest,
                 instance_refs=tuple(su.new_inst_refs),
                 helpers=helpers,
+                module_roots=urec.declaration_roots,
                 consulted_sources=tuple(sorted(consulted_groups)),
                 headers=rec_headers,
                 pkg_headers=pkg_headers,
@@ -3276,6 +3997,11 @@ class ModularCompiler:
             native_plan = replace(native_plan, generated_units=tuple(restored_gen_units))
         if prior_gen.program_exports:
             native_plan = replace(native_plan, exports=tuple(prior_gen.program_exports))
+        roots = set(prior_gen.program_module_roots)
+        for row in next_unit_rows:
+            if row.kept:
+                roots.update(row.module_roots)
+        native_plan = replace(native_plan, module_roots=tuple(sorted(roots)))
         if out_units and options.units_prefix is not None:
             native_plan = native_plan.with_emitted_units(options.units_prefix, tuple(out_unit_names), tuple(out_units))
 

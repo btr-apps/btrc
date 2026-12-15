@@ -289,6 +289,48 @@ def test_cross_compiler_modular_cache_interchange(
     assert py_inc.c_units == py_clean.c_units
 
 
+def test_entry_hashes_transfer_across_compilers(tmp_path: Path, module_record_driver: Path) -> None:  # noqa: F811
+    """Both directions reuse a transitive importer after a real caller changes."""
+    root = tmp_path.resolve()
+    src = root / "src"
+    _write_dag(src)
+    main = src / "Main.btrc"
+    leaf = src / "Leaf.btrc"
+
+    def write(value: int) -> None:
+        leaf.write_text(f"int leafValue(int n = {value}) {{ return n; }}\n")
+
+    def build(cache: RecordingCache, label: str):
+        options = CompilerOptions(
+            include_stdlib=False, module_units=True, units_prefix=str(root / label), use_cache=True, profile=True
+        )
+        result = Compiler(cache=cache).compile(main.read_text(), str(main), options)
+        assert result.successful, result.failure
+        return result
+
+    records = RecordingCache()
+    write(10)
+    build(records, "cold")
+    write(20)
+    request = root / "edit.json"
+    request.write_text(json.dumps({"prefix": str(root / "edit"), "use_cache": True, "records": records.records}))
+    proc = _driver(module_record_driver, "pipeline", request, str(main))
+    assert proc.returncode == 0, proc.stderr
+    edited = json.loads(proc.stdout)
+    assert (edited["lowered"], edited["reused"]) == (2, 2)
+    fresh = build(RecordingCache(), "clean")
+    assert edited["output"] == fresh.c_source and tuple(edited["units"]) == fresh.c_units
+    assert edited["headers"] == dict(zip(fresh.c_header_names, fresh.c_headers, strict=True))
+
+    write(30)
+    again = build(RecordingCache(edited["records"]), "again")
+    assert again.profile["m2-analyze(modular-analysis=analyzed:2,reused:2,early-cutoff:1)"] > 0
+    assert (len(again.module_units_lowered), len(again.module_units_reused)) == (2, 2)
+    final = build(RecordingCache(), "final")
+    assert again.c_source == final.c_source and again.c_units == final.c_units
+    assert again.c_header_names == final.c_header_names and again.c_headers == final.c_headers
+
+
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_callback_shard_facts_match_clean_after_signature_edit(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
@@ -340,7 +382,7 @@ def test_callback_shard_facts_match_clean_after_signature_edit(
 def test_signature_batch_keeps_per_group_keys_and_visibility(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
 ) -> None:
-    """A provider's two callers and their importer share analysis, but not imports or cache keys."""
+    """All three actual callers share analysis while keeping their own imports and cache keys."""
     src = tmp_path / "src"
     src.mkdir()
     cache = tmp_path / "cache"
@@ -373,8 +415,8 @@ def test_signature_batch_keeps_per_group_keys_and_visibility(
     write("Right", 'import "./Provider.btrc";\nint rightValue() { return scale(4); }')
     write(
         "Main",
-        'import "./Left.btrc";\nimport "./Right.btrc";\nimport "./Side.btrc";\n'
-        "int main() { return leftValue() + rightValue() + sideValue(); }",
+        'import "./Left.btrc";\nimport "./Right.btrc";\nimport "./Side.btrc";\nimport "./Provider.btrc";\n'
+        "int main() { return leftValue() + rightValue() + scale(sideValue()); }",
     )
     cold, _, _ = emit("cold")
     assert cold.returncode == 0, cold.stderr

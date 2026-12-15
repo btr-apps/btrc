@@ -2,6 +2,7 @@ import Library.Core.Text.Strings;
 
 import ./HostedAbi.btrc;
 import ../generated/ast/Node.btrc;
+import ../syntax/Identity.btrc;
 
 /* Partition of stdlib declarations that reachability may prune: compiler-owned
  * BTRC stdlib declarations, stdlib-owned native bindings (including generated
@@ -9,6 +10,7 @@ import ../generated/ast/Node.btrc;
  * whose reached classes emit adapters for all members. */
 class StdlibClassification {
 	public Map<Node, bool> btrcNodes = {};
+	public Map<Node, Vector<string>> prebuilt = {};
 	public Map<Node, bool> nativeNodes = {};
 	public Map<Node, bool> nativeHeaderNodes = {};
 
@@ -238,9 +240,11 @@ class StdlibReachability {
 	class string declarationKey(Node declaration) { return Strings.fromInt((int)declaration.kind) + ":" + declaration.name + ":" + Strings.fromInt(declaration.line) + ":" + Strings.fromInt(declaration.col); }
 
 	/* The compiler-owned stdlib declarations among a program's, classified for lookup. */
-	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null) {
+	class StdlibClassification classify(Vector<Node> declarations, HostedAbiRepository hostedAbi, Map<Node, bool>? stdlibNativeNodes = null, Map<Node, bool>? stdlibNativeHeaders = null, Map<Node, Vector<string>>? prebuilt = null) {
 		StdlibClassification classified = StdlibClassification();
+		if (prebuilt != null) { classified.prebuilt = prebuilt; }
 		for declaration in declarations {
+			if (classified.prebuilt.has(declaration)) { continue; }
 			if (hostedAbi.compilerStdlibNode(declaration)) { classified.btrcNodes.put(declaration, true); }
 		}
 		if (stdlibNativeNodes != null) { classified.nativeNodes = stdlibNativeNodes; }
@@ -267,6 +271,10 @@ class StdlibReachability {
 		while (index < declarations.length) {
 			Node declaration = declarations.get(index);
 			index = index + 1;
+			if (classified.prebuilt.has(declaration)) {
+				if (classified.prebuilt.get(declaration).length > 0) { worklist.push(declaration); }
+				continue;
+			}
 			if (!self.isPrunableDeclaration(declaration)) {
 				worklist.push(declaration);
 				continue;
@@ -307,7 +315,8 @@ class StdlibReachability {
 		while (worklist.length > 0) {
 			Node node = worklist.pop();
 			Vector<string> fresh = [];
-			for name in StdlibReachability.mentionedNameList(node, mentions) {
+			Vector<string> used = classified.prebuilt.has(node) ? classified.prebuilt.get(node) : StdlibReachability.mentionedNameList(node, mentions);
+			for name in used {
 				if (!self.names.has(name)) { self.names.put(name, true); fresh.push(name); }
 			}
 			if (fresh.length == 0) { continue; }
@@ -462,68 +471,9 @@ class StdlibReachability {
 				for iface in node.interfaces() { out.put(iface, true); }
 			}
 			else if (node.kind == NK_INTERFACE_DECL && node.parent != null) { out.put(node.parent, true); }
-			StdlibReachability.pushChildren(node, stack);
+			/* Generic values and contract clauses can reach a declaration too.
+			 * Share the complete structural child inventory with the syntax layer. */
+			AstStructure.children(node, stack);
 		}
-	}
-
-	class void pushChild(Node? child, Vector<Node> stack) { if (child != null) { stack.push(child); } }
-
-	/* Lists are read through their lazy storage: an unwritten list is null. */
-	class void pushChildren(Node node, Vector<Node> stack) {
-		if (node.declarationsStorage != null) { for child in node.declarationsStorage { stack.push(child); } }
-		if (node.membersStorage != null) { for child in node.membersStorage { stack.push(child); } }
-		if (node.methodsStorage != null) { for child in node.methodsStorage { stack.push(child); } }
-		if (node.paramsStorage != null) { for child in node.paramsStorage { stack.push(child); } }
-		if (node.fieldsStorage != null) { for child in node.fieldsStorage { stack.push(child); } }
-		if (node.valuesStorage != null) { for child in node.valuesStorage { stack.push(child); } }
-		if (node.variantsStorage != null) { for child in node.variantsStorage { stack.push(child); } }
-		if (node.genericArgsStorage != null) { for child in node.genericArgsStorage { stack.push(child); } }
-		if (node.parentGenericArgsStorage != null) { for child in node.parentGenericArgsStorage { stack.push(child); } }
-		/* Decorator arguments name declarations too, including the aspect in @skip. */
-		if (node.decoratorsStorage != null) { for child in node.decoratorsStorage { stack.push(child); } }
-		if (node.statementsStorage != null) { for child in node.statementsStorage { stack.push(child); } }
-		if (node.casesStorage != null) { for child in node.casesStorage { stack.push(child); } }
-		if (node.bodyNodeListStorage != null) { for child in node.bodyNodeListStorage { stack.push(child); } }
-		if (node.argsStorage != null) { for child in node.argsStorage { stack.push(child); } }
-		if (node.elementsStorage != null) { for child in node.elementsStorage { stack.push(child); } }
-		if (node.entriesStorage != null) { for child in node.entriesStorage { stack.push(child); } }
-		if (node.partsStorage != null) { for child in node.partsStorage { stack.push(child); } }
-		if (node.capturesStorage != null) { for child in node.capturesStorage { stack.push(child); } }
-		StdlibReachability.pushChild(node.spec, stack);
-		StdlibReachability.pushChild(node.returnType, stack);
-		StdlibReachability.pushChild(node.bodyNode, stack);
-		StdlibReachability.pushChild(node.original, stack);
-		StdlibReachability.pushChild(node.arraySize, stack);
-		StdlibReachability.pushChild(node.type, stack);
-		StdlibReachability.pushChild(node.default_, stack);
-		StdlibReachability.pushChild(node.initializer, stack);
-		StdlibReachability.pushChild(node.getterBody, stack);
-		StdlibReachability.pushChild(node.setterBody, stack);
-		StdlibReachability.pushChild(node.valueNode, stack);
-		StdlibReachability.pushChild(node.condition, stack);
-		StdlibReachability.pushChild(node.thenBlock, stack);
-		StdlibReachability.pushChild(node.elseBlock, stack);
-		StdlibReachability.pushChild(node.iterable, stack);
-		StdlibReachability.pushChild(node.init, stack);
-		StdlibReachability.pushChild(node.update, stack);
-		StdlibReachability.pushChild(node.expr, stack);
-		StdlibReachability.pushChild(node.tryBlock, stack);
-		StdlibReachability.pushChild(node.catchType, stack);
-		StdlibReachability.pushChild(node.catchBlock, stack);
-		StdlibReachability.pushChild(node.finallyBlock, stack);
-		StdlibReachability.pushChild(node.ifStmt, stack);
-		StdlibReachability.pushChild(node.expression, stack);
-		StdlibReachability.pushChild(node.left, stack);
-		StdlibReachability.pushChild(node.right, stack);
-		StdlibReachability.pushChild(node.operand, stack);
-		StdlibReachability.pushChild(node.callee, stack);
-		StdlibReachability.pushChild(node.obj, stack);
-		StdlibReachability.pushChild(node.index, stack);
-		StdlibReachability.pushChild(node.targetType, stack);
-		StdlibReachability.pushChild(node.trueExpr, stack);
-		StdlibReachability.pushChild(node.falseExpr, stack);
-		StdlibReachability.pushChild(node.target, stack);
-		StdlibReachability.pushChild(node.fn, stack);
-		StdlibReachability.pushChild(node.key, stack);
 	}
 }

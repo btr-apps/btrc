@@ -781,6 +781,9 @@ class NativeLinkPlan:
     # The C symbols the program's @export functions define, sorted; a shared
     # library build makes exactly these visible.
     exports: tuple[str, ...] = ()
+    # None leaves the original link policy in place. An empty tuple means the
+    # modular compiler proved no additional public data needs retention.
+    module_roots: tuple[str, ...] | None = None
 
     @property
     def bindings(self) -> tuple[NativeBinding, ...]:
@@ -967,6 +970,8 @@ class NativeLinkPlan:
         if self.emitted_units:
             result["emitted-units"] = list(self.emitted_units)
             result["emitted-unit-digests"] = list(self.emitted_unit_digests)
+            if self.module_roots is not None:
+                result["module-roots"] = list(self.module_roots)
         if self.stdlib_archive:
             result["stdlib-archive"] = self.stdlib_archive
         if self.exports:
@@ -1136,8 +1141,22 @@ class NativeLinkPlan:
             exports = document.get("exports", [])
             if not isinstance(exports, list) or any(not isinstance(name, str) for name in exports):
                 return None
+            roots = None
+            if "module-roots" in document:
+                names = document["module-roots"]
+                if (
+                    not isinstance(names, list)
+                    or not all(isinstance(name, str) and _IDENTIFIER.fullmatch(name) for name in names)
+                    or names != sorted(set(names))
+                ):
+                    return None
+                roots = tuple(names)
             restored = replace(
-                self, generated_units=tuple(units), retained_runtime_helpers=retained, exports=tuple(exports)
+                self,
+                generated_units=tuple(units),
+                retained_runtime_helpers=retained,
+                exports=tuple(exports),
+                module_roots=roots,
             ).with_emitted_units(units_prefix, emitted_units, unit_sources)
             # Canonical equality rejects unknown/duplicate fields, wrong unit
             # count, stale package roots/flags/target, and changed schema/order.
