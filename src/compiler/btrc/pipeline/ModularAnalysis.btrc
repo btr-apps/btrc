@@ -1665,9 +1665,7 @@ class ModularCompiler {
 		GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
 		SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
 
-		/* Pre-load prior records for external visibility symbol/type/preprocessor tables when available. */
-		Map<string, Vector<string>> allExtraSymbols = {};
-		Map<string, Vector<string>> allExtraTypes = {};
+		/* Collect directives and detect qualification conflicts. Visibility is indexed per group below. */
 		Vector<string> allExtraPreprocFiles = [];
 		Vector<string> allExtraPreprocTexts = [];
 		Map<string, string> qualOwnerByName = {};
@@ -1676,16 +1674,6 @@ class ModularCompiler {
 			if (priorGen.groupRecords.length != priorGen.groupRows.length) { return miss; }
 			for prec in priorGen.groupRecords {
 				priorGroupRecords.put(prec.group, prec);
-				for (int i = 0; i < prec.symbolNames.length; i++) {
-					string sn = prec.symbolNames.get(i);
-					if (!allExtraSymbols.has(sn)) { Vector<string> sv = []; allExtraSymbols.put(sn, sv); }
-					allExtraSymbols.get(sn).push(prec.symbolFiles.get(i));
-				}
-				for (int i = 0; i < prec.typeNames.length; i++) {
-					string tn = prec.typeNames.get(i);
-					if (!allExtraTypes.has(tn)) { Vector<string> tv = []; allExtraTypes.put(tn, tv); }
-					allExtraTypes.get(tn).push(prec.typeFiles.get(i));
-				}
 				for (int i = 0; i < prec.preprocFiles.length; i++) {
 					allExtraPreprocFiles.push(prec.preprocFiles.get(i));
 					allExtraPreprocTexts.push(prec.preprocTexts.get(i));
@@ -2306,6 +2294,16 @@ class ModularCompiler {
 		return ModularSolvedEffects(ErrorEffectSolution(nextAtomMap), nextAtoms);
 	}
 
+	/* Report which program-wide fact prevented reuse only when profiling. */
+	private BtrccCompilationResult? scopedMiss(string reason, string group, string detail = "") {
+		if (BtrccPhaseTimer.enabled) {
+			string owner = group.isEmpty() ? "" : "," + PathTools.basename(group);
+			string subject = detail.isEmpty() ? "" : "," + detail;
+			BtrccPhaseTimer.note("m2-fallback=" + reason + owner + subject);
+		}
+		return null;
+	}
+
 	private BtrccCompilationResult? tryScopedLowering(IBtrccArtifactCache store, string context, BtrccResolvedCompilation input, BtrccOptions options, ModularGroupScan scan, ModularGenerationRecord priorGen, Map<string, ModularGenGroupRow> priorGroupRows, Map<string, ModularGroupRecord> priorGroupRecords, Map<string, ModularGroupRecord> records, Map<string, ModularAnalyzedGroup> analyzedGroups, Map<string, string> revertedGroups, StdlibArchivePartition? stdlibArchive, GpuTargetSelection gpuPayloads, int analyzedCount, int reusedCount, int earlyCutoffCount) {
 		FeResolvedSource resolved = input.source;
 		FeResolvedPackages packages = input.packages;
@@ -2333,7 +2331,7 @@ class ModularCompiler {
 			if (urow.stateName == urow.baseGroup) { unitByGroup.put(urow.baseGroup, urow); }
 			if (!analyzedGroups.has(urow.baseGroup) && !revertedGroups.has(urow.baseGroup)) {
 				for consulted in urow.consultedSources {
-					if (analyzedGroups.has(consulted) || revertedGroups.has(consulted)) { return null; }
+					if (analyzedGroups.has(consulted) || revertedGroups.has(consulted)) { return self.scopedMiss("consulted-source", urow.baseGroup, PathTools.basename(consulted)); }
 				}
 			}
 			for iref in urow.instanceRefs {
@@ -2361,22 +2359,22 @@ class ModularCompiler {
 			if (!analyzedGroups.has(grp)) { continue; }
 			if (!priorGroupRows.has(grp) || !priorGroupRecords.has(grp)) { return null; }
 			int shards = priorGroupRows.get(grp).shards;
-			if (shards < 1 || !unitCountByBase.has(grp) || unitCountByBase.get(grp) != shards) { return null; }
+			if (shards < 1 || !unitCountByBase.has(grp) || unitCountByBase.get(grp) != shards) { return self.scopedMiss("shard-count", grp); }
 			for (int s = 0; s < shards; s++) {
 				string sname = s == 0 ? grp : grp + "#shard:" + Strings.fromInt(s);
 				if (!unitByState.has(sname)) { return null; }
 			}
 			ModularAnalyzedGroup ag = analyzedGroups.get(grp);
-			if (ModularCompiler.scopedGroupShards(ag.ownDeclarations) != shards) { return null; }
+			if (ModularCompiler.scopedGroupShards(ag.ownDeclarations) != shards) { return self.scopedMiss("shard-layout", grp); }
 			ModularGroupRecord oldRec = priorGroupRecords.get(grp);
 			ModularGroupRecord newRec = ag.record;
 			bool isSigChanged = newRec.interfaceContentHash != oldRec.interfaceContentHash || newRec.headerHash != oldRec.headerHash;
 			if (isSigChanged) { sigChangedGroups.put(grp, true); }
-			if (newRec.hasMainEntry != oldRec.hasMainEntry || newRec.hasRealtimeSafe != oldRec.hasRealtimeSafe) { return null; }
-			if (oldRec.hasPrunedBodies || newRec.hasPrunedBodies) { return null; }
-			if (Strings.join(newRec.exports, "\t") != Strings.join(oldRec.exports, "\t")) { return null; }
-			if (Strings.join(newRec.preprocTexts, "\n") != Strings.join(oldRec.preprocTexts, "\n")) { return null; }
-			if (!self.sameStrings(newRec.weakTargets, oldRec.weakTargets)) { return null; }
+			if (newRec.hasMainEntry != oldRec.hasMainEntry || newRec.hasRealtimeSafe != oldRec.hasRealtimeSafe) { return self.scopedMiss("entry-or-realtime", grp); }
+			if (oldRec.hasPrunedBodies || newRec.hasPrunedBodies) { return self.scopedMiss("pruned-bodies", grp); }
+			if (Strings.join(newRec.exports, "\t") != Strings.join(oldRec.exports, "\t")) { return self.scopedMiss("exports", grp); }
+			if (Strings.join(newRec.preprocTexts, "\n") != Strings.join(oldRec.preprocTexts, "\n")) { return self.scopedMiss("directives", grp); }
+			if (!self.sameStrings(newRec.weakTargets, oldRec.weakTargets)) { return self.scopedMiss("weak-targets", grp); }
 			Map<string, bool> newTypeSet = {};
 			for tn in newRec.typeNames { newTypeSet.put(tn, true); }
 			for tn in oldRec.typeNames {
@@ -2405,18 +2403,18 @@ class ModularCompiler {
 			}
 			CycleSemantics cyclesG = ag.cycleSemantics;
 			for cname in ag.analyzed.classTable.keys() {
-				if (cyclesG.classNeedsVisitor(cname) != priorVisSet.has(cname)) { return null; }
-				if (cyclesG.runtimeTypeMayCycle(cname) && !priorCycRtSet.has(cname)) { return null; }
+				if (cyclesG.classNeedsVisitor(cname) != priorVisSet.has(cname)) { return self.scopedMiss("visitor", grp, cname); }
+				if (cyclesG.runtimeTypeMayCycle(cname) && !priorCycRtSet.has(cname)) { return self.scopedMiss("runtime-cycle", grp, cname); }
 			}
 			if (isSigChanged) {
 				for decl in ag.ownDeclarations {
 					if (decl.kind == NK_CLASS_DECL && decl.genericParams().length == 0 && !decl.isAspect) {
-						if (cyclesG.runtimeTypeMayCycle(decl.name) != priorCycRtSet.has(decl.name)) { return null; }
+						if (cyclesG.runtimeTypeMayCycle(decl.name) != priorCycRtSet.has(decl.name)) { return self.scopedMiss("signature-cycle", grp, decl.name); }
 					}
 				}
 			}
 			for inst in ag.analyzed.genericInstances {
-				if (cyclesG.genericInstanceNeedsVisitor(inst) != priorVisSet.has(inst.mangled)) { return null; }
+				if (cyclesG.genericInstanceNeedsVisitor(inst) != priorVisSet.has(inst.mangled)) { return self.scopedMiss("generic-visitor", grp, inst.mangled); }
 			}
 			cyclesG.seedExternalCycleFacts(priorCycRtSet);
 		}
@@ -2424,7 +2422,7 @@ class ModularCompiler {
 		/* The instance store checks the exact type digests of specializations
 		 * whose arguments depend on the reanalyzed groups. */
 		for grp in priorGen.typeArgumentGroups {
-			if (sigChangedGroups.has(grp)) { return null; }
+			if (sigChangedGroups.has(grp)) { return self.scopedMiss("generic-argument", grp); }
 		}
 
 		string? primaryText = ModularCompiler.loadTextBlob(store, priorGen.primaryKey, priorGen.primaryDigest);
@@ -2463,7 +2461,7 @@ class ModularCompiler {
 
 		for grp in revertedGroups.keys() {
 			if (!priorGroupRows.has(grp) || !priorGroupRecords.has(grp) || !unitByGroup.has(grp) || !records.has(grp)) { return null; }
-			if (unitCountByBase.get(grp) != 1 || priorGroupRows.get(grp).shards != 1) { return null; }
+			if (unitCountByBase.get(grp) != 1 || priorGroupRows.get(grp).shards != 1) { return self.scopedMiss("reverted-shards", grp); }
 			ModularGroupRecord oldRec = priorGroupRecords.get(grp);
 			ModularGroupRecord newRec = records.get(grp);
 			if (newRec.interfaceContentHash != oldRec.interfaceContentHash || newRec.headerHash != oldRec.headerHash) { return null; }
@@ -2558,7 +2556,7 @@ class ModularCompiler {
 				if (valid) { candidates.put(state, candidate); }
 			}
 			if (candidates.length != shards) {
-				if (revertedGroups.has(grp)) { return null; }
+				if (revertedGroups.has(grp)) { return self.scopedMiss("reverted-cache", grp); }
 				continue;
 			}
 			cacheHits.put(grp, true);
@@ -2642,7 +2640,7 @@ class ModularCompiler {
 							Map<string, bool> gsyms = hi.groupSymbols.get(grp);
 							for tok in primaryTokens.keys() { if (gsyms.has(tok)) { hitsPrimary = true; break; } }
 						}
-						if (hasInc != hitsPrimary) { return null; }
+						if (hasInc != hitsPrimary) { return self.scopedMiss("primary-header", grp); }
 					}
 					groupHeaderIndex = hi;
 					if (cacheHits.has(grp)) { break; }
@@ -2651,7 +2649,7 @@ class ModularCompiler {
 				Map<string, bool> instDefs = unitLowerer.instanceDefinitions();
 				Map<string, bool> consultedFiles = unitLowerer.consultedSources();
 				keep unitLowerer;
-				if (unit.nativeUnits.length > 0) { return null; }
+				if (unit.nativeUnits.length > 0) { return self.scopedMiss("native-unit", grp); }
 				unit.debug = options.debug;
 				unit.batchRuntime = options.batchRuntime;
 
@@ -2670,12 +2668,13 @@ class ModularCompiler {
 					ownHdr = !extracted.isEmpty ? ModularHeaderIndex.groupHeaderName(grp) : "";
 					bool oldHadHdr = oldRow.headers.length > 0;
 					bool oldHdrPure = oldHadHdr ? oldRow.headers.get(0).pure : false;
-					if (!ownHdr.isEmpty() != oldHadHdr || headerPure != oldHdrPure) { return null; }
+					if (!ownHdr.isEmpty() != oldHadHdr) { return self.scopedMiss("header-presence", grp); }
+					if (headerPure != oldHdrPure) { return self.scopedMiss("header-purity", grp); }
 					groupOwnHdr = ownHdr;
 					depHdrs = hi.resolveDepHeaders(grp, emptyGroups);
 					extHdr = extracted;
 				} else {
-					if (oldRow.headers.length > 0) { return null; }
+					if (oldRow.headers.length > 0) { return self.scopedMiss("extra-header", stateName); }
 				}
 				ModularHeaderIndex? activeHi = groupHeaderIndex;
 				if (activeHi == null) { return null; }
@@ -2700,7 +2699,8 @@ class ModularCompiler {
 
 				Vector<string> rtRoots = [];
 				for fn in unit.functions { if (fn.isRealtime) { rtRoots.push(fn.name); } }
-				if (rtRoots.length > 0 || oldRow.realtimeDigest != ModuleUnitCompiler.realtimeDigest(rtRoots, emptyProofs)) { return null; }
+				if (rtRoots.length > 0) { return self.scopedMiss("realtime-root", stateName, rtRoots.get(0)); }
+				if (oldRow.realtimeDigest != ModuleUnitCompiler.realtimeDigest(rtRoots, emptyProofs)) { return self.scopedMiss("realtime-proof", stateName); }
 
 				ModuleUnitGraph graph = ModuleUnitGraph.fromUnit(unit, instDefs);
 				Vector<string> newInstRefs = ModuleUnitCompiler.externalInstanceRefs(graph, priorKeptInstSet);
@@ -2713,10 +2713,10 @@ class ModularCompiler {
 
 		/* Phase 1.5: incremental Horn-clause verification and update of global error effects. */
 		ModularSolvedEffects? solvedEffects = ModularCompiler.solveIncrementalEffects(store, priorGen, stagedUnits);
-		if (solvedEffects == null) { return null; }
+		if (solvedEffects == null) { return self.scopedMiss("error-effects", ""); }
 		ErrorEffectSolution nextGlobalEffects = solvedEffects.solution;
 		for atom in cachedReads.keys() {
-			if (nextGlobalEffects.holds(atom) != cachedReads.get(atom)) { return null; }
+			if (nextGlobalEffects.holds(atom) != cachedReads.get(atom)) { return self.scopedMiss("cached-effect", "", atom); }
 		}
 		Vector<string> nextProgramErrorAtoms = solvedEffects.atoms;
 
@@ -2737,7 +2737,7 @@ class ModularCompiler {
 			Vector<string> hosted = optimizer.unavailableHostedReferences(unit, self.hostedAbi.platformUnavailableNames(packages.linkPlan.target.label()));
 			Map<string, string> dropped = optimizer.droppedInvalidExports();
 			keep optimizer;
-			if (hosted.length > 0 || dropped.length > 0) { return null; }
+			if (hosted.length > 0 || dropped.length > 0) { return self.scopedMiss("hosted-or-export", grp); }
 
 			int funcsBefore = unit.functions.length;
 			if (stdlibArchive != null) { stdlibArchive.partition(unit); }
@@ -2762,7 +2762,7 @@ class ModularCompiler {
 			if (unit.gpuDescriptors.length > 0) { kept = true; }
 			for pdecl in unit.preprocessorDecls { if (pdecl.kind == IR_PREPROCESSOR_INCLUDE && pdecl.header.endsWith(".c")) { kept = true; } }
 			exports.sort();
-			if (definesEntry != oldRow.definesEntry) { return null; }
+			if (definesEntry != oldRow.definesEntry) { return self.scopedMiss("entry", grp); }
 
 			CycleReturnBoundaryLowerer boundaries = CycleReturnBoundaryLowerer();
 			bool releasesCyclable = boundaries.releasesCyclableValues(unit);
@@ -2774,7 +2774,7 @@ class ModularCompiler {
 			for cfile in su.consultedFiles.keys() {
 				string cg = scan.groupOfFile.has(cfile) ? scan.groupOfFile.get(cfile) : "";
 				if (!cg.isEmpty() && cg != grp) {
-					if (!scan.reached.get(grp).has(cg)) { return null; }
+					if (!scan.reached.get(grp).has(cg)) { return self.scopedMiss("unknown-consulted-source", grp); }
 					consultedGroups.put(cg, scan.sourceDigests.get(cg));
 				}
 			}
@@ -2799,7 +2799,7 @@ class ModularCompiler {
 			bool usesProgramHeader = false;
 			Vector<string> pkgHeaders = [];
 			if (kept) {
-				if (!oldRow.kept && priorGen.packageHeaders.length > 0) { return null; }
+				if (!oldRow.kept && priorGen.packageHeaders.length > 0) { return self.scopedMiss("package-headers", grp); }
 				for p in oldRow.pkgHeaders { pkgHeaders.push(p); }
 				if (options.debug) { unit.debugCfile = FeNativeLinkPlan.outputPrefix(options.unitsPrefix) + "." + su.errorGroup + ".c"; }
 				/* Restore whole-program user directive ordering so emitted prologues match clean builds byte-for-byte. */
@@ -2883,18 +2883,18 @@ class ModularCompiler {
 		for h in helperDeltas.keys() {
 			int oldCnt = priorGen.programHelperCounts.has(h) ? priorGen.programHelperCounts.get(h) : 0;
 			int newCnt = oldCnt + helperDeltas.get(h);
-			if ((oldCnt > 0) != (newCnt > 0)) { return null; }
+			if ((oldCnt > 0) != (newCnt > 0)) { return self.scopedMiss("runtime-helper", "", h); }
 		}
 		for iref in instanceRefDeltas.keys() {
 			int oldCnt = instanceRefCounts.has(iref) ? instanceRefCounts.get(iref) : 0;
 			int newCnt = oldCnt + instanceRefDeltas.get(iref);
-			if ((oldCnt > 0) != (newCnt > 0)) { return null; }
+			if ((oldCnt > 0) != (newCnt > 0)) { return self.scopedMiss("instance-reference", "", iref); }
 		}
 
 		/* Ensure program-wide releasesCyclable flag did not flip. */
 		int nextReleasesCount = priorGen.releasesCyclableCount + releasesDelta;
 		bool nextProgramReleases = nextReleasesCount > 0;
-		if (nextProgramReleases != priorGen.programReleasesCyclable) { return null; }
+		if (nextProgramReleases != priorGen.programReleasesCyclable) { return self.scopedMiss("cycle-releases", ""); }
 
 		/* Load cached runtime, headers, and any generated ObjC/C++ units, verifying SHA-256 digests. */
 		string runtimeText = "";
