@@ -90,6 +90,10 @@ _C_TYPE_WORDS = frozenset(
 )
 
 
+class PrebuiltMiss(Exception):
+    """A required stdlib unit is missing after its source bodies were elided."""
+
+
 class CachedModuleArtifacts(Protocol):
     """Value-only view of one verified module artifact bundle."""
 
@@ -222,6 +226,7 @@ class ModuleUnitRecord:
     consulted_sources: Mapping[str, str] = field(default_factory=dict)
     graph: ModuleUnitGraph = field(default_factory=ModuleUnitGraph)
     kept_instances: frozenset[str] = frozenset()
+    # Public data defined by this application unit, retained at the final link.
     declaration_roots: tuple[str, ...] = ()
     declaration_digest: str = ""
     # The digest of the whole shared-declaration table the record was made
@@ -479,6 +484,7 @@ class ModularGenUnitRow:
     headers: tuple[tuple[str, str, str, bool], ...] = ()
     pkg_headers: tuple[str, ...] = ()
     uses_program_header: bool = False
+    module_roots: tuple[str, ...] = ()
 
 
 @dataclass
@@ -515,6 +521,7 @@ class ModularUnitSnapshot:
     package_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     group_packages: dict[str, str] = field(default_factory=dict)
     header_texts: dict[str, str] = field(default_factory=dict)
+    program_module_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -533,6 +540,7 @@ class ModuleUnitBuild:
     generation_snapshot: ModularUnitSnapshot | None = None
     header_names: tuple[str, ...] = ()
     headers: tuple[str, ...] = ()
+    module_roots: tuple[str, ...] = ()
 
 
 @dataclass
@@ -3144,6 +3152,19 @@ class ModuleUnitCompiler:
         return HOSTED_ABI.platform_unavailable_names(self._target)
 
     @staticmethod
+    def module_roots(unit: IRModule) -> tuple[str, ...]:
+        """Keep externally visible app storage. Compiler-owned tables follow live references."""
+        return tuple(
+            sorted(
+                {
+                    data.name
+                    for data in unit.global_decls
+                    if not data.is_static and not data.is_extern and not data.name.startswith("__btrc_")
+                }
+            )
+        )
+
+    @staticmethod
     def unit_name(group: str) -> str:
         """A stable output name for a group's unit: its file stem and path hash."""
         stem = group.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].removesuffix(".btrc")
@@ -3203,6 +3224,7 @@ class ModuleUnitCompiler:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
         cls._append_key_field(digest, "m4-headers-v5")
+        cls._append_key_field(digest, "m5-module-roots-v1")
         return digest.hexdigest()
 
     @classmethod
@@ -3938,6 +3960,7 @@ class ModuleUnitCompiler:
         input_path: str | None = None,
         profile: dict[str, float] | None = None,
         timed: Callable[[dict[str, float] | None, str, float], None] | None = None,
+        prebuilt_groups: frozenset[str] = frozenset(),
     ) -> ModuleUnitBuild:
         if not interface_digest:
             raise CodegenError("module units require a pre-analysis interface snapshot")
@@ -4092,6 +4115,8 @@ class ModuleUnitCompiler:
                 active = self._active_states(states)
                 to_lower = [state for state in active if state.record is None and not state.stale]
                 if to_lower:
+                    if prebuilt_groups and any(state.base_group in prebuilt_groups for state in to_lower):
+                        raise PrebuiltMiss
                     self._lower_groups(self._pool(local, lowering, header_index, options, len(to_lower)), to_lower)
                     lowered.update(state.name for state in to_lower)
                 stale = [state for state in active if state.stale]
@@ -4292,7 +4317,7 @@ class ModuleUnitCompiler:
                     realtime_roots=state.realtime_roots,
                     graph=state.graph,
                     kept_instances=state.kept_instances,
-                    declaration_roots=(),
+                    declaration_roots=reply["module_roots"],
                     declaration_digest="",
                     declaration_table=prologue_digest,
                     realtime_proofs={name: tuple(sorted(callees)) for name, callees in state.realtime_proofs.items()},
@@ -4452,6 +4477,11 @@ class ModuleUnitCompiler:
         sorted_header_names = tuple(sorted(header_texts))
         sorted_headers = tuple(header_texts[h] for h in sorted_header_names)
         timed(profile, "emit", start)
+        program_module_roots = self.module_roots(program_unit)
+        module_roots = set(program_module_roots)
+        for state in states:
+            if state.record is not None and state.record.kept:
+                module_roots.update(state.record.declaration_roots)
         generation_snapshot = None
         if not isinstance(store, DisabledModuleUnitStore) and not hosted:
             all_kept_inst = frozenset(
@@ -4507,6 +4537,7 @@ class ModuleUnitCompiler:
                         headers=rec.headers,
                         pkg_headers=rec.pkg_headers,
                         uses_program_header=rec.uses_program_header,
+                        module_roots=rec.declaration_roots,
                     )
                 )
                 if rec.kept and not row_key:
@@ -4537,6 +4568,7 @@ class ModuleUnitCompiler:
                 program_declaration_table=prologue_digest,
                 runtime_header_text=runtime_header_text,
                 program_header_text=program_header_text,
+                program_module_roots=program_module_roots,
                 program_header_symbols=tuple(sorted(prog_hdr_syms)),
                 program_header_structs=tuple(sorted(prog_hdr_structs)),
                 package_headers=package_headers_snapshot,
@@ -4556,6 +4588,7 @@ class ModuleUnitCompiler:
             generation_snapshot=generation_snapshot,
             header_names=sorted_header_names,
             headers=sorted_headers,
+            module_roots=tuple(sorted(module_roots)),
         )
 
     @staticmethod
@@ -5130,7 +5163,9 @@ class ModuleUnitCompiler:
             consulted_sources=all_consulted,
             graph=merged_graph,
             kept_instances=frozenset(all_kept_instances),
-            declaration_roots=(),
+            declaration_roots=tuple(
+                sorted({root for fragment in kept_frags for root in fragment.record.declaration_roots})
+            ),
             declaration_digest="",
             declaration_table=prologue_digest,
             headers=tuple(all_headers),
@@ -5712,6 +5747,9 @@ class ModuleUnitWorker:
         consulted = {groups.group_of(source) for source in sources if isinstance(source, str) and source}
         return {
             "kept": kept,
+            "module_roots": self._compiler.module_roots(unit)
+            if kept and request.get("base", group) not in self._header_index.stdlib_groups
+            else (),
             "effect_reads": error_solution.reads,
             "text": text,
             "exports": tuple(sorted(function.name for function in unit.function_defs if not function.is_static)),
