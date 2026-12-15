@@ -1166,8 +1166,14 @@ class UISelectBinding implements IReactiveObserver, ISelectionControlEventHandle
 	}
 }
 
+/// Checked state shared by the button and its menu representation.
+interface IUIActionState {
+	/// Returns the current value, including changes from other controls.
+	bool isChecked();
+}
+
 /// Two-way toggle binding between an `IButton` and a `StateCell<bool>`.
-class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable {
+class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable, IUIActionState {
 	private IButton? _button;
 	private StateCell<bool>? _cell;
 	private string _label;
@@ -1190,6 +1196,9 @@ class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable
 			self._subscriptionId = cell.subscribe(self);
 		}
 	}
+
+	/// Current checked state for another native presentation of this toggle.
+	public bool isChecked() { return self._value; }
 
 	/// Formats the rendered button title for boolean `state`.
 	public string formattedTitle(bool state) {

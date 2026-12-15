@@ -1348,6 +1348,66 @@ int main() {
 
 @pytest.mark.macos_gui
 @pytest.mark.linux_gui
+def test_flow_bar_overflow_reuses_mounted_actions(tmp_path: Path) -> None:
+    """Replay native menu choices against the same mounted controls across width changes."""
+    if sys.platform not in {"darwin", "linux"}:
+        pytest.skip("runs on AppKit and Linux")
+
+    program = """
+import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Native;
+import Library.UI.Native.Menu;
+import Library.UI.Native.ViewportMetrics;
+
+int main() {
+	@state bool fast = false;
+	@state int clicks = 0;
+	@state int toggles = 0;
+	var bar = UI.flowBar()
+		.item(UIFlowBarItem("menu", "button", "Menu", 1, 88.0, true, UI.button("Menu")))
+		.item(UIFlowBarItem("fast", "toggle", "Fast", 3, 100.0, true, UI.toggle("Fast", fast, false, () => { toggles = toggles + 1; }).id("fast")))
+		.item(UIFlowBarItem("settings", "button", "Settings", 3, 100.0, true, UI.button("Settings", () => { clicks = clicks + 1; }).id("settings")));
+	var mounted = UI.mount(UI.window("Overflow", 640.0, 180.0).body(bar), false);
+	var narrow = ViewportMetrics(184.0, 180.0, 2.0, INPUT_MODALITY_POINTER);
+	var wide = ViewportMetrics(640.0, 180.0, 2.0, INPUT_MODALITY_POINTER);
+	mounted.applyViewport(narrow);
+	int controls = mounted.nativeControlCount();
+	IContainer? root = (IContainer?)mounted.rootView();
+	IButton? toggle = (IButton?)mounted.viewById("fast");
+	IButton? settings = (IButton?)mounted.viewById("settings");
+	if (root == null || toggle == null || settings == null) { return 1; }
+	IButton? more = (IButton?)root.childAt(root.childCount() - 1);
+	if (more == null || !more.isVisible() || more.accessibilityLabel() != "More actions" || toggle.isVisible() || settings.isVisible()) { return 2; }
+	if (bar.replayOverflow(MenuRecording().choose(2).choose(3)) != 1 || !fast || toggles != 1 || clicks != 0 || toggle.title() != "Fast: On") { return 3; }
+	settings.setEnabled(false);
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 0) { return 4; }
+	settings.setEnabled(true);
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 1 || clicks != 1) { return 5; }
+	mounted.applyViewport(wide);
+	if (more.isVisible() || !toggle.isVisible() || !settings.isVisible() || toggle.title() != "Fast: On") { return 6; }
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 1) { return 7; }
+	mounted.applyViewport(narrow);
+	fast = false;
+	if (bar.replayOverflow(MenuRecording().dismiss().choose(2)) != 0 || fast || toggles != 1) { return 8; }
+	if (bar.replayOverflow(MenuRecording().choose(2)) != 1 || !fast || toggles != 2 || toggle.title() != "Fast: On") { return 9; }
+	if (mounted.mountCount() != 1 || mounted.nativeControlCount() != controls) { return 10; }
+	mounted.close();
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 1) { return 11; }
+	print("FLOW_BAR_OVERFLOW_OK");
+	return 0;
+}
+"""
+    exe = _compile_and_link_host(program, tmp_path, "FlowBarOverflow")
+    env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
+    proc = subprocess.run([str(exe)], cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"FlowBarOverflow failed ({proc.returncode}): {proc.stdout} {proc.stderr}"
+    assert proc.stdout.strip() == "FLOW_BAR_OVERFLOW_OK"
+
+
+@pytest.mark.macos_gui
+@pytest.mark.linux_gui
 def test_stage_hud_overlay_drawer_inspector_form_bounds_and_controls(tmp_path: Path):
     """Regression (#361): UIInspectorForm inside stage_hud overlay_drawer stays inside drawer width, mounts native ISwitch toggles and buttons, and renders visible button text and switch pixels on GTK4/AppKit."""
     if sys.platform not in {"darwin", "linux"}:

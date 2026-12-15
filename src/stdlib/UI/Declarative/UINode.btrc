@@ -20,6 +20,19 @@ interface IUINode {
 	IView mount(UIMountContext context);
 }
 
+/// A container can route the same mounted action through native overflow.
+/// It does not subscribe to the button or mount the node a second time.
+interface IUIActionSink {
+	/// Receives the mounted control and the same receiver as its native click.
+	void bindAction(IButton button, IButtonAction action);
+}
+
+/// A button or toggle that can also be represented by a menu item.
+interface IUIActionNode extends IUINode {
+	/// Mounts the node once, sharing its action with the optional container.
+	IView mountAction(UIMountContext context, IUIActionSink? sink);
+}
+
 /// Builds a declarative item subtree for one entry in a `UI.forEach` list.
 interface IUIStringItemBuilder {
 	/// Produces the declarative node for `item` at `index`.
@@ -247,7 +260,7 @@ class UILabel implements IUINode {
 /// var button = UI.button("Save").primary();
 /// if (button.buttonTitle() != "Save" || button.buttonRole() != BUTTON_ROLE_PRIMARY) { return 1; }
 /// ```
-class UIButton implements IUINode {
+class UIButton implements IUIActionNode {
 	private string _title;
 	private IStringProvider? _titleFn = null;
 	private IUIAction? _onClick;
@@ -356,7 +369,10 @@ class UIButton implements IUINode {
 	public ButtonRole buttonRole() { return self._role; }
 
 	/// Mounts one native `IButton` and connects its scoped action callback.
-	public IView mount(UIMountContext context) {
+	public IView mount(UIMountContext context) { return self.mountAction(context, null); }
+
+	/// Shares the live action receiver without making another subscription.
+	public IView mountAction(UIMountContext context, IUIActionSink? sink) {
 		IButton button = GUI.createButton(self._title);
 		context.stats().recordNativeControl();
 		IStringProvider? titleProvider = self._titleFn;
@@ -387,7 +403,9 @@ class UIButton implements IUINode {
 		}
 		IUIAction? action = self._onClick;
 		if (action != null) {
-			button.onAction(UIButtonActionAdapter(action), context.scope());
+			var receiver = UIButtonActionAdapter(action);
+			button.onAction(receiver, context.scope());
+			if (sink != null) { sink.bindAction(button, receiver); }
 		}
 		context.registry().registerButton(button);
 		return self._style.apply(button, context);
@@ -1691,7 +1709,7 @@ class UIGPUCanvas implements IUINode {
 }
 
 /// Declarative boolean toggle control backed by a native `IButton` and optional `StateCell<bool>`.
-class UIToggle implements IUINode {
+class UIToggle implements IUIActionNode {
 	private string _label;
 	private StateCell<bool>? _valueCell;
 	private bool _initialValue;
@@ -1724,7 +1742,10 @@ class UIToggle implements IUINode {
 	public UIToggle id(string value) { self._style.setId(value); return self; }
 
 	/// Mounts one native `IButton` with two-way `UIToggleBinding` synchronization.
-	public IView mount(UIMountContext context) {
+	public IView mount(UIMountContext context) { return self.mountAction(context, null); }
+
+	/// Shares the live action receiver without making another subscription.
+	public IView mountAction(UIMountContext context, IUIActionSink? sink) {
 		StateCell<bool>? cell = self._valueCell;
 		bool start = cell != null ? cell.peek() : self._initialValue;
 		string suffix = start ? "On" : "Off";
@@ -1733,6 +1754,7 @@ class UIToggle implements IUINode {
 		context.stats().recordNativeControl();
 		var binding = UIToggleBinding(button, self._label, cell, self._initialValue, self._onToggle, context.stats());
 		button.onAction(binding, context.scope());
+		if (sink != null) { sink.bindAction(button, binding); }
 		context.track(binding);
 		IBoolProvider? enabledProvider = self._enabledFn;
 		if (enabledProvider != null) {
