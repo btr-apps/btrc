@@ -42942,6 +42942,151 @@ name = "start"
 doc = "First timeline frame occupied by this stem."
 
 [[members]]
+type = "StreamingVocalTuner"
+name = "close"
+doc = "Releases the underlying FFT and arena resources; call only after realtime processing stops."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "latencySamples"
+doc = "Fixed causal plugin delay compensation (PDC) latency in samples."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "params"
+doc = "Returns the current parameter snapshot."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "processMono"
+doc = "Processes `frameCount` mono samples with zero allocations."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "processMonoArray"
+doc = "Convenience managed helper processing `Array<float>` mono buffers in fixed chunks."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "processMonoSpan"
+doc = "Processes mono audio through borrowed `Span` buffers with zero allocations."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "processStereo"
+doc = "Processes `frameCount` planar stereo samples with zero allocations."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "processStereoArrays"
+doc = "Convenience managed helper processing planar stereo `Array<float>` buffers."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "reset"
+doc = "Resets internal audio rings and pitch-tracking state with zero allocations."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "sampleRate"
+doc = "Configured sample rate in Hz."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "setExternalTargetMidi"
+doc = "Configures external melody-guide mode targeting `targetMidi`."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "setFixedShift"
+doc = "Configures fixed-semitone pitch shifting with optional formant shift."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "setKeyScale"
+doc = "Configures scale-quantization mode using a root pitch class and scale preset."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "setParams"
+doc = "Updates all tuning parameters atomically (clamped to valid ranges)."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "setScaleMask"
+doc = "Configures scale-quantization mode using an explicit 12-bit pitch-class mask."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "telemetry"
+doc = "Returns the most recent live pitch-tracking telemetry snapshot."
+
+[[members]]
+type = "StreamingVocalTuner"
+name = "view"
+doc = "Returns the plain-data handle for `@realtime` audio callbacks."
+
+[[members]]
+type = "StreamingVocalTunerScales"
+name = "maskFor"
+doc = "Returns the 12-bit scale mask rotated to `keyPitchClass` (`0 = C .. 11 = B`)."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "bypassParams"
+doc = "Returns delay-matched dry bypass parameters."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "chromaticParams"
+doc = "Returns default chromatic vocal-tuning parameters (`15 ms` retune, natural formant preservation)."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "fixedShiftParams"
+doc = "Returns fixed-semitone pitch-shift parameters with full formant preservation."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "latencySamples"
+doc = "Returns the fixed causal PDC latency in samples."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "processMono"
+doc = "Processes `frameCount` mono samples with bit-exact block-size invariance."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "processMonoSpan"
+doc = "Processes mono audio through borrowed `Span` buffers in a realtime callback."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "processStereo"
+doc = "Processes `frameCount` planar stereo samples with phase-coherent pitch tracking."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "reset"
+doc = "Resets all ring buffers, filters, and pitch tracking state without allocating."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "scaleParams"
+doc = "Returns key/scale-quantized tuning parameters."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "setParams"
+doc = "Updates tuning parameters immediately on the realtime thread."
+
+[[members]]
+type = "StreamingVocalTuners"
+name = "telemetry"
+doc = "Returns the most recent telemetry snapshot."
+
+[[members]]
 type = "StringBuilder"
 name = "append"
 doc = "Appends the bytes of a string, up to its first NUL."

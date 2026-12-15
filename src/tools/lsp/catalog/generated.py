@@ -1303,6 +1303,22 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("pitchShift", "SignalGraphNode", "method", (("string", "id"), ("DspPitchShiftParams", "params"), ("int", "latencySamples"),), "TD-PSOLA pitch/formant shift node."),
         BuiltinMemberSpec("custom", "SignalGraphNode", "method", (("string", "id"), ("ISignalNodeProcessor", "processor"), ("int", "latencySamples"),), "Custom processor node."),
     )),
+    ("StreamingVocalTunerScales", (
+        BuiltinMemberSpec("maskFor", "int", "method", (("int", "keyPitchClass"), ("StreamingVocalScalePreset", "preset"),), "Returns the 12-bit scale mask rotated to `keyPitchClass` (`0 = C .. 11 = B`)."),
+    )),
+    ("StreamingVocalTuners", (
+        BuiltinMemberSpec("chromaticParams", "struct StreamingVocalTunerParams", "method", (("float", "retuneSpeedMs"),), "Returns default chromatic vocal-tuning parameters (`15 ms` retune, natural formant preservation)."),
+        BuiltinMemberSpec("scaleParams", "struct StreamingVocalTunerParams", "method", (("int", "keyPitchClass"), ("StreamingVocalScalePreset", "preset"), ("float", "retuneSpeedMs"), ("float", "humanize"),), "Returns key/scale-quantized tuning parameters."),
+        BuiltinMemberSpec("fixedShiftParams", "struct StreamingVocalTunerParams", "method", (("float", "shiftSemitones"), ("float", "formantShiftSemitones"),), "Returns fixed-semitone pitch-shift parameters with full formant preservation."),
+        BuiltinMemberSpec("bypassParams", "struct StreamingVocalTunerParams", "method", (), "Returns delay-matched dry bypass parameters."),
+        BuiltinMemberSpec("reset", "void", "method", (("struct StreamingVocalTunerView", "view"),), "Resets all ring buffers, filters, and pitch tracking state without allocating."),
+        BuiltinMemberSpec("setParams", "void", "method", (("struct StreamingVocalTunerView", "view"), ("struct StreamingVocalTunerParams", "params"),), "Updates tuning parameters immediately on the realtime thread."),
+        BuiltinMemberSpec("telemetry", "struct StreamingVocalTunerTelemetry", "method", (("struct StreamingVocalTunerView", "view"),), "Returns the most recent telemetry snapshot."),
+        BuiltinMemberSpec("latencySamples", "int", "method", (("struct StreamingVocalTunerView", "view"),), "Returns the fixed causal PDC latency in samples."),
+        BuiltinMemberSpec("processMono", "void", "method", (("struct StreamingVocalTunerView", "view"), ("float*", "input"), ("float*", "output"), ("int", "frameCount"),), "Processes `frameCount` mono samples with bit-exact block-size invariance."),
+        BuiltinMemberSpec("processStereo", "void", "method", (("struct StreamingVocalTunerView", "view"), ("float*", "inL"), ("float*", "inR"), ("float*", "outL"), ("float*", "outR"), ("int", "frameCount"),), "Processes `frameCount` planar stereo samples with phase-coherent pitch tracking."),
+        BuiltinMemberSpec("processMonoSpan", "int", "method", (("struct StreamingVocalTunerView", "view"), ("Span<float>", "input"), ("Span<float>", "output"),), "Processes mono audio through borrowed `Span` buffers in a realtime callback."),
+    )),
     ("TimeStretchers", (
         BuiltinMemberSpec("inputFramesNeeded", "int", "method", (("struct TimeStretcherView", "stretcher"), ("int", "outputFrames"), ("double", "speed"),), "`TimeStretcher.inputFramesNeeded` through a view."),
         BuiltinMemberSpec("process", "int", "method", (("struct TimeStretcherView", "stretcher"), ("float*", "input"), ("int", "inputFrames"), ("float*", "output"), ("int", "outputFrames"), ("double", "speed"),), "`TimeStretcher.process` through a view."),

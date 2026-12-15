@@ -1,4 +1,4 @@
-btrc-symbols 1 9c09a2e2-8456476-523
+btrc-symbols 1 275dad4a-8538903-524
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -2892,6 +2892,22 @@ STANDARD_EDIT_SELECT_ALL	UI/Native/Menu.btrc
 STOP_REQUEST_ALREADY_SENT	System/Process/ChildProcess.btrc
 STOP_REQUEST_INTERRUPT	System/Process/ChildProcess.btrc
 STOP_REQUEST_TERMINATE	System/Process/ChildProcess.btrc
+SVT_MODE_BYPASS	Media/DSP/StreamingVocalTuner.btrc
+SVT_MODE_EXTERNAL_TARGET	Media/DSP/StreamingVocalTuner.btrc
+SVT_MODE_FIXED_SHIFT	Media/DSP/StreamingVocalTuner.btrc
+SVT_MODE_SCALE	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_BLUES	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_CHROMATIC	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_DORIAN	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_HARMONIC_MINOR	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_LYDIAN	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_MAJOR	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_MAJOR_PENTATONIC	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_MELODIC_MINOR	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_MINOR_PENTATONIC	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_MIXOLYDIAN	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_NATURAL_MINOR	Media/DSP/StreamingVocalTuner.btrc
+SVT_SCALE_PHRYGIAN	Media/DSP/StreamingVocalTuner.btrc
 SWIPE_DOWN	UI/Native/TouchGestures.btrc
 SWIPE_LEFT	UI/Native/TouchGestures.btrc
 SWIPE_RIGHT	UI/Native/TouchGestures.btrc
@@ -3086,6 +3102,15 @@ StreamingSamplePosition	Media/Transport/StreamingCache.btrc
 StreamingSource	Media/Transport/StreamingCache.btrc
 StreamingStem	Media/Transport/StreamingClip.btrc
 StreamingStemView	Media/Transport/StreamingClip.btrc
+StreamingVocalScalePreset	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTuner	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTunerMode	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTunerParams	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTunerScales	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTunerState	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTunerTelemetry	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTunerView	Media/DSP/StreamingVocalTuner.btrc
+StreamingVocalTuners	Media/DSP/StreamingVocalTuner.btrc
 StringBuilder	Core/Text/StringBuilder.btrc
 Strings	Core/Text/Strings.btrc
 Surface	UI/Fonts/Raster.btrc
