@@ -3225,6 +3225,7 @@ class ModuleUnitCompiler:
             cls._append_key_field(digest, stdlib_archive_digest)
         cls._append_key_field(digest, "m4-headers-v5")
         cls._append_key_field(digest, "m5-module-roots-v1")
+        cls._append_key_field(digest, "m5-stdlib-groups-v2")
         return digest.hexdigest()
 
     @classmethod
