@@ -607,7 +607,20 @@ class BackgroundProcess {
 	/// whether OS parent-death cleanup (`PR_SET_PDEATHSIG` on Linux, `kqueue`
 	/// `EVFILT_PROC` on macOS, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on Windows)
 	/// terminates the child if the parent crashes or receives `SIGKILL`
+	/// @param stdoutPath private regular file for stdout with STREAM, or empty
+	/// @param stderrPath separate private regular file for stderr with STREAM, or empty
+	/// @param stdinPath regular file to open instead of inheriting stdin, or empty
+	/// @param stdinOffset byte position in that file, from zero through its size
+	///
+	/// Paths resolve in the caller's directory before changing to cwd. The
+	/// final component cannot be a symbolic link. An output must belong
+	/// to the caller and have one link. Outputs are truncated only after
+	/// checking that all redirected files are distinct.
 	/// @returns the handle
+	/// @throws "Invalid background process redirection" for conflicting
+	/// modes or an offset without an input file
+	/// @throws "Cannot redirect background process streams" when a file
+	/// cannot be opened, validated, positioned or truncated
 	/// @throws "executable cannot be empty" for a null or empty `executable`
 	/// @throws "BackgroundProcess output must be STREAM, SUPPRESS, or COMBINE"
 	/// for a mode it does not take
@@ -618,7 +631,7 @@ class BackgroundProcess {
 	/// background process stdin" when the system runs out of a resource
 	/// @throws the messages of `ChildProcess.validateArguments` and
 	/// `ChildProcess.validateEnvironment` for a bad entry
-	class BackgroundProcess start(string executable, Vector<string> arguments = [], Vector<string> environment = [], Vector<string> unsetEnvironment = [], string cwd = "", CommandOutput stdout = COMMAND_OUTPUT_STREAM, CommandOutput stderr = COMMAND_OUTPUT_STREAM, ChildStdin stdinMode = CHILD_STDIN_INHERIT, bool killOnDrop = false) {
+	class BackgroundProcess start(string executable, Vector<string> arguments = [], Vector<string> environment = [], Vector<string> unsetEnvironment = [], string cwd = "", CommandOutput stdout = COMMAND_OUTPUT_STREAM, CommandOutput stderr = COMMAND_OUTPUT_STREAM, ChildStdin stdinMode = CHILD_STDIN_INHERIT, bool killOnDrop = false, string stdoutPath = "", string stderrPath = "", string stdinPath = "", long long stdinOffset = 0LL) {
 		if (executable == null || executable.isEmpty()) {
 			throw "executable cannot be empty";
 		}
@@ -626,7 +639,10 @@ class BackgroundProcess {
 		if ((stdout != COMMAND_OUTPUT_STREAM && stdout != COMMAND_OUTPUT_SUPPRESS) || (stderr != COMMAND_OUTPUT_STREAM && stderr != COMMAND_OUTPUT_SUPPRESS && stderr != COMMAND_OUTPUT_COMBINE)) {
 			throw "BackgroundProcess output must be STREAM, SUPPRESS, or COMBINE";
 		}
-		int childPid = ProcessHostProvider.startBackground(executable, arguments, environment, unsetEnvironment, cwd, stdout, stderr, stdinMode, killOnDrop);
+		if (stdoutPath == null || stderrPath == null || stdinPath == null || stdinOffset < 0LL || (stdinOffset != 0LL && stdinPath.isEmpty()) || (!stdinPath.isEmpty() && stdinMode != CHILD_STDIN_INHERIT) || (!stdoutPath.isEmpty() && stdout != COMMAND_OUTPUT_STREAM) || (!stderrPath.isEmpty() && stderr != COMMAND_OUTPUT_STREAM)) {
+			throw "Invalid background process redirection";
+		}
+		int childPid = ProcessHostProvider.startBackground(executable, arguments, environment, unsetEnvironment, cwd, stdout, stderr, stdinMode, killOnDrop, stdoutPath, stderrPath, stdinPath, stdinOffset);
 		return BackgroundProcess(childPid, killOnDrop);
 	}
 

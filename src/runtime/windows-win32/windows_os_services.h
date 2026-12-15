@@ -1474,9 +1474,87 @@ static void btrc_wos_bg_register(DWORD pid, HANDLE process, HANDLE job) {
     CloseHandle(process);
 }
 
+/* Resolve against the parent's directory. Do not follow a reparse point
+ * or truncate until all three streams have been checked. Sharing read
+ * access only prevents a second output from aliasing a live input/output. */
+static HANDLE btrc_wos_bg_file(const char *path, int output, long long offset) {
+    const char *name = path;
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/' || *p == '\\') name = p + 1;
+    }
+    if (!btrcWinValidComponent(name)) return NULL;
+    wchar_t *wide = NULL;
+    if (btrcWinLongPath(path, &wide) != 0) return NULL;
+    void *security = NULL;
+    if (output && btrcWinPrivateDescriptor(0, &security) != 0) {
+        free(wide);
+        return NULL;
+    }
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), security, TRUE};
+    HANDLE file = CreateFileW(wide, output ? GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES : GENERIC_READ,
+        FILE_SHARE_READ, &attributes, output ? OPEN_ALWAYS : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(security);
+    free(wide);
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    int valid = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info)
+        && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        && (!output || info.nNumberOfLinks == 1);
+    if (valid && output) valid = btrcWinCheckPrivate(file, 0) == 0;
+    if (valid && !output) {
+        LARGE_INTEGER size, position;
+        position.QuadPart = offset;
+        valid = offset >= 0 && GetFileSizeEx(file, &size) && offset <= size.QuadPart
+            && SetFilePointerEx(file, position, NULL, FILE_BEGIN);
+    }
+    if (valid) return file;
+    CloseHandle(file);
+    return NULL;
+}
+
+/* Only the selected standard handles may cross a concurrent launch. */
+static BOOL btrc_wos_bg_create(wchar_t *app_path, wchar_t *cmd_line, wchar_t *env_block, wchar_t *cwd,
+        HANDLE input, HANDLE output, HANDLE error, PROCESS_INFORMATION *pi) {
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = sizeof(STARTUPINFOW);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = input;
+    si.StartupInfo.hStdOutput = output;
+    si.StartupInfo.hStdError = error;
+    HANDLE handles[3];
+    size_t count = 0;
+    if (input != NULL && input != INVALID_HANDLE_VALUE) handles[count++] = input;
+    if (output != NULL && output != INVALID_HANDLE_VALUE) handles[count++] = output;
+    if (error != NULL && error != INVALID_HANDLE_VALUE && error != output) handles[count++] = error;
+    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+    if (count != 0) {
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+        si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
+        if (si.lpAttributeList == NULL || !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) {
+            free(si.lpAttributeList);
+            return FALSE;
+        }
+        if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                handles, count * sizeof(HANDLE), NULL, NULL)) {
+            DeleteProcThreadAttributeList(si.lpAttributeList);
+            free(si.lpAttributeList);
+            return FALSE;
+        }
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+        si.StartupInfo.cb = sizeof(si);
+    }
+    BOOL ok = CreateProcessW(app_path, cmd_line, NULL, NULL, count != 0, flags, env_block, cwd, &si.StartupInfo, pi);
+    if (si.lpAttributeList != NULL) DeleteProcThreadAttributeList(si.lpAttributeList);
+    free(si.lpAttributeList);
+    return ok;
+}
+
 int __btrc_win_bg_start(const char *executable, char **argv, int argc, const char *cwd,
         char **env_overrides, int env_count, char **env_unsets, int unset_count,
-        int stdout_mode, int stderr_mode, int stdin_mode, int *error_code_out) {
+        int stdout_mode, int stderr_mode, int stdin_mode, const char *stdout_path,
+        const char *stderr_path, const char *stdin_path, long long stdin_offset, int *error_code_out) {
     if (error_code_out != NULL) *error_code_out = 0;
     wchar_t *app_path = btrc_wos_proc_find_executable_wide(
         executable, cwd, env_overrides, env_count, env_unsets, unset_count);
@@ -1498,7 +1576,14 @@ int __btrc_win_bg_start(const char *executable, char **argv, int argc, const cha
     HANDLE h_in = NULL, h_out = NULL, h_err = NULL;
     int own_in = 0, own_out = 0, own_err = 0;
 
-    if (actual_stdin_mode == 0) {
+    int file_in = stdin_path != NULL && stdin_path[0] != '\0';
+    int file_out = stdout_path != NULL && stdout_path[0] != '\0';
+    int file_err = stderr_path != NULL && stderr_path[0] != '\0';
+    int valid = file_in || stdin_offset == 0;
+    if (file_in) {
+        h_in = btrc_wos_bg_file(stdin_path, 0, stdin_offset);
+        valid = own_in = h_in != NULL;
+    } else if (actual_stdin_mode == 0) {
         h_in = btrc_wos_proc_open_nul(0);
         own_in = (h_in != NULL && h_in != INVALID_HANDLE_VALUE);
     } else {
@@ -1507,7 +1592,10 @@ int __btrc_win_bg_start(const char *executable, char **argv, int argc, const cha
                 && DuplicateHandle(GetCurrentProcess(), cur, GetCurrentProcess(), &h_in, 0, TRUE, DUPLICATE_SAME_ACCESS))
             own_in = 1;
     }
-    if (stdout_mode == 3) {
+    if (file_out) {
+        if (valid) h_out = btrc_wos_bg_file(stdout_path, 1, 0);
+        valid = own_out = h_out != NULL;
+    } else if (stdout_mode == 3) {
         h_out = btrc_wos_proc_open_nul(1);
         own_out = (h_out != NULL && h_out != INVALID_HANDLE_VALUE);
     } else {
@@ -1516,7 +1604,10 @@ int __btrc_win_bg_start(const char *executable, char **argv, int argc, const cha
                 && DuplicateHandle(GetCurrentProcess(), cur, GetCurrentProcess(), &h_out, 0, TRUE, DUPLICATE_SAME_ACCESS))
             own_out = 1;
     }
-    if (stderr_mode == 2) {
+    if (file_err) {
+        if (valid) h_err = btrc_wos_bg_file(stderr_path, 1, 0);
+        valid = own_err = h_err != NULL;
+    } else if (stderr_mode == 2) {
         h_err = h_out;
     } else if (stderr_mode == 3) {
         h_err = btrc_wos_proc_open_nul(1);
@@ -1528,18 +1619,11 @@ int __btrc_win_bg_start(const char *executable, char **argv, int argc, const cha
             own_err = 1;
     }
 
-    STARTUPINFOW si;
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = h_in;
-    si.hStdOutput = h_out;
-    si.hStdError = h_err;
-
+    /* CreateFileW returns the handle at byte zero, even for OPEN_ALWAYS. */
+    valid = valid && (!file_out || SetEndOfFile(h_out)) && (!file_err || SetEndOfFile(h_err));
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
-    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
-    BOOL ok = CreateProcessW(app_path, cmd_line, NULL, NULL, TRUE, flags, env_block, cwd_w, &si, &pi);
+    BOOL ok = valid && btrc_wos_bg_create(app_path, cmd_line, env_block, cwd_w, h_in, h_out, h_err, &pi);
 
     if (own_in && h_in != NULL && h_in != INVALID_HANDLE_VALUE) CloseHandle(h_in);
     if (own_out && h_out != NULL && h_out != INVALID_HANDLE_VALUE) CloseHandle(h_out);
@@ -1547,7 +1631,7 @@ int __btrc_win_bg_start(const char *executable, char **argv, int argc, const cha
     free(app_path); free(cmd_line); free(env_block); free(cwd_w);
 
     if (!ok) {
-        if (error_code_out != NULL) *error_code_out = 4;
+        if (error_code_out != NULL) *error_code_out = valid ? 4 : 2;
         return -1;
     }
 
@@ -1800,10 +1884,12 @@ void __btrc_win_pipe_kill(void *raw) { (void)raw; }
 void __btrc_win_pipe_release(void *raw) { (void)raw; }
 int __btrc_win_bg_start(const char *executable, char **argv, int argc, const char *cwd,
         char **env_overrides, int env_count, char **env_unsets, int unset_count,
-        int stdout_mode, int stderr_mode, int stdin_mode, int *error_code_out) {
+        int stdout_mode, int stderr_mode, int stdin_mode, const char *stdout_path,
+        const char *stderr_path, const char *stdin_path, long long stdin_offset, int *error_code_out) {
     (void)executable; (void)argv; (void)argc; (void)cwd;
     (void)env_overrides; (void)env_count; (void)env_unsets; (void)unset_count;
     (void)stdout_mode; (void)stderr_mode; (void)stdin_mode;
+    (void)stdout_path; (void)stderr_path; (void)stdin_path; (void)stdin_offset;
     if (error_code_out != NULL) *error_code_out = 4;
     return -1;
 }

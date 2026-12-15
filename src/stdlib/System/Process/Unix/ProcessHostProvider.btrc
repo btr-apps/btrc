@@ -1217,7 +1217,33 @@ class ProcessHostProvider {
 		}
 	}
 
-	class int startBackground(string executable, Vector<string> arguments, Vector<string> environment, Vector<string> unsetEnvironment, string cwd, CommandOutput stdout, CommandOutput stderr, ChildStdin stdinMode, bool killOnDrop = false) {
+	/* Open without truncating or waiting on a FIFO. Inspect the same
+	 * descriptor that will become the child's standard stream. */
+	private class int openRedirect(string path, bool output, long long offset) {
+		int flags = (int)O_CLOEXEC | (int)O_NOFOLLOW | (int)O_NONBLOCK;
+		int descriptor = output ? open(path, flags | (int)O_WRONLY | (int)O_CREAT, (mode_t)0o600) : open(path, flags | (int)O_RDONLY);
+		if (descriptor < 0) { return -1; }
+		struct stat info;
+		bool ready = ProcessHostProvider.moveOutsideStandardStreams(&descriptor) == 0 && fstat(descriptor, &info) == 0 && __btrc_posix_stat_is_reg(&info) != 0;
+		if (ready && output) { ready = __btrc_posix_stat_nlink(&info) == 1LL && __btrc_posix_stat_uid(&info) == (unsigned long long)geteuid(); }
+		if (ready && !output) {
+			ready = offset <= __btrc_posix_stat_size(&info) && (long long)(off_t)offset == offset && lseek(descriptor, (off_t)offset, SEEK_SET) == (off_t)offset;
+		}
+		if (ready && fcntl(descriptor, F_SETFL, 0) == 0) { return descriptor; }
+		if (descriptor >= 0) { close(descriptor); }
+		return -1;
+	}
+
+	private class bool distinctRedirects(int first, int second) {
+		if (second < 0) { return true; }
+		struct stat a;
+		struct stat b;
+		return fstat(first, &a) == 0 && fstat(second, &b) == 0 && __btrc_posix_stat_same_identity(&a, &b) == 0;
+	}
+
+	private class bool truncateRedirect(int descriptor) { return descriptor < 0 || (fchmod(descriptor, (mode_t)0o600) == 0 && ftruncate(descriptor, (off_t)0) == 0); }
+
+	class int startBackground(string executable, Vector<string> arguments, Vector<string> environment, Vector<string> unsetEnvironment, string cwd, CommandOutput stdout, CommandOutput stderr, ChildStdin stdinMode, bool killOnDrop, string stdoutPath, string stderrPath, string stdinPath, long long stdinOffset) {
 		ProcessHostProvider.validateEnvironment(environment, unsetEnvironment);
 		string resolved = ChildProcessExecutable.resolve(executable, cwd, environment, unsetEnvironment);
 		if (resolved.isEmpty()) {
@@ -1243,18 +1269,20 @@ class ProcessHostProvider {
 				throw "Cannot open /dev/null for background process";
 			}
 		}
-		int nullRead = -1;
+		int inputSource = -1;
 		/* A background process always runs in its own process group and never
 		 * adopts the controlling terminal's foreground; bind controlling-TTY
 		 * stdin to /dev/null so probing stdin does not stop it with SIGTTIN,
 		 * while still allowing pipes and files to be inherited. */
-		if (stdinMode == CHILD_STDIN_NULL || ProcessHostProvider.stdinIsControllingTerminal()) {
-			nullRead = open("/dev/null", (int)O_RDONLY | (int)O_CLOEXEC);
-			if (nullRead >= 0 && ProcessHostProvider.moveOutsideStandardStreams(&nullRead) != 0) {
-				if (nullRead >= 0) { close(nullRead); }
-				nullRead = -1;
+		if (!stdinPath.isEmpty()) {
+			inputSource = ProcessHostProvider.openRedirect(stdinPath, false, stdinOffset);
+		} else if (stdinMode == CHILD_STDIN_NULL || ProcessHostProvider.stdinIsControllingTerminal()) {
+			inputSource = open("/dev/null", (int)O_RDONLY | (int)O_CLOEXEC);
+			if (inputSource >= 0 && ProcessHostProvider.moveOutsideStandardStreams(&inputSource) != 0) {
+				if (inputSource >= 0) { close(inputSource); }
+				inputSource = -1;
 			}
-			if (nullRead < 0) {
+			if (inputSource < 0) {
 				if (nullWrite >= 0) { close(nullWrite); }
 				CStringArray.freeAll(execArguments);
 				CStringArray.freeAll(execEnvironment);
@@ -1263,10 +1291,30 @@ class ProcessHostProvider {
 		}
 		bool hasCwd = cwd != null && !cwd.isEmpty();
 		bool combineStderr = stderr == COMMAND_OUTPUT_COMBINE;
-		int stdoutSource = stdout == COMMAND_OUTPUT_SUPPRESS ? nullWrite : -1;
-		int stderrSource = stderr == COMMAND_OUTPUT_SUPPRESS ? nullWrite : -1;
+		int outFile = -1;
+		int errFile = -1;
+		bool ready = stdinPath.isEmpty() || inputSource >= 0;
+		if (ready && !stdoutPath.isEmpty()) {
+			outFile = ProcessHostProvider.openRedirect(stdoutPath, true, 0LL);
+			ready = outFile >= 0 && ProcessHostProvider.distinctRedirects(outFile, inputSource);
+		}
+		if (ready && !stderrPath.isEmpty()) {
+			errFile = ProcessHostProvider.openRedirect(stderrPath, true, 0LL);
+			ready = errFile >= 0 && ProcessHostProvider.distinctRedirects(errFile, inputSource) && ProcessHostProvider.distinctRedirects(errFile, outFile);
+		}
+		if (!ready || !ProcessHostProvider.truncateRedirect(outFile) || !ProcessHostProvider.truncateRedirect(errFile)) {
+			if (inputSource >= 0) { close(inputSource); }
+			if (nullWrite >= 0) { close(nullWrite); }
+			if (outFile >= 0) { close(outFile); }
+			if (errFile >= 0) { close(errFile); }
+			CStringArray.freeAll(execArguments);
+			CStringArray.freeAll(execEnvironment);
+			throw "Cannot redirect background process streams";
+		}
+		int stdoutSource = stdout == COMMAND_OUTPUT_SUPPRESS ? nullWrite : outFile;
+		int stderrSource = stderr == COMMAND_OUTPUT_SUPPRESS ? nullWrite : errFile;
 		int spawnFlags = (combineStderr ? 1 : 0) | (killOnDrop ? 2 : 0);
-		pid_t child = __btrc_posix_spawn_cloexec(resolved, execArguments, execEnvironment, hasCwd ? cwd : NULL, stdoutSource, stderrSource, nullRead, spawnFlags, nullRead < 0 && ProcessHostProvider.inheritsOnExec(STDIN_FILENO) ? 1 : 0, stdoutSource < 0 && ProcessHostProvider.inheritsOnExec(STDOUT_FILENO) ? 1 : 0, stderrSource < 0 && !combineStderr && ProcessHostProvider.inheritsOnExec(STDERR_FILENO) ? 1 : 0);
+		pid_t child = __btrc_posix_spawn_cloexec(resolved, execArguments, execEnvironment, hasCwd ? cwd : NULL, stdoutSource, stderrSource, inputSource, spawnFlags, inputSource < 0 && ProcessHostProvider.inheritsOnExec(STDIN_FILENO) ? 1 : 0, stdoutSource < 0 && ProcessHostProvider.inheritsOnExec(STDOUT_FILENO) ? 1 : 0, stderrSource < 0 && !combineStderr && ProcessHostProvider.inheritsOnExec(STDERR_FILENO) ? 1 : 0);
 		sigset_t previousSignalMask;
 		bool signalGuarded = false;
 		int startupError[2];
@@ -1283,9 +1331,9 @@ class ProcessHostProvider {
 				if (child == (pid_t)0) {
 					setpgid(0, 0);
 					close(startupError[0]);
-					bool readyToExec = (stdoutSource < 0 || dup2(stdoutSource, STDOUT_FILENO) >= 0) && (stderrSource < 0 || dup2(stderrSource, STDERR_FILENO) >= 0) && (!combineStderr || dup2(STDOUT_FILENO, STDERR_FILENO) >= 0) && (nullRead < 0 || dup2(nullRead, STDIN_FILENO) >= 0);
+					bool readyToExec = (stdoutSource < 0 || dup2(stdoutSource, STDOUT_FILENO) >= 0) && (stderrSource < 0 || dup2(stderrSource, STDERR_FILENO) >= 0) && (!combineStderr || dup2(STDOUT_FILENO, STDERR_FILENO) >= 0) && (inputSource < 0 || dup2(inputSource, STDIN_FILENO) >= 0);
 					if (nullWrite >= 0) { close(nullWrite); }
-					if (nullRead >= 0) { close(nullRead); }
+					if (inputSource >= 0) { close(inputSource); }
 					if (readyToExec && hasCwd && chdir(cwd) != 0) { readyToExec = false; }
 					int closedDescriptors = startupError[1] >= 3 ? __btrc_close_descriptors_except(descriptorBound, startupError[1]) : ProcessHostProvider.closeDescriptorsForExec(descriptorBound);
 					if (readyToExec && closedDescriptors != 0) { readyToExec = false; }
@@ -1326,7 +1374,9 @@ class ProcessHostProvider {
 		CStringArray.freeAll(execArguments);
 		CStringArray.freeAll(execEnvironment);
 		if (nullWrite >= 0) { close(nullWrite); }
-		if (nullRead >= 0) { close(nullRead); }
+		if (inputSource >= 0) { close(inputSource); }
+		if (outFile >= 0) { close(outFile); }
+		if (errFile >= 0) { close(errFile); }
 		if (child < (pid_t)0) {
 			throw f"Cannot start {resolved}: {Strings.copy(strerror(savedErrno))}";
 		}

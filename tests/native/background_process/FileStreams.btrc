@@ -1,0 +1,54 @@
+import Library.Core.Text.Strings;
+import Library.System.Process;
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+
+int nextDescriptor() {
+	int fd = open("/dev/null", (int)O_RDONLY);
+	if (fd >= 0) { close(fd); }
+	return fd;
+}
+#endif
+
+bool refused(string executable, string input, long long offset, string output, string errors) {
+	try {
+		var child = BackgroundProcess.start(executable, ["-c", "pass"], stdinPath=input, stdinOffset=offset, stdoutPath=output, stderrPath=errors, killOnDrop=true);
+		child.wait();
+	} catch (string message) {
+		return message.contains("redirect");
+	}
+	return false;
+}
+
+int main(int argc, char** argv) {
+	if (argc != 2) { return 1; }
+	string executable = Strings.copy(argv[1]);
+#if !defined(_WIN32)
+	int available = nextDescriptor();
+#endif
+	var initial = Process.start(executable, ["-c", "import sys; sys.stdout.write('old long status'); sys.stderr.write('old long errors')"], stdoutPath="status", stderrPath="errors");
+	if (initial.wait() != 0) { return 2; }
+	var child = BackgroundProcess.start(executable, ["-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read(8)); sys.stderr.write('done'); sys.exit(7)"], stdoutPath="status", stderrPath="errors", stdinPath="index", stdinOffset=4294967313LL, killOnDrop=true);
+	if (child.wait() != 7 || child.running() || child.wait() != 7) { return 3; }
+	if (!refused(executable, "", 1LL, "status", "errors") || !refused(executable, "index", -1LL, "status", "errors")) { return 4; }
+	if (!refused(executable, "index", 4294967321LL, "status", "errors") || !refused(executable, "missing", 0LL, "status", "errors")) { return 5; }
+	if (!refused(executable, "status", 0LL, "./status", "errors") || !refused(executable, "index", 0LL, "status", "./status")) { return 6; }
+	if (!refused(executable, "index", 0LL, "output-link", "errors")) { return 7; }
+#if !defined(_WIN32)
+	if (!refused(executable, "symlink", 0LL, "status", "errors") || !refused(executable, "index", 0LL, "status", "symlink")) { return 8; }
+	if (!refused(executable, "fifo", 0LL, "status", "errors") || !refused(executable, "index", 0LL, "fifo", "errors")) { return 9; }
+#endif
+	for (int i = 0; i < 12; i++) {
+		if (!refused(executable, "index", 0LL, "status", "missing/err")) { return 10; }
+	}
+	var sleeper = BackgroundProcess.start(executable, ["-c", "import time; time.sleep(60)"], stdoutPath="unused", stdinPath="index", killOnDrop=true);
+	if (!sleeper.running()) { return 11; }
+	sleeper.stop(100);
+	if (sleeper.running()) { return 12; }
+#if !defined(_WIN32)
+	if (available < 0 || nextDescriptor() != available) { return 13; }
+#endif
+	return 0;
+}

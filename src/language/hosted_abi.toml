@@ -8425,6 +8425,10 @@ parameters = [
   { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
   { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
   { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+  { base = "long long", pointer_depth = 0, is_const = false, effect = "value" },
   { base = "int", pointer_depth = 1, is_const = false, effect = "mutate" },
 ]
 realtime_effect = "blocking"

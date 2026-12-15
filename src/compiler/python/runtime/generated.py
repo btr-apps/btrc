@@ -17869,7 +17869,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'int __btrc_win_bg_start(const char *executable, char **argv, int argc, c'
             'onst char *cwd,\n    char **env_overrides, int env_count, char **env_unse'
             'ts, int unset_count,\n    int stdout_mode, int stderr_mode, int stdin_mod'
-            'e, int *error_code_out);'
+            'e, const char *stdout_path,\n        const char *stderr_path, const char '
+            '*stdin_path, long long stdin_offset, int *error_code_out);'
         ),
         depends_on=(),
         required_headers=(),
