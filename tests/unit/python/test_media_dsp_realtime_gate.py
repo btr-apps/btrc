@@ -126,6 +126,8 @@ int main() {
 	struct RealtimeGateParams pedal = RealtimeGate.pedal(8000);
 	struct RealtimeGateParams hard = RealtimeGate.pedal(44101, 200, 0, 0);
 	if (pedal.openThreshold != 0.03f || hard.holdFrames != 2647 || hard.detectorAttack != hard.detectorRelease) { return 2; }
+	struct RealtimeGateParams lowRate = RealtimeGate.studio(1, -40.0f, 4.0f, 2.0f, 40.0f, 120.0f, -60.0f);
+	if (lowRate.holdFrames != 0 || !(lowRate.gainRelease >= 0.0f && lowRate.gainRelease < 1.0f)) { return 9; }
 	struct RealtimeGateParams studio = RealtimeGate.studio(8000, -40.0f, 4.0f, 2.0f, 40.0f, 120.0f, -60.0f);
 	struct RealtimeGateParams live = RealtimeGate.studio(8000, -40.0f, 4.0f, 2.0f, 40.0f, 120.0f, -60.0f, true);
 	struct RealtimeGateParams edit = RealtimeGate.studio(8000, -20.0f, 6.0f, 0.1f, 0.0f, 5.0f, -30.0f);
