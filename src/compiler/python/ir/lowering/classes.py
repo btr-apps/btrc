@@ -1067,7 +1067,7 @@ class ClassLowerer:
                         dest_prov = CallableProvenance(
                             self._analyzed, self._session, self._types, self._signatures, self._expressions
                         )
-                        bound_expr = self._expressions.lower_expr(resolved_ft.array_size, dest_prov)
+                        bound_expr = self._expressions.lower_array_bound(resolved_ft.array_size, dest_prov)
                         if self._values.is_managed(elem_t):
                             loop_stmts = [self._emit_slot_release(slot, elem_t)]
                         else:
@@ -1610,7 +1610,7 @@ class ClassLowerer:
         if field.type.array_size is not None:
             return (
                 field_type,
-                self._expressions.lower_expr(
+                self._expressions.lower_array_bound(
                     field.type.array_size,
                     provenance,
                 ),
@@ -1634,7 +1634,7 @@ class ClassLowerer:
             return IRStructField(
                 c_type=CType(text=self._types.render(element_type)),
                 name=name,
-                array_size=self._expressions.lower_expr(
+                array_size=self._expressions.lower_array_bound(
                     field_type.array_size,
                     provenance,
                 ),
@@ -1704,7 +1704,7 @@ class ClassLowerer:
                         vis_prov = CallableProvenance(
                             self._analyzed, self._session, self._types, self._signatures, self._expressions
                         )
-                        bound_expr = self._expressions.lower_expr(field_type.array_size, vis_prov)
+                        bound_expr = self._expressions.lower_array_bound(field_type.array_size, vis_prov)
                         body.append(
                             IRFor(
                                 init=IRVarDecl(c_type=CType(text="int"), name=idx_name, init=IRLiteral(text="0")),
@@ -1785,7 +1785,9 @@ class ClassLowerer:
                     IRStructField(
                         c_type=CType(text=self._types.render(base_type)),
                         name=f.name,
-                        array_size=(None if flexible else self._expressions.lower_expr(f.type.array_size, provenance)),
+                        array_size=(
+                            None if flexible else self._expressions.lower_array_bound(f.type.array_size, provenance)
+                        ),
                         is_unsized_array=flexible,
                         is_volatile=self._types.volatile_qualifies_object(f.type),
                         effective_is_volatile=self._types.effective_outer_volatile(f.type),

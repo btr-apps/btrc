@@ -1186,6 +1186,20 @@ class ExpressionLowerer {
 		return slot;
 	}
 
+	/* A const object name is not a C11 integer constant expression. Use
+	 * analyzed values only, preserving literals and unevaluated C bounds. */
+	public IRNode lowerArrayBound(Node bound, Map<string, Node> varTypes, CallableFlowState callableFlow, bool isStatic = false) {
+		if (bound.kind != NK_INT_LITERAL) {
+			string key = AstIdentity.key(bound);
+			if (self.analyzed.arrayBoundValues.has(key)) {
+				long long value = self.analyzed.arrayBoundValues.get(key);
+				return IRNode.literal(f"{value}");
+			}
+		}
+		if (isStatic) { return self.lowerStaticInitializer(bound, null, varTypes, callableFlow); }
+		return self.lowerExpr(bound, varTypes, callableFlow);
+	}
+
 	public IRNode lowerExpr(Node node, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		self.context.diagnosticLine = node.line;
 		if (node == null) { return IRNode.literal("0"); }
@@ -1295,7 +1309,9 @@ class ExpressionLowerer {
 				if (self.context.sourceLexicalBindings.has(node.name) ? self.context.weakLocalBindings.has(node.name) : self.analyzed.weakGlobals.has(node.name)) {
 					return self.lowerWeakSlotLoad(IRNode.variable(cName), self.resolvedExpressionType(node, varTypes));
 				}
-				Node bindingType = varTypes.get(node.name);
+				/* A typedef can hide the outer array. Record its storage before
+				 * the receiver decays to a pointer in a subscript assignment. */
+				Node? bindingType = SemanticTypeSystem.resolveOuterTypedefType(varTypes.get(node.name), self.analyzed.typedefTable);
 				return IRNode.recordArrayValue(IRNode.variable(cName), bindingType != null && bindingType.isArray);
 			}
 			if (self.analyzed.weakGlobals.has(node.name)) {
@@ -2581,7 +2597,7 @@ class ExpressionLowerer {
 		if (!binding.isArray) { return IRNode.sizeofType(self.cTypes.lower(shape)); }
 		IRNode? extent = null;
 		if (binding.arraySize != null) {
-			extent = self.lowerExpr(binding.arraySize, varTypes, callableFlow);
+			extent = self.lowerArrayBound(binding.arraySize, varTypes, callableFlow);
 		} else if (self.analyzed.globalInitializers.has(name)) {
 			Node initializer = self.analyzed.globalInitializers.get(name);
 			if (initializer.kind == NK_BRACE_INITIALIZER || initializer.kind == NK_LIST_LITERAL) {
@@ -3374,7 +3390,7 @@ class ExpressionLowerer {
 			} else {
 				/* The element count comes from the constant bound: the sequenced
 				 * operand may be a decayed pointer, which sizeof cannot measure. */
-				extent = IRNode.cast("size_t", self.lowerExpr(arraySize, varTypes, callableFlow));
+				extent = IRNode.cast("size_t", self.lowerArrayBound(arraySize, varTypes, callableFlow));
 			}
 		} else {
 			extent = args.get(1);

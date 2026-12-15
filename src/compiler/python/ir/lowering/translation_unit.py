@@ -972,7 +972,7 @@ class TranslationUnitLowerer:
                                 target_type=CType(text=self._types.render(element_type)),
                                 name=decl.alias,
                                 is_volatile=self._types.volatile_qualifies_object(decl.original),
-                                array_size=self._expressions.lower_expr(decl.original.array_size, provenance),
+                                array_size=self._expressions.lower_array_bound(decl.original.array_size, provenance),
                             )
                         )
                     else:
@@ -1290,7 +1290,7 @@ class TranslationUnitLowerer:
         initializer = declaration.initializer
         init = self._expressions.lower_static_initializer(initializer, provenance) if initializer else None
         if type_expr.array_size is not None:
-            array_size = self._expressions.lower_expr(type_expr.array_size, provenance)
+            array_size = self._expressions.lower_array_bound(type_expr.array_size, provenance)
         elif isinstance(initializer, (BraceInitializer, ListLiteral)):
             array_size = self._expressions.array_initializer_extent(type_expr, initializer)
         else:

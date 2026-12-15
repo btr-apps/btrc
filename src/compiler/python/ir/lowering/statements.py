@@ -409,7 +409,7 @@ class StatementLowerer:
         array_bound = (
             self._storage.materialize_array_bound(
                 plan,
-                self._expressions.lower_expr(
+                self._expressions.lower_array_bound(
                     plan.array_size,
                     provenance,
                 ),

@@ -121,6 +121,7 @@ class ExpressionAnalyzer:
         self.types = types
         self._refused_string_concats: set[int] = set()
         self._refused_macro_uses: set[int] = set()
+        self._evaluating_globals: set[str] = set()
 
     def _validate_fixed_array_assignment(self, target, expression) -> bool:
         """Reject array-object rebinding while preserving pointer-valued slots."""
@@ -2675,19 +2676,34 @@ class ExpressionAnalyzer:
         if len(owners) == 1:
             owner = next(iter(owners))
             return (True, self.index.enum_constant_values.get((owner, name)))
-        sym = self.session.scope.lookup(name)
-        if sym is not None and sym.const_generic:
-            return (True, None)
+        # Read a global initializer in its declaration scope. A local at
+        # the use site can hide the bound, but not its initializer's inputs.
+        if not self._evaluating_globals:
+            sym = self.session.scope.lookup(name)
+            if sym is not None and sym.const_generic:
+                return (True, None)
+            if sym is not None and sym is not self.session.global_scope.lookup(name):
+                return (False, None)
         gdecl = self.index.global_declarations.get(name)
-        if (
-            gdecl is not None
-            and getattr(gdecl, "type", None) is not None
-            and gdecl.type.is_const
-            and getattr(gdecl, "initializer", None) is not None
-            and not gdecl.type.is_array
-            and gdecl.type.pointer_depth == 0
-        ):
-            return self._integer_constant_node(gdecl.initializer, enum_owner, allowed)
+        if gdecl is not None:
+            target = self.types.canonical_type(gdecl.type)
+            if (
+                target is None
+                or not target.is_const
+                or target.is_volatile
+                or not self.types.is_integral_value(target)
+                or gdecl.initializer is None
+                or name in self._evaluating_globals
+            ):
+                return (False, None)
+            self._evaluating_globals.add(name)
+            try:
+                valid, value = self._integer_constant_node(gdecl.initializer, enum_owner, allowed)
+            finally:
+                self._evaluating_globals.remove(name)
+            if not valid or value is None:
+                return (False, None)
+            return self._converted_constant(value, target.base)
         if self._is_constant_macro_name(name):
             return (True, None)
         return (False, None)

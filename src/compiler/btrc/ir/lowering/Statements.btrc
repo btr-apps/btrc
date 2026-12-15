@@ -635,9 +635,9 @@ class StatementLowerer implements ITryBodyLowering {
 				IRNode? logicalArrayLength = null;
 				if (node.type.arraySize != null) {
 					if (node.type.isStatic) {
-						localArraySize = self.expressions.lowerStaticInitializer(node.type.arraySize, null, varTypes, callableFlow);
+						localArraySize = self.expressions.lowerArrayBound(node.type.arraySize, varTypes, callableFlow, true);
 					} else {
-						localArraySize = self.expressions.lowerExpr(node.type.arraySize, varTypes, callableFlow);
+						localArraySize = self.expressions.lowerArrayBound(node.type.arraySize, varTypes, callableFlow);
 						if (!self.analyzed.constantArrayBoundKeys.has(AstIdentity.key(node.type.arraySize))) {
 							/* Evaluate a runtime bound once into a typed local, then
 							 * clamp only the C storage extent: a VLA of zero or

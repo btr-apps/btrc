@@ -37,6 +37,7 @@ class ConstantValidator {
 	private SemanticValidationState state;
 	private TypeValidator types;
 	private SourceMacroNamespace sourceMacros;
+	private Map<string, bool> evaluatingGlobals = {};
 
 	public ConstantValidator(SemanticValidationState state, TypeValidator types, SourceMacroNamespace sourceMacros) {
 		self.state = state;
@@ -180,14 +181,24 @@ class ConstantValidator {
 			} else if (self.state.analyzed.isEnumValue(expression.name)) {
 				return self.storedEnumConstant(self.state.analyzed.enumOwnerOf(expression.name), expression.name);
 			}
-			if (self.state.typeParams.has(expression.name)) {
-				return self.unknownConstant();
+			/* A local may hide the bound, but never a reference inside
+			 * the file-scope initializer of a different constant. */
+			if (self.evaluatingGlobals.length == 0) {
+				if (self.state.typeParams.has(expression.name)) { return self.unknownConstant(); }
+				if (self.state.localBindings.has(expression.name)) { return self.invalidConstant(); }
 			}
-			if (self.state.analyzed.globalVarTypes.has(expression.name) && self.state.analyzed.globalInitializers.has(expression.name)) {
-				Node gtype = self.state.analyzed.globalVarTypes.get(expression.name);
-				if (gtype.isConst && !gtype.isArray && gtype.pointerDepth == 0) {
-					return self.integerConstant(self.state.analyzed.globalInitializers.get(expression.name), restrictEnum, enumOwner, allowedMembers);
+			if (self.state.analyzed.globalVarTypes.has(expression.name)) {
+				Node? target = self.types.resolveAliases(self.state.analyzed.globalVarTypes.get(expression.name));
+				if (target == null || !target.isConst || target.isVolatile || !self.types.integralType(target, self.state.analyzed) ||
+						!self.state.analyzed.globalInitializers.has(expression.name) || self.evaluatingGlobals.has(expression.name)) {
+					return self.invalidConstant();
 				}
+				self.evaluatingGlobals.put(expression.name, true);
+				SemanticIntegerConstant value = self.integerConstant(self.state.analyzed.globalInitializers.get(expression.name), restrictEnum, enumOwner, allowedMembers);
+				self.evaluatingGlobals.remove(expression.name);
+				if (!value.valid || !value.known) { return self.invalidConstant(); }
+				if (target.base == "bool") { return self.knownConstant(value.value != 0 ? 1 : 0); }
+				return self.convertKnownIntegral(value.value, self.integralCastRange(target, self.state.analyzed));
 			}
 			if (expression.name != "NULL" && SemanticTypeSystem.isCIntegerIdentifier(expression.name)) {
 				return self.unknownConstant();

@@ -394,7 +394,7 @@ class DeclarationLowerer {
 			definition.isVolatile = SemanticTypeSystem.typeVolatileQualifiesObject(declaration.original, self.analyzed);
 			Map<string, Node> empty = {};
 			CallableFlowState callableFlow = CallableFlowState();
-			definition.arraySize = self.expressions.lowerExpr(declaration.original.arraySize, empty, callableFlow);
+			definition.arraySize = self.expressions.lowerArrayBound(declaration.original.arraySize, empty, callableFlow);
 			return definition;
 		}
 		IRTypedefDef definition = IRTypedefDef(self.cTypes.lower(declaration.original), declaration.alias);
@@ -835,7 +835,7 @@ class DeclarationLowerer {
 				if (flexible) {
 					field.isUnsizedArray = true;
 				} else {
-					field.arraySize = self.expressions.lowerExpr(f.type.arraySize, empty, callableFlow);
+					field.arraySize = self.expressions.lowerArrayBound(f.type.arraySize, empty, callableFlow);
 				}
 				field.isVolatile = SemanticTypeSystem.typeVolatileQualifiesObject(f.type, self.analyzed);
 				field.effectiveIsVolatile = SemanticTypeSystem.typeEffectiveOuterVolatile(f.type, self.analyzed);
@@ -882,7 +882,7 @@ class DeclarationLowerer {
 			global.effectiveIsVolatile = SemanticTypeSystem.typeEffectiveOuterVolatile(d.type, self.analyzed);
 			Map<string, Node> empty = {};
 			if (d.type.arraySize != null) {
-				global.arraySize = self.expressions.lowerExpr(d.type.arraySize, empty, callableFlow);
+				global.arraySize = self.expressions.lowerArrayBound(d.type.arraySize, empty, callableFlow);
 			} else if (inferredArray) {
 				global.arraySize = self.expressions.arrayInitializerExtent(d.type, d.initializer);
 			} else {
@@ -2428,7 +2428,7 @@ class DeclarationLowerer {
 	private IRNode lowerArrayFieldBound(Node arraySize) {
 		Map<string, Node> noVariables = {};
 		CallableFlowState callableFlow = CallableFlowState();
-		return self.expressions.lowerExpr(arraySize, noVariables, callableFlow);
+		return self.expressions.lowerArrayBound(arraySize, noVariables, callableFlow);
 	}
 
 	private Map<string, IRNode> lowerGenericArrayFieldBounds(GenInstance inst) {
@@ -4256,7 +4256,7 @@ class DeclarationLowerer {
 				Map<string, Node> empty = {};
 				if (fieldType.isArray) {
 					if (fieldType.arraySize != null) {
-						global.arraySize = self.expressions.lowerExpr(fieldType.arraySize, empty, callableFlow);
+						global.arraySize = self.expressions.lowerArrayBound(fieldType.arraySize, empty, callableFlow);
 					} else if (field.initializer != null && (field.initializer.kind == NK_LIST_LITERAL || field.initializer.kind == NK_BRACE_INITIALIZER)) {
 						global.arraySize = self.expressions.arrayInitializerExtent(fieldType, field.initializer);
 					} else if (stringExtent != null) {
@@ -4304,7 +4304,7 @@ class DeclarationLowerer {
 				self.context.genericBody = true;
 				self.context.activeTypeMap = typeMap;
 			}
-			field.arraySize = self.expressions.lowerExpr(fieldType.arraySize, noVariables, callableFlow);
+			field.arraySize = self.expressions.lowerArrayBound(fieldType.arraySize, noVariables, callableFlow);
 			self.context.genericBody = savedGeneric;
 			self.context.activeTypeMap = savedTypeMap;
 		}
