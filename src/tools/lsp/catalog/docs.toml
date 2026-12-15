@@ -30158,6 +30158,11 @@ doc = "Returns a key including inode, size and nanosecond modification time."
 
 [[members]]
 type = "PcmFileRegion"
+name = "matchesPlayback"
+doc = "Checks the recording path, encoding, timeline extent and channel pair. A rewritten container can put the same samples at a new byte offset."
+
+[[members]]
+type = "PcmFileRegion"
 name = "pcmRegion"
 doc = "Exposes this region to the cache's direct PCM path."
 
@@ -42814,7 +42819,7 @@ doc = "Every command's state."
 [[members]]
 type = "StreamingCache"
 name = "close"
-doc = "Joins the workers and frees the cache. Stop all audio callbacks first."
+doc = "Joins the workers and frees the cache. Finish all edits and stop audio callbacks first."
 
 [[members]]
 type = "StreamingCache"
@@ -42835,6 +42840,11 @@ doc = "Opens one arrangement in this cache."
 type = "StreamingCache"
 name = "pcmSource"
 doc = "Registers a PCM region by file identity, format and selected channels."
+
+[[members]]
+type = "StreamingCache"
+name = "playbackSource"
+doc = "Follow compatible replacements on the I/O lane during playback. Keep the immutable PCM region for revision-specific waveform sidecars."
 
 [[members]]
 type = "StreamingCache"
@@ -43013,6 +43023,16 @@ doc = "Collects completions and schedules missing blocks until shutdown."
 
 [[members]]
 type = "StreamingDecoderSlot"
+name = "checkPlayback"
+doc = "Serializes a background revision check with source reads."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "checking"
+doc = "A file check is already queued or running."
+
+[[members]]
+type = "StreamingDecoderSlot"
 name = "decode"
 doc = "Serializes access to this decoder without holding the planner lock."
 
@@ -43038,8 +43058,23 @@ doc = "Inspect the file outside the decoder lock. Custom decoders use the regist
 
 [[members]]
 type = "StreamingDecoderSlot"
+name = "nextCheck"
+doc = "Next background file check, in monotonic milliseconds."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "playback"
+doc = "Optional playback-only revision policy."
+
+[[members]]
+type = "StreamingDecoderSlot"
 name = "references"
 doc = "Live registrations plus queued or running jobs."
+
+[[members]]
+type = "StreamingDecoderSlot"
+name = "registrations"
+doc = "Number of open registrations, excluding scheduled work."
 
 [[members]]
 type = "StreamingGroup"
@@ -43059,7 +43094,17 @@ doc = "Places a source range on the timeline. The length is in song frames."
 [[members]]
 type = "StreamingGroup"
 name = "beginSpans"
-doc = "Begins a new arrangement without affecting current playback."
+doc = "Begins a new arrangement without affecting current playback. A prepared group returns false while its previous edit is pending."
+
+[[members]]
+type = "StreamingGroup"
+name = "canBeginSpans"
+doc = "Tests readiness without claiming a bank. Always claim with tryBeginSpans before changing the arrangement."
+
+[[members]]
+type = "StreamingGroup"
+name = "cancelSpans"
+doc = "Returns a claimed bank to the planner without replacing its active spans."
 
 [[members]]
 type = "StreamingGroup"
@@ -43098,6 +43143,11 @@ doc = "Creates a reader independent of arrangement edits."
 
 [[members]]
 type = "StreamingGroup"
+name = "reserveSpans"
+doc = "Grows a prepared group's banks on the control thread without changing its readers or active arrangement. Returns false during an edit."
+
+[[members]]
+type = "StreamingGroup"
 name = "setWindow"
 doc = "Changes the duration of read-ahead and retained audio."
 
@@ -43105,6 +43155,26 @@ doc = "Changes the duration of read-ahead and retained audio."
 type = "StreamingGroup"
 name = "telemetry"
 doc = "Reads the current counters without blocking the worker threads."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryAddClipWindow"
+doc = "Adds a trimmed clip to the claimed bank without blocking or growing it."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryAddSpan"
+doc = "Adds one span to a claimed bank. Keep the registration open through this call. A rejected span invalidates the whole edit."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryBeginSpans"
+doc = "Claims a preallocated bank for a single editor without waiting. Returns false without changing state if busy or no capacity was reserved. Keep the group open through this call. Only the editor calls add, commit and cancel. Finish every claimed edit, including when the group was closed meanwhile."
+
+[[members]]
+type = "StreamingGroup"
+name = "tryCommitSpans"
+doc = "Publishes the complete bank for adoption on the next planner pass. An unsuccessful commit also releases the editor's claim."
 
 [[members]]
 type = "StreamingGroup"
@@ -43127,9 +43197,29 @@ name = "rate"
 doc = "Timeline frames per second."
 
 [[members]]
+type = "StreamingGroupOptions"
+name = "spanCapacity"
+doc = "Reserve two banks for nonblocking edits. A fractional clip may need two spans. Zero keeps the synchronous, growable arrangement."
+
+[[members]]
 type = "StreamingGroups"
 name = "setPlayhead"
 doc = "Publishes the frame and signed playback speed once per period."
+
+[[members]]
+type = "StreamingPcmPlayback"
+name = "detach"
+doc = "Releases the native handle under the planner gate before retirement."
+
+[[members]]
+type = "StreamingPcmPlayback"
+name = "region"
+doc = "Reparse at most once per retry interval, independent of the number of missing blocks. A wrong layout stays offline until the next replacement."
+
+[[members]]
+type = "StreamingPcmPlayback"
+name = "validate"
+doc = "Retire a changed revision even when every requested block was resident."
 
 [[members]]
 type = "StreamingReader"
@@ -60067,6 +60157,11 @@ name = "setAttribute"
 doc = "Creates or replaces a binary attribute on a held file or directory."
 
 [[members]]
+type = "UnixFileDescriptors"
+name = "trySharedLease"
+doc = "Tries a shared advisory lease without waiting. Other readers can hold the same lease. An exclusive lease on a separate open conflicts. The caller keeps ownership. Closing the last descriptor for this open file description releases the lease, even after a rename."
+
+[[members]]
 type = "UnixShell"
 name = "logError"
 doc = "Writes a line to the process's stderr."
@@ -60534,7 +60629,7 @@ doc = "The error for an operation the file system does not do: `ENOSYS`."
 [[members]]
 type = "UserspaceForwardedNode"
 name = "descriptor"
-doc = "An `O_PATH` descriptor that names the file; it cannot be read or written."
+doc = "A descriptor that holds the node without opening its data for reading or writing."
 
 [[members]]
 type = "UserspaceForwardedNode"
@@ -60554,7 +60649,7 @@ doc = "How many lookups of the node the kernel holds; at 0 the descriptor is clo
 [[members]]
 type = "UserspaceForwarding"
 name = "allocate"
-doc = "Calls `fallocate` on the open file with the caller's mode."
+doc = "Allocates storage or punches a hole when the backing file system supports it."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60609,7 +60704,7 @@ doc = "Creates and opens the real file with the caller's flags and permissions, 
 [[members]]
 type = "UserspaceForwarding"
 name = "descriptor"
-doc = "The `O_PATH` descriptor that names a node's file."
+doc = "The descriptor that names a node's file."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60629,7 +60724,7 @@ doc = "Gives back lookups; a node with none left has its descriptor closed. The 
 [[members]]
 type = "UserspaceForwarding"
 name = "link"
-doc = "Makes another real name for the node's file: a hard link."
+doc = "Makes a hard link to the held node. Darwin returns ENOTSUP."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60655,6 +60750,11 @@ doc = "How long the kernel may remember a name, in milliseconds: one second unle
 type = "UserspaceForwarding"
 name = "nodeCount"
 doc = "How many nodes the file system holds."
+
+[[members]]
+type = "UserspaceForwarding"
+name = "nodePath"
+doc = "The name currently associated with a node, for display and path mapping."
 
 [[members]]
 type = "UserspaceForwarding"
@@ -60699,7 +60799,12 @@ doc = "Removes the real directory with `unlinkat` and `AT_REMOVEDIR`."
 [[members]]
 type = "UserspaceForwarding"
 name = "rename"
-doc = "Renames the real name with `renameat2`, so `exclusive` and `exchange` are the system's `RENAME_NOREPLACE` and `RENAME_EXCHANGE`."
+doc = "Renames with the native exclusive and exchange flags."
+
+[[members]]
+type = "UserspaceForwarding"
+name = "reopen"
+doc = "Opens a held node for data access after checking its identity."
 
 [[members]]
 type = "UserspaceForwarding"

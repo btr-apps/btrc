@@ -1800,6 +1800,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("revealInFileManager", "bool", "method", (("string", "path"),), "Shows a file or directory selected in the desktop's file manager: Finder on macOS, File Explorer on Windows, and on Linux the file manager that answers `org.freedesktop.FileManager1` on the session bus."),
     )),
     ("UnixFileDescriptors", (
+        BuiltinMemberSpec("trySharedLease", "FileSystemError?", "method", (("int", "descriptor"),), "Tries a shared advisory lease without waiting. Other readers can hold the same lease. An exclusive lease on a separate open conflicts. The caller keeps ownership. Closing the last descriptor for this open file description releases the lease, even after a rename."),
         BuiltinMemberSpec("attribute", "FileReadResult", "method", (("int", "descriptor"), ("string", "name"), ("int", "maximumBytes"),), "Reads a binary attribute from a held file or directory."),
         BuiltinMemberSpec("setAttribute", "FileSystemError?", "method", (("int", "descriptor"), ("string", "name"), ("Bytes", "value"),), "Creates or replaces a binary attribute on a held file or directory."),
         BuiltinMemberSpec("removeAttribute", "FileSystemError?", "method", (("int", "descriptor"), ("string", "name"),), "Removes a binary attribute from a held file or directory."),

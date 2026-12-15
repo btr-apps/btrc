@@ -1,4 +1,4 @@
-btrc-symbols 1 694a52a9-8601595-529
+btrc-symbols 1 fc5fe19a-8614450-529
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1258,10 +1258,13 @@ GPU_FEATURE_BFLOAT16	GPU/GPUDevice.btrc
 GPU_FEATURE_BLAS	GPU/GPUDevice.btrc
 GPU_FEATURE_FLOAT16	GPU/GPUDevice.btrc
 GPU_FEATURE_FORMATLESS_STORAGE	GPU/GPUDevice.btrc
+GPU_FEATURE_GEOMETRY	GPU/GPUDevice.btrc
 GPU_FEATURE_HOST_NO_COPY	GPU/GPUDevice.btrc
 GPU_FEATURE_INDIRECT	GPU/GPUDevice.btrc
 GPU_FEATURE_INT64	GPU/GPUDevice.btrc
+GPU_FEATURE_MESH	GPU/GPUDevice.btrc
 GPU_FEATURE_RENDER	GPU/GPUDevice.btrc
+GPU_FEATURE_SHARED_TEXTURE	GPU/GPUDevice.btrc
 GPU_FEATURE_STORAGE_16BIT	GPU/GPUDevice.btrc
 GPU_FEATURE_STORAGE_8BIT	GPU/GPUDevice.btrc
 GPU_FEATURE_UNIFIED_MEMORY	GPU/GPUDevice.btrc
@@ -1683,6 +1686,7 @@ IPagerStateHandler	UI/Native/MediaPagerInteraction.btrc
 IPanGestureHandler	UI/Native/TouchGestures.btrc
 IPanel	UI/Native/IPanel.btrc
 IParallelWork	System/Concurrency/ParallelWork.btrc
+IPcmPlaybackProvider	Media/Transport/StreamingCache.btrc
 IPeakTileSink	Media/DSP/PeakPyramid.btrc
 IPinchGestureHandler	UI/Native/TouchGestures.btrc
 IPoolable	Core/Memory/SlabPool.btrc
@@ -3111,6 +3115,7 @@ StreamingGroupTelemetry	Media/Transport/StreamingCache.btrc
 StreamingGroupView	Media/Transport/StreamingCache.btrc
 StreamingGroups	Media/Transport/StreamingCache.btrc
 StreamingMixView	Media/Transport/StreamingClip.btrc
+StreamingPcmPlayback	Media/Transport/StreamingCache.btrc
 StreamingReader	Media/Transport/StreamingCache.btrc
 StreamingReaderView	Media/Transport/StreamingCache.btrc
 StreamingReaders	Media/Transport/StreamingCache.btrc
