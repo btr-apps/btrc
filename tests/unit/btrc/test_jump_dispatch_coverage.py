@@ -38,6 +38,7 @@ EXCEPTIONS = {
     "btrc/analyzer/Generics.btrc:GenericSpecializer.upgradeStmtGenericArgs": "Upgrades type-bearing children; goto and label have none.",
     "btrc/analyzer/Generics.btrc:GenericSpecializer.collectGenericsStmt": "Collects generic types in expressions; jump names are not value expressions.",
     "btrc/analyzer/Generics.btrc:GenericSpecializer.genericClosureWalkNode": "Discovers generic call/conversion demands in structural children, independently of completion.",
+    "btrc/analyzer/Generics.btrc:GenericSpecializer.symbolicWalkNode": "Collects type and call demands from template children. Jumps and labels carry neither.",
     "btrc/analyzer/Declarations.btrc:DeclarationRegistry.ownedTransferParameters": "Only leading consumes and an optional final void return qualify; every other statement rejects the proof.",
     "btrc/analyzer/Expressions.btrc:ExpressionTypeResolver.inferredLambdaReturnInStatement": "Finds the first syntactic return type; completion is owned by ControlFlowValidator.",
     "btrc/analyzer/validation/Borrows.btrc:BorrowValidator.rawParamNodeSafe": "Proves all expression uses nonescaping; jumps and labels carry no parameter value.",
@@ -202,6 +203,10 @@ NAME_READ_CONTRACTS = {
     "btrc/ir/optimization/Loops.btrc:BoundsCheckVersioning.resolve": (
         {"current"},
         "The loop condition reads the name only after it has checked IRK_VAR.",
+    ),
+    "btrc/ir/optimization/Loops.btrc:BoundsCheckVersioning.sameFieldPath": (
+        {"cur"},
+        "The preceding guard returns unless the field path starts at an IRK_VAR.",
     ),
     "btrc/ir/optimization/Optimizer.btrc:IROptimizer.collectTemporaryNames": (
         {"cur"},

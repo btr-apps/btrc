@@ -94,6 +94,10 @@ PYTHON_ALLOWED = {
     "src/compiler/python/analyzer/types.py::TypeSystem.record_declarators": (1, OWNER),
     "src/compiler/python/analyzer/types.py::TypeSystem.record_members": (1, OWNER),
     "src/compiler/python/application/modules.py::SharedDeclarations._provided": (1, RICH_ENUM_IR),
+    "src/compiler/python/application/modules.py::FragmentLocalQualifier.qualify": (
+        3,
+        "rewrites lowered IR struct fields, tagged union variants and Objective-C ivars",
+    ),
     "src/compiler/python/frontend/native/types.py::NativeTypeImporter.coalesce": (6, NATIVE_FRONTEND),
     "src/compiler/python/frontend/native/cpp.py::CppNativeImporter._cxx_result_record": (
         2,
@@ -127,6 +131,10 @@ PYTHON_ALLOWED = {
     "src/compiler/python/frontend/native/c.py::CNativeImporter.project_dispatch_tables": (
         2,
         NATIVE_FRONTEND,
+    ),
+    "src/compiler/python/frontend/native/c.py::CNativeImporter.project_vtables": (
+        2,
+        "native owner and vtable layouts from the header reader, before AST construction",
     ),
     "src/compiler/python/frontend/native/com.py::ComNativeImporter.project_com_interfaces": (
         2,

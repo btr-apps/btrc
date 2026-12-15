@@ -1705,12 +1705,17 @@ class GenericSpecializer implements IParallelBodyTask {
 		FeDiagnosticSources.fail(f"Generic {first.generic} grows its own type arguments through this use, so its specializations never end", first.line, first.col);
 	}
 
-	class bool useBefore(GenericUse left, GenericUse right) {
-		bool leftLocated = left.line != 0 || left.col != 0;
-		bool rightLocated = right.line != 0 || right.col != 0;
+	class bool positionBefore(int line, int col, int otherLine, int otherCol) {
+		bool leftLocated = line != 0 || col != 0;
+		bool rightLocated = otherLine != 0 || otherCol != 0;
 		if (leftLocated != rightLocated) { return leftLocated; }
-		if (left.line != right.line) { return left.line < right.line; }
-		if (left.col != right.col) { return left.col < right.col; }
+		return line < otherLine || (line == otherLine && col < otherCol);
+	}
+
+	class bool useBefore(GenericUse left, GenericUse right) {
+		if (left.line != right.line || left.col != right.col) {
+			return GenericSpecializer.positionBefore(left.line, left.col, right.line, right.col);
+		}
 		return Strings.compare(left.generic, right.generic) < 0;
 	}
 
@@ -3245,7 +3250,8 @@ class GenericSpecializer implements IParallelBodyTask {
 			string key = scopeTag + "|" + self.symbolicMemberMethod + "|" + self.unresolvedKey(unresolved) + "|" + TypeIdentity.encode(resolved);
 			if (plan.typeUseIndex.has(key)) {
 				SymbolicTypeUse existing = plan.typeUses.get(plan.typeUseIndex.get(key));
-				if (existing.useExpr.line == 0 && existing.useExpr.col == 0 && (effectiveUse.line != 0 || effectiveUse.col != 0)) {
+				/* An initializer can be visited before its written declaration. */
+				if (GenericSpecializer.positionBefore(effectiveUse.line, effectiveUse.col, existing.useExpr.line, existing.useExpr.col)) {
 					existing.useExpr = effectiveUse;
 					existing.typeExpr = resolved;
 				}

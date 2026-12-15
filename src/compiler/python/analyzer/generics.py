@@ -788,7 +788,10 @@ class GenericAnalyzer:
             existing_index = plan_index.get(shape)
             if existing_index is not None:
                 existing_expr, _ = plan[existing_index]
-                if existing_expr.line == 0 and existing_expr.col == 0 and (type_expr.line != 0 or type_expr.col != 0):
+                # The scan may encounter an inferred type before its written declaration.
+                position = (type_expr.line, type_expr.col)
+                existing_position = (existing_expr.line, existing_expr.col)
+                if position != (0, 0) and (existing_position == (0, 0) or position < existing_position):
                     plan[existing_index] = (type_expr, referenced)
                 return
             plan_index[shape] = len(plan)

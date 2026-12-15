@@ -2645,7 +2645,8 @@ class AspectWeaver:
                 ):
                     self.session.error("@align requires a power-of-two alignment from 1 to 4096", dec.line, dec.col)
                     continue
-                if not decl.fields or (isinstance(decl.fields[0], FieldDef) and decl.fields[0].value is not None):
+                declarators = TypeSystem.record_declarators(decl)
+                if not declarators or (isinstance(declarators[0], FieldDef) and declarators[0].value is not None):
                     self.session.error(
                         "@align requires a struct or union whose first member is not a bit-field", dec.line, dec.col
                     )
