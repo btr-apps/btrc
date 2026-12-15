@@ -352,6 +352,7 @@ class ModularGenerationRecord {
 	public Vector<string> programRetainedHelpers = [];
 	public Vector<ModularGenNativeUnitRow> programGeneratedUnits = [];
 	public Vector<string> programExports = [];
+	public Vector<string> programModuleRoots = [];
 	public Map<string, Vector<string>> programNativeHeaders = {};
 	public Vector<string> programLexicalTypeNames = [];
 	public string fileOrderDigest = "";
@@ -384,7 +385,7 @@ class ModularGenerationRecord {
 	/// Serializes this generation record as fast length-prefixed flat text.
 	public string toText() {
 		ModularTextWriter w = ModularTextWriter();
-		w.writeStr("btrc-modgen-v7");
+		w.writeStr("btrc-modgen-v8");
 		w.writeStr(self.context);
 		w.writeStr(self.stdlibSourceDigest);
 		w.writeStr(self.nativeIdentity);
@@ -427,6 +428,7 @@ class ModularGenerationRecord {
 			w.writeStr(row.realtimeDigest);
 			w.writeStrings(row.instanceRefs);
 			w.writeStrings(row.helpers);
+			w.writeStrings(row.moduleRoots);
 			w.writeStrings(row.consultedSources);
 			w.writeInt(row.headers.length);
 			for h in row.headers {
@@ -491,6 +493,7 @@ class ModularGenerationRecord {
 			w.writeStr(g.digest);
 		}
 		w.writeStrings(self.programExports);
+		w.writeStrings(self.programModuleRoots);
 		Vector<string> nhkeys = self.programNativeHeaders.keys();
 		nhkeys.sort();
 		w.writeInt(nhkeys.length);
@@ -544,7 +547,7 @@ class ModularGenerationRecord {
 	/// Decodes a `ModularGenerationRecord` from flat text, or returns null when malformed.
 	class ModularGenerationRecord? fromText(string text) {
 		ModularTextReader r = ModularTextReader(text);
-		if (r.readStr() != "btrc-modgen-v7" || !r.ok) { return null; }
+		if (r.readStr() != "btrc-modgen-v8" || !r.ok) { return null; }
 		ModularGenerationRecord rec = ModularGenerationRecord();
 		rec.context = r.readStr();
 		rec.stdlibSourceDigest = r.readStr();
@@ -597,6 +600,7 @@ class ModularGenerationRecord {
 			row.realtimeDigest = r.readStr();
 			r.readStrings(row.instanceRefs);
 			r.readStrings(row.helpers);
+			r.readStrings(row.moduleRoots);
 			r.readStrings(row.consultedSources);
 			int hcount = r.readInt();
 			if (!r.ok || hcount < 0) { return null; }
@@ -680,6 +684,7 @@ class ModularGenerationRecord {
 			rec.programGeneratedUnits.push(ModularGenNativeUnitRow(nm, lg, st, md, ky, dg));
 		}
 		r.readStrings(rec.programExports);
+		r.readStrings(rec.programModuleRoots);
 		int nhn = r.readInt();
 		if (!r.ok || nhn < 0) { return null; }
 		for (int i = 0; i < nhn; i++) {
@@ -1407,6 +1412,7 @@ class ModularCompiler {
 			gen.programGeneratedUnits.push(ModularGenNativeUnitRow(gunit.name, gunit.language, gunit.standard, gunit.memoryManagement, gkey, BtrccFastDigest.digest(gunit.source)));
 		}
 		gen.programExports = packages.linkPlan.exports;
+		gen.programModuleRoots = snap.programModuleRoots;
 		gen.programNativeHeaders = snap.programNativeHeaders;
 		gen.programLexicalTypeNames = ModularCompiler.collectLexicalTypeNames(program, analyzed);
 		gen.fileOrderDigest = scan.fileOrderDigest;
@@ -2641,6 +2647,7 @@ class ModularCompiler {
 				revRow.realtimeDigest = oldRow.realtimeDigest;
 				revRow.instanceRefs = revInstRefs;
 				revRow.helpers = revRec.helpers;
+				revRow.moduleRoots = revRec.declarationRoots;
 				revRow.consultedSources = revRec.consultedSources.keys();
 				revRow.consultedSources.sort();
 				revRow.headers = revRec.headers;
@@ -2927,6 +2934,7 @@ class ModularCompiler {
 			urec.graph = su.graph;
 			urec.keptInstances = [];
 			urec.consultedSources = consultedGroups;
+			if (!su.headerIndex.stdlibGroups.has(grp)) { urec.declarationRoots = ModuleUnitCompiler.moduleRoots(unit); }
 			urec.declarationTable = priorGen.programDeclarationTable.isEmpty() ? su.headerIndex.prologueDigest() : priorGen.programDeclarationTable;
 			urec.headers = recHeaders;
 			urec.pkgHeaders = pkgHeaders;
@@ -2946,6 +2954,7 @@ class ModularCompiler {
 			newRow.realtimeDigest = oldRow.realtimeDigest;
 			newRow.instanceRefs = su.newInstRefs;
 			newRow.helpers = helpers;
+			newRow.moduleRoots = urec.declarationRoots;
 			newRow.consultedSources = consultedGroups.keys();
 			newRow.consultedSources.sort();
 			newRow.headers = recHeaders;
@@ -3121,6 +3130,14 @@ class ModularCompiler {
 
 		/* Assemble final link plan and BtrccCompilationResult. */
 		packages.linkPlan.exports = priorGen.programExports;
+		Map<string, bool> rootNames = {};
+		for name in priorGen.programModuleRoots { rootNames.put(name, true); }
+		for row in nextUnitRows {
+			if (row.kept) { for name in row.moduleRoots { rootNames.put(name, true); } }
+		}
+		Vector<string> moduleRoots = rootNames.keys();
+		moduleRoots.sort();
+		packages.linkPlan.moduleRoots = moduleRoots;
 		packages.linkPlan.retainedRuntimeHelpers = priorGen.programRetainedHelpers;
 		for gunit in restoredGenUnits { packages.linkPlan.generatedUnits.push(gunit); }
 		string modulePrefix = FeNativeLinkPlan.outputPrefix(options.unitsPrefix);

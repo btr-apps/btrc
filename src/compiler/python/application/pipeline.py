@@ -1209,6 +1209,8 @@ class CompilationPipeline:
         source: ResolvedSource,
         options: CompilerOptions,
         profile: dict[str, float] | None,
+        *,
+        module_roots: tuple[str, ...] | None = None,
         **values,
     ) -> CompilerResult:
         native_plan = cls._enriched_native_plan(
@@ -1219,6 +1221,8 @@ class CompilationPipeline:
             c_unit_names=values.get("c_unit_names"),
         )
         analyzed = values.get("analyzed")
+        if module_roots is not None:
+            native_plan = replace(native_plan, module_roots=module_roots)
         if analyzed is not None:
             exports = ExportAnalyzer.program_symbols(analyzed.function_table.values())
             if exports:
@@ -1481,6 +1485,7 @@ class CompilationPipeline:
                 c_source=build.primary,
                 c_units=build.units,
                 c_unit_names=build.unit_names,
+                module_roots=build.module_roots,
                 c_headers=build.headers,
                 c_header_names=build.header_names,
                 module_units_lowered=build.lowered,

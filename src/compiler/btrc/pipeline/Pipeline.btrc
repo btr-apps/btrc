@@ -1301,6 +1301,7 @@ class CompilerPipeline {
 					}
 				}
 				string modulePrefix = FeNativeLinkPlan.outputPrefix(options.unitsPrefix);
+				packages.linkPlan.moduleRoots = build.moduleRoots;
 				for (int unitIndex = 0; unitIndex < build.unitNames.length; unitIndex++) { packages.linkPlan.addEmittedUnit(modulePrefix + "." + build.unitNames.get(unitIndex) + ".c", build.units.get(unitIndex), build.unitDigests.get(unitIndex)); }
 				keep program;
 				keep resolved;
