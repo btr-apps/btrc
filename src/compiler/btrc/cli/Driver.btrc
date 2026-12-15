@@ -1499,8 +1499,10 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 	private Vector<BtrccPublicationTarget> owned = [];
 	private Vector<BtrccPublicationTarget> intent = [];
 	private string authority = "";
-	/* The committed ownership manifest's digest, empty when there is none. */
+	/* The decoded inventory belongs to these exact bytes and this lease. */
+	private Bytes? committedBytes = null;
 	private string committedDigest = "";
+	private Map<string, string> committedParents = {};
 	private FeSourceFileReader? sourceFiles;
 	private BtrccArtifactDigests? artifactDigests;
 
@@ -1553,16 +1555,33 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 		return true;
 	}
 
-	private string validateCommitted(ExclusiveFileLease lease) {
-		self.owned.clear();
+	private void forgetCommitted() {
+		self.committedBytes = null;
 		self.committedDigest = "";
+		self.committedParents.clear();
+		self.owned.clear();
+	}
+
+	/* Each pass rereads the manifest under the lease. For identical bytes,
+	 * only outputPath's parent resolution can change within this owner. */
+	private bool sameCommitted(Bytes bytes) {
+		if (!bytes.equals(self.committedBytes)) { return false; }
+		for parent in self.committedParents {
+			if (PathTools.absolute(parent) != self.committedParents.get(parent)) { return false; }
+		}
+		return true;
+	}
+
+	private string validateCommitted(ExclusiveFileLease lease) {
 		var loaded = lease.readRegularChild("committed.json", 67108864);
+		if (loaded.isRead() && self.sameCommitted(loaded.bytes())) {
+			self.authority = self.authority + self.committedDigest;
+			return "";
+		}
+		self.forgetCommitted();
 		if (loaded.isFailed()) { return "cannot read private compiler generation: " + loaded.error().message(); }
 		if (!loaded.isRead()) { return ""; }
 		var bytes = loaded.bytes();
-		string committedDigest = SHA256.digestBytes(bytes);
-		self.authority = self.authority + committedDigest;
-		self.committedDigest = committedDigest;
 		if (!bytes.isNulFreeUtf8()) { return "invalid compiler generation encoding"; }
 		var record = JSONValue.parse(bytes.toString());
 		if (!self.keys(record, ["schema", "anchor", "files"]) || !record.get("schema").isInt() || record.get("schema").asInt() != 1 || !record.get("anchor").isString() || record.get("anchor").asString() != self.anchor || !record.get("files").isArray()) { return "invalid committed compiler generation"; }
@@ -1585,11 +1604,16 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 			roles.put(role, true);
 			self.owned.push(BtrccPublicationTarget(path, false, row.get("sha256").asString()));
 		}
+		self.committedDigest = BtrccFastDigest.digestBytes(bytes);
+		self.authority = self.authority + self.committedDigest;
+		self.committedParents = directories;
+		self.committedBytes = bytes;
 		return "";
 	}
 
 	/// Acquires the exclusive owner lease for `primary` and validates its generation state.
 	public string acquire(string primary, Vector<string> requested) {
+		self.forgetCommitted();
 		if (primary.isEmpty()) { return ""; }
 		string configured = self.statePath();
 		if (configured.isEmpty() || !PathTools.isAbsolute(configured)) { return "compiler generation state directory must be absolute; configure BTRC_STATE_DIR"; }
@@ -1639,7 +1663,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 		if (intent.isRead()) {
 			var bytes = intent.bytes();
 			if (!bytes.isNulFreeUtf8()) { return "invalid compiler generation intent encoding"; }
-			self.authority = SHA256.digestBytes(bytes);
+			self.authority = BtrccFastDigest.digestBytes(bytes);
 			var record = JSONValue.parse(bytes.toString());
 			if (!self.keys(record, ["schema", "anchor", "targets"]) || !record.get("schema").isInt() || record.get("schema").asInt() != 1 || !record.get("anchor").isString() || record.get("anchor").asString() != self.anchor || !record.get("targets").isArray()) { return "invalid prepared compiler generation"; }
 			var rows = record.get("targets");
@@ -1890,7 +1914,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 			prepared.set("targets", rows);
 			/* Retention verifies the committed manifest last, after every
 			 * output: a manifest that already differs cannot be retained. */
-			bool committedCurrent = self.committedDigest == SHA256.digest(encoded);
+			bool committedCurrent = self.committedDigest == BtrccFastDigest.digest(encoded);
 			bool retained = committedCurrent && transaction.retain(payloads, modes);
 			if (!retained) {
 				if (!lease.replaceRegularChildDurably("candidate.json", Bytes.fromString(encoded)).ok()) { throw "cannot durably stage compiler generation manifest"; }
@@ -1916,6 +1940,7 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 
 	/// Releases the owner lease and private state directory handles.
 	public string close() {
+		self.forgetCommitted();
 		string diagnostic = "";
 		var lease = self.lease;
 		if (lease != null) { if (!lease.close().ok()) { diagnostic = "cannot release compiler generation owner"; } self.lease = null; }

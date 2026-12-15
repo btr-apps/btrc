@@ -61,7 +61,21 @@ int main(int argc, char** argv) {
 			if (configuration.get("clearDigests").asBool()) { digests.clear(); }
 			var generation = BtrccGenerationOwner(sourceFiles, digests);
 			string diagnostic = generation.acquire(destinations.get(0), destinations);
-			if (diagnostic.isEmpty()) { diagnostic = generation.publish(destinations, payloads, roles, inputs); }
+			if (diagnostic.isEmpty() && configuration.has("recheck")) {
+				/* Change the manifest or a parent between two checks under one lease. */
+				var check = configuration.get("recheck");
+				string path = check.get("path").asString();
+				if (check.has("contents")) {
+					if (!FileSystem.writeText(path, check.get("contents").asString())) { throw "cannot change manifest"; }
+				} else {
+					string moved = path + ".moved";
+					if (FileSystem.rename(path, moved) != 0 || FileSystem.symlink(moved, path) != 0) { throw "cannot redirect parent"; }
+				}
+				try { generation.validatePublicationAuthority(); }
+				catch (string error) { diagnostic = error; }
+			} else if (diagnostic.isEmpty()) {
+				diagnostic = generation.publish(destinations, payloads, roles, inputs);
+			}
 			string closed = generation.close();
 			if (!generation.close().isEmpty()) { throw "generation close is not idempotent"; }
 			verifyReleased(configuration, initial);
