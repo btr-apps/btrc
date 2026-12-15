@@ -440,18 +440,18 @@ struct BtrcGpuPipeline {
     VkPipelineBindPoint bindPoint;
     /* Compute: index 0. Render: the vertex stage at 0, the pixel stage at 1. */
     uint32_t stageCount;
-    const BtrcGpuShaderDescriptor* shaders[2];
+    const BtrcGpuShaderDescriptor* shaders[3];
     BvkOwnedShader* ownedShader; /* heap-allocated descriptor owned by fused pipelines */
-    VkDescriptorSetLayout setLayouts[2];
-    bool pushStage[2];
-    bool dynamicUniform[2];
-    VkSpecializationInfo specializations[2];
+    VkDescriptorSetLayout setLayouts[3];
+    bool pushStage[3];
+    bool dynamicUniform[3];
+    VkSpecializationInfo specializations[3];
     /* Render only: what a further variant is built from. */
     BtrcGpuRenderPipelineDescriptor render;
     BtrcGpuBlendState blendStates[BTRC_GPU_MAX_COLOR_TARGETS];
     bool hasBlendStates;
-    VkShaderModule modules[2];
-    const char* entries[2];
+    VkShaderModule modules[3];
+    const char* entries[3];
     BvkVariant* variants;
     uint32_t variantCount;
     uint32_t variantCapacity;
@@ -1189,6 +1189,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         .pNext = isVulkan12 ? (void*)&wanted11 : (void*)&wanted16,
         .features = {
             .independentBlend = offered.features.independentBlend,
+            .geometryShader = offered.features.geometryShader,
             .multiDrawIndirect = offered.features.multiDrawIndirect,
             .drawIndirectFirstInstance = offered.features.drawIndirectFirstInstance,
             .fullDrawIndexUint32 = offered.features.fullDrawIndexUint32,
@@ -1284,6 +1285,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     memcpy(info->name, properties.properties.deviceName, nameLength);
     info->name[nameLength] = '\0';
     uint32_t features = BTRC_GPU_FEATURE_RENDER | BTRC_GPU_FEATURE_INDIRECT;
+    if (wanted.features.geometryShader == VK_TRUE) { features |= BTRC_GPU_FEATURE_GEOMETRY; }
     if (hasFloat16) { features |= BTRC_GPU_FEATURE_FLOAT16; }
     if (offered.features.shaderInt16 == VK_TRUE && hasStorage16) { features |= BTRC_GPU_FEATURE_BFLOAT16; }
     if (offered.features.shaderInt64 == VK_TRUE) { features |= BTRC_GPU_FEATURE_INT64; }
@@ -2541,6 +2543,7 @@ static bool bvk_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool*
 
 static VkShaderStageFlagBits bvk_shader_stage(uint32_t stage) {
     if (stage == BTRC_GPU_STAGE_VERTEX) { return VK_SHADER_STAGE_VERTEX_BIT; }
+    if (stage == BTRC_GPU_STAGE_GEOMETRY) { return VK_SHADER_STAGE_GEOMETRY_BIT; }
     if (stage == BTRC_GPU_STAGE_PIXEL) { return VK_SHADER_STAGE_FRAGMENT_BIT; }
     return VK_SHADER_STAGE_COMPUTE_BIT;
 }
@@ -3002,7 +3005,7 @@ static void bvk_pipeline_free(BtrcGpuPipeline* pipeline) {
             }
         }
     }
-    for (uint32_t index = 0; index < 2; index++) {
+    for (uint32_t index = 0; index < pipeline->stageCount; index++) {
         free((void*)pipeline->specializations[index].pMapEntries);
         if (pipeline->setLayouts[index] != VK_NULL_HANDLE) { device->vk.DestroyDescriptorSetLayout(device->device, pipeline->setLayouts[index], NULL); }
         if (pipeline->modules[index] != VK_NULL_HANDLE) { device->vk.DestroyShaderModule(device->device, pipeline->modules[index], NULL); }
@@ -3049,7 +3052,7 @@ static bool bvk_specializations(const BtrcGpuShaderDescriptor* shader, VkSpecial
 
 /* Allocates a pipeline record with its set layouts and pipeline layout:
  * descriptor set s belongs to stage s. */
-static BtrcGpuPipeline* bvk_pipeline_begin(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* first, const BtrcGpuShaderDescriptor* second, BtrcGpuError* error) {
+static BtrcGpuPipeline* bvk_pipeline_begin(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* first, const BtrcGpuShaderDescriptor* second, const BtrcGpuShaderDescriptor* geometry, BtrcGpuError* error) {
     BtrcGpuPipeline* pipeline = calloc(1, sizeof *pipeline);
     if (pipeline == NULL) {
         bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a pipeline");
@@ -3059,14 +3062,18 @@ static BtrcGpuPipeline* bvk_pipeline_begin(BtrcGpuDevice* device, const BtrcGpuS
     pipeline->object.id = ++device->nextObjectId;
     pipeline->device = device;
     pipeline->shaders[0] = first;
-    pipeline->shaders[1] = second;
-    pipeline->stageCount = second != NULL ? 2u : 1u;
+    /* Geometry always owns set 2. A depth-only pipeline still needs the
+     * empty set 1 in its layout, but no fragment module or shader stage. */
+    static const BtrcGpuShaderDescriptor emptyPixel = {.stage = BTRC_GPU_STAGE_PIXEL};
+    pipeline->shaders[1] = second != NULL ? second : &emptyPixel;
+    pipeline->shaders[2] = geometry;
+    pipeline->stageCount = geometry != NULL ? 3u : second != NULL ? 2u : 1u;
     /* A Vulkan pipeline layout allows at most one push-descriptor set layout.
      * Prefer the pixel stage on render pipelines (textures vary per draw) and
      * the sole stage on compute pipelines; non-push stages use the descriptor
      * set cache with a dynamic uniform block. */
     if (device->pushDescriptors) {
-        if (pipeline->stageCount == 2u && pipeline->shaders[1]->bindingCount > 0u) {
+        if (pipeline->stageCount >= 2u && pipeline->shaders[1]->bindingCount > 0u) {
             pipeline->pushStage[1] = true;
         } else if (pipeline->shaders[0]->bindingCount > 0u) {
             pipeline->pushStage[0] = true;
@@ -3074,7 +3081,7 @@ static BtrcGpuPipeline* bvk_pipeline_begin(BtrcGpuDevice* device, const BtrcGpuS
     }
     for (uint32_t stage = 0; stage < pipeline->stageCount; stage++) {
         pipeline->dynamicUniform[stage] = !pipeline->pushStage[stage]
-            && device->limits.maxDescriptorSetStorageBuffersDynamic >= 2u
+            && device->limits.maxDescriptorSetStorageBuffersDynamic >= (geometry != NULL ? 3u : 2u)
             && pipeline->shaders[stage]->uniformSize > 0u;
         if (!bvk_specializations(pipeline->shaders[stage], &pipeline->specializations[stage], error)
             || !bvk_set_layout(device, pipeline->shaders[stage], pipeline->pushStage[stage], pipeline->dynamicUniform[stage], &pipeline->setLayouts[stage], error)) {
@@ -3095,7 +3102,7 @@ static BtrcGpuPipeline* bvk_pipeline_begin(BtrcGpuDevice* device, const BtrcGpuS
 }
 
 static BtrcGpuPipeline* bvk_compute_pipeline_create(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
-    BtrcGpuPipeline* pipeline = bvk_pipeline_begin(device, shader, NULL, error);
+    BtrcGpuPipeline* pipeline = bvk_pipeline_begin(device, shader, NULL, NULL, error);
     if (pipeline == NULL) { return NULL; }
     pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
     VkShaderModule module = VK_NULL_HANDLE;
@@ -3362,11 +3369,19 @@ static bool bvk_render_pipeline_build(BtrcGpuDevice* device, BtrcGpuPipeline* pi
     }
     VkRenderPass pass = bvk_render_pass(device, &key, error);
     if (pass == VK_NULL_HANDLE) { return false; }
-    uint32_t stageCount = descriptor->pixel != NULL ? 2u : 1u;
-    VkPipelineShaderStageCreateInfo stages[2] = {
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = pipeline->modules[0], .pName = pipeline->entries[0], .pSpecializationInfo = descriptor->vertex->specializationCount == 0u ? NULL : &pipeline->specializations[0]},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = pipeline->modules[1], .pName = pipeline->entries[1], .pSpecializationInfo = (descriptor->pixel == NULL || descriptor->pixel->specializationCount == 0u) ? NULL : &pipeline->specializations[1]},
-    };
+    uint32_t stageCount = 0u;
+    VkPipelineShaderStageCreateInfo stages[3];
+    for (uint32_t index = 0u; index < pipeline->stageCount; index++) {
+        if (index == 1u && descriptor->pixel == NULL) { continue; }
+        const BtrcGpuShaderDescriptor* shader = pipeline->shaders[index];
+        stages[stageCount++] = (VkPipelineShaderStageCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = bvk_shader_stage(shader->stage),
+            .module = pipeline->modules[index],
+            .pName = pipeline->entries[index],
+            .pSpecializationInfo = shader->specializationCount == 0u ? NULL : &pipeline->specializations[index],
+        };
+    }
 
     const BtrcGpuShaderDescriptor* vertex = descriptor->vertex;
     VkVertexInputBindingDescription buffers[BTRC_GPU_MAX_VERTEX_BUFFERS];
@@ -3484,7 +3499,12 @@ static VkPipeline bvk_render_variant(BtrcGpuPipeline* pipeline, uint32_t resolve
     return built;
 }
 
-static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
+static BtrcGpuPipeline* bvk_render_stages_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
+    if (stages != NULL && (stages->geometry == NULL || (device->info.features & BTRC_GPU_FEATURE_GEOMETRY) == 0u)) {
+        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: this device does not support the requested render stages");
+        return NULL;
+    }
+    const BtrcGpuShaderDescriptor* geometry = stages != NULL ? stages->geometry : NULL;
     if (!device->independentBlend && descriptor->colorTargetCount > 1u) {
         VkPipelineColorBlendAttachmentState first = bvk_blend(descriptor, 0u);
         for (uint32_t index = 1u; index < descriptor->colorTargetCount; index++) {
@@ -3495,7 +3515,7 @@ static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const 
             }
         }
     }
-    BtrcGpuPipeline* pipeline = bvk_pipeline_begin(device, descriptor->vertex, descriptor->pixel, error);
+    BtrcGpuPipeline* pipeline = bvk_pipeline_begin(device, descriptor->vertex, descriptor->pixel, geometry, error);
     if (pipeline == NULL) { return NULL; }
     pipeline->bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     pipeline->render = *descriptor;
@@ -3509,7 +3529,8 @@ static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const 
         pipeline->render.blendStates = NULL;
     }
     bool ready = bvk_shader_module(device, descriptor->vertex, &pipeline->modules[0], &pipeline->entries[0], error)
-        && (descriptor->pixel == NULL || bvk_shader_module(device, descriptor->pixel, &pipeline->modules[1], &pipeline->entries[1], error));
+        && (descriptor->pixel == NULL || bvk_shader_module(device, descriptor->pixel, &pipeline->modules[1], &pipeline->entries[1], error))
+        && (geometry == NULL || bvk_shader_module(device, geometry, &pipeline->modules[2], &pipeline->entries[2], error));
     /* Build the variant a pass most likely needs now, so a pipeline that
      * cannot be built fails here: a multisampled one resolves every target. */
     uint32_t resolveMask = (descriptor->sampleCount > 1u && descriptor->colorTargetCount > 0u) ? (1u << descriptor->colorTargetCount) - 1u : 0u;
@@ -3519,6 +3540,10 @@ static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const 
         return NULL;
     }
     return pipeline;
+}
+
+static BtrcGpuPipeline* bvk_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
+    return bvk_render_stages_create(device, descriptor, NULL, error);
 }
 
 /* Releases an object no batch references any more, if it was destroyed. */
@@ -3543,84 +3568,90 @@ static void bvk_object_unuse(BvkObject* object) {
 
 static BtrcGpuPipeline* bvk_fused_pipeline_create(BtrcGpuDevice* device, const BtrcGpuFusedDescriptor* desc, BtrcGpuError* error);
 
-static const BtrcGpuDriver bvk_driver = {
-    .abi = BTRC_GPU_DRIVER_ABI,
-    .backend = BTRC_GPU_BACKEND_VULKAN,
-    .name = "vulkan",
-    .available = bvk_available,
-    .device_open = bvk_device_open,
-    .device_close = bvk_device_close,
-    .device_info = bvk_device_info,
-    .device_wait_idle = bvk_device_wait_idle,
-    .buffer_create = bvk_buffer_create,
-    .buffer_wrap_host = bvk_buffer_wrap_host,
-    .buffer_destroy = bvk_buffer_destroy,
-    .buffer_contents = bvk_buffer_contents,
-    .buffer_did_modify = bvk_buffer_did_modify,
-    .texture_create = bvk_texture_create,
-    .texture_destroy = bvk_texture_destroy,
-    .sampler_create = bvk_sampler_create,
-    .sampler_destroy = bvk_sampler_destroy,
-    .compute_pipeline_create = bvk_compute_pipeline_create,
-    .render_pipeline_create = bvk_render_pipeline_create,
-    .pipeline_destroy = bvk_pipeline_destroy,
-    .batch_begin = bvk_batch_begin,
-    .batch_discard = bvk_batch_discard,
-    .batch_submit = bvk_batch_submit,
-    .batch_dispatch = bvk_batch_dispatch,
-    .batch_dispatch_indirect = bvk_batch_dispatch_indirect,
-    .batch_copy_buffer = bvk_batch_copy_buffer,
-    .batch_copy_texture = bvk_batch_copy_texture,
-    .batch_copy_buffer_to_texture = bvk_batch_copy_buffer_to_texture,
-    .batch_copy_texture_to_buffer = bvk_batch_copy_texture_to_buffer,
-    .batch_generate_mipmaps = bvk_batch_generate_mipmaps,
-    .batch_render_begin = bvk_batch_render_begin,
-    .batch_render_end = bvk_batch_render_end,
-    .batch_set_viewport = bvk_batch_set_viewport,
-    .batch_set_scissor = bvk_batch_set_scissor,
-    .batch_set_stencil_reference = bvk_batch_set_stencil_reference,
-    .batch_set_vertex_buffer = bvk_batch_set_vertex_buffer,
-    .batch_set_index_buffer = bvk_batch_set_index_buffer,
-    .batch_draw = bvk_batch_draw,
-    .batch_draw_indexed = bvk_batch_draw_indexed,
-    .batch_draw_indirect = bvk_batch_draw_indirect,
-    .batch_present = bvk_batch_present,
-    .fence_state = bvk_fence_state,
-    .fence_wait = bvk_fence_wait,
-    .fence_destroy = bvk_fence_destroy,
-    .surface_create = bvk_surface_create,
-    .surface_configure = bvk_surface_configure,
-    .surface_acquire = bvk_surface_acquire,
-    .surface_discard = bvk_surface_discard,
-    .surface_destroy = bvk_surface_destroy,
-    .blas_gemm = NULL,
-    .fused_pipeline_create = bvk_fused_pipeline_create,
-    .surface_capabilities = bvk_surface_capabilities,
-    .fence_gpu_time = bvk_fence_gpu_time,
+static const BtrcGpuRenderStageDriver bvk_driver = {
+    .version = BTRC_GPU_RENDER_STAGES_API,
+    .size = sizeof(BtrcGpuRenderStageDriver),
+    .create = bvk_render_stages_create,
+    .draw_mesh = NULL,
+    .base = {
+        .abi = BTRC_GPU_DRIVER_ABI,
+        .backend = BTRC_GPU_BACKEND_VULKAN,
+        .name = "vulkan",
+        .available = bvk_available,
+        .device_open = bvk_device_open,
+        .device_close = bvk_device_close,
+        .device_info = bvk_device_info,
+        .device_wait_idle = bvk_device_wait_idle,
+        .buffer_create = bvk_buffer_create,
+        .buffer_wrap_host = bvk_buffer_wrap_host,
+        .buffer_destroy = bvk_buffer_destroy,
+        .buffer_contents = bvk_buffer_contents,
+        .buffer_did_modify = bvk_buffer_did_modify,
+        .texture_create = bvk_texture_create,
+        .texture_destroy = bvk_texture_destroy,
+        .sampler_create = bvk_sampler_create,
+        .sampler_destroy = bvk_sampler_destroy,
+        .compute_pipeline_create = bvk_compute_pipeline_create,
+        .render_pipeline_create = bvk_render_pipeline_create,
+        .pipeline_destroy = bvk_pipeline_destroy,
+        .batch_begin = bvk_batch_begin,
+        .batch_discard = bvk_batch_discard,
+        .batch_submit = bvk_batch_submit,
+        .batch_dispatch = bvk_batch_dispatch,
+        .batch_dispatch_indirect = bvk_batch_dispatch_indirect,
+        .batch_copy_buffer = bvk_batch_copy_buffer,
+        .batch_copy_texture = bvk_batch_copy_texture,
+        .batch_copy_buffer_to_texture = bvk_batch_copy_buffer_to_texture,
+        .batch_copy_texture_to_buffer = bvk_batch_copy_texture_to_buffer,
+        .batch_generate_mipmaps = bvk_batch_generate_mipmaps,
+        .batch_render_begin = bvk_batch_render_begin,
+        .batch_render_end = bvk_batch_render_end,
+        .batch_set_viewport = bvk_batch_set_viewport,
+        .batch_set_scissor = bvk_batch_set_scissor,
+        .batch_set_stencil_reference = bvk_batch_set_stencil_reference,
+        .batch_set_vertex_buffer = bvk_batch_set_vertex_buffer,
+        .batch_set_index_buffer = bvk_batch_set_index_buffer,
+        .batch_draw = bvk_batch_draw,
+        .batch_draw_indexed = bvk_batch_draw_indexed,
+        .batch_draw_indirect = bvk_batch_draw_indirect,
+        .batch_present = bvk_batch_present,
+        .fence_state = bvk_fence_state,
+        .fence_wait = bvk_fence_wait,
+        .fence_destroy = bvk_fence_destroy,
+        .surface_create = bvk_surface_create,
+        .surface_configure = bvk_surface_configure,
+        .surface_acquire = bvk_surface_acquire,
+        .surface_discard = bvk_surface_discard,
+        .surface_destroy = bvk_surface_destroy,
+        .blas_gemm = NULL,
+        .fused_pipeline_create = bvk_fused_pipeline_create,
+        .surface_capabilities = bvk_surface_capabilities,
+        .fence_gpu_time = bvk_fence_gpu_time,
 #if defined(__linux__) && !defined(__ANDROID__)
-    .texture_import_dmabuf = bvk_texture_import_dmabuf,
+        .texture_import_dmabuf = bvk_texture_import_dmabuf,
 #else
-    .texture_import_dmabuf = NULL,
+        .texture_import_dmabuf = NULL,
 #endif
-    .batch_present_damaged = bvk_batch_present_damaged,
+        .batch_present_damaged = bvk_batch_present_damaged,
 #if defined(__linux__) && !defined(__ANDROID__)
-    .texture_create_shared = bvk_texture_create_shared,
-    .batch_texture_share = bvk_batch_texture_share,
+        .texture_create_shared = bvk_texture_create_shared,
+        .batch_texture_share = bvk_batch_texture_share,
 #else
-    .texture_create_shared = NULL,
-    .batch_texture_share = NULL,
+        .texture_create_shared = NULL,
+        .batch_texture_share = NULL,
 #endif
-    .batch_set_blend_constants = bvk_batch_set_blend_constants,
-    .batch_set_stencil_reference_separate = bvk_batch_set_stencil_reference_separate,
-    .occlusion_pool_create = bvk_occlusion_pool_create,
-    .occlusion_pool_destroy = bvk_occlusion_pool_destroy,
-    .occlusion_pool_reset = bvk_occlusion_pool_reset,
-    .batch_occlusion_reset = bvk_batch_occlusion_reset,
-    .batch_occlusion_begin = bvk_batch_occlusion_begin,
-    .batch_occlusion_end = bvk_batch_occlusion_end,
-    .occlusion_pool_read = bvk_occlusion_pool_read,
-    .buffer_set_readback_limit = bvk_buffer_set_readback_limit,
-    .batch_note_readback_range = bvk_batch_note_readback_range,
+        .batch_set_blend_constants = bvk_batch_set_blend_constants,
+        .batch_set_stencil_reference_separate = bvk_batch_set_stencil_reference_separate,
+        .occlusion_pool_create = bvk_occlusion_pool_create,
+        .occlusion_pool_destroy = bvk_occlusion_pool_destroy,
+        .occlusion_pool_reset = bvk_occlusion_pool_reset,
+        .batch_occlusion_reset = bvk_batch_occlusion_reset,
+        .batch_occlusion_begin = bvk_batch_occlusion_begin,
+        .batch_occlusion_end = bvk_batch_occlusion_end,
+        .occlusion_pool_read = bvk_occlusion_pool_read,
+        .buffer_set_readback_limit = bvk_buffer_set_readback_limit,
+        .batch_note_readback_range = bvk_batch_note_readback_range,
+    },
 };
 
 
@@ -3723,4 +3754,4 @@ static BtrcGpuPipeline* bvk_fused_pipeline_create(BtrcGpuDevice* device, const B
     return pipe;
 }
 
-const BtrcGpuDriver* btrc_gpu_vulkan_driver(void) { return &bvk_driver; }
+const BtrcGpuDriver* btrc_gpu_vulkan_driver(void) { return &bvk_driver.base; }

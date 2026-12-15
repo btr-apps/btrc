@@ -48,9 +48,9 @@ typedef struct BvkBindings {
     BtrcGpuPipeline* pipeline;
     BtrcGpuBoundResource* resources;
     uint32_t resourceCount;
-    VkBuffer uniformBuffer[2];
-    uint64_t uniformBufferId[2];
-    VkDeviceSize uniformOffset[2];
+    VkBuffer uniformBuffer[3];
+    uint64_t uniformBufferId[3];
+    VkDeviceSize uniformOffset[3];
 } BvkBindings;
 
 typedef struct BvkCommand {
@@ -534,7 +534,9 @@ static bool bvk_capture(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const Bt
         if (size == 0) { continue; }
         /* A stage whose block the call left NULL reads zeros, never stale
          * ring bytes. */
-        const void* image = arguments->uniforms[stage];
+        const void* image = stage == 2u
+            ? ((const BtrcGpuRenderStageArguments*)(const void*)arguments)->uniforms
+            : arguments->uniforms[stage];
         if (image == NULL) { image = bvk_batch_allocate(batch, size); }
         if (image == NULL) { return bvk_record_failed(batch, error); }
         if (!bvk_stage(batch, image, size, &bindings->uniformBuffer[stage], &bindings->uniformBufferId[stage], &bindings->uniformOffset[stage], error)) { return false; }
@@ -1171,6 +1173,7 @@ static void bvk_flush(BvkEncoder* encoder) {
 
 static VkPipelineStageFlags bvk_pipeline_stage(uint32_t stage) {
     if (stage == BTRC_GPU_STAGE_VERTEX) { return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT; }
+    if (stage == BTRC_GPU_STAGE_GEOMETRY) { return VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT; }
     if (stage == BTRC_GPU_STAGE_PIXEL) { return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
     return VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 }
@@ -1940,7 +1943,9 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
                 use->visibleAccess = 0;
                 texture->foreignOwned = true;
             } else if (texture->foreignOwned) {
-                VkPipelineStageFlags dstStages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                VkPipelineStageFlags dstStages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                if ((device->info.features & BTRC_GPU_FEATURE_GEOMETRY) != 0u) { dstStages |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT; }
                 VkImageMemoryBarrier barrier = {
                     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                     .srcAccessMask = 0,

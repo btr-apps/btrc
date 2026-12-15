@@ -67,6 +67,7 @@ def test_front_programs_are_discovered() -> None:
         "front_copies",
         "front_dispatch",
         "front_render",
+        "front_render_stages",
         "front_selection",
         "front_uploads",
         "front_validation",
@@ -211,8 +212,17 @@ def test_every_backend_driver_table_names_every_member(backend: str, relative: s
     table = table[: table.index("\n} BtrcGpuDriver;")]
     members = set(re.findall(r"\(\*(\w+)\)\(", table))
     source = (STDLIB_GPU / relative).read_text(encoding="utf-8")
-    match = re.search(r"static const BtrcGpuDriver \w+ = \{(.*?)\n\s*\};", source, re.DOTALL)
-    assert match is not None, f"{backend} ({relative}) has no static const BtrcGpuDriver initializer"
-    assigned = set(re.findall(r"\.(\w+)\s*=", match.group(1)))
+    if backend in {"METAL", "VULKAN"}:
+        wrapped = re.search(
+            r"static const BtrcGpuRenderStageDriver \w+ = \{(.*?)\.base = \{(.*?)\n\s*\},", source, re.DOTALL
+        )
+        assert wrapped is not None, f"{backend} lacks a versioned render stage driver"
+        assert set(re.findall(r"\.(\w+)\s*=", wrapped.group(1))) == {"version", "size", "create", "draw_mesh"}
+        initializer = wrapped.group(2)
+    else:
+        match = re.search(r"static const BtrcGpuDriver \w+ = \{(.*?)\n\s*\};", source, re.DOTALL)
+        assert match is not None, f"{backend} ({relative}) has no static const BtrcGpuDriver initializer"
+        initializer = match.group(1)
+    assigned = set(re.findall(r"\.(\w+)\s*=", initializer))
     assert members - assigned == set(), (backend, sorted(members - assigned))
     assert assigned - members - {"abi", "backend", "name"} == set(), (backend, sorted(assigned - members))
