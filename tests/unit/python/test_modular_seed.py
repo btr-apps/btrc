@@ -94,7 +94,9 @@ def test_installed_stdlib_seed_is_verified_and_promoted(frontend: str, request: 
 
 
 @pytest.mark.skipif(os.name != "posix", reason="module publication requires private directories")
-def test_packaged_portable_exports_match_cold_source(immutable_btrcc: Path, tmp_path: Path):
+def test_packaged_portable_exports_match_cold_source(
+    immutable_btrcc: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     out = tmp_path / "out"
     home = out / "share/btrc"
     home.mkdir(parents=True)
@@ -141,7 +143,15 @@ int main() {
     for flags in runtimes:
         with tempfile.TemporaryDirectory(dir=tmp_path) as work:
             clean[flags] = build(Path(work), flags)[1]
+    # macOS commonly exposes its temporary directory through the /var symlink.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    alias = tmp_path / "alias"
+    alias.symlink_to(scratch, target_is_directory=True)
+    monkeypatch.setenv("TMPDIR", str(alias))
+    monkeypatch.setattr(tempfile, "tempdir", None)
     stdlib_seed.install(out)
+    assert not list(scratch.iterdir())
     for flags in runtimes:
         with tempfile.TemporaryDirectory(dir=tmp_path) as work:
             log, seeded = build(Path(work), flags)

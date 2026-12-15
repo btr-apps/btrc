@@ -131,7 +131,10 @@ def seed_entries(cache: Path, owners: dict[str, str]) -> dict[str, ModuleUnitArt
 
 def compile_seed(out: Path, source: Path, destination: Path, owners: dict[str, str], flags: tuple[str, ...]) -> None:
     home = out / "share/btrc"
-    with tempfile.TemporaryDirectory() as temporary:
+    # The compiler opens private caches without following symlink ancestors.
+    # Resolve TMPDIR before creating the workspace so its leaf stays private.
+    temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir=temp_root) as temporary:
         work = Path(temporary)
         cache = work / "cache"
         subprocess.run(
