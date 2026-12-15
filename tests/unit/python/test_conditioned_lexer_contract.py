@@ -29,6 +29,7 @@ SITES = {
     ("src/compiler/python/frontend/sources.py", "StdlibRepository._parse_declarations"): CONDITIONED,
     ("src/compiler/python/frontend/sources.py", "StdlibRepository.parsed_symbol_owners"): CONDITIONED,
     ("src/compiler/python/frontend/stage.py", "FrontendStage.parse"): CONDITIONED,
+    ("src/compiler/python/application/modular.py", "ModularCompiler._parse_single_group"): CONDITIONED,
     ("src/compiler/python/application/pipeline.py", "CompilationPipeline.build_stdlib_archive"): CONDITIONED,
     ("src/tools/lsp/workspace/units.py", "FileUnit.parse"): CONDITIONED,
     ("src/tools/lsp/analysis/resolution.py", "LexicalScopeIndex.find_closing_brace_line"): CONDITIONED,

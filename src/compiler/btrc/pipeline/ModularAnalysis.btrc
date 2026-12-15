@@ -1105,7 +1105,7 @@ class ModularCompiler {
 	}
 
 	/// Persists per-group records, BTRI/BTRS files, and the generation record after a whole-program compile.
-	public void publishWholeProgram(IBtrccArtifactCache store, string context, FeResolvedSource resolved, Vector<Node> sourceDeclarations, Analyzed analyzed, SemanticAnalyzer analyzer, ModuleUnitBuild build, FeResolvedPackages packages, BtrccOptions options, string nativeIdentity, ModuleUnitInterfaces interfaces) {
+	public void publishWholeProgram(IBtrccArtifactCache store, string context, FeResolvedSource resolved, Node program, Vector<Node> sourceDeclarations, Analyzed analyzed, SemanticAnalyzer analyzer, ModuleUnitBuild build, FeResolvedPackages packages, BtrccOptions options, string nativeIdentity, ModuleUnitInterfaces interfaces) {
 		ModularUnitSnapshot? snap = build.generationSnapshot;
 		if (snap == null || !build.failure.isEmpty() || resolved.stdlibLineCount > 0 || options.stdlibArchiveGiven) { return; }
 		if (packages.linkPlan.generatedUnits.length > 0 && options.packageArchives.length > 0) { return; }
@@ -1216,7 +1216,7 @@ class ModularCompiler {
 		}
 		gen.programExports = packages.linkPlan.exports;
 		gen.programNativeHeaders = snap.programNativeHeaders;
-		gen.programLexicalTypeNames = ModularCompiler.collectLexicalTypeNames(analyzed);
+		gen.programLexicalTypeNames = ModularCompiler.collectLexicalTypeNames(program, analyzed);
 		gen.fileOrderDigest = scan.fileOrderDigest;
 		gen.programDeclarationTable = snap.programDeclarationTable;
 		string genText = gen.toText();
@@ -1274,7 +1274,7 @@ class ModularCompiler {
 		return ordered;
 	}
 
-	class Vector<string> collectLexicalTypeNames(Analyzed analyzed) {
+	class Vector<string> collectLexicalTypeNames(Node program, Analyzed analyzed) {
 		Map<string, bool> names = {};
 		for k in analyzed.classTable.keys() { names.put(k, true); }
 		for k in analyzed.genericClassTable.keys() { names.put(k, true); }
@@ -1282,7 +1282,10 @@ class ModularCompiler {
 		for k in analyzed.enumTable.keys() { names.put(k, true); }
 		for k in analyzed.richEnumTable.keys() { names.put(k, true); }
 		for k in analyzed.structTable.keys() { names.put(k, true); }
-		for k in analyzed.typedefTable.keys() { names.put(k, true); }
+		/* Native and source typedefs declare names. Synthetic C tag aliases do not. */
+		for decl in program.declarations() {
+			if (decl.kind == NK_TYPEDEF_DECL && !decl.alias.isEmpty()) { names.put(decl.alias, true); }
+		}
 		for k in analyzed.lexicalTypeParameterNameSet().keys() { names.put(k, true); }
 		Vector<string> ordered = names.keys();
 		ordered.sort();

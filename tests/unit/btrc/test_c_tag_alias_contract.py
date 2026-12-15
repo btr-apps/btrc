@@ -37,6 +37,7 @@ PYTHON_ITERATIONS = (
     re.compile(rf"\b{PYTHON_INDEX}\s*\.\s*(?:items|keys|values)\s*\("),
     re.compile(rf"\bfor\b[^\n]*\bin\s+[\w.]*\b{PYTHON_INDEX}\b\s*[:)\]]"),
     re.compile(rf"\b(?:sorted|list|tuple|set|frozenset|iter|len|enumerate)\(\s*[\w.]*\b{PYTHON_INDEX}\s*\)"),
+    re.compile(rf"\.update\(\s*[\w.]*\b{PYTHON_INDEX}\s*\)"),
 )
 BTRC_ITERATIONS = (
     re.compile(rf"\b{BTRC_INDEX}\s*\.\s*(?:keys|values|entries|items)\s*\("),
@@ -80,6 +81,7 @@ def test_the_scan_sees_an_iteration() -> None:
         "for alias, original in self.index.typedef_table.items():",
         "for name in self._typedefs:",
         "names = sorted(self._analyzed.typedef_table)",
+        "names.update(analyzed.typedef_table)",
     ):
         assert any(pattern.search(line) for pattern in PYTHON_ITERATIONS), line
     for line in (

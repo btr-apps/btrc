@@ -1326,7 +1326,7 @@ class CompilerPipeline {
 					}
 				}
 				if (modular != null && store != null && interfaces != null) {
-					modular.publishWholeProgram(store, modularContext, resolved, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces);
+					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces);
 				}
 				BtrccPhaseTimer.print();
 				return moduleResult;
