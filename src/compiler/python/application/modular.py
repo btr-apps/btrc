@@ -1252,7 +1252,7 @@ class ModularCompiler:
         names.update(analyzed.enum_table)
         names.update(analyzed.rich_enum_table)
         names.update(analyzed.struct_table)
-        names.update(analyzed.typedef_table)
+        names.update(decl.alias for decl in analyzed.program.declarations if isinstance(decl, TypedefDecl) and decl.alias)
         for table in (analyzed.class_table, analyzed.interface_table):
             for info in table.values():
                 names.update(info.generic_params)
