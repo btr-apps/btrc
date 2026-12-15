@@ -716,6 +716,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
                 "timeout_sec": 45,
                 "steps": [
                     {"action": "wait", "ms": 150},
+                    {"action": "telemetry_reset"},
                     {
                         "action": "assert_view",
                         "role": "button",
