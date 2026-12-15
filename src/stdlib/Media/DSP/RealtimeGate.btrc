@@ -66,7 +66,7 @@ class RealtimeGate {
 	/// Linked peak gate in dB. The detector rises immediately and falls
 	/// over 12 ms. The live setting uses polynomial level conversion.
 	class struct RealtimeGateParams studio(int sampleRate, float thresholdDb, float hysteresisDb, float attackMs, float holdMs, float releaseMs, float rangeDb, bool fast = false) {
-		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid gate sample rate"; }
+		if (sampleRate <= 0 || sampleRate > 768000) { throw "Invalid gate sample rate"; }
 		if (!(thresholdDb >= -80.0f && thresholdDb <= 0.0f && hysteresisDb >= 0.0f && hysteresisDb <= 18.0f && rangeDb >= -80.0f && rangeDb <= 0.0f)) { throw "Invalid gate levels"; }
 		if (!(attackMs >= 0.1f && attackMs <= 50.0f && holdMs >= 0.0f && holdMs <= 500.0f && releaseMs >= 5.0f && releaseMs <= 1000.0f)) { throw "Invalid gate timing"; }
 		struct RealtimeGateParams p = {};
