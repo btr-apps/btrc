@@ -6,6 +6,7 @@
 
 import Library.Core.Math;
 import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
 
 /// Smooth cubic clip with zero slope at the rails.
 @dsp(elementwise) float dspDriveSoftClip(float x) {
@@ -161,36 +162,12 @@ class RealtimeDrive {
 		return y < -64.0f ? -64.0f : (y > 64.0f ? 64.0f : y);
 	}
 
-	/* Preserve the polynomial approximation's positive exponent cap.
-	 * Multiplication by a binary power is exact over this range. */
-	@realtime
-	private class float fastTanh(float x) {
-		if (x != x) { return 0.0f; }
-		if (x > 6.0f) { return 1.0f; }
-		if (x < -6.0f) { return -1.0f; }
-		float c = x * 2.88539008f;
-		if (c > 12.0f) { c = 12.0f; }
-		int power = (int)c;
-		if ((float)power > c) { power--; }
-		float f = c - (float)power;
-		float p = 1.0f + f * (0.693147f + f * (0.240226f + f * (0.055504f + f * 0.011123f)));
-		int magnitude = power < 0 ? -power : power;
-		float scale = 1.0f;
-		if ((magnitude & 1) != 0) { scale *= 2.0f; }
-		if ((magnitude & 2) != 0) { scale *= 4.0f; }
-		if ((magnitude & 4) != 0) { scale *= 16.0f; }
-		if ((magnitude & 8) != 0) { scale *= 256.0f; }
-		if ((magnitude & 16) != 0) { scale *= 65536.0f; }
-		float e = power >= 0 ? p * scale : p / scale;
-		return (e - 1.0f) * (1.0f / (e + 1.0f));
-	}
-
 	/// Stateless amp models 0 to 2. Neural models require the prepared weights.
 	@realtime
 	class float ampShape(float x, float drive, int model, bool fast = false) {
 		if (model < 0 || model > 2) { return x; }
 		if (fast) {
-			float shaped = RealtimeDrive.fastTanh(dspDrivePreamp(x, drive, model));
+			float shaped = RealtimeEffectMath.fastTanh(dspDrivePreamp(x, drive, model));
 			return model == 2 ? shaped + 0.03997868f : shaped;
 		}
 		if (model == 0) { return dspDriveOverdrive(x, drive); }
@@ -284,7 +261,7 @@ class RealtimeDrive {
 
 	@realtime
 	private class float neuralTanh(float x, bool fast) {
-		if (fast) { return RealtimeDrive.fastTanh(x); }
+		if (fast) { return RealtimeEffectMath.fastTanh(x); }
 		float e = expf(2.0f * Math.fclamp(x, -10.0f, 10.0f));
 		return (e - 1.0f) / (e + 1.0f);
 	}
