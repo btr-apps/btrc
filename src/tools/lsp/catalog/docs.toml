@@ -18053,6 +18053,11 @@ doc = "Brings the application forward: unhides it, raises and focuses its frontm
 
 [[members]]
 type = "GUI"
+name = "arrangeFormControl"
+doc = "Aligns the visible edges of a text field or pop-up to a form column. The native frame may extend past the column to accommodate decoration. Other views keep their ordinary frame. Use arrange() for tight slots."
+
+[[members]]
+type = "GUI"
 name = "attachHost"
 doc = "The facade owns slot cleanup even when the host, not run(), drives turns."
 
