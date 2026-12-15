@@ -13,7 +13,7 @@ class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWe
 	private int _view;
 	private WebWindow _window;
 	private Vector<WebHostPane> _panes = [];
-	private WebItemIds _items = WebItemIds();
+	private CompositeItemIds _items = CompositeItemIds();
 	private string? _selected = null;
 	private CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent> _resized;
 	private CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent> _collapsed;

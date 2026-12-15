@@ -27,7 +27,7 @@ class WebTableRequest {
 /// the delivery phase asks the data source for exactly those rows' cells.
 class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	private bool _outline;
-	private WebItemIds _columns;
+	private CompositeItemIds _columns;
 	private ITableViewDataSource? _source;
 	private int _rows;
 	private Vector<WebTableRequest> _requests;
@@ -49,7 +49,7 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	public WebTableView(int view, bool outline) {
 		self.adoptBorrowedElement(view);
 		self._outline = outline;
-		self._columns = WebItemIds();
+		self._columns = CompositeItemIds();
 		self._source = null;
 		self._rows = 0;
 		self._requests = [];

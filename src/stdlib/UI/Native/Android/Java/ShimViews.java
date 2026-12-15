@@ -369,6 +369,7 @@ final class ShimViews {
         final SparseArray<MenuItem> items = new SparseArray<>();
         final SparseArray<Integer> kinds = new SparseArray<>();
         final SparseArray<ToggleItem> toggles = new SparseArray<>();
+        private boolean restoringQuery;
         int group;
         int order;
         int height;
@@ -543,7 +544,9 @@ final class ShimViews {
 
                         @Override
                         public boolean onQueryTextChange(String text) {
-                            push(TOOLBAR_SEARCH, control, item, 0, 0, 0, 0, text);
+                            if (!restoringQuery) {
+                                push(TOOLBAR_SEARCH, control, item, 0, 0, 0, 0, text);
+                            }
                             return true;
                         }
                     });
@@ -575,6 +578,19 @@ final class ShimViews {
                     menuItem.setChecked(flag);
                     if (toggle != null) {
                         toggle.setChecked(flag);
+                    }
+                    break;
+                case 3:
+                    if (menuItem.getActionView() instanceof SearchView) {
+                        SearchView field = (SearchView) menuItem.getActionView();
+                        if (!TextUtils.equals(field.getQuery(), label)) {
+                            restoringQuery = true;
+                            try {
+                                field.setQuery(label, false);
+                            } finally {
+                                restoringQuery = false;
+                            }
+                        }
                     }
                     break;
                 default:

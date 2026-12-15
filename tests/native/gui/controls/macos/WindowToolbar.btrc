@@ -36,6 +36,9 @@ class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler 
 		bar.setItemChecked("repeat", true);
 		bar.setItemLabel("play", "Start");
 		bar.setItemLabel("find", "Find songs");
+		bar.setSearchText("find", "Restored");
+		bar.setItemPriority("play", TOOLBAR_PRIORITY_HIGH);
+		bar.setItemPriority("find", TOOLBAR_PRIORITY_LOW);
 		Expect.isTrue(bar.hasItem("play") && bar.hasItem("repeat") && bar.hasItem("find") && !bar.hasItem("other"));
 		rejected = false;
 		try { bar.addSearch("play", "Duplicate"); } catch (string error) { rejected = true; }

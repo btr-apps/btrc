@@ -26,7 +26,7 @@ class ShimTableRequest {
 class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
 	private BtrcShimControl* _control;
 	private bool _outline;
-	private ShimItemIds _columns;
+	private CompositeItemIds _columns;
 	private ITableViewDataSource? _source;
 	private int _rows;
 	private Vector<ShimTableRequest> _requests;
@@ -54,7 +54,7 @@ class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
 		self.node().focusable = true;
 		self._control = control;
 		self._outline = outline;
-		self._columns = ShimItemIds();
+		self._columns = CompositeItemIds();
 		self._source = null;
 		self._rows = 0;
 		self._requests = [];

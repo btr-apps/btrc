@@ -263,6 +263,34 @@ class WindowCommandAction implements IButtonAction {
 	}
 }
 
+/// A measured inline command. A leading gap can expand to separate trailing actions.
+class InlineCommand {
+	/// The button in native focus order.
+	public IButton button;
+	/// Whether a fixed gap separates this item from its predecessor.
+	public bool separated;
+	/// Whether the preceding gap takes a share of the available width.
+	public bool flexible;
+	/// Fitting width measured when content changes.
+	public double width;
+	/// Fitting height measured when content changes.
+	public double height;
+
+	/// Records a button and its grouping when the command is registered.
+	public InlineCommand(IButton button, bool separated, bool flexible) {
+		self.button = button;
+		self.separated = separated;
+		self.flexible = flexible;
+		self.measure();
+	}
+
+	/// Refreshes intrinsic size without laying out the entire command bar.
+	public void measure() {
+		self.width = self.button.fittingWidth();
+		self.height = self.button.fittingHeight();
+	}
+}
+
 /// A window's ordered commands. Uses the native toolbar, including its overflow
 /// menu, or a group of native buttons at the top of the root container. Keep
 /// one group per window and reserve the height returned by arrange on resize.
@@ -290,8 +318,10 @@ class WindowCommandGroup {
 	private IToolbar _toolbar;
 	private weak IContainer? _parent;
 	private IContainer? _row;
-	private Map<string, IButton> _items = {};
-	private Vector<IButton> _order = [];
+	private Map<string, InlineCommand> _items = {};
+	private Vector<InlineCommand> _order = [];
+	private bool _separated = false;
+	private bool _flexible = false;
 	private CallbackScope _actions = CallbackScope();
 	private CompositeEventSource<IToolbarHandler, ToolbarEvent>? _pressed;
 
@@ -334,16 +364,57 @@ class WindowCommandGroup {
 			button.onAction(WindowCommandAction(id, pressed), self._actions);
 			ToolbarGroup.add(row, button, label);
 		} catch (string error) { button.close(); throw error; }
-		self._items.put(id, button);
-		self._order.push(button);
+		var item = InlineCommand(button, self._separated, self._flexible);
+		self._items.put(id, item);
+		self._order.push(item);
+		self._separated = false;
+		self._flexible = false;
 	}
 
 	/// Sets whether the command accepts user actions. Produces no event.
 	public void setItemEnabled(string id, bool enabled) {
 		self.requireOpen();
 		if (self._row == null) { self._toolbar.setItemEnabled(id, enabled); return; }
+		self.inlineItem(id).button.setEnabled(enabled);
+	}
+
+	private InlineCommand inlineItem(string id) {
 		if (!self._items.has(id)) { throw f"The toolbar has no item '{id}'"; }
-		self._items.get(id).setEnabled(enabled);
+		return self._items.get(id);
+	}
+
+	/// Reports whether an open group owns the command in either presentation.
+	public bool hasItem(string id) {
+		if (!self.isOpen()) { return false; }
+		return self._row == null ? self._toolbar.hasItem(id) : self._items.has(id);
+	}
+
+	/// Separates adjacent groups. A flexible space pushes the next group to the trailing edge.
+	public void addSpace(bool flexible) {
+		self.requireOpen();
+		if (self._row == null) { self._toolbar.addSpace(flexible); return; }
+		self._separated = true;
+		self._flexible = self._flexible || flexible;
+	}
+
+	/// Gives native overflow a preference. Inline rows wrap and retain every command.
+	public void setItemPriority(string id, ToolbarItemPriority priority) {
+		self.requireOpen();
+		if (self._row == null) { self._toolbar.setItemPriority(id, priority); return; }
+		self.inlineItem(id);
+	}
+
+	/// Renames a command in place without altering its symbol, shortcut or target.
+	public void setItemLabel(string id, string label) {
+		self.requireOpen();
+		if (label == null || label.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		if (self._row == null) { self._toolbar.setItemLabel(id, label); return; }
+		var item = self.inlineItem(id);
+		item.button.setAccessibilityLabel(label);
+		if (!item.button.title().isEmpty()) {
+			item.button.setTitle(label);
+			item.measure();
+		}
 	}
 
 	/// Reports button presses until the registration, its owner or the group closes.
@@ -369,17 +440,28 @@ class WindowCommandGroup {
 		double available = viewport.logicalWidth - viewport.safeAreaLeft - viewport.safeAreaRight;
 		double target = viewport.minHitTargetPt();
 		double height = target;
-		for button in self._order { height = ControlMetrics.fit(height, button.fittingHeight()); }
+		double natural = 2.0 * pad - gap;
+		int springs = 0;
+		for item in self._order {
+			height = ControlMetrics.fit(height, item.height);
+			natural += ControlMetrics.fit(target, item.width) + gap;
+			if (item.separated) { natural += pad; }
+			if (item.flexible) { springs++; }
+		}
+		double stretch = springs == 0 ? 0.0 : Math.maxDouble(0.0, available - natural) / (double)springs;
 		double x = pad;
 		double y = pad;
 		double width = 0.0;
-		for button in self._order {
-			double w = ControlMetrics.fit(target, button.fittingWidth());
-			if (x > pad && x + w + pad > available) {
+		for item in self._order {
+			double w = ControlMetrics.fit(target, item.width);
+			double space = (item.separated ? pad : 0.0) + (item.flexible ? stretch : 0.0);
+			if (x > pad && x + space + w + pad > available + 0.001) {
 				x = pad;
 				y += height + gap;
+			} else if (x + space + w + pad <= available + 0.001) {
+				x += space;
 			}
-			button.arrange(x, y, w, height);
+			item.button.arrange(x, y, w, height);
 			width = Math.maxDouble(width, x + w + pad);
 			x += w + gap;
 		}

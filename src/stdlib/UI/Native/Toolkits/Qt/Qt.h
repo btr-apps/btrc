@@ -249,6 +249,7 @@ extern const BtrcShimPortalFamily btrcQtPortalFamily;
 /* Views.cpp: the composite views. */
 extern const BtrcShimHostFamily btrcQtHostFamily;
 extern const BtrcShimToolbarFamily btrcQtToolbarFamily;
+extern const BtrcShimToolbarSearchFamily btrcQtToolbarSearchFamily;
 extern const BtrcShimSplitFamily btrcQtSplitFamily;
 extern const BtrcShimTableFamily btrcQtTableFamily;
 extern const BtrcShimPopoverFamily btrcQtPopoverFamily;

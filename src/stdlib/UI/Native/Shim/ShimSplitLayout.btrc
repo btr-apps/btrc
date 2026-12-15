@@ -19,7 +19,7 @@ class ShimSplitLayout implements ISplitLayout, IShimComposite, IShimWindowPart, 
 	private ShimWindow _window;
 	private int _id;
 	private Vector<ShimHostPane> _panes = [];
-	private ShimItemIds _items = ShimItemIds();
+	private CompositeItemIds _items = CompositeItemIds();
 	private string? _selected = null;
 	private bool _closing = false;
 	private CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent> _resized;

@@ -85,8 +85,12 @@ class CompositeToolbar implements IConformanceCase {
 		var scope = CallbackScope();
 		commands.onItemPressed(log, scope);
 		commands.addButton("new", "New", "plus", "Create a file");
+		commands.addSpace(true);
 		commands.addButton("open", "Open", "", "Choose a file");
 		commands.setItemEnabled("open", false);
+		commands.setItemPriority("new", TOOLBAR_PRIORITY_HIGH);
+		commands.setItemLabel("open", "Open…");
+		Expect.isTrue(commands.hasItem("open") && !commands.hasItem("missing"));
 		double top = commands.arrange(window.state().viewportMetrics());
 		Expect.isTrue(log.events.isEmpty() && top >= 0.0);
 		if (native) {
@@ -100,7 +104,7 @@ class CompositeToolbar implements IConformanceCase {
 			if (first == null || second == null) { throw "Expected native command buttons"; }
 			Expect.strEq(first.accessibilityLabel(), "New");
 			Expect.strEq(first.toolTip(), "Create a file");
-			Expect.strEq(second.title(), "Open");
+			Expect.strEq(second.title(), "Open…");
 			Expect.isFalse(second.isEnabled());
 			var narrow = ViewportMetrics(ControlMetrics.minimumHitTarget() + 2.0 * ToolbarGroup.padding(), 240.0);
 			Expect.isTrue(top > 0.0 && commands.arrange(narrow) > top, "a narrow row wraps instead of shrinking hit targets");

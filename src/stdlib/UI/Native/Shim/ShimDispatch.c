@@ -66,6 +66,7 @@ BTRC_SHIM_FAMILY_CHECKER(ShimExternalFamily, BTRC_SHIM_EXTERNAL)
 BTRC_SHIM_FAMILY_CHECKER(ShimPortalFamily, BTRC_SHIM_PORTAL)
 BTRC_SHIM_FAMILY_CHECKER(ShimHostFamily, BTRC_SHIM_HOST)
 BTRC_SHIM_FAMILY_CHECKER(ShimToolbarFamily, BTRC_SHIM_TOOLBAR)
+BTRC_SHIM_FAMILY_CHECKER(ShimToolbarSearchFamily, BTRC_SHIM_TOOLBAR_SEARCH)
 BTRC_SHIM_FAMILY_CHECKER(ShimSplitFamily, BTRC_SHIM_SPLIT)
 BTRC_SHIM_FAMILY_CHECKER(ShimTableFamily, BTRC_SHIM_TABLE)
 BTRC_SHIM_FAMILY_CHECKER(ShimPopoverFamily, BTRC_SHIM_POPOVER)
@@ -95,6 +96,7 @@ static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->portal != NULL && !checkShimPortalFamily(toolkit->portal, "portal")) { return false; }
 	if (toolkit->host != NULL && !checkShimHostFamily(toolkit->host, "host")) { return false; }
 	if (toolkit->toolbar != NULL && !checkShimToolbarFamily(toolkit->toolbar, "toolbar")) { return false; }
+	if (toolkit->toolbarSearch != NULL && !checkShimToolbarSearchFamily(toolkit->toolbarSearch, "toolbarSearch")) { return false; }
 	if (toolkit->split != NULL && !checkShimSplitFamily(toolkit->split, "split")) { return false; }
 	if (toolkit->table != NULL && !checkShimTableFamily(toolkit->table, "table")) { return false; }
 	if (toolkit->popover != NULL && !checkShimPopoverFamily(toolkit->popover, "popover")) { return false; }
@@ -303,6 +305,7 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "portal") == 0) { return chosen->portal != NULL; }
 	if (strcmp(family, "host") == 0) { return chosen->host != NULL; }
 	if (strcmp(family, "toolbar") == 0) { return chosen->toolbar != NULL; }
+	if (strcmp(family, "toolbarSearch") == 0) { return chosen->toolbarSearch != NULL; }
 	if (strcmp(family, "split") == 0) { return chosen->split != NULL; }
 	if (strcmp(family, "table") == 0) { return chosen->table != NULL; }
 	if (strcmp(family, "popover") == 0) { return chosen->popover != NULL; }
@@ -659,6 +662,10 @@ BTRC_SHIM_HOST(BTRC_SHIM_FORWARD_HOST, BTRC_SHIM_FORWARD_HOST_VOID)
 #define BTRC_SHIM_FORWARD_TOOLBAR(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(Toolbar, toolbar, type, function, member, parameters, arguments)
 #define BTRC_SHIM_FORWARD_TOOLBAR_VOID(function, member, parameters, arguments) BTRC_SHIM_OPTIONAL_VOID(Toolbar, toolbar, function, member, parameters, arguments)
 BTRC_SHIM_TOOLBAR(BTRC_SHIM_FORWARD_TOOLBAR, BTRC_SHIM_FORWARD_TOOLBAR_VOID)
+void btrcShimToolbarSetSearchText(BtrcShimControl* toolbar, int item, const char* text) {
+	const BtrcShimToolbarSearchFamily* family = btrcShimActive()->toolbarSearch;
+	if (family != NULL) { family->toolbarSetSearchText(toolbar, item, text); }
+}
 #define BTRC_SHIM_FORWARD_SPLIT(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(Split, split, type, function, member, parameters, arguments)
 #define BTRC_SHIM_FORWARD_SPLIT_VOID(function, member, parameters, arguments) BTRC_SHIM_OPTIONAL_VOID(Split, split, function, member, parameters, arguments)
 BTRC_SHIM_SPLIT(BTRC_SHIM_FORWARD_SPLIT, BTRC_SHIM_FORWARD_SPLIT_VOID)

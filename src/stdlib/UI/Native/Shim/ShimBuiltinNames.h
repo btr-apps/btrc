@@ -308,4 +308,5 @@
 #define btrcShimSegmentedSetSelected btrcShimBuiltinSegmentedSetSelected
 #define btrcShimSegmentedSetSegmentIcon btrcShimBuiltinSegmentedSetSegmentIcon
 #define btrcShimSegmentedSetSegmentEnabled btrcShimBuiltinSegmentedSetSegmentEnabled
+#define btrcShimToolbarSetSearchText btrcShimBuiltinToolbarSetSearchText
 #endif

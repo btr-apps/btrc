@@ -3,6 +3,16 @@
 import Library.Interop.Callback;
 import Library.UI.Native.Menu;
 
+/// Relative order for native overflow. Higher priority items stay visible longer.
+enum ToolbarItemPriority {
+	/// Move this item to overflow first.
+	TOOLBAR_PRIORITY_LOW,
+	/// Let the platform choose the normal position.
+	TOOLBAR_PRIORITY_NORMAL,
+	/// Keep this item available when space is limited.
+	TOOLBAR_PRIORITY_HIGH
+};
+
 /// What a toolbar event reports.
 enum ToolbarEventKind {
 	/// A person pressed a button item.
@@ -80,6 +90,10 @@ interface IToolbar {
 	ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner);
 	/// Appends a search field.
 	void addSearch(string id, string placeholder);
+	/// Restores or clears a search field without sending a change event.
+	void setSearchText(string id, string text);
+	/// Hints which items to keep visible on toolbars with priority-based overflow.
+	void setItemPriority(string id, ToolbarItemPriority priority);
 	/// Appends a space, flexible to push the items after it to the far end.
 	void addSpace(bool flexible);
 	/// Appends a separator.

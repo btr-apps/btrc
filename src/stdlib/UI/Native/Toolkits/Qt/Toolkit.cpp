@@ -68,6 +68,7 @@ const BtrcShimToolkit toolkit = {
 	.switches = &btrcQtSwitchFamily,
 	.pictureCrop = &btrcQtPictureCropFamily,
 	.segmented = &btrcQtSegmentedFamily,
+	.toolbarSearch = &btrcQtToolbarSearchFamily,
 };
 
 } // namespace

@@ -195,6 +195,7 @@ extern const BtrcShimPortalFamily btrcGtkPortalFamily;
 /* Views.c: the composite views. */
 extern const BtrcShimHostFamily btrcGtkHostFamily;
 extern const BtrcShimToolbarFamily btrcGtkToolbarFamily;
+extern const BtrcShimToolbarSearchFamily btrcGtkToolbarSearchFamily;
 extern const BtrcShimSplitFamily btrcGtkSplitFamily;
 extern const BtrcShimTableFamily btrcGtkTableFamily;
 extern const BtrcShimPopoverFamily btrcGtkPopoverFamily;

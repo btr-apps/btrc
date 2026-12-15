@@ -24,7 +24,7 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 	private ShimWindow _window;
 	private IShimMenuSource _menus;
 	private int _id;
-	private ShimItemIds _items = ShimItemIds();
+	private CompositeItemIds _items = CompositeItemIds();
 	private Vector<ShimMenuSession> _sessions = [];
 	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _pressed;
 	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _toggled;
@@ -78,6 +78,16 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 	}
 
 	public void addSearch(string id, string placeholder) { var control = self.control(); btrcShimToolbarAddSearch(control, self._items.add(id), placeholder); }
+
+	/// Replaces the search value without a user edit.
+	public void setSearchText(string id, string text) {
+		var control = self.control();
+		if (!ShimToolkits.has("toolbarSearch")) { throw "This toolkit cannot restore a toolbar search"; }
+		btrcShimToolbarSetSearchText(control, self._items.number(id), text);
+	}
+
+	/// A fixed-order bar keeps every item in insertion order.
+	public void setItemPriority(string id, ToolbarItemPriority priority) { self.control(); self._items.number(id); }
 
 	public void addSpace(bool flexible) { btrcShimToolbarAddSpace(self.control(), flexible); }
 

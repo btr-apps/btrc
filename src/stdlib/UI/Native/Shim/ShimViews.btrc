@@ -191,31 +191,3 @@ class ShimHostPanes {
 		return result;
 	}
 }
-
-/* The caller's string ids of a composite view's items, numbered for the shim. */
-class ShimItemIds {
-	private Vector<string> _ids = [];
-
-	/* Numbers a new id; ids are unique and not empty. */
-	public int add(string id) {
-		if (id == null || id.isEmpty()) { throw "A composite view item needs an id"; }
-		if (self._ids.contains(id)) { throw f"A composite view already has an item \"{id}\""; }
-		self._ids.push(id);
-		return self._ids.length;
-	}
-
-	/* The number of an added id. */
-	public int number(string id) {
-		int index = self._ids.indexOf(id);
-		if (id == null || index < 0) { throw f"A composite view has no item \"{id}\""; }
-		return index + 1;
-	}
-
-	public bool has(string id) { return id != null && self._ids.contains(id); }
-
-	/* How many ids are numbered: the last number. */
-	public int numbered() { return self._ids.length; }
-
-	/* The id numbered `number`, or empty. */
-	public string id(int number) { return number < 1 || number > self._ids.length ? "" : self._ids.get(number - 1); }
-}

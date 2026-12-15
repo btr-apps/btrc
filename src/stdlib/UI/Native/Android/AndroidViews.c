@@ -34,7 +34,7 @@ _Static_assert(BTRC_SHIM_BACKDROP_NONE == 0 && BTRC_SHIM_BACKDROP_BASE == 1 && B
 enum { BTRC_VIEWS_HOST = 15, BTRC_VIEWS_TOOLBAR, BTRC_VIEWS_SPLIT, BTRC_VIEWS_TABLE, BTRC_VIEWS_POPOVER, BTRC_VIEWS_DIALOG, BTRC_VIEWS_TABS };
 /* ShimViews.java's toolbar item kinds and toolbarSet's `what`. */
 enum { BTRC_VIEWS_ITEM_BUTTON = 0, BTRC_VIEWS_ITEM_TOGGLE, BTRC_VIEWS_ITEM_MENU, BTRC_VIEWS_ITEM_SEARCH, BTRC_VIEWS_ITEM_SPACE, BTRC_VIEWS_ITEM_SEPARATOR };
-enum { BTRC_VIEWS_SET_ENABLED = 0, BTRC_VIEWS_SET_CHECKED, BTRC_VIEWS_SET_LABEL };
+enum { BTRC_VIEWS_SET_ENABLED = 0, BTRC_VIEWS_SET_CHECKED, BTRC_VIEWS_SET_LABEL, BTRC_VIEWS_SET_SEARCH };
 /* The cells a table gathers before it sends them, whatever the loop does. */
 enum { BTRC_VIEWS_BATCH = 4096 };
 
@@ -390,6 +390,8 @@ static void btrcViewsToolbarSet(BtrcShimControl* toolbar, int item, int what, bo
 void btrcShimToolbarSetItemEnabled(BtrcShimControl* toolbar, int item, bool enabled) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_ENABLED, enabled, NULL); }
 
 void btrcShimToolbarSetItemChecked(BtrcShimControl* toolbar, int item, bool checked) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_CHECKED, checked, NULL); }
+
+void btrcShimToolbarSetSearchText(BtrcShimControl* toolbar, int item, const char* text) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_SEARCH, false, text); }
 
 void btrcShimToolbarSetItemLabel(BtrcShimControl* toolbar, int item, const char* label) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_LABEL, false, label); }
 

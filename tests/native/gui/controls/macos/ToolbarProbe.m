@@ -17,6 +17,9 @@
 	    && [toggle isKindOfClass:NSToolbarItemGroup.class] && [(NSToolbarItemGroup *)toggle isSelectedAtIndex:0]
 	    && [menu isKindOfClass:NSMenuToolbarItem.class] && ((NSMenuToolbarItem *)menu).menu.numberOfItems == 1
 	    && [search isKindOfClass:NSSearchToolbarItem.class]
+	    && play.visibilityPriority == NSToolbarItemVisibilityPriorityHigh
+	    && search.visibilityPriority == NSToolbarItemVisibilityPriorityLow
+	    && [((NSSearchToolbarItem *)search).searchField.stringValue isEqualToString:@"Restored"]
 	    && [((NSSearchToolbarItem *)search).searchField.placeholderString isEqualToString:@"Find songs"];
 }
 

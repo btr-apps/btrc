@@ -312,7 +312,9 @@ static void onToolToggled(GtkToggleButton* button, gpointer data) {
 	pushView(data, BTRC_SHIM_EVENT_TOOLBAR_TOGGLE, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "btrc-item")), on ? 1 : 0, 0.0, 0.0, on ? 1 : 0, NULL);
 }
 
-static void onToolSearch(GtkSearchEntry* entry, gpointer data) {
+static void onToolSearch(GtkEditable* entry, gpointer data) {
+	Toolbar* toolbar = toolbarOf(data);
+	if (toolbar == NULL || toolbar->silent) { return; }
 	pushView(data, BTRC_SHIM_EVENT_TOOLBAR_SEARCH, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(entry), "btrc-item")), 0, 0.0, 0.0, 0, gtk_editable_get_text(GTK_EDITABLE(entry)));
 }
 
@@ -351,7 +353,7 @@ void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* pl
 	GtkWidget* entry = gtk_search_entry_new();
 	g_object_set_data(G_OBJECT(entry), "btrc-item", GINT_TO_POINTER(item));
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(entry), placeholder == NULL || placeholder[0] == '\0' ? NULL : placeholder);
-	g_signal_connect(entry, "search-changed", G_CALLBACK(onToolSearch), control);
+	g_signal_connect(entry, "changed", G_CALLBACK(onToolSearch), control);
 	addItem(toolbar, item, entry, false);
 }
 
@@ -384,6 +386,17 @@ void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool chec
 	if (entry == NULL || !GTK_IS_TOGGLE_BUTTON(entry->widget)) { return; }
 	toolbar->silent = true;
 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(entry->widget), checked);
+	toolbar->silent = false;
+}
+
+void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
+	Toolbar* toolbar = toolbarOf(control);
+	ToolItem* entry = findItem(toolbar, item);
+	if (entry == NULL || !GTK_IS_SEARCH_ENTRY(entry->widget)) { return; }
+	GtkEditable* field = GTK_EDITABLE(entry->widget);
+	if (g_strcmp0(gtk_editable_get_text(field), textOf(text)) == 0) { return; }
+	toolbar->silent = true;
+	gtk_editable_set_text(field, textOf(text));
 	toolbar->silent = false;
 }
 
@@ -1720,6 +1733,7 @@ const char* btrcShimBackdropLimitation(void) { return "GTK has no system backdro
 #define BTRC_GTK_VOID_ENTRY(function, member, parameters, arguments) .member = function,
 const BtrcShimHostFamily btrcGtkHostFamily = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimToolbarFamily btrcGtkToolbarFamily = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
+const BtrcShimToolbarSearchFamily btrcGtkToolbarSearchFamily = {.size = sizeof(BtrcShimToolbarSearchFamily), BTRC_SHIM_TOOLBAR_SEARCH(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimSplitFamily btrcGtkSplitFamily = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimTableFamily btrcGtkTableFamily = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimPopoverFamily btrcGtkPopoverFamily = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};

@@ -432,6 +432,10 @@ EM_JS(void, btrcJsToolbarSet, (int toolbar, int item, int what, int flag, const 
 	if (!node) return;
 	if (what === 0) node.disabled = !flag;
 	else if (what === 1) node.setAttribute("aria-pressed", flag ? "true" : "false");
+	else if (what === 3) {
+		var query = w.views.text(label);
+		if (node.value !== query) node.value = query;
+	}
 	else {
 		var text = w.views.text(label);
 		var span = node.querySelector(".btrc-label");
@@ -1383,6 +1387,11 @@ void btrcWebDomToolbarSetItemChecked(int toolbar, int item, bool checked) {
 	if (found == NULL || found->checked == checked) { return; }
 	found->checked = checked;
 	btrcJsToolbarSet(toolbar, item, 1, checked, NULL);
+}
+
+void btrcWebDomToolbarSetSearchText(int toolbar, int item, const char* text) {
+	Item* found = itemOf(viewOf(toolbar, KIND_TOOLBAR), item);
+	if (found != NULL && found->kind == ITEM_SEARCH) { btrcJsToolbarSet(toolbar, item, 3, false, text); }
 }
 
 void btrcWebDomToolbarSetItemLabel(int toolbar, int item, const char* label) {

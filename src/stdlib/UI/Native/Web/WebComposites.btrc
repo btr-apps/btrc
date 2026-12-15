@@ -132,37 +132,3 @@ class WebHostPanes {
 		return false;
 	}
 }
-
-/// The caller's string ids of a composite view's items, numbered from 1 for `WebDomViews.h`.
-class WebItemIds {
-	private Vector<string> _ids = [];
-
-	/// Throws unless `id` can be added: not empty and not added before.
-	public void check(string id) {
-		if (id == null || id.isEmpty()) { throw "A composite view item needs an id"; }
-		if (self._ids.contains(id)) { throw f"A composite view already has an item \"{id}\""; }
-	}
-
-	/// Numbers a new id.
-	public int add(string id) {
-		self.check(id);
-		self._ids.push(id);
-		return self._ids.length;
-	}
-
-	/// The number of an added id.
-	public int number(string id) {
-		int index = id == null ? -1 : self._ids.indexOf(id);
-		if (index < 0) { throw f"A composite view has no item \"{id}\""; }
-		return index + 1;
-	}
-
-	/// Whether `id` was added.
-	public bool has(string id) { return id != null && self._ids.contains(id); }
-
-	/// How many ids are numbered: the last number.
-	public int numbered() { return self._ids.length; }
-
-	/// The id numbered `number`, or empty.
-	public string id(int number) { return number < 1 || number > self._ids.length ? "" : self._ids.get(number - 1); }
-}

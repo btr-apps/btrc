@@ -29,7 +29,7 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 	private int _view;
 	private WebWindow _window;
 	private IWebMenuSource _menus;
-	private WebItemIds _items = WebItemIds();
+	private CompositeItemIds _items = CompositeItemIds();
 	private Vector<IWebToolbarMenu> _sessions = [];
 	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _pressed;
 	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _toggled;
@@ -91,6 +91,12 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 
 	/// Appends a search field.
 	public void addSearch(string id, string placeholder) { var view = self.view(); btrcWebDomToolbarAddSearch(view, self._items.add(id), placeholder); }
+
+	/// Replaces the search value without a user edit.
+	public void setSearchText(string id, string text) { var view = self.view(); btrcWebDomToolbarSetSearchText(view, self._items.number(id), text); }
+
+	/// A fixed-order bar keeps every item in insertion order.
+	public void setItemPriority(string id, ToolbarItemPriority priority) { self.view(); self._items.number(id); }
 
 	/// Appends a space, flexible to push the items after it to the far end.
 	public void addSpace(bool flexible) { btrcWebDomToolbarAddSpace(self.view(), flexible); }

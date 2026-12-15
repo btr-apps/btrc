@@ -335,7 +335,7 @@ void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* pl
 	field->setMaximumWidth(240);
 	QIcon find = iconOf("search");
 	if (!find.isNull()) { field->addAction(find, QLineEdit::LeadingPosition); }
-	QObject::connect(field, &QLineEdit::textChanged, field, [control, item](const QString& text) {
+	QObject::connect(field, &QLineEdit::textEdited, field, [control, item](const QString& text) {
 		QByteArray utf8 = text.toUtf8();
 		pushView(control, BTRC_SHIM_EVENT_TOOLBAR_SEARCH, item, 0, 0.0, 0.0, 0, utf8.constData());
 	});
@@ -369,6 +369,11 @@ void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool chec
 	toolbar->silent = true;
 	entry->action->setChecked(checked);
 	toolbar->silent = false;
+}
+
+void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
+	ToolItem* entry = findItem(toolbarOf(control), item);
+	if (entry != nullptr && entry->search != nullptr) { entry->search->setText(textOf(text)); }
 }
 
 void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label) {
@@ -1382,6 +1387,7 @@ const char* btrcShimBackdropLimitation(void) { return "Qt Widgets has no system 
 #define BTRC_QT_VOID_ENTRY(function, member, parameters, arguments) .member = function,
 const BtrcShimHostFamily btrcQtHostFamily = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimToolbarFamily btrcQtToolbarFamily = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
+const BtrcShimToolbarSearchFamily btrcQtToolbarSearchFamily = {.size = sizeof(BtrcShimToolbarSearchFamily), BTRC_SHIM_TOOLBAR_SEARCH(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimSplitFamily btrcQtSplitFamily = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimTableFamily btrcQtTableFamily = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimPopoverFamily btrcQtPopoverFamily = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};

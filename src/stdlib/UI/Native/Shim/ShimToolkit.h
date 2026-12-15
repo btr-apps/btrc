@@ -585,6 +585,15 @@ typedef struct BtrcShimSegmentedFamily {
 	BTRC_SHIM_SEGMENTED(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimSegmentedFamily;
 
+/* Silent query restoration on an existing toolbar (ShimViews.h). */
+#define BTRC_SHIM_TOOLBAR_SEARCH(F, V) \
+	V(btrcShimToolbarSetSearchText, toolbarSetSearchText, (BtrcShimControl* toolbar, int item, const char* text), (toolbar, item, text))
+
+typedef struct BtrcShimToolbarSearchFamily {
+	unsigned int size;
+	BTRC_SHIM_TOOLBAR_SEARCH(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimToolbarSearchFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -659,6 +668,7 @@ typedef struct BtrcShimToolkit {
 	const BtrcShimSwitchFamily* switches;
 	const BtrcShimPictureCropFamily* pictureCrop;
 	const BtrcShimSegmentedFamily* segmented;
+	const BtrcShimToolbarSearchFamily* toolbarSearch;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

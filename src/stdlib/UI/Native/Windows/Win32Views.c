@@ -672,6 +672,18 @@ void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool chec
 	if (index >= 0 && toolbar->items[index].kind == ITEM_TOGGLE) { SendMessageW(toolbar->bar, TB_CHECKBUTTON, (WPARAM)(TOOLBAR_FIRST_COMMAND + index), MAKELPARAM(checked ? TRUE : FALSE, 0)); }
 }
 
+void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
+	Toolbar* toolbar = toolbarOf(control);
+	int index = toolbar == NULL ? -1 : toolbarIndex(toolbar, item);
+	if (index < 0 || toolbar->items[index].search == NULL) { return; }
+	wchar_t* value = copyWide(text);
+	if (value == NULL) { return; }
+	toolbar->silent++;
+	SetWindowTextW(toolbar->items[index].search, value);
+	toolbar->silent--;
+	free(value);
+}
+
 void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label) {
 	Toolbar* toolbar = toolbarOf(control);
 	int index = toolbar == NULL ? -1 : toolbarIndex(toolbar, item);
