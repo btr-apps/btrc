@@ -1,0 +1,109 @@
+//! Writable Windows sync roots with on-demand reads.
+//!
+//! Register an existing private directory explicitly, then connect and seed
+//! missing placeholders. Reconcile local changes on startup and on CLOUD_RESCAN.
+//! Registration survives disconnects. Disconnect never discards user edits.
+//!
+//! @platform windows partial Requires Cloud Files on a supported local volume.
+//! @platform macos unsupported Cloud Files is a Windows service.
+//! @platform ios unsupported Cloud Files is a Windows service.
+//! @platform linux unsupported Cloud Files is a Windows service.
+//! @platform android unsupported Cloud Files is a Windows service.
+//! @platform web unsupported Browsers cannot host Windows sync roots.
+
+import Library.Core.Bytes;
+import Library.System.CloudFiles.CloudFileEvent;
+
+/// A pinned local copy of a closed file. Close it as soon as the snapshot is copied.
+class CloudFileReader {
+	private CloudReaderProvider _source;
+
+	public CloudFileReader(CloudReaderProvider source) { self._source = source; }
+
+	/// Reads up to amount bytes. An empty result means EOF. Read errors throw.
+	public Bytes read(int amount) {
+		if (amount <= 0) { throw "Expected a positive read size"; }
+		return self._source.read(amount);
+	}
+
+	/// Releases the read handle so that new writes may proceed.
+	public void close() { self._source.close(); }
+}
+
+/// A root served from one thread. Call disconnect before dropping the session to observe errors.
+class CloudFileSession {
+	private CloudFileProvider _provider;
+
+	/// Connects to a previously registered root with this exact identity.
+	public CloudFileSession(string root, Bytes identity) {
+		CloudFiles.validate(root, identity);
+		self._provider = CloudFileProvider(root, identity);
+	}
+
+	/// A borrowed socket token for PollSet. Returns -1 after disconnect.
+	public int handle() { return self._provider.handle(); }
+
+	/// Returns the next event immediately, or null when the queue is empty.
+	public CloudFileEvent? next() { return self._provider.next(); }
+
+	/// Adds a missing placeholder without replacing local content.
+	/// Paths are relative to the root. Modification time is in Unix seconds.
+	public void create(string path, Bytes identity, long long size, long long modifiedSeconds, bool directory) {
+		CloudFiles.validate(path, identity);
+		if (identity.length > 4096 || size < 0LL || (directory && size != 0LL)) { throw "Invalid placeholder identity or size"; }
+		self._provider.create(path, identity, size, modifiedSeconds, directory);
+	}
+
+	/// Returns a close-style snapshot for reconciliation after a restart.
+	/// Ordinary files are dirty and have no placeholder identity. A missing
+	/// or inaccessible file returns null and must be reconciled separately.
+	public CloudFileEvent? inspect(string path) {
+		if (path.isEmpty() || !Bytes.fromString(path).isNulFreeUtf8()) { return null; }
+		return self._provider.inspect(path);
+	}
+
+	/// Opens a dirty close for sequential copying without hydrating missing bytes.
+	/// Returns null if replaced, incomplete, open for writes or otherwise unsafe.
+	public CloudFileReader? openDirty(CloudFileEvent event) {
+		if (event.kind != CLOUD_CLOSE || !event.dirty || event.directory || !Bytes.fromString(event.path).isNulFreeUtf8()) { return null; }
+		var source = self._provider.openDirty(event);
+		if (source == null) { return null; }
+		return CloudFileReader(source);
+	}
+
+	/// Supplies the next contiguous part of a fetch. Chunks must be 4096-byte
+	/// aligned except for the last bytes at EOF. Returns false for stale requests.
+	public bool transfer(CloudFileEvent event, long long offset, Bytes data) {
+		if (event.kind != CLOUD_FETCH || data.isEmpty()) { return false; }
+		return self._provider.transfer(event.token, offset, data);
+	}
+
+	/// Completes a fetch once. Zero requires all bytes to have been delivered.
+	/// A nonzero status fails the remaining range. A partial cancellation
+	/// invalidates the original token and reissues the unaffected ranges.
+	public bool complete(CloudFileEvent event, int status) { return event.kind == CLOUD_FETCH && self._provider.complete(event.token, status); }
+
+	/// Stops callbacks and lets Windows fail outstanding reads. Leaves the root registered.
+	public void disconnect() { self._provider.disconnect(); }
+}
+
+/// Entry points for explicitly managed Windows sync roots.
+class CloudFiles {
+	/// Reports whether the platform exports the required Cloud Files operations.
+	class bool supported() { return CloudFileProvider.supported(); }
+
+	class void validate(string path, Bytes identity) {
+		if (path.isEmpty() || !Bytes.fromString(path).isNulFreeUtf8() || identity.isEmpty() || identity.length > 65536) { throw "Invalid sync path or identity"; }
+	}
+
+	/// Registers an existing private directory with an opaque stable identity.
+	/// An existing matching registration is reused. Other registrations are left alone.
+	class void registerRoot(string root, string provider, string version, Bytes identity) {
+		CloudFiles.validate(root, identity);
+		if (provider.isEmpty() || version.isEmpty() || !Bytes.fromString(provider).isNulFreeUtf8() || !Bytes.fromString(version).isNulFreeUtf8()) { throw "Invalid sync provider name or version"; }
+		CloudFileProvider.registerRoot(root, provider, version, identity);
+	}
+
+	/// Starts receiving requests. Always reconcile outstanding local edits on reconnect.
+	class CloudFileSession connect(string root, Bytes identity) { return CloudFileSession(root, identity); }
+}

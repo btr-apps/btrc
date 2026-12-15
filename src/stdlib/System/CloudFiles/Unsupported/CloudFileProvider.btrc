@@ -1,0 +1,32 @@
+import Library.Core.Bytes;
+import Library.System.CloudFiles.CloudFileEvent;
+
+class CloudReaderProvider {
+	public Bytes read(int amount) { throw "Cloud Files requires Windows"; }
+
+	public void close() {}
+}
+
+class CloudFileProvider {
+	class bool supported() { return false; }
+
+	class void registerRoot(string root, string provider, string version, Bytes identity) { throw "Cloud Files requires Windows"; }
+
+	public CloudFileProvider(string root, Bytes identity) { throw "Cloud Files requires Windows"; }
+
+	public int handle() { return -1; }
+
+	public CloudFileEvent? inspect(string path) { return null; }
+
+	public CloudFileEvent? next() { return null; }
+
+	public void create(string path, Bytes identity, long long size, long long modifiedSeconds, bool directory) { throw "Cloud Files requires Windows"; }
+
+	public CloudReaderProvider? openDirty(CloudFileEvent event) { return null; }
+
+	public bool transfer(long long token, long long offset, Bytes data) { return false; }
+
+	public bool complete(long long token, int status) { return false; }
+
+	public void disconnect() {}
+}
