@@ -291,7 +291,7 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 			rect.width = tile.rect.z;
 			rect.height = tile.rect.w;
 			rects.push(rect);
-			tiles.decorate(i, grid.selectedItemIndex == item, grid.hoveredItemIndex == item, source.itemDimmed(item), source.itemFlagged(item));
+			tiles.decorate(i, grid.selectedItemIndex == item, grid.hoveredItemIndex == item, source.itemDimmed(item), source.itemFlagged(item), grid.liftedItemIndex == item);
 			float aspect = source.itemAspectRatio(item);
 			if (tile.stage > 0 && !source.itemHasKnownAspectRatio(item)) {
 				float measured = tiles.residentAspect(tile.position);

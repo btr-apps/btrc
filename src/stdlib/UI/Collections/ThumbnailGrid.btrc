@@ -102,7 +102,7 @@ struct ThumbnailInstance {
 	/* The coarser stage it fades over, or -1. */
 	int fallbackStage;
 	int fallbackLayer;
-	/* 1 selected, 2 hovered, 4 keyboard focus, 8 dimmed, 16 flagged. */
+	/* 1 selected, 2 hovered, 4 keyboard focus, 8 dimmed, 16 flagged, 32 lifted. */
 	int flags;
 	/* How far the fade from the fallback has gone, 0 to 1. */
 	float fade;
@@ -141,6 +141,8 @@ Float2 thumbnailQuadCorner(int index) {
 @gpu(vertex) ThumbnailVaryings thumbnailGridVertex(VertexContext context, ThumbnailGridParams params, ReadBuffer<ThumbnailInstance> instances) {
 	Float2 corner = thumbnailQuadCorner(context.vertexIndex);
 	ThumbnailInstance tile = instances[context.instanceIndex];
+	/* A lifted photo keeps its rectangle and residency but draws no pixels. */
+	if ((tile.flags & 32) != 0) { corner = Float2(0.0f, 0.0f); }
 	Float2 pixel = tile.rect.xy + corner * tile.rect.zw;
 	ThumbnailVaryings varyings;
 	varyings.position = Float4((pixel.x / params.viewport.x) * 2.0f - 1.0f, 1.0f - (pixel.y / params.viewport.y) * 2.0f, 0.0f, 1.0f);
@@ -641,10 +643,11 @@ class ThumbnailGrid {
 	/// @param hovered whether the pointer is over it
 	/// @param dimmed whether to reduce brightness
 	/// @param flagged whether to show the corner marker
+	/// @param lifted whether another layer is drawing this photo
 	@alloc(none)
-	public void decorate(int index, bool selected, bool hovered, bool dimmed, bool flagged) {
+	public void decorate(int index, bool selected, bool hovered, bool dimmed, bool flagged, bool lifted = false) {
 		var tile = self._instances[index];
-		tile.flags = (selected ? 1 : 0) | (hovered ? 2 : 0) | (dimmed ? 8 : (flagged ? 16 : 0));
+		tile.flags = (selected ? 1 : 0) | (hovered ? 2 : 0) | (dimmed ? 8 : (flagged ? 16 : 0)) | (lifted ? 32 : 0);
 		self._instances[index] = tile;
 	}
 

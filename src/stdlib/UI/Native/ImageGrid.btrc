@@ -501,6 +501,9 @@ class ImageGrid {
 	public int selectedItemIndex = -1;
 	/// Source index of the image under the pointer.
 	public int hoveredItemIndex = -1;
+	/// Source item drawn above the grid, or -1. Its slot stays in layout
+	/// and hit testing while the lifted image is away.
+	public int liftedItemIndex = -1;
 	/// Screen-space rectangles for hit testing. Their contents are valid
 	/// until the next frame. Copy a rectangle to keep an earlier position.
 	public Vector<ImageGridTileRect> lastVisibleRects = [];
@@ -1144,6 +1147,10 @@ class ImageGrid {
 	}
 
 	private void stageInstance(int slotIdx, IImageGridSource source, int itemIdx, ImageMicroAtlas? microAtlas, ImageThumbnailAtlas thumbnailAtlas, float x, float y, float w, float h) {
+		if (itemIdx == self.liftedItemIndex) {
+			self._staging.set(slotIdx, ImageGrid.tile(x, y, 0.0f, 0.0f, -1, -1, 1.0f));
+			return;
+		}
 		int state = source.itemDimmed(itemIdx) ? IMAGE_GRID_TILE_DIMMED : (source.itemFlagged(itemIdx) ? IMAGE_GRID_TILE_FLAGGED : IMAGE_GRID_TILE_NORMAL);
 		var tile = ImageGrid.tile(x, y, w, h, ImageGrid.microSlotOf(microAtlas, itemIdx), thumbnailAtlas.lookupSlot(itemIdx), source.itemAspectRatio(itemIdx));
 		tile.selected = itemIdx == self.selectedItemIndex ? 1 : 0;
@@ -1350,7 +1357,13 @@ class ImageGrid {
 
 		float shade = (float)pager.shade;
 		if (shade < 0.999f) {
-			self.renderGridToSurface(surface, source, visibleOrder, microAtlas, thumbnailAtlas, viewportW, viewportH);
+			int previousLift = self.liftedItemIndex;
+			self.liftedItemIndex = curItem;
+			try {
+				self.renderGridToSurface(surface, source, visibleOrder, microAtlas, thumbnailAtlas, viewportW, viewportH);
+			} finally {
+				self.liftedItemIndex = previousLift;
+			}
 		}
 		if (shade > 0.001f) {
 			var backdrop = ImageGrid.previewParams(0.0f, 0.0f, viewportW, viewportH, viewportW, viewportH, IMAGE_PREVIEW_BACKDROP, shade);
