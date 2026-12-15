@@ -798,8 +798,11 @@ class MacOSApplication implements IMacOSApplication {
 
 	public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { self.requireCreation(); var view = MacOSGrid(columns, rows, columnSpacing, rowSpacing); self.rememberView(view); return view; }
 
-	/* Composite views (8.7): the AppKit provider has none yet, so each is the documented unavailable view. */
-	public IToolbar createToolbar(IWindow window) { self.requireCreation(); return UnavailableToolbar(UnavailableViews.limitation("the AppKit provider", "toolbar")); }
+	public IToolbar createToolbar(IWindow window) {
+		self.requireCreation();
+		for owned in self._windows { if (owned == window) { return owned.createToolbar(self); } }
+		throw "A toolbar needs an open window owned by this application";
+	}
 
 	public ISplitLayout createSplitLayout(IWindow window, int panes) {
 		self.requireCreation();
