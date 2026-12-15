@@ -25,6 +25,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from functools import cache as memoize
 from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar
@@ -104,6 +105,32 @@ DEFINE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class NativePlanError(ValueError):
     """A plan or build input violated the closed adapter contract."""
+
+
+@dataclass(frozen=True, slots=True)
+class ModularSections:
+    """Keep modular application roots while the linker discards unused library code."""
+
+    compile_flags: tuple[str, ...] = ()
+    link_flags: tuple[str, ...] = ()
+
+    @classmethod
+    def for_output(cls, plan: NativeBuildPlan, output_kind: str) -> ModularSections:
+        # A library's clients are unknown. Only a final executable with the
+        # compiler's complete root set can discard unreferenced definitions.
+        if output_kind != "executable" or plan.module_roots is None:
+            return cls()
+        roots = sorted(set(plan.module_roots).union(plan.exports))
+        if plan.operating_system in APPLE_OPERATING_SYSTEMS:
+            # Mach-O already divides generated code and data by symbol.
+            return cls(link_flags=("-Wl,-dead_strip", *(f"-Wl,-u,_{name}" for name in roots)))
+        sections = ("-ffunction-sections", "-fdata-sections")
+        if plan.row.sysroot_kind == "windows-sdk":
+            return cls(sections, ("-Wl,/OPT:REF", *(f"-Wl,/INCLUDE:{name}" for name in roots)))
+        if plan.operating_system in {"android", "linux", "windows"}:
+            # GCC, clang and Zig's Linux and MinGW drivers all accept -u.
+            return cls(sections, ("-Wl,--gc-sections", *(f"-Wl,-u,{name}" for name in roots)))
+        return cls()
 
 
 class SharedExports:
@@ -298,6 +325,8 @@ class NativeBuildPlan:
     # Package-scoped `(package, name, value)` view of `defines` so native C/C++/ObjC
     # sources and toolkits only receive their own package's `[[native.defines]]`.
     package_defines: tuple[tuple[str, str, str], ...] = ()
+    # An absent list preserves the link policy of older and packed programs.
+    module_roots: tuple[str, ...] | None = None
 
     @property
     def operating_system(self) -> str:
@@ -412,6 +441,7 @@ class NativePlanReader:
                         "generated-units",
                         "emitted-units",
                         "emitted-unit-digests",
+                        "module-roots",
                         "libraries",
                         "auxiliary-executables",
                         "stdlib-archive",
@@ -512,6 +542,18 @@ class NativePlanReader:
             if len(set(identities)) != len(identities):
                 raise NativePlanError("native link plan emitted-units must name distinct files")
             emitted_units = len(emitted_paths)
+        module_roots = None
+        if "module-roots" in root:
+            if not emitted_units or "emitted-unit-digests" not in root:
+                raise NativePlanError("native link plan module-roots requires emitted-units and their digests")
+            module_roots = tuple(
+                PlanJson.text(symbol, "native link plan module root")
+                for symbol in PlanJson.array(root["module-roots"], "native link plan module-roots")
+            )
+            if list(module_roots) != sorted(set(module_roots)) or not all(
+                C_IDENTIFIER.fullmatch(symbol) for symbol in module_roots
+            ):
+                raise NativePlanError("native link plan module-roots must be sorted, distinct C identifiers")
         linker_language = PlanJson.text(root["linker-language"], "native link plan linker-language")
         expected_linker = (
             "c++" if any(unit.language in {"c++", "objective-c++"} for unit in (*units, *generated_units)) else "c"
@@ -545,6 +587,7 @@ class NativePlanReader:
             self._exports(root["exports"]) if "exports" in root else (),
             self._toolkits(root["toolkits"], package_roots, row) if "toolkits" in root else (),
             package_defines,
+            module_roots,
         )
 
     def _toolkits(
@@ -2882,6 +2925,7 @@ class NativePlanBuilder:
                 else tools["cxx" if plan.linker_language == "c++" else "cc"]
             )
             apple = plan.operating_system in APPLE_OPERATING_SYSTEMS
+            sections = ModularSections.for_output(plan, output_kind)
             pic_flags = (
                 ("-fPIC",) if output_kind == "shared" and plan.operating_system not in {"windows", "web"} else ()
             )
@@ -3048,6 +3092,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *defines,
                                 *package_compile,
+                                *sections.compile_flags,
                                 *TargetToolchain.optimization_flags(generated_level),
                                 *compile_flags,
                                 "-c",
@@ -3170,6 +3215,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *_stdlib_defines(),
                                 *package_compile,
+                                *sections.compile_flags,
                                 *TargetToolchain.optimization_flags(stdlib_level),
                                 *compile_flags,
                                 "-c",
@@ -3399,6 +3445,7 @@ class NativePlanBuilder:
                             *toolchain.arguments,
                             *target_link_flags,
                             *shared_flags,
+                            *sections.link_flags,
                             *(str(path) for path in objects),
                             *(str(lib) for lib in archive_libraries),
                             *package_link,
@@ -4365,7 +4412,7 @@ class _DarwinLinkReceipt:
                     )
                 ):
                     index += 1
-                elif arg in scalar:
+                elif arg in scalar or (arg == "-u" and C_IDENTIFIER.fullmatch(expanded[index + 1])):
                     index += 2
                 elif arg == "-platform_version":
                     index += 4
@@ -5164,6 +5211,17 @@ class _HeaderNames:
         return found
 
 
+@dataclass
+class _DirectCandidate:
+    """A matching command and manifest, still awaiting input validation."""
+
+    path: Path
+    key: str
+    object_digest: str
+    files: list[list[str]]
+    set_name: str
+
+
 class _DirectRecords:
     """Name a unit's cached object from its command and the files it read.
 
@@ -5227,7 +5285,6 @@ class _DirectRecords:
         self._searches: dict[tuple[str, ...], dict[str, object] | None] = {}
         self._names: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], tuple[str, ...]] | None] = {}
         self._kinds: dict[str, str] = {}
-        self._sets: dict[str, bool] = {}
         self._immutable_paths: dict[str, bool] = {}
         self._facts: dict[
             tuple[str, str, str], tuple[bool, list[int] | None, frozenset[str], tuple[str, ...]] | None
@@ -5236,6 +5293,10 @@ class _DirectRecords:
         self._set_places: dict[str, list[list[str]]] = {}
         self._fresh_directories: dict[str, bool] = {}
         self.started_ns = time.time_ns()
+
+    def begin(self) -> None:
+        self.started_ns = time.time_ns()
+        self._kinds.clear()
 
     # -- shared observations ------------------------------------------------
 
@@ -5284,8 +5345,7 @@ class _DirectRecords:
         return known
 
     def kind(self, path: str) -> str:
-        with self._lock:
-            known = self._kinds.get(path)
+        known = self._kinds.get(path)
         if known is not None:
             return known
         try:
@@ -5331,28 +5391,8 @@ class _DirectRecords:
             parse_constant=PlanJson.reject_constant,
         )
 
-    def _set_holds(self, name: str) -> bool:
-        with self._lock:
-            known = self._sets.get(name)
-        if known is not None:
-            return known
-        holds = False
-        with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RecursionError):
-            record = self._read_json(self.directory / f"set-{name}.json")
-            holds = (
-                isinstance(record, dict)
-                and record.get("schema") == self.SCHEMA
-                and record.get("name") == name
-                and all(self._identity(path) == identity for path, identity in record["files"])
-                and all(self.kind(path) == kind for path, kind in record["places"])
-            )
-        with self._lock:
-            self._sets[name] = holds
-        return holds
-
-    def find(self, lookup: str) -> tuple[str, str] | None:
-        """The (object key, object digest) recorded for `lookup`, if every
-        file and place it names still answers as recorded."""
+    def candidate(self, lookup: str) -> _DirectCandidate | None:
+        """Read one record in the worker pool. Keep only its outstanding checks."""
         try:
             path = self.directory / f"{lookup}.json"
             record = self._read_json(path)
@@ -5365,18 +5405,54 @@ class _DirectRecords:
             # written beside: a damaged entry is a miss, as it is without one.
             if self._digest(self.directory.parent / f"{key}.json") != record["manifest"]:
                 return None
-            for file, expected in record["files"]:
-                if self._digest(Path(file)) != expected:
-                    return None
             if any(self.kind(place) != kind for place, kind in record["places"]):
                 return None
-            if not self._set_holds(record["set"]):
-                return None
-            with contextlib.suppress(OSError):
-                os.utime(path)
-            return key, digest
+            return _DirectCandidate(path, key, digest, record["files"], record["set"])
         except OSError, ValueError, TypeError, KeyError, RecursionError:
             return None
+
+    def validate(self, candidates: list[_DirectCandidate | _CacheProbe | None]) -> list[_CacheProbe | None]:
+        """Check the union of inputs after all command records have been read.
+
+        One spelling can occur in many units or SDK sets with different expected
+        values. Share only the current observation, never the comparison, and
+        discard observations before any later probe or post-compile validation.
+        """
+        identity = memoize(self._identity)
+
+        @memoize
+        def digest(path: str) -> str:
+            return self._digest(Path(path))
+
+        @memoize
+        def set_holds(name: str) -> bool:
+            try:
+                record = self._read_json(self.directory / f"set-{name}.json")
+                return (
+                    isinstance(record, dict)
+                    and record.get("schema") == self.SCHEMA
+                    and record.get("name") == name
+                    and all(identity(path) == expected for path, expected in record["files"])
+                    and all(self.kind(path) == kind for path, kind in record["places"])
+                )
+            except OSError, ValueError, TypeError, KeyError, RecursionError:
+                return False
+
+        def checked(candidate: _DirectCandidate | _CacheProbe | None) -> _CacheProbe | None:
+            if not isinstance(candidate, _DirectCandidate):
+                return candidate
+            try:
+                if any(digest(path) != expected for path, expected in candidate.files):
+                    return None
+                if not set_holds(candidate.set_name):
+                    return None
+                with contextlib.suppress(OSError):
+                    os.utime(candidate.path)
+                return _CacheProbe(key=candidate.key, reason="validated", object_digest=candidate.object_digest)
+            except OSError, ValueError, TypeError, KeyError, RecursionError:
+                return None
+
+        return [checked(candidate) for candidate in candidates]
 
     def recorded(self, lookup: str) -> bool:
         """Whether any record, current or not, was written for `lookup`."""
@@ -5934,15 +6010,15 @@ class _ObjectCache:
         `unrecorded` probe for each command observed compiles may serve."""
         from concurrent.futures import ThreadPoolExecutor
 
-        def find(entry: tuple[list[str], Path]) -> _CacheProbe | None:
+        def find(entry: tuple[list[str], Path]) -> _DirectCandidate | _CacheProbe | None:
             command, source = entry
             lookup = self._direct_lookup(command)
             if lookup is None:
                 return None
             with self._probe_lock:
                 self._lookups[tuple(command)] = lookup
-            found = self._direct.find(lookup)
-            if found is None or not self.holds(found[0]):
+            found = self._direct.candidate(lookup)
+            if found is None or not self.holds(found.key):
                 if self._observes and not self._direct.recorded(lookup):
                     # Only a direct record can find an observed object. If the
                     # SDK search cannot be recorded, preprocess from build one.
@@ -5950,10 +6026,12 @@ class _ObjectCache:
                         return None
                     return _CacheProbe(reason="unrecorded")
                 return None
-            return _CacheProbe(key=found[0], reason="validated", object_digest=found[1])
+            return found
 
+        self._direct.begin()
         with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(commands)))) as pool:
-            return list(pool.map(find, commands))
+            candidates = list(pool.map(find, commands))
+        return self._direct.validate(candidates)
 
     def prepare(
         self,
@@ -5967,7 +6045,6 @@ class _ObjectCache:
         holds is answered without preprocessing (a build's first probe only,
         never the validation that follows a compile)."""
         if direct and self._direct is not None and commands:
-            self._direct.started_ns = time.time_ns()
             found = self._direct_find(commands, jobs)
             # An unrecorded command is compiled observed, without preprocessing.
             missing = [index for index, probe in enumerate(found) if probe is None]

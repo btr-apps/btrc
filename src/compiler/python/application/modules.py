@@ -15,7 +15,8 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection, wait
@@ -88,6 +89,10 @@ _C_TYPE_WORDS = frozenset(
     {"struct", "union", "enum", "const", "volatile", "restrict", "signed", "unsigned"}
     | {"char", "short", "int", "long", "float", "double", "void", "bool", "_Bool"}
 )
+
+
+class PrebuiltMiss(Exception):
+    """A required stdlib unit is missing after its source bodies were elided."""
 
 
 class CachedModuleArtifacts(Protocol):
@@ -222,6 +227,7 @@ class ModuleUnitRecord:
     consulted_sources: Mapping[str, str] = field(default_factory=dict)
     graph: ModuleUnitGraph = field(default_factory=ModuleUnitGraph)
     kept_instances: frozenset[str] = frozenset()
+    # Public data defined by this application unit, retained at the final link.
     declaration_roots: tuple[str, ...] = ()
     declaration_digest: str = ""
     # The digest of the whole shared-declaration table the record was made
@@ -479,6 +485,7 @@ class ModularGenUnitRow:
     headers: tuple[tuple[str, str, str, bool], ...] = ()
     pkg_headers: tuple[str, ...] = ()
     uses_program_header: bool = False
+    module_roots: tuple[str, ...] = ()
 
 
 @dataclass
@@ -515,6 +522,7 @@ class ModularUnitSnapshot:
     package_headers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     group_packages: dict[str, str] = field(default_factory=dict)
     header_texts: dict[str, str] = field(default_factory=dict)
+    program_module_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -533,6 +541,7 @@ class ModuleUnitBuild:
     generation_snapshot: ModularUnitSnapshot | None = None
     header_names: tuple[str, ...] = ()
     headers: tuple[str, ...] = ()
+    module_roots: tuple[str, ...] = ()
 
 
 @dataclass
@@ -946,6 +955,9 @@ class InlineModuleUnitWorkers:
     def await_reply(self) -> tuple[int, dict]:
         return 0, self._answers.pop(0)
 
+    def poll_reply(self) -> tuple[int, dict] | None:
+        return self.await_reply() if self._answers else None
+
     def close(self) -> None:
         self._answers.clear()
 
@@ -1066,8 +1078,18 @@ class ForkedModuleUnitWorkers:
             raise CodegenError(f"module-unit worker failed: {error}") from error
 
     def await_reply(self) -> tuple[int, dict]:
+        reply = self._receive(timeout=None)
+        assert reply is not None
+        return reply
+
+    def poll_reply(self) -> tuple[int, dict] | None:
+        return self._receive(timeout=0)
+
+    def _receive(self, timeout: int | None) -> tuple[int, dict] | None:
         busy = {self._workers[index][1]: index for index, active in enumerate(self._busy) if active}
-        ready = wait(list(busy))
+        ready = wait(list(busy), timeout)
+        if not ready:
+            return None
         index = busy[ready[0]]
         try:
             kind, payload = self._workers[index][1].recv()
@@ -1202,8 +1224,12 @@ class GroupLineNumbers:
     def __init__(self, source: ResolvedSource, groups: CompilationGroups):
         self._relative = [0]
         self._merged: dict[str, list[int]] = {}
+        previous = object()
+        lines: list[int] = []
         for number, (path, _line) in enumerate(source.source_positions, 1):
-            lines = self._merged.setdefault(groups.group_of(path), [])
+            if path is not previous:
+                lines = self._merged.setdefault(groups.group_of(path), [])
+                previous = path
             lines.append(number)
             self._relative.append(len(lines))
 
@@ -2033,10 +2059,7 @@ class ModularHeaderIndex:
             name: tuple(sorted(targets, key=self.group_rank.__getitem__)) for name, targets in outgoing.items()
         }
 
-        pkg_cache: dict[str, str] = {}
-        self.group_package: dict[str, str] = {
-            name: self.discover_group_package(name, pkg_cache) for name in self.group_order
-        }
+        self.group_package: dict[str, str] = {}
 
         self.native_header_names: dict[str, set[str]] = {}
         if seeded_native_headers is None:
@@ -2676,6 +2699,11 @@ class ModularHeaderIndex:
         self, groups_with_header: frozenset[str], group_header_pure: Mapping[str, bool]
     ) -> tuple[dict[str, tuple[str, tuple[str, ...]]], dict[str, tuple[str, ...]]]:
         """Compute upstream pure package aggregate headers (`pkg-*.h`) and per-group upstream lists."""
+        # A scoped replay reuses the recorded package headers. Discover
+        # package roots only when assembling a whole-program inventory.
+        if not self.group_package:
+            pkg_cache: dict[str, str] = {}
+            self.group_package = {name: self.discover_group_package(name, pkg_cache) for name in self.group_order}
         if self.freestanding:
             return {}, {g: () for g in self.group_order}
         transitively_pure: set[str] = set()
@@ -3144,6 +3172,19 @@ class ModuleUnitCompiler:
         return HOSTED_ABI.platform_unavailable_names(self._target)
 
     @staticmethod
+    def module_roots(unit: IRModule) -> tuple[str, ...]:
+        """Keep externally visible app storage. Compiler-owned tables follow live references."""
+        return tuple(
+            sorted(
+                {
+                    data.name
+                    for data in unit.global_decls
+                    if not data.is_static and not data.is_extern and not data.name.startswith("__btrc_")
+                }
+            )
+        )
+
+    @staticmethod
     def unit_name(group: str) -> str:
         """A stable output name for a group's unit: its file stem and path hash."""
         stem = group.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].removesuffix(".btrc")
@@ -3202,7 +3243,9 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v5")
+        cls._append_key_field(digest, "m4-headers-v6")
+        cls._append_key_field(digest, "m5-module-roots-v1")
+        cls._append_key_field(digest, "m5-stdlib-groups-v4")
         return digest.hexdigest()
 
     @classmethod
@@ -3217,14 +3260,15 @@ class ModuleUnitCompiler:
         """Digest each group's resolved lines with their original positions; count them."""
         digests: dict[str, hashlib._Hash] = {}
         counts: dict[str, int] = {}
-        membership: dict[str, str] = {}
+        membership: dict[str, tuple[str, str]] = {}
         for (path, line), text in zip(source.source_positions, source.user_source.split("\n"), strict=False):
-            owner = membership.get(path)
-            if owner is None:
-                owner = membership[path] = groups.group_of(path)
-            digest = digests.setdefault(owner, hashlib.sha256())
+            if path not in membership:
+                membership[path] = groups.group_of(path), SourceDependencyGraph.canonical_file(path)
+            owner, canonical = membership[path]
+            if owner not in digests:
+                digests[owner] = hashlib.sha256()
             counts[owner] = counts.get(owner, 0) + 1
-            cls._append_source_line(digest, SourceDependencyGraph.canonical_file(path), line, text)
+            cls._append_source_line(digests[owner], canonical, line, text)
         if source.qualified_names:
             for digest in digests.values():
                 cls._append_key_field(digest, source.qualified_names)
@@ -3938,6 +3982,7 @@ class ModuleUnitCompiler:
         input_path: str | None = None,
         profile: dict[str, float] | None = None,
         timed: Callable[[dict[str, float] | None, str, float], None] | None = None,
+        prebuilt_groups: frozenset[str] = frozenset(),
     ) -> ModuleUnitBuild:
         if not interface_digest:
             raise CodegenError("module units require a pre-analysis interface snapshot")
@@ -4092,6 +4137,8 @@ class ModuleUnitCompiler:
                 active = self._active_states(states)
                 to_lower = [state for state in active if state.record is None and not state.stale]
                 if to_lower:
+                    if prebuilt_groups and any(state.base_group in prebuilt_groups for state in to_lower):
+                        raise PrebuiltMiss
                     self._lower_groups(self._pool(local, lowering, header_index, options, len(to_lower)), to_lower)
                     lowered.update(state.name for state in to_lower)
                 stale = [state for state in active if state.stale]
@@ -4219,24 +4266,26 @@ class ModuleUnitCompiler:
             timed(profile, "lower", start)
 
             start = time.perf_counter()
-            requests = []
-            for state in stale:
-                own_hdr = (
-                    header_index.group_header_name(state.base_group) if state.base_group in groups_with_header else ""
-                )
-                if state.is_fragment and state.fragment_kind in ("class", "method"):
-                    hdr_name = header_index.instance_header_name(state.fragment_symbol)
-                    dep_hdrs = header_index.resolve_instance_dep_headers(
-                        state.fragment_kind, state.fragment_symbol, state.base_group, empty_groups
+
+            def finish_requests() -> Iterator[tuple[int, dict]]:
+                for state in stale:
+                    own_hdr = (
+                        header_index.group_header_name(state.base_group)
+                        if state.base_group in groups_with_header
+                        else ""
                     )
-                elif state.shard_index == 0 and (not state.is_fragment or state.fragment_kind == "base"):
-                    hdr_name = header_index.group_header_name(state.base_group) if state.has_header else ""
-                    dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
-                else:
-                    hdr_name = ""
-                    dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
-                requests.append(
-                    (
+                    if state.is_fragment and state.fragment_kind in ("class", "method"):
+                        hdr_name = header_index.instance_header_name(state.fragment_symbol)
+                        dep_hdrs = header_index.resolve_instance_dep_headers(
+                            state.fragment_kind, state.fragment_symbol, state.base_group, empty_groups
+                        )
+                    elif state.shard_index == 0 and (not state.is_fragment or state.fragment_kind == "base"):
+                        hdr_name = header_index.group_header_name(state.base_group) if state.has_header else ""
+                        dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
+                    else:
+                        hdr_name = ""
+                        dep_hdrs = header_index.resolve_dep_headers(state.base_group, empty_groups)
+                    yield (
                         state.worker,
                         {
                             "op": "finish",
@@ -4257,12 +4306,14 @@ class ModuleUnitCompiler:
                             "empty_groups": empty_groups,
                         },
                     )
-                )
+
             finished = (
-                self._exchange(self._pool(local, lowering, header_index, options, len(stale)), requests)
-                if requests
-                else []
+                self._exchange(self._pool(local, lowering, header_index, options, len(stale)), finish_requests())
+                if stale
+                else ()
             )
+            # Store complete records in submission order as they arrive. Assembly
+            # and generation publication still require a successful worker close.
             helpers: set[str] = set()
             hosted: list[tuple[str, str]] = []
             for state, (_worker, reply) in zip(stale, finished, strict=True):
@@ -4292,7 +4343,7 @@ class ModuleUnitCompiler:
                     realtime_roots=state.realtime_roots,
                     graph=state.graph,
                     kept_instances=state.kept_instances,
-                    declaration_roots=(),
+                    declaration_roots=reply["module_roots"],
                     declaration_digest="",
                     declaration_table=prologue_digest,
                     realtime_proofs={name: tuple(sorted(callees)) for name, callees in state.realtime_proofs.items()},
@@ -4452,6 +4503,11 @@ class ModuleUnitCompiler:
         sorted_header_names = tuple(sorted(header_texts))
         sorted_headers = tuple(header_texts[h] for h in sorted_header_names)
         timed(profile, "emit", start)
+        program_module_roots = self.module_roots(program_unit)
+        module_roots = set(program_module_roots)
+        for state in states:
+            if state.record is not None and state.record.kept:
+                module_roots.update(state.record.declaration_roots)
         generation_snapshot = None
         if not isinstance(store, DisabledModuleUnitStore) and not hosted:
             all_kept_inst = frozenset(
@@ -4507,6 +4563,7 @@ class ModuleUnitCompiler:
                         headers=rec.headers,
                         pkg_headers=rec.pkg_headers,
                         uses_program_header=rec.uses_program_header,
+                        module_roots=rec.declaration_roots,
                     )
                 )
                 if rec.kept and not row_key:
@@ -4537,6 +4594,7 @@ class ModuleUnitCompiler:
                 program_declaration_table=prologue_digest,
                 runtime_header_text=runtime_header_text,
                 program_header_text=program_header_text,
+                program_module_roots=program_module_roots,
                 program_header_symbols=tuple(sorted(prog_hdr_syms)),
                 program_header_structs=tuple(sorted(prog_hdr_structs)),
                 package_headers=package_headers_snapshot,
@@ -4556,6 +4614,7 @@ class ModuleUnitCompiler:
             generation_snapshot=generation_snapshot,
             header_names=sorted_header_names,
             headers=sorted_headers,
+            module_roots=tuple(sorted(module_roots)),
         )
 
     @staticmethod
@@ -4618,32 +4677,59 @@ class ModuleUnitCompiler:
         )
 
     @staticmethod
-    def _exchange(workers, requests: Sequence[tuple[int, dict]]) -> list[tuple[int, dict]]:
-        """Deliver requests and return (worker, reply) in request order.
+    def _exchange(workers, requests: Iterable[tuple[int, dict]]) -> Iterator[tuple[int, dict]]:
+        """Start work during request preparation and yield replies in submission order.
 
-        A request with a worker affinity goes only to that worker, which holds
-        its group's unit; the others go to whichever worker is idle.
+        Lowering can use any idle worker. Later steps need the worker holding
+        the lowered unit. Only its queue and the shared queue compete when
+        that worker replies, with the earliest request taking precedence.
         """
-        replies: list[tuple[int, dict] | None] = [None] * len(requests)
-        sent = [False] * len(requests)
+        shared: deque[tuple[int, dict]] = deque()
+        pinned: list[deque[tuple[int, dict]]] = [deque() for _ in range(workers.size)]
         serving = [-1] * workers.size
-        done = 0
-        while done < len(requests):
-            for worker in range(workers.size):
-                if serving[worker] >= 0:
-                    continue
-                for index, (affinity, request) in enumerate(requests):
-                    if sent[index] or affinity not in (-1, worker):
-                        continue
-                    sent[index] = True
-                    serving[worker] = index
-                    workers.send(worker, request)
+        replies: list[tuple[int, dict] | None] = []
+        first_idle = 0
+        for index, (affinity, request) in enumerate(requests):
+            if not -1 <= affinity < workers.size:
+                raise CodegenError("invalid module-unit worker affinity")
+            replies.append(None)
+            if affinity == -1:
+                while first_idle < workers.size and serving[first_idle] >= 0:
+                    first_idle += 1
+                worker = first_idle
+            else:
+                worker = affinity
+            if worker < workers.size and serving[worker] < 0:
+                workers.send(worker, request)
+                serving[worker] = index
+            else:
+                queue = shared if affinity == -1 else pinned[affinity]
+                queue.append((index, request))
+
+        remaining = len(replies)
+        for cursor in range(len(replies)):
+            # Refill before returning a record to the owner, even if the next
+            # reply was buffered. Never wait for a later reply to do so.
+            while remaining:
+                response = workers.await_reply() if replies[cursor] is None else workers.poll_reply()
+                if response is None:
                     break
-            worker, reply = workers.await_reply()
-            replies[serving[worker]] = (worker, reply)
-            serving[worker] = -1
-            done += 1
-        return replies
+                worker, reply = response
+                replies[serving[worker]] = (worker, reply)
+                remaining -= 1
+                queue = pinned[worker]
+                if shared and (not queue or shared[0][0] < queue[0][0]):
+                    queue = shared
+                if queue:
+                    index, request = queue.popleft()
+                    workers.send(worker, request)
+                    serving[worker] = index
+                if replies[cursor] is not None:
+                    break
+            answer = replies[cursor]
+            assert answer is not None
+            replies[cursor] = None
+            yield answer
 
     @staticmethod
     def _active_states(states: Sequence[_GroupState]) -> list[_GroupState]:
@@ -5130,7 +5216,9 @@ class ModuleUnitCompiler:
             consulted_sources=all_consulted,
             graph=merged_graph,
             kept_instances=frozenset(all_kept_instances),
-            declaration_roots=(),
+            declaration_roots=tuple(
+                sorted({root for fragment in kept_frags for root in fragment.record.declaration_roots})
+            ),
             declaration_digest="",
             declaration_table=prologue_digest,
             headers=tuple(all_headers),
@@ -5143,7 +5231,7 @@ class ModuleUnitCompiler:
         order = sorted(states, key=lambda state: -state.lines)
         replies = self._exchange(
             workers,
-            [
+            (
                 (
                     -1,
                     {
@@ -5158,7 +5246,7 @@ class ModuleUnitCompiler:
                     },
                 )
                 for state in order
-            ],
+            ),
         )
         for state, (worker, reply) in zip(order, replies, strict=True):
             state.stale = True
@@ -5255,7 +5343,7 @@ class ModuleUnitCompiler:
                         needed.add(group)
                         continue
                     calls.extend((group, name, callee, (*path, name)) for callee in callees)
-            requests = [
+            requests = (
                 (
                     by_name[group].worker,
                     {
@@ -5266,7 +5354,7 @@ class ModuleUnitCompiler:
                     },
                 )
                 for group in requested
-            ]
+            )
             for group, (_worker, reply) in zip(requested, self._exchange(workers, requests), strict=True):
                 proofs = by_name[group].realtime_proofs
                 for start, callee, path in reply["pending"]:
@@ -5712,6 +5800,9 @@ class ModuleUnitWorker:
         consulted = {groups.group_of(source) for source in sources if isinstance(source, str) and source}
         return {
             "kept": kept,
+            "module_roots": self._compiler.module_roots(unit)
+            if kept and request.get("base", group) not in self._header_index.stdlib_groups
+            else (),
             "effect_reads": error_solution.reads,
             "text": text,
             "exports": tuple(sorted(function.name for function in unit.function_defs if not function.is_static)),
