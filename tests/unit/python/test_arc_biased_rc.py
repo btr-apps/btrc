@@ -694,6 +694,42 @@ static void test_worker_collection_preserves_suspect_thread_affinity(void) {
     assert(atomic_load_explicit(&affinity_destroyed, memory_order_acquire) == 40);
 }
 
+static void* unrelated_topology_worker(void* raw) {
+    Barrier* step = raw;
+    void* volatile token = __btrc_arc_topology_begin();
+    barrier_wait(step);
+    barrier_wait(step);
+    __btrc_arc_topology_complete(&token);
+    return NULL;
+}
+
+static void test_last_scope_leaves_foreign_cycles_to_their_owner(void) {
+    int before = atomic_load(&node_destroyed);
+    Barrier step;
+    barrier_init(&step, 2);
+    pthread_t worker;
+    assert(pthread_create(&worker, NULL, unrelated_topology_worker, &step) == 0);
+    barrier_wait(&step);
+
+    Node* node = new_node(0);
+    __btrc_arc_replace_edge(
+        (volatile void*)&node->next, node_slot_access, node, node, &node_type, 0);
+    __btrc_arc_release(node, &node_type);
+    __btrc_collect_cycles();
+    assert(atomic_load(&__btrc_arc_topology_flush_pending));
+    barrier_wait(&step);
+    assert(pthread_join(worker, NULL) == 0);
+    barrier_destroy(&step);
+
+    /* The last worker cannot collect our cycle, but must unblock new scopes. */
+    assert(!atomic_load(&__btrc_arc_topology_flush_pending));
+    assert(atomic_load(&node_destroyed) == before);
+    void* volatile token = __btrc_arc_topology_begin();
+    __btrc_arc_topology_complete(&token);
+    __btrc_flush_cycles();
+    assert(atomic_load(&node_destroyed) == before + 1);
+}
+
 int main(void) {
     test_bias_claim_and_overflow();
     test_concurrent_owner_and_remote_stress();
@@ -703,6 +739,7 @@ int main(void) {
     test_biased_destroy_slot();
     test_biased_abandon_with_remote_bias();
     test_worker_collection_preserves_suspect_thread_affinity();
+    test_last_scope_leaves_foreign_cycles_to_their_owner();
     __btrc_cycle_state_cleanup();
     printf("PASS all biased RC scenarios\n");
     return 0;

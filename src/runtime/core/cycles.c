@@ -5174,7 +5174,17 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
             __btrc_arc_lock_backoff(&spins);
             continue;
         }
-        if (__BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) == 0) {
+        int can_collect = __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) != 0;
+#ifdef __BTRC_ARC_BIASED
+        if (can_collect) {
+            __btrc_arc_suspect_lock();
+            can_collect = __btrc_has_collectible_suspect_locked(__btrc_tls.arc_bias_ctx);
+            __btrc_arc_suspect_unlock();
+        }
+#endif
+        if (!can_collect) {
+            /* The last thread out of a topology scope must let new scopes start
+             * even when another live thread owns every remaining cycle. */
             if (__BTRC_AL(
                     &__btrc_arc_topology_flush_pending, memory_order_relaxed) != 0) {
                 __BTRC_AS(
@@ -5189,17 +5199,6 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
             __btrc_arc_unlock_raw();
             return 0;
         }
-#ifdef __BTRC_ARC_BIASED
-        {
-            __btrc_arc_suspect_lock();
-            int has_own = __btrc_has_collectible_suspect_locked(__btrc_tls.arc_bias_ctx);
-            __btrc_arc_suspect_unlock();
-            if (!has_own) {
-                __btrc_arc_unlock_raw();
-                return 0;
-            }
-        }
-#endif
         __BTRC_AS(
             &__btrc_arc_snapshotting, 1, memory_order_seq_cst);
         if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_seq_cst) > 0) {
@@ -5275,9 +5274,10 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_cycle_step(
     if (pending && !force_cycles && !flush_req && cascade) {
         if (__btrc_arc_auto_cycles_due() || exposed) due = 1;
         else if (__BTRC_AL(&__btrc_s_adds, memory_order_acquire) > *sa) {
-            if (__BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire) > *sc) due = 1;
-            else if (__btrc_arc_any_topology_active())
-                __BTRC_AS(&__btrc_arc_topology_flush_pending, 1, memory_order_release);
+            /* Let collect_cycles_once request the flush. It rechecks whether
+             * the last scope ended while the request was being published. */
+            if (__BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire) > *sc
+                    || __btrc_arc_any_topology_active()) due = 1;
         }
     }
     if (!(pending && (force_cycles || flush_req || due))) return 0;
