@@ -321,6 +321,8 @@ class NativeDirectoryState {
 
 	public NativeDirectoryState(void* directory) { self.directory = directory; }
 
+	public NativeFileState asFile() { return NativeFileState(dirfd(self.directory)); }
+
 	public int publicationSource() { return self.stagingDirectory < 0 ? dirfd(self.directory) : self.stagingDirectory; }
 
 	public bool isOpen() { return self.directory != null; }
@@ -448,27 +450,31 @@ class FileSystemHostProvider {
 		return FileSnapshotResult.Ok(FileSystemHostProvider.snapshotFromStat(&status));
 	}
 
-	class NativeFileOpen openFileExact(string path, bool writable = false) {
+	class NativeFileOpen openFileExact(string path, bool writable = false, bool create = false) {
 		if (path == null || path.isEmpty()) {
 			return NativeFileOpen.Err(FileSystemError.invalid("open file", path));
 		}
 		struct stat before;
 		errno = 0;
+		bool missing = false;
 		if (lstat(path, &before) != 0) {
 			int nativeCode = errno;
-			return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("open file", path, nativeCode));
+			if (!create || nativeCode != ENOENT) { return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("open file", path, nativeCode)); }
+			missing = true;
 		}
-		if (__btrc_posix_stat_is_link(&before) != 0) {
+		if (!missing && __btrc_posix_stat_is_link(&before) != 0) {
 			return NativeFileOpen.Err(FileSystemError.symlink("open file", path));
 		}
-		if (__btrc_posix_stat_is_reg(&before) == 0) {
+		if (!missing && __btrc_posix_stat_is_reg(&before) == 0) {
 			return NativeFileOpen.Err(FileSystemError.wrongType("open file", path));
 		}
 
 		errno = 0;
-		int descriptor = open(path, (writable ? (int)O_RDWR : (int)O_RDONLY) | (int)O_CLOEXEC | (int)O_NOFOLLOW | (int)O_NONBLOCK);
+		int flags = (writable ? (int)O_RDWR : (int)O_RDONLY) | (int)O_CLOEXEC | (int)O_NOFOLLOW | (int)O_NONBLOCK;
+		int descriptor = missing ? open(path, flags | (int)O_CREAT | (int)O_EXCL, (mode_t)0o600) : open(path, flags);
 		if (descriptor < 0) {
 			int nativeCode = errno;
+			if (missing && nativeCode == EEXIST) { return FileSystemHostProvider.openFileExact(path, writable); }
 			return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("open file", path, nativeCode));
 		}
 
@@ -484,9 +490,8 @@ class FileSystemHostProvider {
 			close(descriptor);
 			return NativeFileOpen.Err(FileSystemError.wrongType("open file", path));
 		}
-		FileSnapshot beforeSnapshot = FileSystemHostProvider.snapshotFromStat(&before);
 		FileSnapshot openedSnapshot = FileSystemHostProvider.snapshotFromStat(&opened);
-		if (!openedSnapshot.sameVersion(beforeSnapshot)) {
+		if (!missing && !openedSnapshot.sameVersion(FileSystemHostProvider.snapshotFromStat(&before))) {
 			close(descriptor);
 			return NativeFileOpen.Err(FileSystemError.changed("open file", path));
 		}
@@ -547,7 +552,51 @@ class FileSystemHostProvider {
 		return FileReadResult.Data(bytes);
 	}
 
+	class FileSystemError? writeFileAt(NativeFileState state, string path, long long offset, Bytes data) {
+		long long end = offset + (long long)data.length;
+		if ((long long)(off_t)end != end) { return FileSystemError.invalid("write file", path); }
+		int done = 0;
+		while (done < data.length) {
+			ssize_t count = pwrite(state.descriptor, data.rawPointer() + done, (size_t)(data.length - done), (off_t)(offset + (long long)done));
+			if (count < (ssize_t)0) {
+				int code = errno;
+				if (code == EINTR) { continue; }
+				return FileSystemHostProvider.errorFromNative("write file", path, code);
+			}
+			if (count == (ssize_t)0) { return FileSystemError(FS_IO, "write file", path, 0, "write made no progress"); }
+			done += (int)count;
+		}
+		return null;
+	}
+
+	class FileSystemError? resizeFile(NativeFileState state, string path, long long size) {
+		if ((long long)(off_t)size != size) { return FileSystemError.invalid("resize file", path); }
+		int result = -1;
+		do { result = ftruncate(state.descriptor, (off_t)size); } while (result != 0 && errno == EINTR);
+		if (result != 0) { return FileSystemHostProvider.errorFromNative("resize file", path, errno); }
+		return null;
+	}
+
+	class FileSystemError? syncFile(NativeFileState state, string path) {
+		if (!FileSystemHostProvider.syncDescriptor(state.descriptor)) { return FileSystemHostProvider.errorFromNative("sync file", path, errno); }
+		return null;
+	}
+
+	class FileReadResult readHeldAttribute(NativeFileState state, string path, string name, int maximumBytes) { return FileSystemHostProvider.readAttribute(state.descriptor, path, name, maximumBytes); }
+
+	class FileSystemError? setHeldAttribute(NativeFileState state, string path, string name, Bytes value) { return FileSystemHostProvider.setAttribute(state.descriptor, path, name, value); }
+
+	class FileSystemError? removeHeldAttribute(NativeFileState state, string path, string name) { return FileSystemHostProvider.removeAttribute(state.descriptor, path, name); }
+
+	class FileExtentResult seekHeldExtent(NativeFileState state, string path, long long offset, bool hole) { return FileSystemHostProvider.seekExtent(state.descriptor, path, offset, hole); }
+
+	class FileSystemError? punchHeldHole(NativeFileState state, string path, long long offset, long long length) { return FileSystemHostProvider.punchHole(state.descriptor, path, offset, length); }
+
 #if defined(BTRC_PLATFORM_WEB)
+	class FileStorageResult heldStorage(NativeFileState state, string path) { return FileStorageResult.Err(FileSystemError.unsupported("inspect storage", path)); }
+
+	class FileSystemError? setHeldTime(NativeFileState state, string path, long long value, bool accessed) { return FileSystemError.unsupported("set file time", path); }
+
 	class FileReadResult readAttribute(int descriptor, string path, string name, int maximumBytes) { return FileReadResult.Failed(FileSystemError.unsupported("read attribute", path)); }
 
 	class FileSystemError? setAttribute(int descriptor, string path, string name, Bytes value) { return FileSystemError.unsupported("set attribute", path); }
@@ -562,9 +611,22 @@ class FileSystemHostProvider {
 
 	class FileSystemError? trySharedLease(int descriptor) { return FileSystemError.unsupported("acquire shared file lease", ""); }
 
-	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire) { return FileSystemError.unsupported("lock file", path); }
+	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire, bool shared = false) { return FileSystemError.unsupported("lock file", path); }
 
 #else
+	class FileStorageResult heldStorage(NativeFileState state, string path) {
+		long long fields[4];
+		int code = btrcHeldStorage(state.descriptor, fields);
+		if (code != 0) { return FileStorageResult.Err(FileSystemHostProvider.errorFromNative("inspect storage", path, code)); }
+		return FileStorageResult.Ok(FileStorage(fields[0], fields[1], fields[2], fields[3]));
+	}
+
+	class FileSystemError? setHeldTime(NativeFileState state, string path, long long value, bool accessed) {
+		int code = btrcHeldSetTime(state.descriptor, value, accessed ? 1 : 0);
+		if (code != 0) { return FileSystemHostProvider.errorFromNative("set file time", path, code); }
+		return null;
+	}
+
 	private class FileSystemError attributeError(string operation, string path, int code) {
 #if defined(__APPLE__)
 		if (code == ENOATTR) {
@@ -664,10 +726,10 @@ class FileSystemHostProvider {
 
 	class FileSystemError? trySharedLease(int descriptor) { return FileSystemHostProvider.changeLock(descriptor, (int)LOCK_SH | (int)LOCK_NB, "acquire shared file lease", ""); }
 
-	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire) {
+	class FileSystemError? lockFile(NativeFileState state, string path, bool acquire, bool shared = false) {
 		if (acquire && state.leaseHeld) { return FileSystemError(FS_RESOURCE_EXHAUSTED, "lock file", path, EAGAIN, "file lock already held"); }
 		if (!acquire && !state.leaseHeld) { return FileSystemError.invalid("unlock file", path); }
-		int flags = acquire ? (int)LOCK_EX | (int)LOCK_NB : (int)LOCK_UN;
+		int flags = acquire ? (shared ? (int)LOCK_SH : (int)LOCK_EX) | (int)LOCK_NB : (int)LOCK_UN;
 		FileSystemError? failure = FileSystemHostProvider.changeLock(state.descriptor, flags, acquire ? "lock file" : "unlock file", path);
 		if (failure != null) { return failure; }
 		state.leaseHeld = acquire;
@@ -692,7 +754,7 @@ class FileSystemHostProvider {
 		return FileSystemCloseResult.Closed();
 	}
 
-	class NativeDirOpen openDirectoryExact(string path) {
+	class NativeDirOpen openDirectoryExact(string path, bool writable = false) {
 		if (path == null || path.isEmpty()) {
 			return NativeDirOpen.Err(FileSystemError.invalid("open directory", path));
 		}

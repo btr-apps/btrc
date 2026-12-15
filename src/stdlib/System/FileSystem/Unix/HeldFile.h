@@ -5,6 +5,8 @@
  * Return negative errno before any allocation in the caller can change it. */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -12,6 +14,35 @@
 #include <sys/ioctl.h>
 #include <linux/fs.h>
 #endif
+
+static inline int btrcHeldStorage(int fd, long long *fields) {
+    struct stat info;
+    if (fstat(fd, &info)) { return errno; }
+#if defined(__APPLE__)
+    struct timespec modified = info.st_mtimespec;
+    struct timespec accessed = info.st_atimespec;
+#else
+    struct timespec modified = info.st_mtim;
+    struct timespec accessed = info.st_atim;
+#endif
+    if (info.st_blocks < 0 || (unsigned long long)info.st_blocks > LLONG_MAX / 512 ||
+        modified.tv_sec > (LLONG_MAX - 999) / 1000 || modified.tv_sec < LLONG_MIN / 1000) { return EOVERFLOW; }
+    fields[0] = (long long)info.st_blocks * 512;
+    fields[1] = (long long)info.st_nlink;
+    fields[2] = (long long)modified.tv_sec * 1000 + modified.tv_nsec / 1000000;
+    fields[3] = (long long)accessed.tv_sec;
+    return 0;
+}
+
+static inline int btrcHeldSetTime(int fd, long long value, int accessed) {
+    long long seconds = accessed ? value : value / 1000;
+    long long millis = accessed ? 0 : value % 1000;
+    if (millis < 0) { seconds--; millis += 1000; }
+    if ((long long)(time_t)seconds != seconds) { return EINVAL; }
+    struct timespec times[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}};
+    times[accessed ? 0 : 1] = (struct timespec){(time_t)seconds, (long)millis * 1000000};
+    return futimens(fd, times) == 0 ? 0 : errno;
+}
 
 static inline long long btrcHeldGet(int fd, const char *name, char *buffer, int capacity) {
 #if defined(__APPLE__)

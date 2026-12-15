@@ -58,9 +58,18 @@ module = "Unix.PosixFileSystemProvider"
 header = "Unix/HeldFile.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcHeldGet", "btrcHeldSet", "btrcHeldRemove", "btrcHeldSeek", "btrcHeldPunch", "btrcHeldClone"]
+symbols = ["btrcHeldGet", "btrcHeldSet", "btrcHeldRemove", "btrcHeldSeek", "btrcHeldPunch", "btrcHeldClone", "btrcHeldStorage", "btrcHeldSetTime"]
 read-only-borrows = ["btrcHeldGet.name", "btrcHeldSet.name", "btrcHeldRemove.name"]
 os = ["android", "ios", "linux", "macos"]
+
+[[native.bindings]]
+module = "Windows.Win32FileSystemProvider"
+header = "Windows/HeldFile.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcHeldWinOpen", "btrcHeldWinWrite", "btrcHeldWinResize", "btrcHeldWinStorage", "btrcHeldWinTime", "btrcHeldWinLock", "btrcHeldWinPunch", "btrcHeldWinRange", "btrcHeldWinGet", "btrcHeldWinSet"]
+read-only-borrows = ["btrcHeldWinOpen.path", "btrcHeldWinGet.name", "btrcHeldWinSet.name"]
+os = ["windows"]
 
 [[native.bindings]]
 module = "MappedFile"

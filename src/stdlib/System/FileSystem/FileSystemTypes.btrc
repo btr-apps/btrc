@@ -258,6 +258,68 @@ enum FileReadKind {
 	FS_READ_FAILED = 2
 };
 
+/// Storage and timestamps read from a held file or directory.
+class FileStorage {
+	private long long _bytes;
+	private long long _links;
+	private long long _modified;
+	private long long _accessed;
+
+	/// Records allocated bytes, hard link count and Unix timestamps.
+	public FileStorage(long long bytes, long long links, long long modified, long long accessed) {
+		self._bytes = bytes;
+		self._links = links;
+		self._modified = modified;
+		self._accessed = accessed;
+	}
+
+	/// Bytes allocated on the volume, including partially filled blocks.
+	public long long allocatedBytes() { return self._bytes; }
+
+	/// Number of hard links to the object.
+	public long long linkCount() { return self._links; }
+
+	/// Last write in milliseconds since the Unix epoch.
+	public long long modifiedMilliseconds() { return self._modified; }
+
+	/// Last access in seconds since the Unix epoch.
+	public long long accessedSeconds() { return self._accessed; }
+}
+
+/// Storage metadata or the reason the file system could not supply it.
+class FileStorageResult {
+	private FileStorage? _value;
+	private FileSystemError? _error;
+
+	private FileStorageResult(FileStorage? value, FileSystemError? error) {
+		self._value = value;
+		self._error = error;
+	}
+
+	/// Wraps a successful query.
+	class FileStorageResult Ok(FileStorage value) { return FileStorageResult(value, null); }
+
+	/// Wraps a failed query.
+	class FileStorageResult Err(FileSystemError error) { return FileStorageResult(null, error); }
+
+	/// Whether the query succeeded.
+	public bool ok() { return self._error == null; }
+
+	/// The metadata. Throws when the query failed.
+	public FileStorage value() {
+		var value = self._value;
+		if (value == null) { throw "file storage query failed"; }
+		return value;
+	}
+
+	/// The error. Throws when the query succeeded.
+	public FileSystemError error() {
+		var error = self._error;
+		if (error == null) { throw "file storage query succeeded"; }
+		return error;
+	}
+}
+
 /// One bounded read: some bytes, the end of the file, or a failure.
 ///
 /// A read returns at most the bytes asked for, and possibly fewer.

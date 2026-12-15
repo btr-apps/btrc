@@ -646,6 +646,14 @@ class FileHandle {
 		return FileHandleOpen.Ok(FileHandle(opened.state(), path, opened.openedSnapshot()));
 	}
 
+	/// Opens a regular file for reading and writing, creating it if absent.
+	/// Refuses final symlinks and never truncates existing contents.
+	class FileHandleOpen openOrCreateExact(string path) {
+		var opened = FileSystemHostProvider.openFileExact(path, true, true);
+		if (!opened.ok()) { return FileHandleOpen.Err(opened.error()); }
+		return FileHandleOpen.Ok(FileHandle(opened.state(), path, opened.openedSnapshot()));
+	}
+
 	/// Whether the handle is open.
 	///
 	/// @returns false after `close`
@@ -688,14 +696,56 @@ class FileHandle {
 		return FileSystemHostProvider.readFileAt(self._state, self._path, offset, maximumBytes);
 	}
 
+	/// Writes all bytes at the given position without resolving the path.
+	/// Returns null on success. An error can follow a partial write.
+	public FileSystemError? writeAt(long long offset, Bytes data) {
+		if (!self.isOpen()) { return FileSystemError.closed("write file", self._path); }
+		if (offset < 0LL || data == null || offset > 9223372036854775807LL - (long long)data.length) { return FileSystemError.invalid("write file", self._path); }
+		return FileSystemHostProvider.writeFileAt(self._state, self._path, offset, data);
+	}
+
+	/// Changes the length in bytes through the writable handle.
+	/// Returns null on success or the error.
+	public FileSystemError? resize(long long size) {
+		if (!self.isOpen()) { return FileSystemError.closed("resize file", self._path); }
+		if (size < 0LL) { return FileSystemError.invalid("resize file", self._path); }
+		return FileSystemHostProvider.resizeFile(self._state, self._path, size);
+	}
+
+	/// Flushes the held file to storage. Returns null on success or the error.
+	public FileSystemError? sync() {
+		if (!self.isOpen()) { return FileSystemError.closed("sync file", self._path); }
+		return FileSystemHostProvider.syncFile(self._state, self._path);
+	}
+
+	/// Reads the held file's allocation, hard link count and timestamps.
+	public FileStorageResult storage() {
+		if (!self.isOpen()) { return FileStorageResult.Err(FileSystemError.closed("inspect storage", self._path)); }
+		return FileSystemHostProvider.heldStorage(self._state, self._path);
+	}
+
+	/// Sets the last write time without changing the last access time.
+	public FileSystemError? setModifiedMilliseconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set file time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state, self._path, value, false);
+	}
+
+	/// Sets the last access time without changing the last write time.
+	public FileSystemError? setAccessedSeconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set file time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state, self._path, value, true);
+	}
+
 	/// Reads an extended attribute from the held object, including a zero-length value.
+	/// Windows stores these in a private extended attribute namespace with
+	/// names of up to 125 UTF-8 bytes. The volume must support extended attributes.
 	///
 	/// @param maximumBytes cap on the allocation, defaulting to the capacity of Bytes
 	/// @returns the value, or a failure such as `FS_NOT_FOUND`, `FS_RESOURCE_EXHAUSTED`
 	/// for a value over the cap, or `FS_UNSUPPORTED` on a host without attributes
 	public FileReadResult attribute(string name, int maximumBytes = 2147483646) {
 		if (!self.isOpen()) { return FileReadResult.Failed(FileSystemError.closed("read attribute", self._path)); }
-		return FileSystemHostProvider.readAttribute(self._state.unixDescriptor(), self._path, name, maximumBytes);
+		return FileSystemHostProvider.readHeldAttribute(self._state, self._path, name, maximumBytes);
 	}
 
 	/// Creates or replaces a binary extended attribute on the held object.
@@ -703,7 +753,7 @@ class FileHandle {
 	/// @returns null on success or the error
 	public FileSystemError? setAttribute(string name, Bytes value) {
 		if (!self.isOpen()) { return FileSystemError.closed("set attribute", self._path); }
-		return FileSystemHostProvider.setAttribute(self._state.unixDescriptor(), self._path, name, value);
+		return FileSystemHostProvider.setHeldAttribute(self._state, self._path, name, value);
 	}
 
 	/// Removes an extended attribute from the held object.
@@ -711,7 +761,7 @@ class FileHandle {
 	/// @returns null on success or the error, including `FS_NOT_FOUND` for an absent name
 	public FileSystemError? removeAttribute(string name) {
 		if (!self.isOpen()) { return FileSystemError.closed("remove attribute", self._path); }
-		return FileSystemHostProvider.removeAttribute(self._state.unixDescriptor(), self._path, name);
+		return FileSystemHostProvider.removeHeldAttribute(self._state, self._path, name);
 	}
 
 	/// Finds the first hole at or after a byte offset, including the implicit hole at EOF.
@@ -728,7 +778,7 @@ class FileHandle {
 
 	private FileExtentResult seekExtent(long long offset, bool hole) {
 		if (!self.isOpen()) { return FileExtentResult.Err(FileSystemError.closed("seek extent", self._path)); }
-		return FileSystemHostProvider.seekExtent(self._state.unixDescriptor(), self._path, offset, hole);
+		return FileSystemHostProvider.seekHeldExtent(self._state, self._path, offset, hole);
 	}
 
 	/// Releases storage for a range of a writable file, preserving its length.
@@ -737,7 +787,7 @@ class FileHandle {
 	/// @returns null on success or the error, including `FS_UNSUPPORTED`
 	public FileSystemError? punchHole(long long offset, long long length) {
 		if (!self.isOpen()) { return FileSystemError.closed("punch hole", self._path); }
-		return FileSystemHostProvider.punchHole(self._state.unixDescriptor(), self._path, offset, length);
+		return FileSystemHostProvider.punchHeldHole(self._state, self._path, offset, length);
 	}
 
 	/// Replaces this writable file's contents with a copy-on-write clone of the held source.
@@ -753,6 +803,13 @@ class FileHandle {
 		return FileSystemHostProvider.cloneFile(self._state.unixDescriptor(), self._path, source._state.unixDescriptor());
 	}
 
+	/// Tries once to share a reader lease. A competing exclusive lease
+	/// reports FS_RESOURCE_EXHAUSTED without waiting.
+	public FileSystemError? trySharedLease() {
+		if (!self.isOpen()) { return FileSystemError.closed("lock file", self._path); }
+		return FileSystemHostProvider.lockFile(self._state, self._path, true, true);
+	}
+
 	/// Tries once to acquire an exclusive advisory lock on the held file.
 	/// Other users must take the same lock. This does not prevent an ordinary open.
 	///
@@ -765,7 +822,10 @@ class FileHandle {
 	/// Releases the advisory lock acquired through this handle. Closing also releases it.
 	///
 	/// @returns null on success or the error
-	public FileSystemError? releaseExclusiveLease() {
+	public FileSystemError? releaseExclusiveLease() { return self.releaseLease(); }
+
+	/// Releases a shared or exclusive lease. Closing also releases it.
+	public FileSystemError? releaseLease() {
 		if (!self.isOpen()) { return FileSystemError.closed("unlock file", self._path); }
 		return FileSystemHostProvider.lockFile(self._state, self._path, false);
 	}
@@ -1086,6 +1146,8 @@ class DirectoryHandle {
 
 	/// Opens a directory for listing.
 	///
+	/// @param writable request access to write directory metadata on Windows
+	///
 	/// The last component must not be a symbolic link. On Unix the path is examined
 	/// before and after the open, and both looks must match what was opened.
 	///
@@ -1093,8 +1155,8 @@ class DirectoryHandle {
 	/// for anything but a directory, `FS_CHANGED` when the path changed during the
 	/// open, `FS_INVALID_ARGUMENT` for a null or empty path
 	/// @see FileSystem.openDirectoryExact
-	class DirectoryHandleOpen openExact(string path) {
-		NativeDirOpen opened = FileSystemHostProvider.openDirectoryExact(path);
+	class DirectoryHandleOpen openExact(string path, bool writable = false) {
+		NativeDirOpen opened = FileSystemHostProvider.openDirectoryExact(path, writable);
 		if (!opened.ok()) {
 			return DirectoryHandleOpen.Err(opened.error());
 		}
@@ -1126,6 +1188,42 @@ class DirectoryHandle {
 			return FileSnapshotResult.Err(FileSystemError.closed("inspect open directory", self._path));
 		}
 		return FileSystemHostProvider.snapshotDirectory(self._state, self._path);
+	}
+
+	/// Reads an extended attribute through the held directory.
+	public FileReadResult attribute(string name, int maximumBytes = 2147483646) {
+		if (!self.isOpen()) { return FileReadResult.Failed(FileSystemError.closed("read attribute", self._path)); }
+		return FileSystemHostProvider.readHeldAttribute(self._state.asFile(), self._path, name, maximumBytes);
+	}
+
+	/// Replaces an attribute on this directory, even after a rename.
+	public FileSystemError? setAttribute(string name, Bytes value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set attribute", self._path); }
+		return FileSystemHostProvider.setHeldAttribute(self._state.asFile(), self._path, name, value);
+	}
+
+	/// Removes one directory attribute.
+	public FileSystemError? removeAttribute(string name) {
+		if (!self.isOpen()) { return FileSystemError.closed("remove attribute", self._path); }
+		return FileSystemHostProvider.removeHeldAttribute(self._state.asFile(), self._path, name);
+	}
+
+	/// Reads the held directory's allocation, hard link count and timestamps.
+	public FileStorageResult storage() {
+		if (!self.isOpen()) { return FileStorageResult.Err(FileSystemError.closed("inspect storage", self._path)); }
+		return FileSystemHostProvider.heldStorage(self._state.asFile(), self._path);
+	}
+
+	/// Sets the directory's last write time without changing its access time.
+	public FileSystemError? setModifiedMilliseconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set directory time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state.asFile(), self._path, value, false);
+	}
+
+	/// Sets the directory's last access time without changing its write time.
+	public FileSystemError? setAccessedSeconds(long long value) {
+		if (!self.isOpen()) { return FileSystemError.closed("set directory time", self._path); }
+		return FileSystemHostProvider.setHeldTime(self._state.asFile(), self._path, value, true);
 	}
 
 	/// Reads the next entry and takes a snapshot of it that does not follow links.
