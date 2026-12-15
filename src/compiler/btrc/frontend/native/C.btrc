@@ -4,6 +4,7 @@ import Library.Core.Text.Strings;
 
 import ../../generated/native_abi/Models.btrc;
 import ../../generated/ast/Node.btrc;
+import ../../syntax/Literals.btrc;
 import ../Models.btrc;
 import ../Packages.btrc;
 import ./State.btrc;
@@ -1473,9 +1474,7 @@ class CNativeImporter {
 					NativeNode? pointee = declaration.valueType.kind == NNK_NATIVE_POINTER ? declaration.valueType.pointee : null;
 					if (pointee == null || pointee.kind != NNK_NATIVE_BUILTIN || pointee.name != "char" || !pointee.qualifiers.isConst || declaration.valueType.qualifiers.isConst) { self.state.fail("native string constant requires its literal's const char pointer"); }
 					field.type = self.types.type(declaration.valueType);
-					Node strLit = self.types.node(NK_STRING_LITERAL);
-					strLit.valueString = self.quoteCString(declaration.stringValue);
-					field.initializer = strLit;
+					field.initializer = StringConstant.literal(self.quoteCString(declaration.stringValue), 0, 0);
 				} else if (declaration.kind == NNK_NATIVE_POINTER_CONSTANT) {
 					Node fieldType = self.types.type(declaration.valueType);
 					field.type = fieldType;
