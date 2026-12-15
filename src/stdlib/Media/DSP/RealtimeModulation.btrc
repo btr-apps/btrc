@@ -281,14 +281,25 @@ class RealtimeModulation {
 		float lfoL = p->fast ? (float)RealtimeModulation.liveSine((double)ph + offset) : sinf(ph + (float)offset);
 		float lfoR = p->fast ? (float)RealtimeModulation.liveSine((double)ph + 1.5707963267948966 + offset) : sinf(ph + 1.57079633f + (float)offset);
 		float sweep = 9.0f * s->depth;
-		float dl = RealtimeModulation.studioTap(leftMs + sweep * (0.5f + 0.5f * lfoL), p);
-		float dr = RealtimeModulation.studioTap(rightMs + sweep * (0.5f + 0.5f * lfoR), p);
+		// Round the sweep before adding the base delay, as in the studio taps.
+		float sweepL = sweep * (0.5f + 0.5f * lfoL);
+		float sweepR = sweep * (0.5f + 0.5f * lfoR);
+		float dl = RealtimeModulation.studioTap(leftMs + sweepL, p);
+		float dr = RealtimeModulation.studioTap(rightMs + sweepR, p);
 		return StereoDelayLines.cubic(&s->line, dl, dr);
 	}
 
 	@realtime
-	private class float phaserCoefficient(struct RealtimeModulationParams* p, float excursion) {
-		float frequency = 280.0f + 2520.0f * (0.15f + excursion);
+	private class float flangerTap(struct RealtimeModulationParams* p, float ph, float depth, bool right) {
+		// Evaluate the offline taps separately to retain the studio oscillator's rounding.
+		float wave = p->fast ? (float)RealtimeModulation.liveSine((double)ph + (right ? 1.57079632679489661923 : 0.0)) : (right ? cosf(ph) : sinf(ph));
+		float lfo = 0.5f + 0.5f * wave;
+		return RealtimeModulation.studioTap(0.8f + 5.5f * depth * lfo, p);
+	}
+
+	@realtime
+	private class float phaserCoefficient(struct RealtimeModulationParams* p, float depth, float lfo) {
+		float frequency = 280.0f + 2520.0f * (0.15f + 0.85f * depth * lfo);
 		if (frequency > p->maxFrequency) { frequency = p->maxFrequency; }
 		if (!p->fast) {
 			float k = (float)tan(3.14159265358979323846 * (double)frequency / (double)p->sampleRate);
@@ -338,22 +349,20 @@ class RealtimeModulation {
 			tap.left = (first.left + second.left + third.left) * 0.33333333f;
 			tap.right = (first.right + second.right + third.right) * 0.33333333f;
 			StereoDelayLines.write(&s->line, RealtimeModulation.clean(left + tap.left * s->feedback * 0.65f, p->fast), RealtimeModulation.clean(right + tap.right * s->feedback * 0.65f, p->fast));
+		} else if (p->mode == 1) {
+			float dl = RealtimeModulation.flangerTap(p, ph, s->depth, false);
+			float dr = RealtimeModulation.flangerTap(p, ph, s->depth, true);
+			tap = StereoDelayLines.cubic(&s->line, dl, dr);
+			StereoDelayLines.write(&s->line, RealtimeModulation.clean(left + tap.left * s->feedback, p->fast), RealtimeModulation.clean(right + tap.right * s->feedback, p->fast));
 		} else {
 			float lfoL = 0.5f + 0.5f * (p->fast ? (float)RealtimeModulation.liveSine((double)ph) : sinf(ph));
 			float lfoR = 0.5f + 0.5f * (p->fast ? (float)RealtimeModulation.liveSine((double)ph + 1.57079632679489661923) : cosf(ph));
-			if (p->mode == 1) {
-				float dl = RealtimeModulation.studioTap(0.8f + 5.5f * s->depth * lfoL, p);
-				float dr = RealtimeModulation.studioTap(0.8f + 5.5f * s->depth * lfoR, p);
-				tap = StereoDelayLines.cubic(&s->line, dl, dr);
-				StereoDelayLines.write(&s->line, RealtimeModulation.clean(left + tap.left * s->feedback, p->fast), RealtimeModulation.clean(right + tap.right * s->feedback, p->fast));
-			} else {
-				float aL = RealtimeModulation.phaserCoefficient(p, 0.85f * s->depth * lfoL);
-				float aR = RealtimeModulation.phaserCoefficient(p, 0.85f * s->depth * lfoR);
-				tap.left = RealtimeModulation.allPass(s->allPassLeft, aL, left + s->phaserLeft * s->feedback);
-				tap.right = RealtimeModulation.allPass(s->allPassRight, aR, right + s->phaserRight * s->feedback);
-				s->phaserLeft = RealtimeModulation.flush(RealtimeModulation.bounded(tap.left));
-				s->phaserRight = RealtimeModulation.flush(RealtimeModulation.bounded(tap.right));
-			}
+			float aL = RealtimeModulation.phaserCoefficient(p, s->depth, lfoL);
+			float aR = RealtimeModulation.phaserCoefficient(p, s->depth, lfoR);
+			tap.left = RealtimeModulation.allPass(s->allPassLeft, aL, left + s->phaserLeft * s->feedback);
+			tap.right = RealtimeModulation.allPass(s->allPassRight, aR, right + s->phaserRight * s->feedback);
+			s->phaserLeft = RealtimeModulation.flush(RealtimeModulation.bounded(tap.left));
+			s->phaserRight = RealtimeModulation.flush(RealtimeModulation.bounded(tap.right));
 		}
 		float mix = s->mix * active;
 		struct EffectStereoFrame y = {};
