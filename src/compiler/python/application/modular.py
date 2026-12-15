@@ -3165,12 +3165,53 @@ class ModularCompiler:
                 continue
             shards = prior_group_rows[grp].shards
             program_id = id(ag.sub_program)
-            header_index: ModularHeaderIndex | None = None
             if program_id in shared:
                 facts, header_index = shared[program_id]
             else:
                 ag.analyzed.external_lexical_type_names.update(next_lexical_set)
                 facts = ProgramLoweringFacts()
+                # As in a cold build, visiting every callable signature for
+                # error analysis must not register types in the first shard.
+                planner = self._lowerer(
+                    ag.analyzed,
+                    filename,
+                    options,
+                    source_map,
+                    groups=scan.groups,
+                    owned_group="",
+                    program_facts=facts,
+                    modular_headers=True,
+                    native_defines=native_defines,
+                )
+                self._seed_cycles(planner.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
+                try:
+                    planner.prepare_program_facts()
+                except CodegenError:
+                    return None
+                header_index = ModularHeaderIndex(
+                    ag.analyzed,
+                    source,
+                    scan.groups,
+                    facts,
+                    reached_frozen,
+                    native_defines,
+                    freestanding=options.freestanding,
+                    stdlib_archive=None,
+                    program_unit_directives=prior_gen.program_preprocessor,
+                    seeded_native_headers=prior_gen.program_native_headers,
+                )
+                header_index.set_program_header_symbols(prior_prog_syms, has_prog_hdr, prior_prog_structs)
+                shared[program_id] = (facts, header_index)
+            if grp in sig_changed_groups:
+                expected_hdr = ModularHeaderIndex.group_header_name(grp)
+                has_inc = f'#include "{expected_hdr}"' in primary_text
+                should_inc = (grp not in empty_groups) and bool(
+                    primary_tokens & header_index.group_symbols.get(grp, set())
+                )
+                if has_inc != should_inc:
+                    return None
+            if grp in cache_hits:
+                continue
             group_own_hdr = ""
             dep_hdrs: tuple[str, ...] = ()
 
@@ -3194,36 +3235,6 @@ class ModularCompiler:
                     native_defines=native_defines,
                 )
                 self._seed_cycles(unit_lowerer.cycles, ag.analyzed, self.type_identity, prior_cyc_rt_set)
-                if header_index is None:
-                    try:
-                        unit_lowerer.prepare_program_facts()
-                    except CodegenError:
-                        return None
-                    header_index = ModularHeaderIndex(
-                        ag.analyzed,
-                        source,
-                        scan.groups,
-                        facts,
-                        reached_frozen,
-                        native_defines,
-                        freestanding=options.freestanding,
-                        stdlib_archive=None,
-                        program_unit_directives=prior_gen.program_preprocessor,
-                        seeded_native_headers=prior_gen.program_native_headers,
-                    )
-                    header_index.set_program_header_symbols(prior_prog_syms, has_prog_hdr, prior_prog_structs)
-                    shared[program_id] = (facts, header_index)
-                if shard == 0:
-                    if grp in sig_changed_groups:
-                        expected_hdr = ModularHeaderIndex.group_header_name(grp)
-                        has_inc = f'#include "{expected_hdr}"' in primary_text
-                        should_inc = (grp not in empty_groups) and bool(
-                            primary_tokens & header_index.group_symbols.get(grp, set())
-                        )
-                        if has_inc != should_inc:
-                            return None
-                    if grp in cache_hits:
-                        break
                 try:
                     unit = unit_lowerer.lower()
                 except CodegenError:
@@ -3232,7 +3243,6 @@ class ModularCompiler:
                     return None
 
                 if shard == 0:
-                    assert header_index is not None
                     header_mod, header_provided, header_exported, is_empty = header_index.extract_header_ir(unit, grp)
                     header_pure = header_index.header_is_pure(header_mod, is_empty)
                     own_hdr = ModularHeaderIndex.group_header_name(grp) if not is_empty else ""

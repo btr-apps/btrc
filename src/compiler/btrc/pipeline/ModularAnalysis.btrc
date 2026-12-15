@@ -2631,6 +2631,21 @@ class ModularCompiler {
 		return null;
 	}
 
+	/* Share only program facts. Preparing callable signatures registers C
+	 * types, helpers, and temporary names that belong to no emitted shard. */
+	private IRLowerer scopedLowerer(ModularAnalyzedGroup ag, LoweringProgramFacts facts, StdlibClassification? stdlibKeys, BtrccResolvedCompilation input, BtrccOptions options, GpuTargetSelection gpuPayloads, RuntimeHelperCatalog runtimeHelpers) {
+		Vector<FeLine> noLines = [];
+		Vector<FeLine> lines = facts.sourceConfigured ? noLines : input.source.userLines;
+		IRLowerer lowerer = IRLowerer(ag.analyzed, self.hostedAbi, ag.declarationRegistry, ag.operatorSemantics, ag.expressionTypes, ag.gpuProgram, ag.managedValueSemantics, ag.cycleSemantics, runtimeHelpers, input.sourcePath, input.source.stdlibLineCount, lines);
+		lowerer.shareProgramFacts(facts);
+		if (options.runDce) { lowerer.setStdlibKeys(stdlibKeys); }
+		lowerer.setNativeDefines(input.packages.linkPlan.preprocessorDefinitions());
+		lowerer.setDebug(options.debug);
+		lowerer.setGpuUnchecked(options.gpuUnchecked);
+		lowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
+		return lowerer;
+	}
+
 	private BtrccCompilationResult? tryScopedLowering(IBtrccArtifactCache store, string context, BtrccResolvedCompilation input, BtrccOptions options, ModularGroupScan scan, ModularGenerationRecord priorGen, Map<string, ModularGenGroupRow> priorGroupRows, Map<string, ModularGroupRecord> priorGroupRecords, Map<string, ModularGroupRecord> records, Map<string, ModularAnalyzedGroup> analyzedGroups, Map<string, string> revertedGroups, StdlibArchivePartition? stdlibArchive, GpuTargetSelection gpuPayloads, int analyzedCount, int reusedCount, int earlyCutoffCount) {
 		FeResolvedSource resolved = input.source;
 		FeResolvedPackages packages = input.packages;
@@ -2964,39 +2979,34 @@ class ModularCompiler {
 			}
 			StdlibClassification? subStdlibKeys = classifications.has(ag.subProgram) ? classifications.get(ag.subProgram) : null;
 			LoweringProgramFacts facts = programFacts.get(ag.subProgram);
+			if (!headerIndexes.has(ag.subProgram)) {
+				IRLowerer planner = self.scopedLowerer(ag, facts, subStdlibKeys, input, options, gpuPayloads, runtimeHelpers);
+				planner.configureModuleUnit("", scan.groupOfFile, true, 0, 1, "", "", true);
+				planner.prepareProgramFacts(ag.subProgram, facts);
+				keep planner;
+				ModularHeaderIndex index = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
+				headerIndexes.put(ag.subProgram, index);
+			}
+			ModularHeaderIndex activeHi = headerIndexes.get(ag.subProgram);
+			if (sigChangedGroups.has(grp)) {
+				string expectedHdr = ModularHeaderIndex.groupHeaderName(grp);
+				bool hasInc = primaryText.indexOf("#include \"" + expectedHdr + "\"") >= 0;
+				bool hitsPrimary = false;
+				if (!emptyGroups.has(grp) && activeHi.groupSymbols.has(grp)) {
+					Map<string, bool> gsyms = activeHi.groupSymbols.get(grp);
+					for tok in primaryTokens.keys() { if (gsyms.has(tok)) { hitsPrimary = true; break; } }
+				}
+				if (hasInc != hitsPrimary) { return self.scopedMiss("primary-header", grp); }
+			}
+			if (cacheHits.has(grp)) { continue; }
 			string groupOwnHdr = "";
 			Vector<string> depHdrs = [];
 
 			for (int shard = 0; shard < shards; shard++) {
 				string stateName = shard == 0 ? grp : grp + "#shard:" + Strings.fromInt(shard);
 				ModularGenUnitRow oldRow = unitByState.get(stateName);
-				IRLowerer unitLowerer = IRLowerer(ag.analyzed, self.hostedAbi, ag.declarationRegistry, ag.operatorSemantics, ag.expressionTypes, ag.gpuProgram, ag.managedValueSemantics, ag.cycleSemantics, runtimeHelpers, input.sourcePath, resolved.stdlibLineCount, resolved.userLines);
-				unitLowerer.shareProgramFacts(facts);
-				if (options.runDce) { unitLowerer.setStdlibKeys(subStdlibKeys); }
-				unitLowerer.setNativeDefines(packages.linkPlan.preprocessorDefinitions());
-				unitLowerer.setDebug(options.debug);
-				unitLowerer.setGpuUnchecked(options.gpuUnchecked);
-				unitLowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
+				IRLowerer unitLowerer = self.scopedLowerer(ag, facts, subStdlibKeys, input, options, gpuPayloads, runtimeHelpers);
 				unitLowerer.configureModuleUnit(grp, scan.groupOfFile, true, shard, shards, "", "", true);
-				if (shard == 0) {
-					if (!headerIndexes.has(ag.subProgram)) {
-						unitLowerer.prepareProgramFacts(ag.subProgram, facts);
-						ModularHeaderIndex index = ModularHeaderIndex.forScoped(ag.analyzed, ag.subProgram, resolved, scan.groups, scan.groupOfFile, facts, scan.reached, packages.linkPlan.preprocessorDefinitions(), stdlibArchive, priorGen.programPreprocessor, runtimeHelpers, self.hostedAbi, priorGen.programNativeHeaders, priorGen.programHeaderSymbols, priorGen.programHeaderStructs, !priorGen.programHeaderKey.isEmpty(), priorGen.groupPackages);
-						headerIndexes.put(ag.subProgram, index);
-					}
-					ModularHeaderIndex hi = headerIndexes.get(ag.subProgram);
-					if (sigChangedGroups.has(grp)) {
-						string expectedHdr = ModularHeaderIndex.groupHeaderName(grp);
-						bool hasInc = primaryText.indexOf("#include \"" + expectedHdr + "\"") >= 0;
-						bool hitsPrimary = false;
-						if (!emptyGroups.has(grp) && hi.groupSymbols.has(grp)) {
-							Map<string, bool> gsyms = hi.groupSymbols.get(grp);
-							for tok in primaryTokens.keys() { if (gsyms.has(tok)) { hitsPrimary = true; break; } }
-						}
-						if (hasInc != hitsPrimary) { return self.scopedMiss("primary-header", grp); }
-					}
-					if (cacheHits.has(grp)) { break; }
-				}
 				IRModule unit = unitLowerer.lower(ag.subProgram);
 				Map<string, bool> instDefs = unitLowerer.instanceDefinitions();
 				Map<string, bool> consultedFiles = unitLowerer.consultedSources();
@@ -3009,23 +3019,21 @@ class ModularCompiler {
 				bool headerPure = false;
 				string ownHdr = "";
 				if (shard == 0) {
-					ModularHeaderIndex hi = headerIndexes.get(ag.subProgram);
-					ModularExtractedHeader extracted = hi.extractHeaderIR(unit, grp);
+					ModularExtractedHeader extracted = activeHi.extractHeaderIR(unit, grp);
 					if (stdlibArchive != null && !extracted.isEmpty) {
 						stdlibArchive.partition(extracted.module);
 						extracted.isEmpty = ModularHeaderIndex.headerModuleIsEmpty(extracted.module);
 					}
-					headerPure = hi.headerIsPure(extracted.module, extracted.isEmpty);
+					headerPure = activeHi.headerIsPure(extracted.module, extracted.isEmpty);
 					ownHdr = !extracted.isEmpty ? ModularHeaderIndex.groupHeaderName(grp) : "";
 					bool oldHadHdr = oldRow.headers.length > 0;
 					if (!ownHdr.isEmpty() != oldHadHdr) { return self.scopedMiss("header-presence", grp); }
 					groupOwnHdr = ownHdr;
-					depHdrs = hi.resolveDepHeaders(grp, emptyGroups);
+					depHdrs = activeHi.resolveDepHeaders(grp, emptyGroups);
 					extHdr = extracted;
 				} else {
 					if (oldRow.headers.length > 0) { return self.scopedMiss("extra-header", stateName); }
 				}
-				ModularHeaderIndex activeHi = headerIndexes.get(ag.subProgram);
 
 				for imp in ag.analyzed.nativeDeclarations {
 					var contract = imp.callContract;

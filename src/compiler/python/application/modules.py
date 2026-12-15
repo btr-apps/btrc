@@ -1224,8 +1224,12 @@ class GroupLineNumbers:
     def __init__(self, source: ResolvedSource, groups: CompilationGroups):
         self._relative = [0]
         self._merged: dict[str, list[int]] = {}
+        previous = object()
+        lines: list[int] = []
         for number, (path, _line) in enumerate(source.source_positions, 1):
-            lines = self._merged.setdefault(groups.group_of(path), [])
+            if path is not previous:
+                lines = self._merged.setdefault(groups.group_of(path), [])
+                previous = path
             lines.append(number)
             self._relative.append(len(lines))
 
@@ -2055,10 +2059,7 @@ class ModularHeaderIndex:
             name: tuple(sorted(targets, key=self.group_rank.__getitem__)) for name, targets in outgoing.items()
         }
 
-        pkg_cache: dict[str, str] = {}
-        self.group_package: dict[str, str] = {
-            name: self.discover_group_package(name, pkg_cache) for name in self.group_order
-        }
+        self.group_package: dict[str, str] = {}
 
         self.native_header_names: dict[str, set[str]] = {}
         if seeded_native_headers is None:
@@ -2698,6 +2699,11 @@ class ModularHeaderIndex:
         self, groups_with_header: frozenset[str], group_header_pure: Mapping[str, bool]
     ) -> tuple[dict[str, tuple[str, tuple[str, ...]]], dict[str, tuple[str, ...]]]:
         """Compute upstream pure package aggregate headers (`pkg-*.h`) and per-group upstream lists."""
+        # A scoped replay reuses the recorded package headers. Discover
+        # package roots only when assembling a whole-program inventory.
+        if not self.group_package:
+            pkg_cache: dict[str, str] = {}
+            self.group_package = {name: self.discover_group_package(name, pkg_cache) for name in self.group_order}
         if self.freestanding:
             return {}, {g: () for g in self.group_order}
         transitively_pure: set[str] = set()
@@ -3237,7 +3243,7 @@ class ModuleUnitCompiler:
         if stdlib_archive_digest:
             cls._append_key_field(digest, "stdlib-archive-v1")
             cls._append_key_field(digest, stdlib_archive_digest)
-        cls._append_key_field(digest, "m4-headers-v5")
+        cls._append_key_field(digest, "m4-headers-v6")
         cls._append_key_field(digest, "m5-module-roots-v1")
         cls._append_key_field(digest, "m5-stdlib-groups-v3")
         return digest.hexdigest()
@@ -3254,14 +3260,15 @@ class ModuleUnitCompiler:
         """Digest each group's resolved lines with their original positions; count them."""
         digests: dict[str, hashlib._Hash] = {}
         counts: dict[str, int] = {}
-        membership: dict[str, str] = {}
+        membership: dict[str, tuple[str, str]] = {}
         for (path, line), text in zip(source.source_positions, source.user_source.split("\n"), strict=False):
-            owner = membership.get(path)
-            if owner is None:
-                owner = membership[path] = groups.group_of(path)
-            digest = digests.setdefault(owner, hashlib.sha256())
+            if path not in membership:
+                membership[path] = groups.group_of(path), SourceDependencyGraph.canonical_file(path)
+            owner, canonical = membership[path]
+            if owner not in digests:
+                digests[owner] = hashlib.sha256()
             counts[owner] = counts.get(owner, 0) + 1
-            cls._append_source_line(digest, SourceDependencyGraph.canonical_file(path), line, text)
+            cls._append_source_line(digests[owner], canonical, line, text)
         if source.qualified_names:
             for digest in digests.values():
                 cls._append_key_field(digest, source.qualified_names)

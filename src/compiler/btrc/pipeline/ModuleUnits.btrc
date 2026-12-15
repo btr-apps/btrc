@@ -1033,10 +1033,6 @@ class ModularHeaderIndex {
 		for name in self.groupOrder {
 			self.directDeps.put(name, self.sortGroupsByRank(outgoing.get(name).keys()));
 		}
-		Map<string, string> pkgCache = {};
-		for name in self.groupOrder {
-			self.groupPackage.put(name, ModularHeaderIndex.discoverGroupPackage(name, pkgCache));
-		}
 		/* Scope changes the set of declarations in memory, not the program's
 		 * native headers. Restore their complete symbol sets before deciding
 		 * which directives are user-authored and which headers are pure. */
@@ -1796,6 +1792,14 @@ class ModularHeaderIndex {
 	}
 
 	public ModularPackageHeadersResult computePackageHeaders(Map<string, bool> groupsWithHeader, Map<string, bool> groupHeaderPure) {
+		/* Only a whole-program build assembles packages. Scoped replay uses
+		 * the recorded membership and need not probe the filesystem. */
+		if (self.groupPackage.length == 0) {
+			Map<string, string> pkgCache = {};
+			for name in self.groupOrder {
+				self.groupPackage.put(name, ModularHeaderIndex.discoverGroupPackage(name, pkgCache));
+			}
+		}
 		ModularPackageHeadersResult result = ModularPackageHeadersResult();
 		Map<string, bool> transitivelyPure = {};
 		for g in self.groupOrder {
@@ -3082,7 +3086,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
-		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v5");
+		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v6");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-module-roots-v1");
 		ModuleUnitCompiler.appendKeyField(digest, "m5-stdlib-groups-v3");
 		return BtrccFastDigest.digest(digest.toString());
@@ -6318,14 +6322,23 @@ class ValidationRecordCodec {
 class GroupLineNumbers implements IAstLineMap {
 	private Vector<int> lines = [];
 	private Map<string, GroupLineNumbers> groups = {};
+	private string currentGroup = "";
+	private Vector<int>? currentLines = null;
 
 	public GroupLineNumbers() {}
 
 	public void append(string group) {
-		if (!self.groups.has(group)) { self.groups.put(group, GroupLineNumbers()); }
-		var inverse = self.groups.get(group);
-		inverse.lines.push(self.lines.length + 1);
-		self.lines.push(inverse.lines.length);
+		/* An include may interrupt a group. Resume its existing inverse map
+		 * when that happens and hash the path only when the group changes. */
+		Vector<int>? inverse = self.currentLines;
+		if (inverse == null || group != self.currentGroup) {
+			if (!self.groups.has(group)) { self.groups.put(group, GroupLineNumbers()); }
+			inverse = self.groups.get(group).lines;
+			self.currentGroup = group;
+			self.currentLines = inverse;
+		}
+		inverse.push(self.lines.length + 1);
+		self.lines.push(inverse.length);
 	}
 
 	public GroupLineNumbers merged(string group) {
