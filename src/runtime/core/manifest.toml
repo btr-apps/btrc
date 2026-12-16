@@ -1712,6 +1712,7 @@ order = { python = 155, btrc = 155 }
 name = "__btrc_cycle_owner_push"
 category = "cycles"
 asset = "CycleOwners.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleOwners_types"]
 headers = []
 source_visible = false
@@ -1721,6 +1722,7 @@ order = { python = 185, btrc = 185 }
 name = "__btrc_cycle_owner_unlink"
 category = "cycles"
 asset = "CycleOwners.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleOwners_types"]
 headers = []
 source_visible = false
@@ -1730,6 +1732,7 @@ order = { python = 186, btrc = 186 }
 name = "__btrc_cycle_owner_remove"
 category = "cycles"
 asset = "CycleOwners.btrc"
+variant = "standard"
 dependencies = ["__btrc_cycle_owner_unlink"]
 headers = []
 source_visible = false
@@ -1739,6 +1742,7 @@ order = { python = 187, btrc = 187 }
 name = "__btrc_cycle_owner_reset"
 category = "cycles"
 asset = "CycleOwners.btrc"
+variant = "standard"
 dependencies = ["__btrc_cycle_owner_unlink"]
 headers = []
 source_visible = false
@@ -1766,6 +1770,7 @@ order = { python = 166, btrc = 166 }
 name = "__btrc_cycle_transfer"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types"]
 headers = []
 source_visible = false
@@ -1775,6 +1780,7 @@ order = { python = 167, btrc = 167 }
 name = "__btrc_cycle_pending"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types"]
 headers = []
 source_visible = false
@@ -1784,6 +1790,7 @@ order = { python = 189, btrc = 189 }
 name = "__btrc_cycle_retirement_sample"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = []
 headers = []
 source_visible = false
@@ -1811,6 +1818,7 @@ order = { python = 191, btrc = 191 }
 name = "__btrc_cycle_reserve_capacity"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_cycle_next_capacity", "__btrc_runtime_fatal"]
 headers = []
 source_visible = false
@@ -1829,6 +1837,7 @@ order = { python = 193, btrc = 193 }
 name = "__btrc_cycle_next_epoch"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_cycle_capacity_bytes"]
 headers = []
 source_visible = false
@@ -1838,6 +1847,7 @@ order = { python = 194, btrc = 194 }
 name = "__btrc_cycle_due"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = []
 headers = []
 source_visible = false
@@ -1847,6 +1857,7 @@ order = { python = 157, btrc = 157 }
 name = "__btrc_cycle_seed_limit"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = []
 headers = []
 source_visible = false
@@ -1856,6 +1867,7 @@ order = { python = 195, btrc = 195 }
 name = "__btrc_cycle_budget_expired"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = []
 headers = []
 source_visible = false
@@ -1865,6 +1877,7 @@ order = { python = 164, btrc = 164 }
 name = "__btrc_cycle_reset_index"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_next_epoch"]
 headers = []
 source_visible = false
@@ -1892,6 +1905,7 @@ order = { python = 198, btrc = 198 }
 name = "__btrc_cycle_lookup"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_cycle_probe"]
 headers = []
 source_visible = false
@@ -1942,6 +1956,7 @@ order = { python = 203, btrc = 203 }
 name = "__btrc_cycle_forget"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_probe", "__btrc_ptr_hash", "__btrc_runtime_fatal"]
 headers = ["stddef.h", "stdint.h"]
 source_visible = false
@@ -1951,6 +1966,7 @@ order = { python = 204, btrc = 204 }
 name = "__btrc_cycle_reverse_add"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_insert", "__btrc_cycle_reserve_capacity", "__btrc_cycle_capacity_bytes", "__btrc_safe_realloc"]
 headers = []
 source_visible = false
@@ -1960,6 +1976,7 @@ order = { python = 205, btrc = 205 }
 name = "__btrc_cycle_release_path"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_safe_realloc"]
 headers = []
 source_visible = false
@@ -1979,6 +1996,7 @@ order = { python = 207, btrc = 207 }
 name = "__btrc_cycle_grow_vertices"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_reserve_capacity", "__btrc_cycle_capacity_bytes", "__btrc_safe_realloc"]
 headers = ["stddef.h"]
 source_visible = false
@@ -1988,6 +2006,7 @@ order = { python = 208, btrc = 208 }
 name = "__btrc_cycle_grow_edges"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_reserve_capacity", "__btrc_cycle_capacity_bytes", "__btrc_safe_realloc"]
 headers = ["stddef.h"]
 source_visible = false
@@ -1997,6 +2016,7 @@ order = { python = 209, btrc = 209 }
 name = "__btrc_cycle_graph_reset"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2006,6 +2026,7 @@ order = { python = 210, btrc = 210 }
 name = "__btrc_cycle_vertex"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2015,6 +2036,7 @@ order = { python = 211, btrc = 211 }
 name = "__btrc_cycle_discover"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2024,6 +2046,7 @@ order = { python = 212, btrc = 212 }
 name = "__btrc_cycle_construction_root"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_discover"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2033,6 +2056,7 @@ order = { python = 213, btrc = 213 }
 name = "__btrc_cycle_connect"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_discover"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2042,6 +2066,7 @@ order = { python = 214, btrc = 214 }
 name = "__btrc_cycle_visit"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2051,6 +2076,7 @@ order = { python = 215, btrc = 215 }
 name = "__btrc_cycle_construction_sample"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2060,6 +2086,7 @@ order = { python = 216, btrc = 216 }
 name = "__btrc_cycle_sample"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2069,6 +2096,7 @@ order = { python = 217, btrc = 217 }
 name = "__btrc_cycle_advance"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
@@ -2414,6 +2442,7 @@ order = { python = 264, btrc = 264 }
 name = "__btrc_cycle_seen"
 category = "cycles"
 asset = "CyclePolicy.btrc"
+variant = "standard"
 dependencies = []
 headers = ["stdbool.h"]
 source_visible = false
@@ -2976,6 +3005,7 @@ order = { python = 294, btrc = 294 }
 name = "__btrc_cycle_defer_exit"
 category = "cycles"
 asset = "CycleGraph.btrc"
+variant = "standard"
 dependencies = [
   "__btrc_CycleGraph_types", "__btrc_runtime_fatal", "__btrc_cycle_reserve_capacity",
   "__btrc_cycle_capacity_bytes", "__btrc_safe_realloc",
@@ -8590,6 +8620,7 @@ order = { python = 843, btrc = 843 }
 name = "__btrc_os_utf16_units"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "windows"
 dependencies = []
 headers = ["stddef.h"]
 source_visible = false
@@ -8599,6 +8630,7 @@ order = { python = 844, btrc = 844 }
 name = "__btrc_utf8_to_wide_strict"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "windows"
 dependencies = ["__btrc_os_utf16_units", "__btrc_storage_realloc"]
 headers = ["stddef.h", "stdlib.h"]
 source_visible = false
@@ -8678,6 +8710,7 @@ order = { python = 852, btrc = 852 }
 name = "__btrc_os_stage_permissions"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "unix"
 dependencies = []
 headers = ["stddef.h"]
 source_visible = false
@@ -8934,6 +8967,7 @@ order = { python = 878, btrc = 878 }
 name = "__btrc_os_program_read"
 category = "os"
 asset = "os.c"
+platform = "linux"
 dependencies = []
 headers = ["errno.h", "stddef.h", "unistd.h"]
 source_visible = false
@@ -8943,6 +8977,7 @@ order = { python = 879, btrc = 879 }
 name = "__btrc_os_linux_name"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux"
 dependencies = ["__btrc_os_grow", "__btrc_os_program_read", "__btrc_storage_free"]
 headers = ["stddef.h", "stdlib.h"]
 source_visible = false
@@ -8952,7 +8987,8 @@ order = { python = 880, btrc = 880 }
 name = "__btrc_os_copy_argument"
 category = "os"
 asset = "OsPolicy.btrc"
-dependencies = ["__btrc_strlen", "__btrc_storage_realloc", "__btrc_memcpy"]
+platform = "apple"
+dependencies = ["__btrc_strlen", "__btrc_os_grow", "__btrc_memcpy"]
 headers = ["stddef.h", "stdlib.h"]
 source_visible = false
 order = { python = 881, btrc = 881 }
@@ -8991,6 +9027,7 @@ order = { python = 884, btrc = 884 }
 name = "__btrc_os_append_language"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "apple"
 dependencies = ["__btrc_strlen", "__btrc_memcpy"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10269,6 +10306,7 @@ order = { python = 1005, btrc = 1005 }
 name = "__btrc_os_bus_send"
 category = "os"
 asset = "os.c"
+platform = "linux_desktop"
 dependencies = []
 headers = ["errno.h", "poll.h", "stddef.h", "string.h", "sys/socket.h", "unistd.h"]
 source_visible = false
@@ -10278,6 +10316,7 @@ order = { python = 1006, btrc = 1006 }
 name = "__btrc_os_bus_recv"
 category = "os"
 asset = "os.c"
+platform = "linux_desktop"
 dependencies = []
 headers = ["errno.h", "poll.h", "stddef.h", "sys/socket.h", "unistd.h"]
 source_visible = false
@@ -10287,6 +10326,7 @@ order = { python = 1007, btrc = 1007 }
 name = "__btrc_os_prefix"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = []
 headers = ["stddef.h"]
 source_visible = false
@@ -10296,6 +10336,7 @@ order = { python = 1008, btrc = 1008 }
 name = "__btrc_os_bus_address"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_prefix", "__btrc_strlen", "__btrc_memcpy"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10305,6 +10346,7 @@ order = { python = 1009, btrc = 1009 }
 name = "__btrc_encode_file_uri"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_memcpy"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10314,6 +10356,7 @@ order = { python = 1010, btrc = 1010 }
 name = "__btrc_os_bus_word"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = []
 headers = ["stddef.h"]
 source_visible = false
@@ -10323,6 +10366,7 @@ order = { python = 1011, btrc = 1011 }
 name = "__btrc_os_bus_store"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = []
 headers = ["stddef.h"]
 source_visible = false
@@ -10332,6 +10376,7 @@ order = { python = 1012, btrc = 1012 }
 name = "__btrc_os_bus_align"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = []
 headers = ["stddef.h"]
 source_visible = false
@@ -10341,6 +10386,7 @@ order = { python = 1013, btrc = 1013 }
 name = "__btrc_os_bus_string"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_align", "__btrc_os_bus_store", "__btrc_strlen", "__btrc_memcpy"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10350,6 +10396,7 @@ order = { python = 1014, btrc = 1014 }
 name = "__btrc_os_bus_field"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_align", "__btrc_os_bus_string", "__btrc_os_bus_store"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10359,6 +10406,7 @@ order = { python = 1015, btrc = 1015 }
 name = "__btrc_os_bus_message"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_field", "__btrc_os_bus_store", "__btrc_os_bus_align", "__btrc_encode_file_uri", "__btrc_os_bus_string"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10368,6 +10416,7 @@ order = { python = 1016, btrc = 1016 }
 name = "__btrc_os_bus_serial"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_word"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10377,6 +10426,7 @@ order = { python = 1017, btrc = 1017 }
 name = "__btrc_os_bus_write"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_send"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10386,6 +10436,7 @@ order = { python = 1018, btrc = 1018 }
 name = "__btrc_os_bus_read"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_recv"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10395,6 +10446,7 @@ order = { python = 1019, btrc = 1019 }
 name = "__btrc_os_bus_expect"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_read", "__btrc_os_prefix"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10404,6 +10456,7 @@ order = { python = 1020, btrc = 1020 }
 name = "__btrc_os_bus_reply"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_read", "__btrc_os_bus_word", "__btrc_storage_realloc", "__btrc_os_bus_serial", "__btrc_storage_free"]
 headers = ["stddef.h", "stdlib.h"]
 source_visible = false
@@ -10413,6 +10466,7 @@ order = { python = 1021, btrc = 1021 }
 name = "__btrc_os_bus_auth"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_memcpy"]
 headers = ["stddef.h"]
 source_visible = false
@@ -10422,6 +10476,7 @@ order = { python = 1022, btrc = 1022 }
 name = "__btrc_os_bus_exchange"
 category = "os"
 asset = "OsPolicy.btrc"
+platform = "linux_desktop"
 dependencies = ["__btrc_os_bus_auth", "__btrc_os_bus_write", "__btrc_os_bus_expect", "__btrc_strlen", "__btrc_os_bus_message", "__btrc_os_bus_reply"]
 headers = ["stddef.h"]
 source_visible = false

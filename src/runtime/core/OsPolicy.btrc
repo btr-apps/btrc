@@ -93,8 +93,8 @@ void os_snapshot_words(long long* fields, int kind, long long bytes, unsigned lo
 
 // A failed growth retains the old allocation until this function frees it.
 @noThrow
-char* os_grow(char* buffer, int capacity) {
-	char* grown = (char*)storage_realloc(buffer, (size_t)capacity);
+char* os_grow(char* buffer, size_t capacity) {
+	char* grown = (char*)storage_realloc(buffer, capacity);
 	if (grown == null) { storage_free(buffer); }
 	return grown;
 }
@@ -104,7 +104,7 @@ char* os_current_directory() {
 	int capacity = 256;
 	char* buffer = (char*)0;
 	while (capacity <= 1073741824) {
-		buffer = os_grow(buffer, capacity);
+		buffer = os_grow(buffer, (size_t)capacity);
 		if (buffer == null) { return (char*)0; }
 		int result = os_getcwd_result(buffer, capacity);
 		if (result == 0) { return buffer; }
@@ -129,7 +129,7 @@ char* os_linux_name(int descriptor) {
 					if (capacity == 1048576) { break; }
 					capacity *= 2;
 				}
-				buffer = os_grow(buffer, capacity);
+				buffer = os_grow(buffer, (size_t)capacity);
 				if (buffer == null) { return (char*)0; }
 			}
 			int count = os_program_read(descriptor, buffer + length, capacity - length - 1);
@@ -143,7 +143,7 @@ char* os_linux_name(int descriptor) {
 	}
 	capacity = 256;
 	while (capacity <= 1048576) {
-		buffer = os_grow(buffer, capacity);
+		buffer = os_grow(buffer, (size_t)capacity);
 		if (buffer == null) { return (char*)0; }
 		int lengthRead = os_program_read(-1, buffer, capacity - 1);
 		if (lengthRead < 0) { break; }
@@ -160,7 +160,7 @@ char* os_linux_name(int descriptor) {
 @noThrow
 char* os_copy_argument(const char* argument) {
 	size_t bytes = strlen(argument) + (size_t)1;
-	char* copy = (char*)storage_realloc((void*)0, bytes);
+	char* copy = os_grow((char*)0, bytes);
 	if (copy != null) { memcpy(copy, argument, bytes); }
 	return copy;
 }

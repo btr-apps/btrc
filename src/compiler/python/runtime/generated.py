@@ -4116,6 +4116,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4251,6 +4254,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4303,6 +4309,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4319,6 +4328,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4833,6 +4845,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4855,6 +4870,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4883,6 +4901,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4899,6 +4920,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4915,6 +4939,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4967,6 +4994,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5012,6 +5042,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5026,6 +5059,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5041,6 +5077,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5100,6 +5139,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5315,6 +5357,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5358,6 +5403,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5375,6 +5423,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5440,6 +5491,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5469,6 +5523,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5485,6 +5542,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5504,6 +5564,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5525,6 +5588,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5542,6 +5608,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5563,6 +5632,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5581,6 +5653,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5606,6 +5681,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5629,6 +5707,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5753,6 +5834,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -6302,6 +6386,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -9475,6 +9562,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -19426,51 +19516,51 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_utf16_units',
         c_source=(
-            'static inline size_t __btrc_os_utf16_units(const char* text, unsigned sh'
-            'ort* destination) {\n    const unsigned char* bytes = ((const unsigned ch'
-            'ar*)text);\n    size_t used = 0;\n    while (((int)(*bytes)) != ((int)0)) '
-            '{\n        unsigned int value = ((unsigned int)(*bytes));\n        (void)('
-            '(bytes++));\n        int trailing = 0;\n        unsigned int minimum = 0U;'
-            '\n        if (value >= 128U) {\n            if ((value < 194U) || (value >'
-            ' 244U)) {\n                return (~((size_t)0));\n            }\n         '
-            '   if (value < 224U) {\n                (void)((value = (value & 31U)));\n'
-            '                (void)((trailing = 1));\n                (void)((minimum '
-            '= 128U));\n            } else {\n                if (value < 240U) {\n     '
-            '               (void)((value = (value & 15U)));\n                    (voi'
-            'd)((trailing = 2));\n                    (void)((minimum = 2048U));\n     '
-            '           } else {\n                    (void)((value = (value & 7U)));\n'
-            '                    (void)((trailing = 3));\n                    (void)(('
-            'minimum = 65536U));\n                }\n            }\n            {\n      '
-            '          int i = 0;\n                for (; (i < trailing); ((void)(i++)'
-            ')) {\n                    unsigned int next = ((unsigned int)(*bytes));\n '
-            '                   if (((unsigned int)(next & 192U)) != ((unsigned int)1'
-            '28U)) {\n                        return (~((size_t)0));\n                 '
-            '   }\n                    (void)((value = ((value << 6) | (next & 63U))))'
-            ';\n                    (void)((bytes++));\n                }\n            }'
-            '\n            if (((value < minimum) || (value > 1114111U)) || ((value >='
-            ' 55296U) && (value <= 57343U))) {\n                return (~((size_t)0));'
-            '\n            }\n        }\n        if (value > 65535U) {\n            unsig'
-            'ned int __btrc_update_old_1;\n            unsigned int __btrc_update_rhs_'
-            '2;\n            unsigned int __btrc_update_new_3;\n            (void)(((__'
-            'btrc_update_old_1 = value), (__btrc_update_rhs_2 = 65536U), (__btrc_upda'
-            'te_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_2)), (value = __btrc'
-            '_update_new_3), __btrc_update_new_3));\n            if (destination != NU'
-            'LL) {\n                unsigned short* __btrc_storage_receiver_4;\n       '
-            '         size_t __btrc_storage_index_5;\n                (void)(((__btrc_'
-            'storage_receiver_4 = destination), (__btrc_storage_index_5 = used), (__b'
-            'trc_storage_receiver_4[__btrc_storage_index_5] = ((unsigned short)(55296'
-            'U + (value >> 10))))));\n            }\n            (void)((used++));\n    '
-            '        (void)((value = (56320U + (value & 1023U))));\n        }\n        '
-            'if (destination != NULL) {\n            unsigned short* __btrc_storage_re'
-            'ceiver_6;\n            size_t __btrc_storage_index_7;\n            (void)('
-            '((__btrc_storage_receiver_6 = destination), (__btrc_storage_index_7 = us'
-            'ed), (__btrc_storage_receiver_6[__btrc_storage_index_7] = ((unsigned sho'
-            'rt)value))));\n        }\n        (void)((used++));\n    }\n    if (destinat'
-            'ion != NULL) {\n        unsigned short* __btrc_storage_receiver_8;\n      '
-            '  size_t __btrc_storage_index_9;\n        (void)(((__btrc_storage_receive'
-            'r_8 = destination), (__btrc_storage_index_9 = used), (__btrc_storage_rec'
-            'eiver_8[__btrc_storage_index_9] = ((unsigned short)0))));\n    }\n    retu'
-            'rn used;\n}'
+            '#if defined(_WIN32)\nstatic inline size_t __btrc_os_utf16_units(const cha'
+            'r* text, unsigned short* destination) {\n    const unsigned char* bytes ='
+            ' ((const unsigned char*)text);\n    size_t used = 0;\n    while (((int)(*b'
+            'ytes)) != ((int)0)) {\n        unsigned int value = ((unsigned int)(*byte'
+            's));\n        (void)((bytes++));\n        int trailing = 0;\n        unsign'
+            'ed int minimum = 0U;\n        if (value >= 128U) {\n            if ((value'
+            ' < 194U) || (value > 244U)) {\n                return (~((size_t)0));\n   '
+            '         }\n            if (value < 224U) {\n                (void)((value'
+            ' = (value & 31U)));\n                (void)((trailing = 1));\n            '
+            '    (void)((minimum = 128U));\n            } else {\n                if (v'
+            'alue < 240U) {\n                    (void)((value = (value & 15U)));\n    '
+            '                (void)((trailing = 2));\n                    (void)((mini'
+            'mum = 2048U));\n                } else {\n                    (void)((valu'
+            'e = (value & 7U)));\n                    (void)((trailing = 3));\n        '
+            '            (void)((minimum = 65536U));\n                }\n            }\n'
+            '            {\n                int i = 0;\n                for (; (i < tra'
+            'iling); ((void)(i++))) {\n                    unsigned int next = ((unsig'
+            'ned int)(*bytes));\n                    if (((unsigned int)(next & 192U))'
+            ' != ((unsigned int)128U)) {\n                        return (~((size_t)0)'
+            ');\n                    }\n                    (void)((value = ((value << '
+            '6) | (next & 63U))));\n                    (void)((bytes++));\n           '
+            '     }\n            }\n            if (((value < minimum) || (value > 1114'
+            '111U)) || ((value >= 55296U) && (value <= 57343U))) {\n                re'
+            'turn (~((size_t)0));\n            }\n        }\n        if (value > 65535U)'
+            ' {\n            unsigned int __btrc_update_old_1;\n            unsigned in'
+            't __btrc_update_rhs_2;\n            unsigned int __btrc_update_new_3;\n   '
+            '         (void)(((__btrc_update_old_1 = value), (__btrc_update_rhs_2 = 6'
+            '5536U), (__btrc_update_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_'
+            '2)), (value = __btrc_update_new_3), __btrc_update_new_3));\n            i'
+            'f (destination != NULL) {\n                unsigned short* __btrc_storage'
+            '_receiver_4;\n                size_t __btrc_storage_index_5;\n            '
+            '    (void)(((__btrc_storage_receiver_4 = destination), (__btrc_storage_i'
+            'ndex_5 = used), (__btrc_storage_receiver_4[__btrc_storage_index_5] = ((u'
+            'nsigned short)(55296U + (value >> 10))))));\n            }\n            (v'
+            'oid)((used++));\n            (void)((value = (56320U + (value & 1023U))))'
+            ';\n        }\n        if (destination != NULL) {\n            unsigned shor'
+            't* __btrc_storage_receiver_6;\n            size_t __btrc_storage_index_7;'
+            '\n            (void)(((__btrc_storage_receiver_6 = destination), (__btrc_'
+            'storage_index_7 = used), (__btrc_storage_receiver_6[__btrc_storage_index'
+            '_7] = ((unsigned short)value))));\n        }\n        (void)((used++));\n  '
+            '  }\n    if (destination != NULL) {\n        unsigned short* __btrc_storag'
+            'e_receiver_8;\n        size_t __btrc_storage_index_9;\n        (void)(((__'
+            'btrc_storage_receiver_8 = destination), (__btrc_storage_index_9 = used),'
+            ' (__btrc_storage_receiver_8[__btrc_storage_index_9] = ((unsigned short)0'
+            '))));\n    }\n    return used;\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
@@ -19483,14 +19573,14 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_utf8_to_wide_strict',
         c_source=(
-            'static inline unsigned short* __btrc_utf8_to_wide_strict(const char* tex'
-            't) {\n    if (text == NULL) {\n        return ((unsigned short*)0);\n    }\n'
-            '    size_t units = __btrc_os_utf16_units(text, ((unsigned short*)0));\n  '
-            '  if (units >= ((~((size_t)0)) >> ((size_t)1))) {\n        return ((unsig'
-            'ned short*)0);\n    }\n    unsigned short* wide = ((unsigned short*)__btrc'
-            '_storage_realloc(((void*)0), ((units + ((size_t)1)) * sizeof(unsigned sh'
-            'ort))));\n    if (wide != NULL) {\n        (void)(__btrc_os_utf16_units(te'
-            'xt, wide));\n    }\n    return wide;\n}'
+            '#if defined(_WIN32)\nstatic inline unsigned short* __btrc_utf8_to_wide_st'
+            'rict(const char* text) {\n    if (text == NULL) {\n        return ((unsign'
+            'ed short*)0);\n    }\n    size_t units = __btrc_os_utf16_units(text, ((uns'
+            'igned short*)0));\n    if (units >= ((~((size_t)0)) >> ((size_t)1))) {\n  '
+            '      return ((unsigned short*)0);\n    }\n    unsigned short* wide = ((un'
+            'signed short*)__btrc_storage_realloc(((void*)0), ((units + ((size_t)1)) '
+            '* sizeof(unsigned short))));\n    if (wide != NULL) {\n        (void)(__bt'
+            'rc_os_utf16_units(text, wide));\n    }\n    return wide;\n}\n#endif'
         ),
         depends_on=('__btrc_os_utf16_units', '__btrc_storage_realloc'),
         required_headers=('stddef.h', 'stdlib.h'),
@@ -19657,14 +19747,14 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_stage_permissions',
         c_source=(
-            'static inline int __btrc_os_stage_permissions(unsigned long long owner, '
-            'unsigned long long user, unsigned int mode, int privateArea) {\n    unsig'
-            'ned int permissions = (mode & 0x1ffU);\n    if (privateArea != 0) {\n     '
-            '   return (((owner == user) && (((unsigned int)permissions) == ((unsigne'
-            'd int)(7U << 6)))) ? 1 : 0);\n    }\n    unsigned int sharedWrite = ((2U <'
-            '< 3) | 2U);\n    return ((((owner == user) || (owner == 0ULL)) && (((unsi'
-            'gned int)(permissions & sharedWrite)) == ((unsigned int)0U))) ? 1 : 0);\n'
-            '}'
+            '#if !defined(_WIN32)\nstatic inline int __btrc_os_stage_permissions(unsig'
+            'ned long long owner, unsigned long long user, unsigned int mode, int pri'
+            'vateArea) {\n    unsigned int permissions = (mode & 0x1ffU);\n    if (priv'
+            'ateArea != 0) {\n        return (((owner == user) && (((unsigned int)perm'
+            'issions) == ((unsigned int)(7U << 6)))) ? 1 : 0);\n    }\n    unsigned int'
+            ' sharedWrite = ((2U << 3) | 2U);\n    return ((((owner == user) || (owner'
+            ' == 0ULL)) && (((unsigned int)(permissions & sharedWrite)) == ((unsigned'
+            ' int)0U))) ? 1 : 0);\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
@@ -20087,10 +20177,10 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_grow',
         c_source=(
-            'static inline char* __btrc_os_grow(char* buffer, int capacity) {\n    cha'
-            'r* grown = ((char*)__btrc_storage_realloc(buffer, ((size_t)capacity)));\n'
-            '    if (grown == NULL) {\n        (void)(__btrc_storage_free(buffer));\n  '
-            '  }\n    return grown;\n}'
+            'static inline char* __btrc_os_grow(char* buffer, size_t capacity) {\n    '
+            'char* grown = ((char*)__btrc_storage_realloc(buffer, capacity));\n    if '
+            '(grown == NULL) {\n        (void)(__btrc_storage_free(buffer));\n    }\n   '
+            ' return grown;\n}'
         ),
         depends_on=('__btrc_storage_realloc', '__btrc_storage_free'),
         required_headers=('stddef.h', 'stdlib.h'),
@@ -20106,17 +20196,17 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'static inline char* __btrc_os_current_directory(void) {\n    int capacity'
             ' = 256;\n    char* buffer = ((char*)0);\n    while (capacity <= 1073741824'
             ') {\n        char* __btrc_call_result_1;\n        (void)((__btrc_call_resu'
-            'lt_1 = __btrc_os_grow(buffer, capacity)));\n        (void)((buffer = __bt'
-            'rc_call_result_1));\n        if (buffer == NULL) {\n            return ((c'
-            'har*)0);\n        }\n        int result = __btrc_os_getcwd_result(buffer, '
-            'capacity);\n        if (result == 0) {\n            return buffer;\n       '
-            ' }\n        if ((result < 0) || (capacity == 1073741824)) {\n            b'
-            'reak;\n        }\n        int __btrc_update_old_2;\n        int __btrc_upda'
-            'te_rhs_3;\n        int __btrc_update_new_4;\n        (void)(((__btrc_updat'
-            'e_old_2 = capacity), (__btrc_update_rhs_3 = 2), (__btrc_update_new_4 = ('
-            '__btrc_update_old_2 * __btrc_update_rhs_3)), (capacity = __btrc_update_n'
-            'ew_4), __btrc_update_new_4));\n    }\n    (void)(__btrc_storage_free(buffe'
-            'r));\n    return ((char*)0);\n}'
+            'lt_1 = __btrc_os_grow(buffer, ((size_t)capacity))));\n        (void)((buf'
+            'fer = __btrc_call_result_1));\n        if (buffer == NULL) {\n            '
+            'return ((char*)0);\n        }\n        int result = __btrc_os_getcwd_resul'
+            't(buffer, capacity);\n        if (result == 0) {\n            return buffe'
+            'r;\n        }\n        if ((result < 0) || (capacity == 1073741824)) {\n   '
+            '         break;\n        }\n        int __btrc_update_old_2;\n        int _'
+            '_btrc_update_rhs_3;\n        int __btrc_update_new_4;\n        (void)(((__'
+            'btrc_update_old_2 = capacity), (__btrc_update_rhs_3 = 2), (__btrc_update'
+            '_new_4 = (__btrc_update_old_2 * __btrc_update_rhs_3)), (capacity = __btr'
+            'c_update_new_4), __btrc_update_new_4));\n    }\n    (void)(__btrc_storage_'
+            'free(buffer));\n    return ((char*)0);\n}'
         ),
         depends_on=('__btrc_os_grow', '__btrc_os_getcwd_result', '__btrc_storage_free'),
         required_headers=('stddef.h',),
@@ -20129,12 +20219,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_program_read',
         c_source=(
-            'static inline int __btrc_os_program_read(int descriptor, char* buffer, i'
-            'nt available) {\n#if defined(__linux__)\n    if (descriptor < 0)\n        r'
-            'eturn (int)readlink("/proc/self/exe", buffer, (size_t)available);\n    ss'
-            'ize_t n = read(descriptor, buffer, (size_t)available);\n    return n < 0 '
-            '&& errno == EINTR ? -2 : (int)n;\n#else\n    (void)descriptor; (void)buffe'
-            'r; (void)available;\n    return -1;\n#endif\n}'
+            '#if defined(__linux__)\nstatic inline int __btrc_os_program_read(int desc'
+            'riptor, char* buffer, int available) {\n#if defined(__linux__)\n    if (de'
+            'scriptor < 0)\n        return (int)readlink("/proc/self/exe", buffer, (si'
+            'ze_t)available);\n    ssize_t n = read(descriptor, buffer, (size_t)availa'
+            'ble);\n    return n < 0 && errno == EINTR ? -2 : (int)n;\n#else\n    (void)'
+            'descriptor; (void)buffer; (void)available;\n    return -1;\n#endif\n}\n#endi'
+            'f'
         ),
         depends_on=(),
         required_headers=('errno.h', 'stddef.h', 'unistd.h'),
@@ -20147,48 +20238,49 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_linux_name',
         c_source=(
-            'static inline char* __btrc_os_linux_name(int descriptor) {\n    char* buf'
-            'fer = ((char*)0);\n    int capacity = 256;\n    int length = 0;\n    if (de'
-            'scriptor >= 0) {\n        while (capacity <= 1048576) {\n            if (('
-            'buffer == NULL) || (length == (capacity - 1))) {\n                if (len'
-            'gth > 0) {\n                    if (capacity == 1048576) {\n              '
-            '          break;\n                    }\n                    int __btrc_up'
-            'date_old_1;\n                    int __btrc_update_rhs_2;\n               '
-            '     int __btrc_update_new_3;\n                    (void)(((__btrc_update'
-            '_old_1 = capacity), (__btrc_update_rhs_2 = 2), (__btrc_update_new_3 = (_'
-            '_btrc_update_old_1 * __btrc_update_rhs_2)), (capacity = __btrc_update_ne'
-            'w_3), __btrc_update_new_3));\n                }\n                char* __b'
-            'trc_call_result_4;\n                (void)((__btrc_call_result_4 = __btrc'
-            '_os_grow(buffer, capacity)));\n                (void)((buffer = __btrc_ca'
-            'll_result_4));\n                if (buffer == NULL) {\n                   '
-            ' return ((char*)0);\n                }\n            }\n            int coun'
-            't = __btrc_os_program_read(descriptor, (buffer + length), ((capacity - l'
-            'ength) - 1));\n            if (count == (-2)) {\n                continue;'
-            '\n            }\n            if (count <= 0) {\n                break;\n    '
-            '        }\n            int end = (length + count);\n            while ((le'
-            'ngth < end) && (((int)buffer[length]) != ((int)0))) {\n                (v'
-            'oid)((length++));\n            }\n            if (length < end) {\n        '
-            '        break;\n            }\n        }\n        if (length > 0) {\n       '
-            '     char* __btrc_storage_receiver_5;\n            int __btrc_storage_ind'
-            'ex_6;\n            (void)(((__btrc_storage_receiver_5 = buffer), (__btrc_'
-            'storage_index_6 = length), (__btrc_storage_receiver_5[__btrc_storage_ind'
-            'ex_6] = ((char)0))));\n            return buffer;\n        }\n    }\n    (vo'
-            'id)((capacity = 256));\n    while (capacity <= 1048576) {\n        char* _'
-            '_btrc_call_result_7;\n        (void)((__btrc_call_result_7 = __btrc_os_gr'
-            'ow(buffer, capacity)));\n        (void)((buffer = __btrc_call_result_7));'
-            '\n        if (buffer == NULL) {\n            return ((char*)0);\n        }\n'
-            '        int lengthRead = __btrc_os_program_read((-1), buffer, (capacity '
-            '- 1));\n        if (lengthRead < 0) {\n            break;\n        }\n      '
-            '  if (lengthRead < (capacity - 1)) {\n            char* __btrc_storage_re'
-            'ceiver_8;\n            int __btrc_storage_index_9;\n            (void)(((_'
-            '_btrc_storage_receiver_8 = buffer), (__btrc_storage_index_9 = lengthRead'
-            '), (__btrc_storage_receiver_8[__btrc_storage_index_9] = ((char)0))));\n  '
-            '          return buffer;\n        }\n        int __btrc_update_old_10;\n   '
-            '     int __btrc_update_rhs_11;\n        int __btrc_update_new_12;\n       '
-            ' (void)(((__btrc_update_old_10 = capacity), (__btrc_update_rhs_11 = 2), '
-            '(__btrc_update_new_12 = (__btrc_update_old_10 * __btrc_update_rhs_11)), '
-            '(capacity = __btrc_update_new_12), __btrc_update_new_12));\n    }\n    (vo'
-            'id)(__btrc_storage_free(buffer));\n    return ((char*)0);\n}'
+            '#if defined(__linux__)\nstatic inline char* __btrc_os_linux_name(int desc'
+            'riptor) {\n    char* buffer = ((char*)0);\n    int capacity = 256;\n    int'
+            ' length = 0;\n    if (descriptor >= 0) {\n        while (capacity <= 10485'
+            '76) {\n            if ((buffer == NULL) || (length == (capacity - 1))) {\n'
+            '                if (length > 0) {\n                    if (capacity == 10'
+            '48576) {\n                        break;\n                    }\n          '
+            '          int __btrc_update_old_1;\n                    int __btrc_update'
+            '_rhs_2;\n                    int __btrc_update_new_3;\n                   '
+            ' (void)(((__btrc_update_old_1 = capacity), (__btrc_update_rhs_2 = 2), (_'
+            '_btrc_update_new_3 = (__btrc_update_old_1 * __btrc_update_rhs_2)), (capa'
+            'city = __btrc_update_new_3), __btrc_update_new_3));\n                }\n  '
+            '              char* __btrc_call_result_4;\n                (void)((__btrc'
+            '_call_result_4 = __btrc_os_grow(buffer, ((size_t)capacity))));\n         '
+            '       (void)((buffer = __btrc_call_result_4));\n                if (buff'
+            'er == NULL) {\n                    return ((char*)0);\n                }\n '
+            '           }\n            int count = __btrc_os_program_read(descriptor, '
+            '(buffer + length), ((capacity - length) - 1));\n            if (count == '
+            '(-2)) {\n                continue;\n            }\n            if (count <='
+            ' 0) {\n                break;\n            }\n            int end = (length'
+            ' + count);\n            while ((length < end) && (((int)buffer[length]) !'
+            '= ((int)0))) {\n                (void)((length++));\n            }\n       '
+            '     if (length < end) {\n                break;\n            }\n        }\n'
+            '        if (length > 0) {\n            char* __btrc_storage_receiver_5;\n '
+            '           int __btrc_storage_index_6;\n            (void)(((__btrc_stora'
+            'ge_receiver_5 = buffer), (__btrc_storage_index_6 = length), (__btrc_stor'
+            'age_receiver_5[__btrc_storage_index_6] = ((char)0))));\n            retur'
+            'n buffer;\n        }\n    }\n    (void)((capacity = 256));\n    while (capac'
+            'ity <= 1048576) {\n        char* __btrc_call_result_7;\n        (void)((__'
+            'btrc_call_result_7 = __btrc_os_grow(buffer, ((size_t)capacity))));\n     '
+            '   (void)((buffer = __btrc_call_result_7));\n        if (buffer == NULL) '
+            '{\n            return ((char*)0);\n        }\n        int lengthRead = __bt'
+            'rc_os_program_read((-1), buffer, (capacity - 1));\n        if (lengthRead'
+            ' < 0) {\n            break;\n        }\n        if (lengthRead < (capacity '
+            '- 1)) {\n            char* __btrc_storage_receiver_8;\n            int __b'
+            'trc_storage_index_9;\n            (void)(((__btrc_storage_receiver_8 = bu'
+            'ffer), (__btrc_storage_index_9 = lengthRead), (__btrc_storage_receiver_8'
+            '[__btrc_storage_index_9] = ((char)0))));\n            return buffer;\n    '
+            '    }\n        int __btrc_update_old_10;\n        int __btrc_update_rhs_11'
+            ';\n        int __btrc_update_new_12;\n        (void)(((__btrc_update_old_1'
+            '0 = capacity), (__btrc_update_rhs_11 = 2), (__btrc_update_new_12 = (__bt'
+            'rc_update_old_10 * __btrc_update_rhs_11)), (capacity = __btrc_update_new'
+            '_12), __btrc_update_new_12));\n    }\n    (void)(__btrc_storage_free(buffe'
+            'r));\n    return ((char*)0);\n}\n#endif'
         ),
         depends_on=('__btrc_os_grow', '__btrc_os_program_read', '__btrc_storage_free'),
         required_headers=('stddef.h', 'stdlib.h'),
@@ -20201,13 +20293,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_copy_argument',
         c_source=(
-            'static inline char* __btrc_os_copy_argument(const char* argument) {\n    '
-            'size_t bytes = (__btrc_strlen(argument) + ((size_t)1));\n    char* copy ='
-            ' ((char*)__btrc_storage_realloc(((void*)0), bytes));\n    if (copy != NUL'
-            'L) {\n        (void)(__btrc_memcpy(copy, argument, bytes));\n    }\n    ret'
-            'urn copy;\n}'
+            '#if defined(__APPLE__)\nstatic inline char* __btrc_os_copy_argument(const'
+            ' char* argument) {\n    size_t bytes = (__btrc_strlen(argument) + ((size_'
+            't)1));\n    char* copy = __btrc_os_grow(((char*)0), bytes);\n    if (copy '
+            '!= NULL) {\n        (void)(__btrc_memcpy(copy, argument, bytes));\n    }\n '
+            '   return copy;\n}\n#endif'
         ),
-        depends_on=('__btrc_strlen', '__btrc_storage_realloc', '__btrc_memcpy'),
+        depends_on=('__btrc_strlen', '__btrc_os_grow', '__btrc_memcpy'),
         required_headers=('stddef.h', 'stdlib.h'),
         provided_types=(),
         provided_objects=(),
@@ -20273,22 +20365,22 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_append_language',
         c_source=(
-            'static inline int __btrc_os_append_language(char* buffer, size_t capacit'
-            'y, size_t* used, const char* tag) {\n    size_t length = __btrc_strlen(ta'
-            'g);\n    if (length == ((size_t)0)) {\n        return 1;\n    }\n    size_t '
-            'separator = (((*used) == ((size_t)0)) ? ((size_t)0) : ((size_t)1));\n    '
-            'if ((((*used) >= capacity) || ((capacity - (*used)) <= separator)) || (l'
-            'ength >= ((capacity - (*used)) - separator))) {\n        return 0;\n    }\n'
-            '    if (separator != ((size_t)0)) {\n        char* __btrc_storage_receive'
-            'r_1;\n        size_t __btrc_storage_index_2;\n        (void)(((__btrc_stor'
-            'age_receiver_1 = buffer), (__btrc_storage_index_2 = (*used)), (__btrc_st'
-            "orage_receiver_1[__btrc_storage_index_2] = '\\n')));\n        (void)(((*us"
-            'ed) = ((*used) + ((size_t)1))));\n    }\n    (void)(__btrc_memcpy((buffer '
-            '+ (*used)), tag, length));\n    (void)(((*used) = ((*used) + length)));\n '
-            '   char* __btrc_storage_receiver_3;\n    size_t __btrc_storage_index_4;\n '
-            '   (void)(((__btrc_storage_receiver_3 = buffer), (__btrc_storage_index_4'
-            ' = (*used)), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((char'
-            ')0))));\n    return 1;\n}'
+            '#if defined(__APPLE__)\nstatic inline int __btrc_os_append_language(char*'
+            ' buffer, size_t capacity, size_t* used, const char* tag) {\n    size_t le'
+            'ngth = __btrc_strlen(tag);\n    if (length == ((size_t)0)) {\n        retu'
+            'rn 1;\n    }\n    size_t separator = (((*used) == ((size_t)0)) ? ((size_t)'
+            '0) : ((size_t)1));\n    if ((((*used) >= capacity) || ((capacity - (*used'
+            ')) <= separator)) || (length >= ((capacity - (*used)) - separator))) {\n '
+            '       return 0;\n    }\n    if (separator != ((size_t)0)) {\n        char*'
+            ' __btrc_storage_receiver_1;\n        size_t __btrc_storage_index_2;\n     '
+            '   (void)(((__btrc_storage_receiver_1 = buffer), (__btrc_storage_index_2'
+            " = (*used)), (__btrc_storage_receiver_1[__btrc_storage_index_2] = '\\n'))"
+            ');\n        (void)(((*used) = ((*used) + ((size_t)1))));\n    }\n    (void)'
+            '(__btrc_memcpy((buffer + (*used)), tag, length));\n    (void)(((*used) = '
+            '((*used) + length)));\n    char* __btrc_storage_receiver_3;\n    size_t __'
+            'btrc_storage_index_4;\n    (void)(((__btrc_storage_receiver_3 = buffer), '
+            '(__btrc_storage_index_4 = (*used)), (__btrc_storage_receiver_3[__btrc_st'
+            'orage_index_4] = ((char)0))));\n    return 1;\n}\n#endif'
         ),
         depends_on=('__btrc_strlen', '__btrc_memcpy'),
         required_headers=('stddef.h',),
@@ -22338,23 +22430,23 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_send',
         c_source=(
-            'static inline int __btrc_os_bus_send(int fd, const unsigned char* bytes,'
-            ' size_t count, int attachment) {\n#if defined(__linux__) && !defined(__AN'
-            'DROID__)\n    struct pollfd pfd = { fd, POLLOUT, 0 };\n    if (poll(&pfd, '
-            '1, 2000) <= 0) return -1;\n    struct msghdr msg;\n    memset(&msg, 0, siz'
-            'eof(msg));\n    struct iovec iov = { (void*)bytes, count };\n    msg.msg_i'
-            'ov = &iov;\n    msg.msg_iovlen = 1;\n    union {\n        char buf[CMSG_SPA'
-            'CE(sizeof(int))];\n        struct cmsghdr align;\n    } ctrl;\n    if (atta'
-            'chment >= 0) {\n        memset(&ctrl, 0, sizeof(ctrl));\n        msg.msg_c'
-            'ontrol = ctrl.buf;\n        msg.msg_controllen = sizeof(ctrl.buf);\n      '
-            '  struct cmsghdr* control = CMSG_FIRSTHDR(&msg);\n        control->cmsg_l'
-            'evel = SOL_SOCKET;\n        control->cmsg_type = SCM_RIGHTS;\n        cont'
-            'rol->cmsg_len = CMSG_LEN(sizeof(int));\n        memcpy(CMSG_DATA(control)'
-            ', &attachment, sizeof(int));\n    }\n    int flags = 0;\n#ifdef MSG_NOSIGNA'
-            'L\n    flags = MSG_NOSIGNAL;\n#endif\n    ssize_t sent = sendmsg(fd, &msg, '
-            'flags);\n    return sent < 0 && errno == EINTR ? -2 : (int)sent;\n#else\n  '
-            '  (void)fd; (void)bytes; (void)count; (void)attachment;\n    return -1;\n#'
-            'endif\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_send(int fd, const unsigned char* bytes, size_t count, int attac'
+            'hment) {\n#if defined(__linux__) && !defined(__ANDROID__)\n    struct poll'
+            'fd pfd = { fd, POLLOUT, 0 };\n    if (poll(&pfd, 1, 2000) <= 0) return -1'
+            ';\n    struct msghdr msg;\n    memset(&msg, 0, sizeof(msg));\n    struct io'
+            'vec iov = { (void*)bytes, count };\n    msg.msg_iov = &iov;\n    msg.msg_i'
+            'ovlen = 1;\n    union {\n        char buf[CMSG_SPACE(sizeof(int))];\n      '
+            '  struct cmsghdr align;\n    } ctrl;\n    if (attachment >= 0) {\n        m'
+            'emset(&ctrl, 0, sizeof(ctrl));\n        msg.msg_control = ctrl.buf;\n     '
+            '   msg.msg_controllen = sizeof(ctrl.buf);\n        struct cmsghdr* contro'
+            'l = CMSG_FIRSTHDR(&msg);\n        control->cmsg_level = SOL_SOCKET;\n     '
+            '   control->cmsg_type = SCM_RIGHTS;\n        control->cmsg_len = CMSG_LEN'
+            '(sizeof(int));\n        memcpy(CMSG_DATA(control), &attachment, sizeof(in'
+            't));\n    }\n    int flags = 0;\n#ifdef MSG_NOSIGNAL\n    flags = MSG_NOSIGN'
+            'AL;\n#endif\n    ssize_t sent = sendmsg(fd, &msg, flags);\n    return sent '
+            '< 0 && errno == EINTR ? -2 : (int)sent;\n#else\n    (void)fd; (void)bytes;'
+            ' (void)count; (void)attachment;\n    return -1;\n#endif\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('errno.h', 'poll.h', 'stddef.h', 'string.h', 'sys/socket.h', 'unistd.h'),
@@ -22367,12 +22459,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_recv',
         c_source=(
-            'static inline int __btrc_os_bus_recv(int fd, unsigned char* bytes, size_'
-            't count) {\n#if defined(__linux__) && !defined(__ANDROID__)\n    struct po'
-            'llfd pfd = { fd, POLLIN, 0 };\n    if (poll(&pfd, 1, 2000) <= 0) return -'
-            '1;\n    ssize_t got = recv(fd, bytes, count, 0);\n    return got < 0 && er'
-            'rno == EINTR ? -2 : (int)got;\n#else\n    (void)fd; (void)bytes; (void)cou'
-            'nt;\n    return -1;\n#endif\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_recv(int fd, unsigned char* bytes, size_t count) {\n#if defined(_'
+            '_linux__) && !defined(__ANDROID__)\n    struct pollfd pfd = { fd, POLLIN,'
+            ' 0 };\n    if (poll(&pfd, 1, 2000) <= 0) return -1;\n    ssize_t got = rec'
+            'v(fd, bytes, count, 0);\n    return got < 0 && errno == EINTR ? -2 : (int'
+            ')got;\n#else\n    (void)fd; (void)bytes; (void)count;\n    return -1;\n#endi'
+            'f\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('errno.h', 'poll.h', 'stddef.h', 'sys/socket.h', 'unistd.h'),
@@ -22385,10 +22478,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_prefix',
         c_source=(
-            'static inline int __btrc_os_prefix(const char* text, const char* prefix)'
-            ' {\n    while (((int)(*prefix)) != ((int)0)) {\n        if ((*text) != (*p'
-            'refix)) {\n            return 0;\n        }\n        (void)((text++));\n    '
-            '    (void)((prefix++));\n    }\n    return 1;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_prefix(const char* text, const char* prefix) {\n    while (((int)(*pr'
+            'efix)) != ((int)0)) {\n        if ((*text) != (*prefix)) {\n            re'
+            'turn 0;\n        }\n        (void)((text++));\n        (void)((prefix++));\n'
+            '    }\n    return 1;\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
@@ -22401,35 +22495,36 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_address',
         c_source=(
-            'static inline int __btrc_os_bus_address(char* result, size_t capacity, c'
-            'onst char* address, const char* runtime) {\n    if (address != NULL) {\n  '
-            '      while (1) {\n            bool __btrc_cond_value_1;\n            __bt'
-            'rc_cond_value_1 = (!(!(((int)(*address)) != ((int)0))));\n            if '
-            '(__btrc_cond_value_1) {\n                int __btrc_call_result_2;\n      '
-            '          (void)((__btrc_call_result_2 = __btrc_os_prefix(address, "unix'
-            ':path=")));\n                __btrc_cond_value_1 = (!(!(__btrc_call_resul'
-            't_2 == 0)));\n            }\n            if (!__btrc_cond_value_1) {\n     '
-            '           break;\n            }\n            {\n                (void)((ad'
-            'dress++));\n            }\n        }\n        if (((int)(*address)) != ((in'
-            't)0)) {\n            (void)((address = (address + 10)));\n            size'
-            '_t used = 0;\n            while (((((int)address[used]) != ((int)0)) && ('
-            "address[used] != ',')) && (address[used] != ';')) {\n                if ("
-            '(used + ((size_t)1)) >= capacity) {\n                    return 0;\n      '
-            '          }\n                char* __btrc_storage_receiver_3;\n           '
-            '     size_t __btrc_storage_index_4;\n                (void)(((__btrc_stor'
-            'age_receiver_3 = result), (__btrc_storage_index_4 = used), (__btrc_stora'
-            'ge_receiver_3[__btrc_storage_index_4] = address[used])));\n              '
-            '  (void)((used++));\n            }\n            if (used != ((size_t)0)) {'
-            '\n                char* __btrc_storage_receiver_5;\n                size_t'
-            ' __btrc_storage_index_6;\n                (void)(((__btrc_storage_receive'
-            'r_5 = result), (__btrc_storage_index_6 = used), (__btrc_storage_receiver'
-            '_5[__btrc_storage_index_6] = ((char)0))));\n                return 1;\n   '
-            '         }\n        }\n    }\n    if ((runtime == NULL) || (((int)(*runtime'
-            ')) == ((int)0))) {\n        return 0;\n    }\n    size_t length = __btrc_st'
-            'rlen(runtime);\n    if ((length >= capacity) || ((capacity - length) < (('
-            'size_t)5))) {\n        return 0;\n    }\n    (void)(__btrc_memcpy(result, r'
-            'untime, length));\n    (void)(__btrc_memcpy((result + length), "/bus", (('
-            'size_t)5)));\n    return 1;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_address(char* result, size_t capacity, const char* address, cons'
+            't char* runtime) {\n    if (address != NULL) {\n        while (1) {\n      '
+            '      bool __btrc_cond_value_1;\n            __btrc_cond_value_1 = (!(!(('
+            '(int)(*address)) != ((int)0))));\n            if (__btrc_cond_value_1) {\n'
+            '                int __btrc_call_result_2;\n                (void)((__btrc'
+            '_call_result_2 = __btrc_os_prefix(address, "unix:path=")));\n            '
+            '    __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == 0)));\n           '
+            ' }\n            if (!__btrc_cond_value_1) {\n                break;\n      '
+            '      }\n            {\n                (void)((address++));\n            }'
+            '\n        }\n        if (((int)(*address)) != ((int)0)) {\n            (voi'
+            'd)((address = (address + 10)));\n            size_t used = 0;\n           '
+            " while (((((int)address[used]) != ((int)0)) && (address[used] != ',')) &"
+            "& (address[used] != ';')) {\n                if ((used + ((size_t)1)) >= "
+            'capacity) {\n                    return 0;\n                }\n            '
+            '    char* __btrc_storage_receiver_3;\n                size_t __btrc_stora'
+            'ge_index_4;\n                (void)(((__btrc_storage_receiver_3 = result)'
+            ', (__btrc_storage_index_4 = used), (__btrc_storage_receiver_3[__btrc_sto'
+            'rage_index_4] = address[used])));\n                (void)((used++));\n    '
+            '        }\n            if (used != ((size_t)0)) {\n                char* _'
+            '_btrc_storage_receiver_5;\n                size_t __btrc_storage_index_6;'
+            '\n                (void)(((__btrc_storage_receiver_5 = result), (__btrc_s'
+            'torage_index_6 = used), (__btrc_storage_receiver_5[__btrc_storage_index_'
+            '6] = ((char)0))));\n                return 1;\n            }\n        }\n   '
+            ' }\n    if ((runtime == NULL) || (((int)(*runtime)) == ((int)0))) {\n     '
+            '   return 0;\n    }\n    size_t length = __btrc_strlen(runtime);\n    if (('
+            'length >= capacity) || ((capacity - length) < ((size_t)5))) {\n        re'
+            'turn 0;\n    }\n    (void)(__btrc_memcpy(result, runtime, length));\n    (v'
+            'oid)(__btrc_memcpy((result + length), "/bus", ((size_t)5)));\n    return '
+            '1;\n}\n#endif'
         ),
         depends_on=('__btrc_os_prefix', '__btrc_strlen', '__btrc_memcpy'),
         required_headers=('stddef.h',),
@@ -22442,51 +22537,52 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_encode_file_uri',
         c_source=(
-            'static inline int __btrc_encode_file_uri(const char* path, char* out, si'
-            'ze_t capacity) {\n    if ((capacity <= ((size_t)8)) || (path == NULL)) {\n'
-            '        return 0;\n    }\n    const char* digits = ((const char*)"01234567'
-            '89ABCDEF");\n    (void)(__btrc_memcpy(out, "file://", ((size_t)7)));\n    '
-            'size_t used = 7;\n    while (((int)(*path)) != ((int)0)) {\n        unsign'
-            'ed int c = ((unsigned int)((unsigned char)(*path)));\n        (void)((pat'
-            'h++));\n        if (((((((((c >= 65U) && (c <= 90U)) || ((c >= 97U) && (c'
-            ' <= 122U))) || ((c >= 48U) && (c <= 57U))) || (c == 47U)) || (c == 45U))'
-            ' || (c == 95U)) || (c == 46U)) || (c == 126U)) {\n            if ((capaci'
-            'ty - used) < ((size_t)2)) {\n                return 0;\n            }\n    '
-            '        char* __btrc_call_operand_1;\n            size_t __btrc_call_oper'
-            'and_2;\n            char __btrc_call_result_5;\n            char* __btrc_s'
-            'torage_receiver_3;\n            size_t __btrc_storage_index_4;\n          '
-            '  (void)(((__btrc_call_operand_1 = out), (__btrc_call_operand_2 = (used+'
-            '+)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_o'
-            'perand_1), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_sto'
-            'rage_receiver_3[__btrc_storage_index_4] = ((char)c)))), __btrc_call_resu'
-            'lt_5));\n        } else {\n            if ((capacity - used) < ((size_t)4)'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_encode_file_uri(const char* path, char* out, size_t capacity) {\n    if '
+            '((capacity <= ((size_t)8)) || (path == NULL)) {\n        return 0;\n    }\n'
+            '    const char* digits = ((const char*)"0123456789ABCDEF");\n    (void)(_'
+            '_btrc_memcpy(out, "file://", ((size_t)7)));\n    size_t used = 7;\n    whi'
+            'le (((int)(*path)) != ((int)0)) {\n        unsigned int c = ((unsigned in'
+            't)((unsigned char)(*path)));\n        (void)((path++));\n        if (((((('
+            '(((c >= 65U) && (c <= 90U)) || ((c >= 97U) && (c <= 122U))) || ((c >= 48'
+            'U) && (c <= 57U))) || (c == 47U)) || (c == 45U)) || (c == 95U)) || (c =='
+            ' 46U)) || (c == 126U)) {\n            if ((capacity - used) < ((size_t)2)'
             ') {\n                return 0;\n            }\n            char* __btrc_cal'
-            'l_operand_6;\n            size_t __btrc_call_operand_7;\n            char '
-            '__btrc_call_result_10;\n            char* __btrc_storage_receiver_8;\n    '
-            '        size_t __btrc_storage_index_9;\n            (void)(((__btrc_call_'
-            'operand_6 = out), (__btrc_call_operand_7 = (used++)), (__btrc_call_resul'
-            't_10 = ((__btrc_storage_receiver_8 = __btrc_call_operand_6), (__btrc_sto'
-            'rage_index_9 = __btrc_call_operand_7), (__btrc_storage_receiver_8[__btrc'
-            "_storage_index_9] = '%'))), __btrc_call_result_10));\n            char* _"
-            '_btrc_call_operand_11;\n            size_t __btrc_call_operand_12;\n      '
-            '      char __btrc_call_result_15;\n            char* __btrc_storage_recei'
-            'ver_13;\n            size_t __btrc_storage_index_14;\n            (void)(('
-            '(__btrc_call_operand_11 = out), (__btrc_call_operand_12 = (used++)), (__'
-            'btrc_call_result_15 = ((__btrc_storage_receiver_13 = __btrc_call_operand'
-            '_11), (__btrc_storage_index_14 = __btrc_call_operand_12), (__btrc_storag'
-            'e_receiver_13[__btrc_storage_index_14] = digits[(c >> 4)]))), __btrc_cal'
-            'l_result_15));\n            char* __btrc_call_operand_16;\n            siz'
-            'e_t __btrc_call_operand_17;\n            char __btrc_call_result_20;\n    '
-            '        char* __btrc_storage_receiver_18;\n            size_t __btrc_stor'
-            'age_index_19;\n            (void)(((__btrc_call_operand_16 = out), (__btr'
-            'c_call_operand_17 = (used++)), (__btrc_call_result_20 = ((__btrc_storage'
-            '_receiver_18 = __btrc_call_operand_16), (__btrc_storage_index_19 = __btr'
-            'c_call_operand_17), (__btrc_storage_receiver_18[__btrc_storage_index_19]'
-            ' = digits[(c & 15U)]))), __btrc_call_result_20));\n        }\n    }\n    ch'
-            'ar* __btrc_storage_receiver_21;\n    size_t __btrc_storage_index_22;\n    '
-            '(void)(((__btrc_storage_receiver_21 = out), (__btrc_storage_index_22 = u'
-            'sed), (__btrc_storage_receiver_21[__btrc_storage_index_22] = ((char)0)))'
-            ');\n    return 1;\n}'
+            'l_operand_1;\n            size_t __btrc_call_operand_2;\n            char '
+            '__btrc_call_result_5;\n            char* __btrc_storage_receiver_3;\n     '
+            '       size_t __btrc_storage_index_4;\n            (void)(((__btrc_call_o'
+            'perand_1 = out), (__btrc_call_operand_2 = (used++)), (__btrc_call_result'
+            '_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1), (__btrc_stora'
+            'ge_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_s'
+            'torage_index_4] = ((char)c)))), __btrc_call_result_5));\n        } else {'
+            '\n            if ((capacity - used) < ((size_t)4)) {\n                retu'
+            'rn 0;\n            }\n            char* __btrc_call_operand_6;\n           '
+            ' size_t __btrc_call_operand_7;\n            char __btrc_call_result_10;\n '
+            '           char* __btrc_storage_receiver_8;\n            size_t __btrc_st'
+            'orage_index_9;\n            (void)(((__btrc_call_operand_6 = out), (__btr'
+            'c_call_operand_7 = (used++)), (__btrc_call_result_10 = ((__btrc_storage_'
+            'receiver_8 = __btrc_call_operand_6), (__btrc_storage_index_9 = __btrc_ca'
+            "ll_operand_7), (__btrc_storage_receiver_8[__btrc_storage_index_9] = '%')"
+            ')), __btrc_call_result_10));\n            char* __btrc_call_operand_11;\n '
+            '           size_t __btrc_call_operand_12;\n            char __btrc_call_r'
+            'esult_15;\n            char* __btrc_storage_receiver_13;\n            size'
+            '_t __btrc_storage_index_14;\n            (void)(((__btrc_call_operand_11 '
+            '= out), (__btrc_call_operand_12 = (used++)), (__btrc_call_result_15 = (('
+            '__btrc_storage_receiver_13 = __btrc_call_operand_11), (__btrc_storage_in'
+            'dex_14 = __btrc_call_operand_12), (__btrc_storage_receiver_13[__btrc_sto'
+            'rage_index_14] = digits[(c >> 4)]))), __btrc_call_result_15));\n         '
+            '   char* __btrc_call_operand_16;\n            size_t __btrc_call_operand_'
+            '17;\n            char __btrc_call_result_20;\n            char* __btrc_sto'
+            'rage_receiver_18;\n            size_t __btrc_storage_index_19;\n          '
+            '  (void)(((__btrc_call_operand_16 = out), (__btrc_call_operand_17 = (use'
+            'd++)), (__btrc_call_result_20 = ((__btrc_storage_receiver_18 = __btrc_ca'
+            'll_operand_16), (__btrc_storage_index_19 = __btrc_call_operand_17), (__b'
+            'trc_storage_receiver_18[__btrc_storage_index_19] = digits[(c & 15U)]))),'
+            ' __btrc_call_result_20));\n        }\n    }\n    char* __btrc_storage_recei'
+            'ver_21;\n    size_t __btrc_storage_index_22;\n    (void)(((__btrc_storage_'
+            'receiver_21 = out), (__btrc_storage_index_22 = used), (__btrc_storage_re'
+            'ceiver_21[__btrc_storage_index_22] = ((char)0))));\n    return 1;\n}\n#endi'
+            'f'
         ),
         depends_on=('__btrc_memcpy',),
         required_headers=('stddef.h',),
@@ -22499,10 +22595,10 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_word',
         c_source=(
-            'static inline unsigned int __btrc_os_bus_word(const unsigned char* bytes'
-            ') {\n    return (((((unsigned int)bytes[0]) | (((unsigned int)bytes[1]) <'
-            '< 8)) | (((unsigned int)bytes[2]) << 16)) | (((unsigned int)bytes[3]) <<'
-            ' 24));\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline unsigned i'
+            'nt __btrc_os_bus_word(const unsigned char* bytes) {\n    return (((((unsi'
+            'gned int)bytes[0]) | (((unsigned int)bytes[1]) << 8)) | (((unsigned int)'
+            'bytes[2]) << 16)) | (((unsigned int)bytes[3]) << 24));\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
@@ -22515,21 +22611,22 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_store',
         c_source=(
-            'static inline void __btrc_os_bus_store(unsigned char* bytes, unsigned in'
-            't value) {\n    unsigned char* __btrc_storage_receiver_1;\n    int __btrc_'
-            'storage_index_2;\n    (void)(((__btrc_storage_receiver_1 = bytes), (__btr'
-            'c_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_'
-            '2] = ((unsigned char)value))));\n    unsigned char* __btrc_storage_receiv'
-            'er_3;\n    int __btrc_storage_index_4;\n    (void)(((__btrc_storage_receiv'
-            'er_3 = bytes), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3['
-            '__btrc_storage_index_4] = ((unsigned char)(value >> 8)))));\n    unsigned'
-            ' char* __btrc_storage_receiver_5;\n    int __btrc_storage_index_6;\n    (v'
-            'oid)(((__btrc_storage_receiver_5 = bytes), (__btrc_storage_index_6 = 2),'
-            ' (__btrc_storage_receiver_5[__btrc_storage_index_6] = ((unsigned char)(v'
-            'alue >> 16)))));\n    unsigned char* __btrc_storage_receiver_7;\n    int _'
-            '_btrc_storage_index_8;\n    (void)(((__btrc_storage_receiver_7 = bytes), '
-            '(__btrc_storage_index_8 = 3), (__btrc_storage_receiver_7[__btrc_storage_'
-            'index_8] = ((unsigned char)(value >> 24)))));\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline void __btr'
+            'c_os_bus_store(unsigned char* bytes, unsigned int value) {\n    unsigned '
+            'char* __btrc_storage_receiver_1;\n    int __btrc_storage_index_2;\n    (vo'
+            'id)(((__btrc_storage_receiver_1 = bytes), (__btrc_storage_index_2 = 0), '
+            '(__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsigned char)val'
+            'ue))));\n    unsigned char* __btrc_storage_receiver_3;\n    int __btrc_sto'
+            'rage_index_4;\n    (void)(((__btrc_storage_receiver_3 = bytes), (__btrc_s'
+            'torage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_index_4] '
+            '= ((unsigned char)(value >> 8)))));\n    unsigned char* __btrc_storage_re'
+            'ceiver_5;\n    int __btrc_storage_index_6;\n    (void)(((__btrc_storage_re'
+            'ceiver_5 = bytes), (__btrc_storage_index_6 = 2), (__btrc_storage_receive'
+            'r_5[__btrc_storage_index_6] = ((unsigned char)(value >> 16)))));\n    uns'
+            'igned char* __btrc_storage_receiver_7;\n    int __btrc_storage_index_8;\n '
+            '   (void)(((__btrc_storage_receiver_7 = bytes), (__btrc_storage_index_8 '
+            '= 3), (__btrc_storage_receiver_7[__btrc_storage_index_8] = ((unsigned ch'
+            'ar)(value >> 24)))));\n}\n#endif'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
@@ -22542,17 +22639,18 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_align',
         c_source=(
-            'static inline int __btrc_os_bus_align(unsigned char* buffer, int cursor,'
-            ' int mask) {\n    if ((cursor < 0) || (cursor > 4096)) {\n        return ('
-            '-1);\n    }\n    while ((cursor & mask) != 0) {\n        unsigned char* __b'
-            'trc_call_operand_1;\n        int __btrc_call_operand_2;\n        unsigned '
-            'char __btrc_call_result_5;\n        unsigned char* __btrc_storage_receive'
-            'r_3;\n        int __btrc_storage_index_4;\n        (void)(((__btrc_call_op'
-            'erand_1 = buffer), (__btrc_call_operand_2 = (cursor++)), (__btrc_call_re'
-            'sult_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1), (__btrc_s'
-            'torage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__bt'
-            'rc_storage_index_4] = ((unsigned char)0)))), __btrc_call_result_5));\n   '
-            ' }\n    return cursor;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_align(unsigned char* buffer, int cursor, int mask) {\n    if ((cu'
+            'rsor < 0) || (cursor > 4096)) {\n        return (-1);\n    }\n    while ((c'
+            'ursor & mask) != 0) {\n        unsigned char* __btrc_call_operand_1;\n    '
+            '    int __btrc_call_operand_2;\n        unsigned char __btrc_call_result_'
+            '5;\n        unsigned char* __btrc_storage_receiver_3;\n        int __btrc_'
+            'storage_index_4;\n        (void)(((__btrc_call_operand_1 = buffer), (__bt'
+            'rc_call_operand_2 = (cursor++)), (__btrc_call_result_5 = ((__btrc_storag'
+            'e_receiver_3 = __btrc_call_operand_1), (__btrc_storage_index_4 = __btrc_'
+            'call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = (('
+            'unsigned char)0)))), __btrc_call_result_5));\n    }\n    return cursor;\n}\n'
+            '#endif'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
@@ -22565,27 +22663,28 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_string',
         c_source=(
-            'static inline int __btrc_os_bus_string(unsigned char* buffer, int cursor'
-            ', const char* text, int signature) {\n    if (cursor < 0) {\n        retur'
-            'n (-1);\n    }\n    int prefix = ((signature != 0) ? 1 : 4);\n    if (signa'
-            'ture == 0) {\n        int __btrc_call_result_1;\n        (void)((__btrc_ca'
-            'll_result_1 = __btrc_os_bus_align(buffer, cursor, 3)));\n        (void)(('
-            'cursor = __btrc_call_result_1));\n    }\n    if ((cursor < 0) || (cursor >'
-            '= (4096 - prefix))) {\n        return (-1);\n    }\n    size_t length = __b'
-            'trc_strlen(text);\n    if (length >= ((size_t)((4096 - cursor) - prefix))'
-            ') {\n        return (-1);\n    }\n    if (signature != 0) {\n        if (len'
-            'gth > ((size_t)255)) {\n            return (-1);\n        }\n        unsign'
-            'ed char* __btrc_storage_receiver_2;\n        int __btrc_storage_index_3;\n'
-            '        (void)(((__btrc_storage_receiver_2 = buffer), (__btrc_storage_in'
-            'dex_3 = cursor), (__btrc_storage_receiver_2[__btrc_storage_index_3] = (('
-            'unsigned char)length))));\n    } else {\n        (void)(__btrc_os_bus_stor'
-            'e((buffer + cursor), ((unsigned int)length)));\n    }\n    int __btrc_upda'
-            'te_old_4;\n    int __btrc_update_rhs_5;\n    int __btrc_update_new_6;\n    '
-            '(void)(((__btrc_update_old_4 = cursor), (__btrc_update_rhs_5 = prefix), '
-            '(__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (cu'
-            'rsor = __btrc_update_new_6), __btrc_update_new_6));\n    (void)(__btrc_me'
-            'mcpy((buffer + cursor), text, (length + ((size_t)1))));\n    return ((cur'
-            'sor + ((int)length)) + 1);\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_string(unsigned char* buffer, int cursor, const char* text, int '
+            'signature) {\n    if (cursor < 0) {\n        return (-1);\n    }\n    int pr'
+            'efix = ((signature != 0) ? 1 : 4);\n    if (signature == 0) {\n        int'
+            ' __btrc_call_result_1;\n        (void)((__btrc_call_result_1 = __btrc_os_'
+            'bus_align(buffer, cursor, 3)));\n        (void)((cursor = __btrc_call_res'
+            'ult_1));\n    }\n    if ((cursor < 0) || (cursor >= (4096 - prefix))) {\n  '
+            '      return (-1);\n    }\n    size_t length = __btrc_strlen(text);\n    if'
+            ' (length >= ((size_t)((4096 - cursor) - prefix))) {\n        return (-1);'
+            '\n    }\n    if (signature != 0) {\n        if (length > ((size_t)255)) {\n '
+            '           return (-1);\n        }\n        unsigned char* __btrc_storage_'
+            'receiver_2;\n        int __btrc_storage_index_3;\n        (void)(((__btrc_'
+            'storage_receiver_2 = buffer), (__btrc_storage_index_3 = cursor), (__btrc'
+            '_storage_receiver_2[__btrc_storage_index_3] = ((unsigned char)length))))'
+            ';\n    } else {\n        (void)(__btrc_os_bus_store((buffer + cursor), ((u'
+            'nsigned int)length)));\n    }\n    int __btrc_update_old_4;\n    int __btrc'
+            '_update_rhs_5;\n    int __btrc_update_new_6;\n    (void)(((__btrc_update_o'
+            'ld_4 = cursor), (__btrc_update_rhs_5 = prefix), (__btrc_update_new_6 = ('
+            '__btrc_update_old_4 + __btrc_update_rhs_5)), (cursor = __btrc_update_new'
+            '_6), __btrc_update_new_6));\n    (void)(__btrc_memcpy((buffer + cursor), '
+            'text, (length + ((size_t)1))));\n    return ((cursor + ((int)length)) + 1'
+            ');\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_align', '__btrc_os_bus_store', '__btrc_strlen', '__btrc_memcpy'),
         required_headers=('stddef.h',),
@@ -22598,26 +22697,27 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_field',
         c_source=(
-            'static inline int __btrc_os_bus_field(unsigned char* buffer, int cursor,'
-            ' int code, const char* signature, const char* text) {\n    int __btrc_cal'
-            'l_result_1;\n    (void)((__btrc_call_result_1 = __btrc_os_bus_align(buffe'
-            'r, cursor, 7)));\n    (void)((cursor = __btrc_call_result_1));\n    if ((c'
-            'ursor < 0) || (cursor >= 4096)) {\n        return (-1);\n    }\n    unsigne'
-            'd char* __btrc_call_operand_2;\n    int __btrc_call_operand_3;\n    unsign'
-            'ed char __btrc_call_result_6;\n    unsigned char* __btrc_storage_receiver'
-            '_4;\n    int __btrc_storage_index_5;\n    (void)(((__btrc_call_operand_2 ='
-            ' buffer), (__btrc_call_operand_3 = (cursor++)), (__btrc_call_result_6 = '
-            '((__btrc_storage_receiver_4 = __btrc_call_operand_2), (__btrc_storage_in'
-            'dex_5 = __btrc_call_operand_3), (__btrc_storage_receiver_4[__btrc_storag'
-            'e_index_5] = ((unsigned char)code)))), __btrc_call_result_6));\n    int _'
-            '_btrc_call_result_7;\n    (void)((__btrc_call_result_7 = __btrc_os_bus_st'
-            'ring(buffer, cursor, signature, 1)));\n    (void)((cursor = __btrc_call_r'
-            "esult_7));\n    if ((*signature) != 'u') {\n        int __btrc_call_result"
-            '_8;\n        (void)((__btrc_call_result_8 = __btrc_os_bus_string(buffer, '
-            "cursor, text, (((*signature) == 'g') ? 1 : 0))));\n        return __btrc_"
-            'call_result_8;\n    }\n    if ((cursor < 0) || (cursor > 4092)) {\n        '
-            'return (-1);\n    }\n    (void)(__btrc_os_bus_store((buffer + cursor), 1U)'
-            ');\n    return (cursor + 4);\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_field(unsigned char* buffer, int cursor, int code, const char* s'
+            'ignature, const char* text) {\n    int __btrc_call_result_1;\n    (void)(('
+            '__btrc_call_result_1 = __btrc_os_bus_align(buffer, cursor, 7)));\n    (vo'
+            'id)((cursor = __btrc_call_result_1));\n    if ((cursor < 0) || (cursor >='
+            ' 4096)) {\n        return (-1);\n    }\n    unsigned char* __btrc_call_oper'
+            'and_2;\n    int __btrc_call_operand_3;\n    unsigned char __btrc_call_resu'
+            'lt_6;\n    unsigned char* __btrc_storage_receiver_4;\n    int __btrc_stora'
+            'ge_index_5;\n    (void)(((__btrc_call_operand_2 = buffer), (__btrc_call_o'
+            'perand_3 = (cursor++)), (__btrc_call_result_6 = ((__btrc_storage_receive'
+            'r_4 = __btrc_call_operand_2), (__btrc_storage_index_5 = __btrc_call_oper'
+            'and_3), (__btrc_storage_receiver_4[__btrc_storage_index_5] = ((unsigned '
+            'char)code)))), __btrc_call_result_6));\n    int __btrc_call_result_7;\n   '
+            ' (void)((__btrc_call_result_7 = __btrc_os_bus_string(buffer, cursor, sig'
+            'nature, 1)));\n    (void)((cursor = __btrc_call_result_7));\n    if ((*sig'
+            "nature) != 'u') {\n        int __btrc_call_result_8;\n        (void)((__bt"
+            'rc_call_result_8 = __btrc_os_bus_string(buffer, cursor, text, (((*signat'
+            "ure) == 'g') ? 1 : 0))));\n        return __btrc_call_result_8;\n    }\n   "
+            ' if ((cursor < 0) || (cursor > 4092)) {\n        return (-1);\n    }\n    ('
+            'void)(__btrc_os_bus_store((buffer + cursor), 1U));\n    return (cursor + '
+            '4);\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_align', '__btrc_os_bus_string', '__btrc_os_bus_store'),
         required_headers=('stddef.h',),
@@ -22630,70 +22730,71 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_message',
         c_source=(
-            'static inline int __btrc_os_bus_message(unsigned char* buffer, int hello'
-            ', int reveal, const char* path) {\n    const char* service = ((const char'
-            '*)"org.freedesktop.DBus");\n    const char* objectPath = ((const char*)"/'
-            'org/freedesktop/DBus");\n    const char* api = service;\n    const char* m'
-            'ember = ((const char*)"Hello");\n    if (hello == 0) {\n        if (reveal'
-            ' != 0) {\n            (void)((service = ((const char*)"org.freedesktop.Fi'
-            'leManager1")));\n            (void)((objectPath = ((const char*)"/org/fre'
-            'edesktop/FileManager1")));\n            (void)((api = service));\n        '
-            '    (void)((member = ((const char*)"ShowItems")));\n        } else {\n    '
-            '        (void)((service = ((const char*)"org.freedesktop.portal.Desktop"'
-            ')));\n            (void)((objectPath = ((const char*)"/org/freedesktop/po'
-            'rtal/desktop")));\n            (void)((api = ((const char*)"org.freedeskt'
-            'op.portal.OpenURI")));\n            (void)((member = ((const char*)"OpenF'
-            'ile")));\n        }\n    }\n    int cursor = __btrc_os_bus_field(buffer, 16'
-            ', 1, "o", objectPath);\n    int __btrc_call_result_1;\n    (void)((__btrc_'
-            'call_result_1 = __btrc_os_bus_field(buffer, cursor, 2, "s", api)));\n    '
-            '(void)((cursor = __btrc_call_result_1));\n    int __btrc_call_result_2;\n '
-            '   (void)((__btrc_call_result_2 = __btrc_os_bus_field(buffer, cursor, 3,'
-            ' "s", member)));\n    (void)((cursor = __btrc_call_result_2));\n    int __'
-            'btrc_call_result_3;\n    (void)((__btrc_call_result_3 = __btrc_os_bus_fie'
-            'ld(buffer, cursor, 6, "s", service)));\n    (void)((cursor = __btrc_call_'
-            'result_3));\n    if (hello == 0) {\n        const char* signature = ((cons'
-            't char*)"ass");\n        if (reveal == 0) {\n            (void)((signature'
-            ' = ((const char*)"sha{sv}")));\n        }\n        int __btrc_call_result_'
-            '4;\n        (void)((__btrc_call_result_4 = __btrc_os_bus_field(buffer, cu'
-            'rsor, 8, "g", signature)));\n        (void)((cursor = __btrc_call_result_'
-            '4));\n        if (reveal == 0) {\n            int __btrc_call_result_5;\n  '
-            '          (void)((__btrc_call_result_5 = __btrc_os_bus_field(buffer, cur'
-            'sor, 9, "u", "")));\n            (void)((cursor = __btrc_call_result_5));'
-            '\n        }\n    }\n    if (cursor < 0) {\n        return 0;\n    }\n    (void'
-            ')(__btrc_os_bus_store(buffer, 0x0100016cU));\n    (void)(__btrc_os_bus_st'
-            'ore((buffer + 8), ((hello != 0) ? 1U : 2U)));\n    (void)(__btrc_os_bus_s'
-            'tore((buffer + 12), ((unsigned int)(cursor - 16))));\n    int body = __bt'
-            'rc_os_bus_align(buffer, cursor, 7);\n    (void)((cursor = body));\n    if '
-            '(hello == 0) {\n        if (reveal != 0) {\n            char uri[4096];\n  '
-            '          int __btrc_call_result_6;\n            (void)((__btrc_call_resu'
-            'lt_6 = __btrc_encode_file_uri(path, uri, sizeof(uri))));\n            if '
-            '((__btrc_call_result_6 == 0) || (cursor > 4092)) {\n                retur'
-            'n 0;\n            }\n            int __btrc_call_result_7;\n            (vo'
-            'id)((__btrc_call_result_7 = __btrc_os_bus_string(buffer, (cursor + 4), u'
-            'ri, 0)));\n            (void)((cursor = __btrc_call_result_7));\n         '
-            '   if (cursor < 0) {\n                return 0;\n            }\n           '
-            ' (void)(__btrc_os_bus_store((buffer + body), ((unsigned int)((cursor - b'
-            'ody) - 4))));\n            int __btrc_call_result_8;\n            (void)(('
-            '__btrc_call_result_8 = __btrc_os_bus_string(buffer, cursor, "", 0)));\n  '
-            '          (void)((cursor = __btrc_call_result_8));\n        } else {\n    '
-            '        unsigned char* __btrc_call_operand_9;\n            int __btrc_cal'
-            'l_operand_10;\n            int __btrc_call_operand_11;\n            int __'
-            'btrc_call_result_12;\n            (void)((__btrc_call_operand_9 = buffer)'
-            ');\n            (void)((__btrc_call_operand_10 = __btrc_os_bus_string(buf'
-            'fer, cursor, "", 0)));\n            (void)((__btrc_call_operand_11 = 3));'
-            '\n            (void)((__btrc_call_result_12 = __btrc_os_bus_align(__btrc_'
-            'call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));\n     '
-            '       (void)((cursor = __btrc_call_result_12));\n            if ((cursor'
-            ' < 0) || (cursor > 4088)) {\n                return 0;\n            }\n    '
-            '        (void)(__btrc_os_bus_store((buffer + cursor), 0U));\n            '
-            '(void)(__btrc_os_bus_store(((buffer + cursor) + 4), 0U));\n            in'
-            't __btrc_update_old_13;\n            int __btrc_update_rhs_14;\n          '
-            '  int __btrc_update_new_15;\n            (void)(((__btrc_update_old_13 = '
-            'cursor), (__btrc_update_rhs_14 = 8), (__btrc_update_new_15 = (__btrc_upd'
-            'ate_old_13 + __btrc_update_rhs_14)), (cursor = __btrc_update_new_15), __'
-            'btrc_update_new_15));\n        }\n    }\n    if (cursor < 0) {\n        retu'
-            'rn 0;\n    }\n    (void)(__btrc_os_bus_store((buffer + 4), ((unsigned int)'
-            '(cursor - body))));\n    return cursor;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_message(unsigned char* buffer, int hello, int reveal, const char'
+            '* path) {\n    const char* service = ((const char*)"org.freedesktop.DBus"'
+            ');\n    const char* objectPath = ((const char*)"/org/freedesktop/DBus");\n'
+            '    const char* api = service;\n    const char* member = ((const char*)"H'
+            'ello");\n    if (hello == 0) {\n        if (reveal != 0) {\n            (vo'
+            'id)((service = ((const char*)"org.freedesktop.FileManager1")));\n        '
+            '    (void)((objectPath = ((const char*)"/org/freedesktop/FileManager1"))'
+            ');\n            (void)((api = service));\n            (void)((member = ((c'
+            'onst char*)"ShowItems")));\n        } else {\n            (void)((service '
+            '= ((const char*)"org.freedesktop.portal.Desktop")));\n            (void)('
+            '(objectPath = ((const char*)"/org/freedesktop/portal/desktop")));\n      '
+            '      (void)((api = ((const char*)"org.freedesktop.portal.OpenURI")));\n '
+            '           (void)((member = ((const char*)"OpenFile")));\n        }\n    }'
+            '\n    int cursor = __btrc_os_bus_field(buffer, 16, 1, "o", objectPath);\n '
+            '   int __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_o'
+            's_bus_field(buffer, cursor, 2, "s", api)));\n    (void)((cursor = __btrc_'
+            'call_result_1));\n    int __btrc_call_result_2;\n    (void)((__btrc_call_r'
+            'esult_2 = __btrc_os_bus_field(buffer, cursor, 3, "s", member)));\n    (vo'
+            'id)((cursor = __btrc_call_result_2));\n    int __btrc_call_result_3;\n    '
+            '(void)((__btrc_call_result_3 = __btrc_os_bus_field(buffer, cursor, 6, "s'
+            '", service)));\n    (void)((cursor = __btrc_call_result_3));\n    if (hell'
+            'o == 0) {\n        const char* signature = ((const char*)"ass");\n        '
+            'if (reveal == 0) {\n            (void)((signature = ((const char*)"sha{sv'
+            '}")));\n        }\n        int __btrc_call_result_4;\n        (void)((__btr'
+            'c_call_result_4 = __btrc_os_bus_field(buffer, cursor, 8, "g", signature)'
+            '));\n        (void)((cursor = __btrc_call_result_4));\n        if (reveal '
+            '== 0) {\n            int __btrc_call_result_5;\n            (void)((__btrc'
+            '_call_result_5 = __btrc_os_bus_field(buffer, cursor, 9, "u", "")));\n    '
+            '        (void)((cursor = __btrc_call_result_5));\n        }\n    }\n    if '
+            '(cursor < 0) {\n        return 0;\n    }\n    (void)(__btrc_os_bus_store(bu'
+            'ffer, 0x0100016cU));\n    (void)(__btrc_os_bus_store((buffer + 8), ((hell'
+            'o != 0) ? 1U : 2U)));\n    (void)(__btrc_os_bus_store((buffer + 12), ((un'
+            'signed int)(cursor - 16))));\n    int body = __btrc_os_bus_align(buffer, '
+            'cursor, 7);\n    (void)((cursor = body));\n    if (hello == 0) {\n        i'
+            'f (reveal != 0) {\n            char uri[4096];\n            int __btrc_cal'
+            'l_result_6;\n            (void)((__btrc_call_result_6 = __btrc_encode_fil'
+            'e_uri(path, uri, sizeof(uri))));\n            if ((__btrc_call_result_6 ='
+            '= 0) || (cursor > 4092)) {\n                return 0;\n            }\n     '
+            '       int __btrc_call_result_7;\n            (void)((__btrc_call_result_'
+            '7 = __btrc_os_bus_string(buffer, (cursor + 4), uri, 0)));\n            (v'
+            'oid)((cursor = __btrc_call_result_7));\n            if (cursor < 0) {\n   '
+            '             return 0;\n            }\n            (void)(__btrc_os_bus_st'
+            'ore((buffer + body), ((unsigned int)((cursor - body) - 4))));\n          '
+            '  int __btrc_call_result_8;\n            (void)((__btrc_call_result_8 = _'
+            '_btrc_os_bus_string(buffer, cursor, "", 0)));\n            (void)((cursor'
+            ' = __btrc_call_result_8));\n        } else {\n            unsigned char* _'
+            '_btrc_call_operand_9;\n            int __btrc_call_operand_10;\n          '
+            '  int __btrc_call_operand_11;\n            int __btrc_call_result_12;\n   '
+            '         (void)((__btrc_call_operand_9 = buffer));\n            (void)((_'
+            '_btrc_call_operand_10 = __btrc_os_bus_string(buffer, cursor, "", 0)));\n '
+            '           (void)((__btrc_call_operand_11 = 3));\n            (void)((__b'
+            'trc_call_result_12 = __btrc_os_bus_align(__btrc_call_operand_9, __btrc_c'
+            'all_operand_10, __btrc_call_operand_11)));\n            (void)((cursor = '
+            '__btrc_call_result_12));\n            if ((cursor < 0) || (cursor > 4088)'
+            ') {\n                return 0;\n            }\n            (void)(__btrc_os'
+            '_bus_store((buffer + cursor), 0U));\n            (void)(__btrc_os_bus_sto'
+            're(((buffer + cursor) + 4), 0U));\n            int __btrc_update_old_13;\n'
+            '            int __btrc_update_rhs_14;\n            int __btrc_update_new_'
+            '15;\n            (void)(((__btrc_update_old_13 = cursor), (__btrc_update_'
+            'rhs_14 = 8), (__btrc_update_new_15 = (__btrc_update_old_13 + __btrc_upda'
+            'te_rhs_14)), (cursor = __btrc_update_new_15), __btrc_update_new_15));\n  '
+            '      }\n    }\n    if (cursor < 0) {\n        return 0;\n    }\n    (void)(_'
+            '_btrc_os_bus_store((buffer + 4), ((unsigned int)(cursor - body))));\n    '
+            'return cursor;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_field', '__btrc_os_bus_store', '__btrc_os_bus_align', '__btrc_encode_file_uri', '__btrc_os_bus_string'),
         required_headers=('stddef.h',),
@@ -22706,46 +22807,47 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_serial',
         c_source=(
-            'static inline unsigned int __btrc_os_bus_serial(const unsigned char* fie'
-            'lds, unsigned int length) {\n    unsigned int offset = 0U;\n    if (length'
-            ' > 65536U) {\n        return 0U;\n    }\n    while (offset < length) {\n    '
-            '    (void)((offset = ((offset + 7U) & (~7U))));\n        if (((unsigned i'
-            'nt)(offset + 4U)) > ((unsigned int)length)) {\n            return 0U;\n   '
-            '     }\n        unsigned int code = ((unsigned int)fields[offset]);\n     '
-            '   if ((((int)fields[(offset + 1U)]) != ((int)1)) || (((int)fields[(offs'
-            'et + 3U)]) != ((int)0))) {\n            return 0U;\n        }\n        char'
-            ' signature = ((char)fields[(offset + 2U)]);\n        unsigned int __btrc_'
-            'update_old_1;\n        unsigned int __btrc_update_rhs_2;\n        unsigned'
-            ' int __btrc_update_new_3;\n        (void)(((__btrc_update_old_1 = offset)'
-            ', (__btrc_update_rhs_2 = 4U), (__btrc_update_new_3 = (__btrc_update_old_'
-            '1 + __btrc_update_rhs_2)), (offset = __btrc_update_new_3), __btrc_update'
-            "_new_3));\n        if (signature == 'g') {\n            if (offset >= leng"
-            'th) {\n                return 0U;\n            }\n            unsigned int '
-            '__btrc_update_old_4;\n            unsigned int __btrc_update_rhs_5;\n     '
-            '       unsigned int __btrc_update_new_6;\n            (void)(((__btrc_upd'
-            'ate_old_4 = offset), (__btrc_update_rhs_5 = (((unsigned int)fields[offse'
-            't]) + 2U)), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_'
-            'rhs_5)), (offset = __btrc_update_new_6), __btrc_update_new_6));\n        '
-            '} else {\n            if (((unsigned int)(offset + 4U)) > ((unsigned int)'
-            'length)) {\n                return 0U;\n            }\n            unsigned'
-            ' int value = __btrc_os_bus_word((fields + offset));\n            unsigned'
-            ' int __btrc_update_old_7;\n            unsigned int __btrc_update_rhs_8;\n'
-            '            unsigned int __btrc_update_new_9;\n            (void)(((__btr'
-            'c_update_old_7 = offset), (__btrc_update_rhs_8 = 4U), (__btrc_update_new'
-            '_9 = (__btrc_update_old_7 + __btrc_update_rhs_8)), (offset = __btrc_upda'
-            "te_new_9), __btrc_update_new_9));\n            if (signature == 'u') {\n  "
-            '              if (code == 5U) {\n                    return value;\n      '
-            "          }\n            } else {\n                if ((signature == 'o') "
-            "|| (signature == 's')) {\n                    if (((unsigned int)value) >"
-            '= ((unsigned int)(length - offset))) {\n                        return 0U'
-            ';\n                    }\n                    unsigned int __btrc_update_o'
-            'ld_10;\n                    unsigned int __btrc_update_rhs_11;\n          '
-            '          unsigned int __btrc_update_new_12;\n                    (void)('
-            '((__btrc_update_old_10 = offset), (__btrc_update_rhs_11 = (value + 1U)),'
-            ' (__btrc_update_new_12 = (__btrc_update_old_10 + __btrc_update_rhs_11)),'
-            ' (offset = __btrc_update_new_12), __btrc_update_new_12));\n              '
-            '  } else {\n                    return 0U;\n                }\n            '
-            '}\n        }\n    }\n    return 0U;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline unsigned i'
+            'nt __btrc_os_bus_serial(const unsigned char* fields, unsigned int length'
+            ') {\n    unsigned int offset = 0U;\n    if (length > 65536U) {\n        ret'
+            'urn 0U;\n    }\n    while (offset < length) {\n        (void)((offset = ((o'
+            'ffset + 7U) & (~7U))));\n        if (((unsigned int)(offset + 4U)) > ((un'
+            'signed int)length)) {\n            return 0U;\n        }\n        unsigned '
+            'int code = ((unsigned int)fields[offset]);\n        if ((((int)fields[(of'
+            'fset + 1U)]) != ((int)1)) || (((int)fields[(offset + 3U)]) != ((int)0)))'
+            ' {\n            return 0U;\n        }\n        char signature = ((char)fiel'
+            'ds[(offset + 2U)]);\n        unsigned int __btrc_update_old_1;\n        un'
+            'signed int __btrc_update_rhs_2;\n        unsigned int __btrc_update_new_3'
+            ';\n        (void)(((__btrc_update_old_1 = offset), (__btrc_update_rhs_2 ='
+            ' 4U), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)'
+            '), (offset = __btrc_update_new_3), __btrc_update_new_3));\n        if (si'
+            "gnature == 'g') {\n            if (offset >= length) {\n                re"
+            'turn 0U;\n            }\n            unsigned int __btrc_update_old_4;\n   '
+            '         unsigned int __btrc_update_rhs_5;\n            unsigned int __bt'
+            'rc_update_new_6;\n            (void)(((__btrc_update_old_4 = offset), (__'
+            'btrc_update_rhs_5 = (((unsigned int)fields[offset]) + 2U)), (__btrc_upda'
+            'te_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (offset = __btr'
+            'c_update_new_6), __btrc_update_new_6));\n        } else {\n            if '
+            '(((unsigned int)(offset + 4U)) > ((unsigned int)length)) {\n             '
+            '   return 0U;\n            }\n            unsigned int value = __btrc_os_b'
+            'us_word((fields + offset));\n            unsigned int __btrc_update_old_7'
+            ';\n            unsigned int __btrc_update_rhs_8;\n            unsigned int'
+            ' __btrc_update_new_9;\n            (void)(((__btrc_update_old_7 = offset)'
+            ', (__btrc_update_rhs_8 = 4U), (__btrc_update_new_9 = (__btrc_update_old_'
+            '7 + __btrc_update_rhs_8)), (offset = __btrc_update_new_9), __btrc_update'
+            "_new_9));\n            if (signature == 'u') {\n                if (code ="
+            '= 5U) {\n                    return value;\n                }\n            '
+            "} else {\n                if ((signature == 'o') || (signature == 's')) {"
+            '\n                    if (((unsigned int)value) >= ((unsigned int)(length'
+            ' - offset))) {\n                        return 0U;\n                    }\n'
+            '                    unsigned int __btrc_update_old_10;\n                 '
+            '   unsigned int __btrc_update_rhs_11;\n                    unsigned int _'
+            '_btrc_update_new_12;\n                    (void)(((__btrc_update_old_10 ='
+            ' offset), (__btrc_update_rhs_11 = (value + 1U)), (__btrc_update_new_12 ='
+            ' (__btrc_update_old_10 + __btrc_update_rhs_11)), (offset = __btrc_update'
+            '_new_12), __btrc_update_new_12));\n                } else {\n             '
+            '       return 0U;\n                }\n            }\n        }\n    }\n    re'
+            'turn 0U;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_word',),
         required_headers=('stddef.h',),
@@ -22758,17 +22860,18 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_write',
         c_source=(
-            'static inline int __btrc_os_bus_write(int fd, const unsigned char* bytes'
-            ', int count, int attachment) {\n    if (count <= 0) {\n        return 0;\n '
-            '   }\n    while (count > 0) {\n        int sent = __btrc_os_bus_send(fd, b'
-            'ytes, ((size_t)count), attachment);\n        if (sent == (-2)) {\n        '
-            '    continue;\n        }\n        if ((sent <= 0) || (sent > count)) {\n   '
-            '         return 0;\n        }\n        (void)((bytes = (bytes + sent)));\n '
-            '       int __btrc_update_old_1;\n        int __btrc_update_rhs_2;\n       '
-            ' int __btrc_update_new_3;\n        (void)(((__btrc_update_old_1 = count),'
-            ' (__btrc_update_rhs_2 = sent), (__btrc_update_new_3 = (__btrc_update_old'
-            '_1 - __btrc_update_rhs_2)), (count = __btrc_update_new_3), __btrc_update'
-            '_new_3));\n        (void)((attachment = (-1)));\n    }\n    return 1;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_write(int fd, const unsigned char* bytes, int count, int attachm'
+            'ent) {\n    if (count <= 0) {\n        return 0;\n    }\n    while (count > '
+            '0) {\n        int sent = __btrc_os_bus_send(fd, bytes, ((size_t)count), a'
+            'ttachment);\n        if (sent == (-2)) {\n            continue;\n        }\n'
+            '        if ((sent <= 0) || (sent > count)) {\n            return 0;\n     '
+            '   }\n        (void)((bytes = (bytes + sent)));\n        int __btrc_update'
+            '_old_1;\n        int __btrc_update_rhs_2;\n        int __btrc_update_new_3'
+            ';\n        (void)(((__btrc_update_old_1 = count), (__btrc_update_rhs_2 = '
+            'sent), (__btrc_update_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_2'
+            ')), (count = __btrc_update_new_3), __btrc_update_new_3));\n        (void)'
+            '((attachment = (-1)));\n    }\n    return 1;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_send',),
         required_headers=('stddef.h',),
@@ -22781,16 +22884,16 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_read',
         c_source=(
-            'static inline int __btrc_os_bus_read(int fd, unsigned char* bytes, int c'
-            'ount) {\n    while (count > 0) {\n        int got = __btrc_os_bus_recv(fd,'
-            ' bytes, ((size_t)count));\n        if (got == (-2)) {\n            continu'
-            'e;\n        }\n        if ((got <= 0) || (got > count)) {\n            retu'
-            'rn 0;\n        }\n        (void)((bytes = (bytes + got)));\n        int __b'
-            'trc_update_old_1;\n        int __btrc_update_rhs_2;\n        int __btrc_up'
-            'date_new_3;\n        (void)(((__btrc_update_old_1 = count), (__btrc_updat'
-            'e_rhs_2 = got), (__btrc_update_new_3 = (__btrc_update_old_1 - __btrc_upd'
-            'ate_rhs_2)), (count = __btrc_update_new_3), __btrc_update_new_3));\n    }'
-            '\n    return 1;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_read(int fd, unsigned char* bytes, int count) {\n    while (count'
+            ' > 0) {\n        int got = __btrc_os_bus_recv(fd, bytes, ((size_t)count))'
+            ';\n        if (got == (-2)) {\n            continue;\n        }\n        if '
+            '((got <= 0) || (got > count)) {\n            return 0;\n        }\n        '
+            '(void)((bytes = (bytes + got)));\n        int __btrc_update_old_1;\n      '
+            '  int __btrc_update_rhs_2;\n        int __btrc_update_new_3;\n        (voi'
+            'd)(((__btrc_update_old_1 = count), (__btrc_update_rhs_2 = got), (__btrc_'
+            'update_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_2)), (count = __'
+            'btrc_update_new_3), __btrc_update_new_3));\n    }\n    return 1;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_recv',),
         required_headers=('stddef.h',),
@@ -22803,17 +22906,18 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_expect',
         c_source=(
-            'static inline int __btrc_os_bus_expect(int fd, const char* prefix) {\n   '
-            ' char line[256];\n    {\n        int i = 0;\n        for (; (i < 255); ((vo'
-            'id)(i++))) {\n            int __btrc_call_result_1;\n            (void)((_'
-            '_btrc_call_result_1 = __btrc_os_bus_read(fd, (((unsigned char*)line) + i'
-            '), 1)));\n            if (__btrc_call_result_1 == 0) {\n                re'
-            "turn 0;\n            }\n            if (line[i] == '\\n') {\n               "
-            ' int __btrc_storage_index_2;\n                (void)(((__btrc_storage_ind'
-            'ex_2 = (i + 1)), (line[__btrc_storage_index_2] = ((char)0))));\n         '
-            '       int __btrc_call_result_3;\n                (void)((__btrc_call_res'
-            'ult_3 = __btrc_os_prefix(line, prefix)));\n                return __btrc_'
-            'call_result_3;\n            }\n        }\n    }\n    return 0;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_expect(int fd, const char* prefix) {\n    char line[256];\n    {\n '
+            '       int i = 0;\n        for (; (i < 255); ((void)(i++))) {\n           '
+            ' int __btrc_call_result_1;\n            (void)((__btrc_call_result_1 = __'
+            'btrc_os_bus_read(fd, (((unsigned char*)line) + i), 1)));\n            if '
+            '(__btrc_call_result_1 == 0) {\n                return 0;\n            }\n  '
+            "          if (line[i] == '\\n') {\n                int __btrc_storage_inde"
+            'x_2;\n                (void)(((__btrc_storage_index_2 = (i + 1)), (line[_'
+            '_btrc_storage_index_2] = ((char)0))));\n                int __btrc_call_r'
+            'esult_3;\n                (void)((__btrc_call_result_3 = __btrc_os_prefix'
+            '(line, prefix)));\n                return __btrc_call_result_3;\n         '
+            '   }\n        }\n    }\n    return 0;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_read', '__btrc_os_prefix'),
         required_headers=('stddef.h',),
@@ -22826,31 +22930,32 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_reply',
         c_source=(
-            'static inline int __btrc_os_bus_reply(int fd, unsigned int expected) {\n '
-            '   unsigned char header[16];\n    {\n        int attempt = 0;\n        for '
-            '(; (attempt < 8); ((void)(attempt++))) {\n            int __btrc_call_res'
-            'ult_1;\n            (void)((__btrc_call_result_1 = __btrc_os_bus_read(fd,'
-            ' header, 16)));\n            if (__btrc_call_result_1 == 0) {\n           '
-            '     return 0;\n            }\n            unsigned int fields = __btrc_os'
-            '_bus_word((header + 12));\n            unsigned int body = __btrc_os_bus_'
-            'word((header + 4));\n            if ((fields > 65536U) || (body > 65536U)'
-            ') {\n                return 0;\n            }\n            unsigned int rem'
-            'aining = (((fields + 7U) & (~7U)) + body);\n            if (remaining > 6'
-            '5536U) {\n                return 0;\n            }\n            if (remaini'
-            'ng == 0U) {\n                continue;\n            }\n            unsigned'
-            ' char* payload = ((unsigned char*)__btrc_storage_realloc(((void*)0), ((s'
-            'ize_t)remaining)));\n            if (payload == NULL) {\n                r'
-            'eturn 0;\n            }\n            int complete = __btrc_os_bus_read(fd,'
-            ' payload, ((int)remaining));\n            unsigned int __btrc_cond_value_'
-            '2;\n            if (complete != 0) {\n                unsigned int __btrc_'
-            'call_result_3;\n                (void)((__btrc_call_result_3 = __btrc_os_'
-            'bus_serial(payload, fields)));\n                __btrc_cond_value_2 = __b'
-            'trc_call_result_3;\n            } else {\n                __btrc_cond_valu'
-            'e_2 = 0U;\n            }\n            unsigned int serial = __btrc_cond_va'
-            'lue_2;\n            (void)(__btrc_storage_free(payload));\n            if '
-            '(complete == 0) {\n                return 0;\n            }\n            if'
-            ' (serial == expected) {\n                return ((((int)header[1]) == ((i'
-            'nt)2)) ? 1 : 0);\n            }\n        }\n    }\n    return 0;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_reply(int fd, unsigned int expected) {\n    unsigned char header['
+            '16];\n    {\n        int attempt = 0;\n        for (; (attempt < 8); ((void'
+            ')(attempt++))) {\n            int __btrc_call_result_1;\n            (void'
+            ')((__btrc_call_result_1 = __btrc_os_bus_read(fd, header, 16)));\n        '
+            '    if (__btrc_call_result_1 == 0) {\n                return 0;\n         '
+            '   }\n            unsigned int fields = __btrc_os_bus_word((header + 12))'
+            ';\n            unsigned int body = __btrc_os_bus_word((header + 4));\n    '
+            '        if ((fields > 65536U) || (body > 65536U)) {\n                retu'
+            'rn 0;\n            }\n            unsigned int remaining = (((fields + 7U)'
+            ' & (~7U)) + body);\n            if (remaining > 65536U) {\n               '
+            ' return 0;\n            }\n            if (remaining == 0U) {\n            '
+            '    continue;\n            }\n            unsigned char* payload = ((unsig'
+            'ned char*)__btrc_storage_realloc(((void*)0), ((size_t)remaining)));\n    '
+            '        if (payload == NULL) {\n                return 0;\n            }\n '
+            '           int complete = __btrc_os_bus_read(fd, payload, ((int)remainin'
+            'g));\n            unsigned int __btrc_cond_value_2;\n            if (compl'
+            'ete != 0) {\n                unsigned int __btrc_call_result_3;\n         '
+            '       (void)((__btrc_call_result_3 = __btrc_os_bus_serial(payload, fiel'
+            'ds)));\n                __btrc_cond_value_2 = __btrc_call_result_3;\n     '
+            '       } else {\n                __btrc_cond_value_2 = 0U;\n            }\n'
+            '            unsigned int serial = __btrc_cond_value_2;\n            (void'
+            ')(__btrc_storage_free(payload));\n            if (complete == 0) {\n      '
+            '          return 0;\n            }\n            if (serial == expected) {\n'
+            '                return ((((int)header[1]) == ((int)2)) ? 1 : 0);\n       '
+            '     }\n        }\n    }\n    return 0;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_read', '__btrc_os_bus_word', '__btrc_storage_realloc', '__btrc_os_bus_serial', '__btrc_storage_free'),
         required_headers=('stddef.h', 'stdlib.h'),
@@ -22863,53 +22968,54 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_auth',
         c_source=(
-            'static inline int __btrc_os_bus_auth(unsigned char* bytes, unsigned int '
-            'uid) {\n    unsigned char reverse[10];\n    int count = 0;\n    while ((cou'
-            'nt == 0) || (uid != 0U)) {\n        unsigned int quotient = (uid / 10U);\n'
-            '        unsigned char* __btrc_call_operand_1;\n        int __btrc_call_op'
-            'erand_2;\n        unsigned char __btrc_call_result_5;\n        unsigned ch'
-            'ar* __btrc_storage_receiver_3;\n        int __btrc_storage_index_4;\n     '
-            '   (void)(((__btrc_call_operand_1 = reverse), (__btrc_call_operand_2 = ('
-            'count++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_'
-            'call_operand_1), (__btrc_storage_index_4 = __btrc_call_operand_2), (__bt'
-            'rc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned char)(uid - ('
-            'quotient * 10U)))))), __btrc_call_result_5));\n        (void)((uid = quot'
-            'ient));\n    }\n    unsigned char* __btrc_storage_receiver_6;\n    int __bt'
-            'rc_storage_index_7;\n    (void)(((__btrc_storage_receiver_6 = bytes), (__'
-            'btrc_storage_index_7 = 0), (__btrc_storage_receiver_6[__btrc_storage_ind'
-            'ex_7] = ((unsigned char)0))));\n    (void)(__btrc_memcpy((bytes + 1), "AU'
-            'TH EXTERNAL ", ((size_t)14)));\n    int cursor = 15;\n    while (count > 0'
-            ') {\n        (void)((count--));\n        unsigned char* __btrc_call_operan'
-            'd_8;\n        int __btrc_call_operand_9;\n        unsigned char __btrc_cal'
-            'l_result_12;\n        unsigned char* __btrc_storage_receiver_10;\n        '
-            'int __btrc_storage_index_11;\n        (void)(((__btrc_call_operand_8 = by'
-            'tes), (__btrc_call_operand_9 = (cursor++)), (__btrc_call_result_12 = ((_'
-            '_btrc_storage_receiver_10 = __btrc_call_operand_8), (__btrc_storage_inde'
-            'x_11 = __btrc_call_operand_9), (__btrc_storage_receiver_10[__btrc_storag'
-            "e_index_11] = ((unsigned char)'3')))), __btrc_call_result_12));\n        "
-            'unsigned char* __btrc_call_operand_13;\n        int __btrc_call_operand_1'
-            '4;\n        unsigned char __btrc_call_result_17;\n        unsigned char* _'
-            '_btrc_storage_receiver_15;\n        int __btrc_storage_index_16;\n        '
-            '(void)(((__btrc_call_operand_13 = bytes), (__btrc_call_operand_14 = (cur'
-            'sor++)), (__btrc_call_result_17 = ((__btrc_storage_receiver_15 = __btrc_'
-            'call_operand_13), (__btrc_storage_index_16 = __btrc_call_operand_14), (_'
-            "_btrc_storage_receiver_15[__btrc_storage_index_16] = ((unsigned char)('0"
-            "' + reverse[count]))))), __btrc_call_result_17));\n    }\n    unsigned cha"
-            'r* __btrc_call_operand_18;\n    int __btrc_call_operand_19;\n    unsigned '
-            'char __btrc_call_result_22;\n    unsigned char* __btrc_storage_receiver_2'
-            '0;\n    int __btrc_storage_index_21;\n    (void)(((__btrc_call_operand_18 '
-            '= bytes), (__btrc_call_operand_19 = (cursor++)), (__btrc_call_result_22 '
-            '= ((__btrc_storage_receiver_20 = __btrc_call_operand_18), (__btrc_storag'
-            'e_index_21 = __btrc_call_operand_19), (__btrc_storage_receiver_20[__btrc'
-            "_storage_index_21] = ((unsigned char)'\\r')))), __btrc_call_result_22));\n"
-            '    unsigned char* __btrc_call_operand_23;\n    int __btrc_call_operand_2'
-            '4;\n    unsigned char __btrc_call_result_27;\n    unsigned char* __btrc_st'
-            'orage_receiver_25;\n    int __btrc_storage_index_26;\n    (void)(((__btrc_'
-            'call_operand_23 = bytes), (__btrc_call_operand_24 = (cursor++)), (__btrc'
-            '_call_result_27 = ((__btrc_storage_receiver_25 = __btrc_call_operand_23)'
-            ', (__btrc_storage_index_26 = __btrc_call_operand_24), (__btrc_storage_re'
-            "ceiver_25[__btrc_storage_index_26] = ((unsigned char)'\\n')))), __btrc_ca"
-            'll_result_27));\n    return cursor;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_auth(unsigned char* bytes, unsigned int uid) {\n    unsigned char'
+            ' reverse[10];\n    int count = 0;\n    while ((count == 0) || (uid != 0U))'
+            ' {\n        unsigned int quotient = (uid / 10U);\n        unsigned char* _'
+            '_btrc_call_operand_1;\n        int __btrc_call_operand_2;\n        unsigne'
+            'd char __btrc_call_result_5;\n        unsigned char* __btrc_storage_recei'
+            'ver_3;\n        int __btrc_storage_index_4;\n        (void)(((__btrc_call_'
+            'operand_1 = reverse), (__btrc_call_operand_2 = (count++)), (__btrc_call_'
+            'result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1), (__btrc'
+            '_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__'
+            'btrc_storage_index_4] = ((unsigned char)(uid - (quotient * 10U)))))), __'
+            'btrc_call_result_5));\n        (void)((uid = quotient));\n    }\n    unsign'
+            'ed char* __btrc_storage_receiver_6;\n    int __btrc_storage_index_7;\n    '
+            '(void)(((__btrc_storage_receiver_6 = bytes), (__btrc_storage_index_7 = 0'
+            '), (__btrc_storage_receiver_6[__btrc_storage_index_7] = ((unsigned char)'
+            '0))));\n    (void)(__btrc_memcpy((bytes + 1), "AUTH EXTERNAL ", ((size_t)'
+            '14)));\n    int cursor = 15;\n    while (count > 0) {\n        (void)((coun'
+            't--));\n        unsigned char* __btrc_call_operand_8;\n        int __btrc_'
+            'call_operand_9;\n        unsigned char __btrc_call_result_12;\n        uns'
+            'igned char* __btrc_storage_receiver_10;\n        int __btrc_storage_index'
+            '_11;\n        (void)(((__btrc_call_operand_8 = bytes), (__btrc_call_opera'
+            'nd_9 = (cursor++)), (__btrc_call_result_12 = ((__btrc_storage_receiver_1'
+            '0 = __btrc_call_operand_8), (__btrc_storage_index_11 = __btrc_call_opera'
+            'nd_9), (__btrc_storage_receiver_10[__btrc_storage_index_11] = ((unsigned'
+            " char)'3')))), __btrc_call_result_12));\n        unsigned char* __btrc_ca"
+            'll_operand_13;\n        int __btrc_call_operand_14;\n        unsigned char'
+            ' __btrc_call_result_17;\n        unsigned char* __btrc_storage_receiver_1'
+            '5;\n        int __btrc_storage_index_16;\n        (void)(((__btrc_call_ope'
+            'rand_13 = bytes), (__btrc_call_operand_14 = (cursor++)), (__btrc_call_re'
+            'sult_17 = ((__btrc_storage_receiver_15 = __btrc_call_operand_13), (__btr'
+            'c_storage_index_16 = __btrc_call_operand_14), (__btrc_storage_receiver_1'
+            "5[__btrc_storage_index_16] = ((unsigned char)('0' + reverse[count]))))),"
+            ' __btrc_call_result_17));\n    }\n    unsigned char* __btrc_call_operand_1'
+            '8;\n    int __btrc_call_operand_19;\n    unsigned char __btrc_call_result_'
+            '22;\n    unsigned char* __btrc_storage_receiver_20;\n    int __btrc_storag'
+            'e_index_21;\n    (void)(((__btrc_call_operand_18 = bytes), (__btrc_call_o'
+            'perand_19 = (cursor++)), (__btrc_call_result_22 = ((__btrc_storage_recei'
+            'ver_20 = __btrc_call_operand_18), (__btrc_storage_index_21 = __btrc_call'
+            '_operand_19), (__btrc_storage_receiver_20[__btrc_storage_index_21] = ((u'
+            "nsigned char)'\\r')))), __btrc_call_result_22));\n    unsigned char* __btr"
+            'c_call_operand_23;\n    int __btrc_call_operand_24;\n    unsigned char __b'
+            'trc_call_result_27;\n    unsigned char* __btrc_storage_receiver_25;\n    i'
+            'nt __btrc_storage_index_26;\n    (void)(((__btrc_call_operand_23 = bytes)'
+            ', (__btrc_call_operand_24 = (cursor++)), (__btrc_call_result_27 = ((__bt'
+            'rc_storage_receiver_25 = __btrc_call_operand_23), (__btrc_storage_index_'
+            '26 = __btrc_call_operand_24), (__btrc_storage_receiver_25[__btrc_storage'
+            "_index_26] = ((unsigned char)'\\n')))), __btrc_call_result_27));\n    retu"
+            'rn cursor;\n}\n#endif'
         ),
         depends_on=('__btrc_memcpy',),
         required_headers=('stddef.h',),
@@ -22922,50 +23028,51 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='os',
         name='__btrc_os_bus_exchange',
         c_source=(
-            'static inline int __btrc_os_bus_exchange(int fd, unsigned int uid, int a'
-            'ttachment, const char* path) {\n    unsigned char packet[4096];\n    int c'
-            'ount = __btrc_os_bus_auth(packet, uid);\n    bool __btrc_cond_value_1;\n  '
-            '  int __btrc_call_result_2;\n    (void)((__btrc_call_result_2 = __btrc_os'
-            '_bus_write(fd, packet, count, (-1))));\n    __btrc_cond_value_1 = (!(!(__'
-            'btrc_call_result_2 == 0)));\n    if (!__btrc_cond_value_1) {\n        int '
-            '__btrc_call_result_3;\n        (void)((__btrc_call_result_3 = __btrc_os_b'
-            'us_expect(fd, "OK ")));\n        __btrc_cond_value_1 = (!(!(__btrc_call_r'
-            'esult_3 == 0)));\n    }\n    if (__btrc_cond_value_1) {\n        return 0;\n'
-            '    }\n    if (attachment >= 0) {\n        const char* negotiate = ((const'
-            ' char*)"NEGOTIATE_UNIX_FD\\r\\n");\n        int __btrc_call_operand_4;\n    '
-            '    const unsigned char* __btrc_call_operand_5;\n        int __btrc_call_'
-            'operand_6;\n        int __btrc_call_operand_7;\n        int __btrc_call_re'
-            'sult_8;\n        bool __btrc_cond_value_9;\n        (void)((__btrc_call_op'
-            'erand_4 = fd));\n        (void)((__btrc_call_operand_5 = ((const unsigned'
-            ' char*)negotiate)));\n        (void)((__btrc_call_operand_6 = ((int)__btr'
-            'c_strlen(negotiate))));\n        (void)((__btrc_call_operand_7 = (-1)));\n'
-            '        (void)((__btrc_call_result_8 = __btrc_os_bus_write(__btrc_call_o'
-            'perand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_oper'
-            'and_7)));\n        __btrc_cond_value_9 = (!(!(__btrc_call_result_8 == 0))'
-            ');\n        if (!__btrc_cond_value_9) {\n            int __btrc_call_resul'
-            't_10;\n            (void)((__btrc_call_result_10 = __btrc_os_bus_expect(f'
-            'd, "AGREE_UNIX_FD")));\n            __btrc_cond_value_9 = (!(!(__btrc_cal'
-            'l_result_10 == 0)));\n        }\n        if (__btrc_cond_value_9) {\n      '
-            '      return 0;\n        }\n    }\n    const char* begin = ((const char*)"B'
-            'EGIN\\r\\n");\n    int __btrc_call_result_11;\n    (void)((__btrc_call_resul'
-            't_11 = __btrc_os_bus_write(fd, ((const unsigned char*)begin), 7, (-1))))'
-            ';\n    if (__btrc_call_result_11 == 0) {\n        return 0;\n    }\n    int '
-            '__btrc_call_result_12;\n    (void)((__btrc_call_result_12 = __btrc_os_bus'
-            '_message(packet, 1, 0, path)));\n    (void)((count = __btrc_call_result_1'
-            '2));\n    bool __btrc_cond_value_13;\n    int __btrc_call_result_14;\n    ('
-            'void)((__btrc_call_result_14 = __btrc_os_bus_write(fd, packet, count, (-'
-            '1))));\n    __btrc_cond_value_13 = (!(!(__btrc_call_result_14 == 0)));\n  '
-            '  if (!__btrc_cond_value_13) {\n        int __btrc_call_result_15;\n      '
-            '  (void)((__btrc_call_result_15 = __btrc_os_bus_reply(fd, 1U)));\n       '
-            ' __btrc_cond_value_13 = (!(!(__btrc_call_result_15 == 0)));\n    }\n    if'
-            ' (__btrc_cond_value_13) {\n        return 0;\n    }\n    int __btrc_call_re'
-            'sult_16;\n    (void)((__btrc_call_result_16 = __btrc_os_bus_message(packe'
-            't, 0, ((attachment < 0) ? 1 : 0), path)));\n    (void)((count = __btrc_ca'
-            'll_result_16));\n    int __btrc_call_result_17;\n    (void)((__btrc_call_r'
-            'esult_17 = __btrc_os_bus_write(fd, packet, count, attachment)));\n    if '
-            '(__btrc_call_result_17 == 0) {\n        return 0;\n    }\n    int __btrc_ca'
-            'll_result_18;\n    (void)((__btrc_call_result_18 = __btrc_os_bus_reply(fd'
-            ', 2U)));\n    return __btrc_call_result_18;\n}'
+            '#if defined(__linux__) && !defined(__ANDROID__)\nstatic inline int __btrc'
+            '_os_bus_exchange(int fd, unsigned int uid, int attachment, const char* p'
+            'ath) {\n    unsigned char packet[4096];\n    int count = __btrc_os_bus_aut'
+            'h(packet, uid);\n    bool __btrc_cond_value_1;\n    int __btrc_call_result'
+            '_2;\n    (void)((__btrc_call_result_2 = __btrc_os_bus_write(fd, packet, c'
+            'ount, (-1))));\n    __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == 0)'
+            '));\n    if (!__btrc_cond_value_1) {\n        int __btrc_call_result_3;\n  '
+            '      (void)((__btrc_call_result_3 = __btrc_os_bus_expect(fd, "OK ")));\n'
+            '        __btrc_cond_value_1 = (!(!(__btrc_call_result_3 == 0)));\n    }\n '
+            '   if (__btrc_cond_value_1) {\n        return 0;\n    }\n    if (attachment'
+            ' >= 0) {\n        const char* negotiate = ((const char*)"NEGOTIATE_UNIX_F'
+            'D\\r\\n");\n        int __btrc_call_operand_4;\n        const unsigned char*'
+            ' __btrc_call_operand_5;\n        int __btrc_call_operand_6;\n        int _'
+            '_btrc_call_operand_7;\n        int __btrc_call_result_8;\n        bool __b'
+            'trc_cond_value_9;\n        (void)((__btrc_call_operand_4 = fd));\n        '
+            '(void)((__btrc_call_operand_5 = ((const unsigned char*)negotiate)));\n   '
+            '     (void)((__btrc_call_operand_6 = ((int)__btrc_strlen(negotiate))));\n'
+            '        (void)((__btrc_call_operand_7 = (-1)));\n        (void)((__btrc_c'
+            'all_result_8 = __btrc_os_bus_write(__btrc_call_operand_4, __btrc_call_op'
+            'erand_5, __btrc_call_operand_6, __btrc_call_operand_7)));\n        __btrc'
+            '_cond_value_9 = (!(!(__btrc_call_result_8 == 0)));\n        if (!__btrc_c'
+            'ond_value_9) {\n            int __btrc_call_result_10;\n            (void)'
+            '((__btrc_call_result_10 = __btrc_os_bus_expect(fd, "AGREE_UNIX_FD")));\n '
+            '           __btrc_cond_value_9 = (!(!(__btrc_call_result_10 == 0)));\n   '
+            '     }\n        if (__btrc_cond_value_9) {\n            return 0;\n        '
+            '}\n    }\n    const char* begin = ((const char*)"BEGIN\\r\\n");\n    int __bt'
+            'rc_call_result_11;\n    (void)((__btrc_call_result_11 = __btrc_os_bus_wri'
+            'te(fd, ((const unsigned char*)begin), 7, (-1))));\n    if (__btrc_call_re'
+            'sult_11 == 0) {\n        return 0;\n    }\n    int __btrc_call_result_12;\n '
+            '   (void)((__btrc_call_result_12 = __btrc_os_bus_message(packet, 1, 0, p'
+            'ath)));\n    (void)((count = __btrc_call_result_12));\n    bool __btrc_con'
+            'd_value_13;\n    int __btrc_call_result_14;\n    (void)((__btrc_call_resul'
+            't_14 = __btrc_os_bus_write(fd, packet, count, (-1))));\n    __btrc_cond_v'
+            'alue_13 = (!(!(__btrc_call_result_14 == 0)));\n    if (!__btrc_cond_value'
+            '_13) {\n        int __btrc_call_result_15;\n        (void)((__btrc_call_re'
+            'sult_15 = __btrc_os_bus_reply(fd, 1U)));\n        __btrc_cond_value_13 = '
+            '(!(!(__btrc_call_result_15 == 0)));\n    }\n    if (__btrc_cond_value_13) '
+            '{\n        return 0;\n    }\n    int __btrc_call_result_16;\n    (void)((__b'
+            'trc_call_result_16 = __btrc_os_bus_message(packet, 0, ((attachment < 0) '
+            '? 1 : 0), path)));\n    (void)((count = __btrc_call_result_16));\n    int '
+            '__btrc_call_result_17;\n    (void)((__btrc_call_result_17 = __btrc_os_bus'
+            '_write(fd, packet, count, attachment)));\n    if (__btrc_call_result_17 ='
+            '= 0) {\n        return 0;\n    }\n    int __btrc_call_result_18;\n    (void)'
+            '((__btrc_call_result_18 = __btrc_os_bus_reply(fd, 2U)));\n    return __bt'
+            'rc_call_result_18;\n}\n#endif'
         ),
         depends_on=('__btrc_os_bus_auth', '__btrc_os_bus_write', '__btrc_os_bus_expect', '__btrc_strlen', '__btrc_os_bus_message', '__btrc_os_bus_reply'),
         required_headers=('stddef.h',),

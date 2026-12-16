@@ -163,6 +163,31 @@ def test_runtime_assets_are_cohesive_domains_with_no_behavior_outside_markers() 
     }
 
 
+def test_batch_collector_keeps_retirement_without_the_graph_walker() -> None:
+    rows = {row.name: row for row in RUNTIME_HELPER_ROWS}
+    for name in ("cycle_due", "cycle_grow_vertices", "cycle_owner_push", "cycle_defer_exit", "cycle_advance"):
+        row = rows["__btrc_" + name]
+        assert row.batch_c_source == ""
+        assert row.c_source and row.single_threaded_c_source != ""
+    for name in ("cycle_enqueue", "cycle_dequeue", "cycle_defer_root", "cycle_take_roots"):
+        row = rows["__btrc_" + name]
+        assert row.c_source and row.batch_c_source != ""
+
+
+def test_platform_only_runtime_helpers_follow_the_callers_target() -> None:
+    rows = {row.name: row for row in RUNTIME_HELPER_ROWS}
+    for name, guard in (
+        ("os_program_read", "defined(__linux__)"),
+        ("os_linux_name", "defined(__linux__)"),
+        ("os_copy_argument", "defined(__APPLE__)"),
+        ("os_bus_exchange", "defined(__linux__) && !defined(__ANDROID__)"),
+        ("utf8_to_wide_strict", "defined(_WIN32)"),
+    ):
+        row = rows["__btrc_" + name]
+        assert row.c_source.startswith(f"#if {guard}\n")
+        assert row.c_source.endswith("#endif")
+
+
 def test_runtime_helpers_do_not_aggregate_initialize_local_error_buffers() -> None:
     offenders = {row.name for row in RUNTIME_HELPER_ROWS if "char error[" in row.c_source and '= "";' in row.c_source}
 

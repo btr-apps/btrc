@@ -408,11 +408,21 @@ class RuntimeManifest:
             "source_visible",
             "realtime_effect",
             "variant",
+            "platform",
             "error_effect",
             "order",
         }
     )
-    _OPTIONAL_HELPER_KEYS = frozenset({"provided_types", "provided_objects", "realtime_effect", "variant", "error_effect"})
+    _OPTIONAL_HELPER_KEYS = frozenset(
+        {"provided_types", "provided_objects", "realtime_effect", "variant", "platform", "error_effect"}
+    )
+    _PLATFORM_GUARDS = {
+        "apple": "defined(__APPLE__)",
+        "linux": "defined(__linux__)",
+        "linux_desktop": "defined(__linux__) && !defined(__ANDROID__)",
+        "unix": "!defined(_WIN32)",
+        "windows": "defined(_WIN32)",
+    }
     # What a helper can do to the calling thread's pending error
     # (docs/design/error-return-exceptions.md, section 2.2). "raise": it can
     # return with the flag set, so a call to it is followed by a guard.
@@ -619,6 +629,12 @@ class RuntimeManifest:
                     raise RuntimeManifestError(f"{context}.variant requires a batch or standard btrc provider")
                 directive = "ifdef" if variant == "batch" else "ifndef"
                 source_entry = (asset, f"#{directive} BTRC_BATCH_FAST_RUNTIME\n{source_entry[1]}\n#endif")
+            if "platform" in raw_helper:
+                platform = cls._FIELDS.string(raw_helper, "platform", context)
+                guard = cls._PLATFORM_GUARDS.get(platform)
+                if guard is None or raw_helper.get("source_visible"):
+                    raise RuntimeManifestError(f"{context}.platform requires a private helper and a known platform")
+                source_entry = (asset, f"#if {guard}\n{source_entry[1]}\n#endif")
             if asset == "gpu.c":
                 source_entry = (asset, simd.specialize(name, source_entry[1]))
             order = cls._FIELDS.table(raw_helper, "order", context)
