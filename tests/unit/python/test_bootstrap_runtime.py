@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python import Compiler, CompilerOptions
+from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 from tests.harness.toolchains import RUN_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -111,7 +112,7 @@ def _compile(command, source, output, *extra):
                 "cycle_graph_reset", "cycle_vertex", "cycle_discover", "cycle_construction_root",
                 "cycle_connect", "cycle_visit", "cycle_construction_sample", "cycle_sample", "cycle_advance",
                 "cycle_grow_vertices", "cycle_grow_edges", "cycle_witness_live", "cycle_externally_owned",
-                "cycle_snapshot", "cycle_plan", "cycle_publish", "cycle_reclaim", "cycle_construction_plan",
+                "cycle_snapshot", "cycle_plan", "cycle_publish", "cycle_commit", "cycle_reclaim", "cycle_construction_plan",
                 "cycle_defer_exit", "cycle_construction_reclaim",
             },
             (
@@ -142,11 +143,15 @@ def _compile(command, source, output, *extra):
                 "cycle_reset_index", "cycle_release_index", "cycle_reverse_add", "cycle_release_path",
                 "cycle_defer_root", "cycle_take_roots", "cycle_enqueue", "cycle_dequeue",
                 "cycle_transfer", "cycle_pending", "cycle_retirement_sample",
+                "arc_cycle_step", "cycle_drain", "cycle_drain_batch",
                 "cycle_incoming_count", "arc_incoming_teardown_pending", "cycle_reverse_search",
                 "cycle_repair_witnesses", "cycle_seen", "cycle_walk_next",
             },
             (
                 "btrcBoundedSize", "runtime_fatal", "safe_calloc", "safe_realloc", "arc_validate",
+                "arc_clock", "cycle_expired", "cycle_candidates", "cycle_flush_request", "arc_auto_cycles_due",
+                "cycle_additions", "cycle_collections", "cycle_topology_open", "cycle_frame_open", "cycle_defer_frame",
+                "collect_cycles_once", "cycle_backoff", "cycle_continue", "cycle_resume", "cycle_destroy",
                 "cycle_witness", "cycle_witness_state", "cycle_incoming", "cycle_repoint", "cycle_tearing_down",
             ),
         ),
@@ -183,6 +188,21 @@ def test_actual_bootstrap_provider_has_identical_c_and_preserves_abi(
         assert "btrc_rt.h" not in reference.c_source
         assert "__btrc_source_memcmp" not in reference.c_source
         assert not (tmp_path / "btrc_rt.h").exists()
+
+
+def test_arc_drain_keeps_the_snapshot_collector_optional():
+    catalog = RuntimeHelperCatalog()
+    retirement = {row.name for row in catalog.definitions_for({"__btrc_arc_drain"})}
+    collector = {"__btrc_arc_cycle_step", "__btrc_collect_cycles_once", "__btrc_cycle_commit"}
+    assert {"__btrc_cycle_drain", "__btrc_cycle_destroy"} <= retirement
+    assert collector.isdisjoint(retirement)
+    assert collector <= {row.name for row in catalog.definitions_for({"__btrc_suspect"})}
+    variants = {row.name: row for row in catalog.definitions_in_category("cycles")}
+    assert variants["__btrc_cycle_drain_batch"].batch_c_source
+    assert not variants["__btrc_cycle_drain_batch"].single_threaded_c_source
+    for name in ("__btrc_cycle_drain", "__btrc_arc_cycle_step", "__btrc_cycle_commit"):
+        assert variants[name].single_threaded_c_source
+        assert not variants[name].batch_c_source
 
 
 @pytest.mark.parametrize("provider", ["OsPolicy", "ProcessPolicy"])

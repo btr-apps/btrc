@@ -183,9 +183,7 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_check_header(void* object, 
 #define __btrc_arc_validate_unlocked(object) __btrc_arc_check_header((object), 0)
 /* btrc-runtime-helper:end __btrc_arc_validate_unlocked */
 /* btrc-runtime-helper:begin __btrc_suspect_state */
-#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-#define __btrc_arc_auto_cycles_due() (0)
-#else
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
 /* ARC cycle detection: suspect buffer */
 static __BTRC_ARC_BIAS_UNUSED void** __btrc_suspects = NULL;
 static __BTRC_ARC_BIAS_UNUSED BtrcCycleIndex __btrc_suspect_index;
@@ -199,14 +197,38 @@ static __BTRC_ARC_BIAS_UNUSED __btrc_destroy_fn* __btrc_destroy_table = NULL;
 static __BTRC_ARC_BIAS_UNUSED BtrcCycleOwners __btrc_suspect_owners;
 static __BTRC_ARC_BIAS_UNUSED BtrcCycleOwner __btrc_unbound_suspects;
 #endif
-static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_auto_cycles_due(void) {
-    int n = __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_relaxed);
-    if (n <= 0) return 0;
-    unsigned long long a = __BTRC_AL(&__btrc_s_adds, memory_order_acquire), l = __BTRC_AL(&__btrc_s_last, memory_order_acquire);
-    return __btrc_cycle_due(n, a, l);
-}
 #endif
 /* btrc-runtime-helper:end __btrc_suspect_state */
+/* btrc-runtime-helper:begin __btrc_cycle_additions */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_cycle_additions() __BTRC_AL(&__btrc_s_adds, memory_order_acquire)
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_additions */
+/* btrc-runtime-helper:begin __btrc_cycle_collections */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_cycle_collections() __BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire)
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_collections */
+/* btrc-runtime-helper:begin __btrc_cycle_candidates */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+static inline int __btrc_cycle_candidates(int acquire) {
+    return acquire ? __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire)
+                   : __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_relaxed);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_candidates */
+/* btrc-runtime-helper:begin __btrc_arc_auto_cycles_due */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_arc_auto_cycles_due() (0)
+#else
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_auto_cycles_due(void) {
+    int n = __btrc_cycle_candidates(0);
+    if (n <= 0) return 0;
+    unsigned long long added = __btrc_cycle_additions();
+    return __btrc_cycle_due(n, added, __BTRC_AL(&__btrc_s_last, memory_order_acquire));
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_auto_cycles_due */
 /* btrc-runtime-helper:begin __btrc_suspect_capacity */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
 static __BTRC_ARC_BIAS_UNUSED int __btrc_suspect_cap = 0;
@@ -332,8 +354,7 @@ _Static_assert(sizeof(__btrc_arc_header) == 64, "btrc ARC header must remain 64 
 #define __BTRC_ARC_OBJ_LOCK_BIT ((unsigned short)0x8000u)
 #define __BTRC_ARC_PIN_MASK ((unsigned short)0x7FFFu)
 
-typedef int (*__btrc_arc_cycle_step_fn)(
-    int, int, int, int*, long long*, unsigned long long*, unsigned long long*);
+typedef int (*__btrc_arc_cycle_step_fn)(BtrcCycleDrain*);
 
 #ifdef BTRC_SINGLE_THREADED
 typedef struct __btrc_arc_shared_locks {
@@ -3752,7 +3773,7 @@ static inline void __btrc_cycle_observe(void* object, BtrcCycleCounts* counts, i
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
 /* The test clock advances by work units. Strict C11 hosts without a
  * monotonic clock use UTC. If neither clock is available, do one quantum. */
-static __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_now_ns(void) {
+static __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_clock(void) {
 #if defined(BTRC_ARC_CLOCK_NS)
     return BTRC_ARC_CLOCK_NS();
 #elif defined(CLOCK_MONOTONIC) || defined(TIME_UTC)
@@ -3773,7 +3794,7 @@ static __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_now_ns(void) {
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
 static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_expired(long long start, long long budget_ns) {
     if (!budget_ns) return 0;
-    return __btrc_cycle_budget_expired(start, __btrc_arc_now_ns(), budget_ns);
+    return __btrc_cycle_budget_expired(start, __btrc_arc_clock(), budget_ns);
 }
 #endif
 /* btrc-runtime-helper:end __btrc_cycle_expired */
@@ -4096,6 +4117,41 @@ static inline void __btrc_cycle_detach_slot(void* opaque, int index, void* owner
 }
 #endif
 /* btrc-runtime-helper:end __btrc_cycle_detach_slot */
+/* btrc-runtime-helper:begin __btrc_cycle_topology_open */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_cycle_topology_open() __btrc_arc_any_topology_active()
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_topology_open */
+/* btrc-runtime-helper:begin __btrc_cycle_flush_request */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+static inline int __btrc_cycle_flush_request(int pending) {
+    int flush = __BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) != 0;
+    if (!pending && flush && !__btrc_cycle_topology_open()
+            && __BTRC_AL(&__btrc_arc_topology_active, memory_order_relaxed) == 0)
+        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
+    return flush;
+}
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_flush_request */
+/* btrc-runtime-helper:begin __btrc_cycle_frame_open */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_cycle_frame_open() (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) > 0)
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_frame_open */
+/* btrc-runtime-helper:begin __btrc_cycle_defer_frame */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+static inline void __btrc_cycle_defer_frame(int clear_flush) {
+    if (clear_flush)
+        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
+    __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_defer_frame */
+/* btrc-runtime-helper:begin __btrc_cycle_backoff */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_cycle_backoff(spins) __btrc_arc_lock_backoff(spins)
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_backoff */
 /* btrc-runtime-helper:begin __btrc_collect_cycles_once */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
 #define __btrc_collect_cycles_once() \
@@ -4152,7 +4208,7 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_begin(__btrc_cycle_context* contex
         __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_release);
     }
     if (selected != 0)
-        __BTRC_AS(&__btrc_s_last, __BTRC_AL(&__btrc_s_adds, memory_order_acquire), memory_order_release);
+        __BTRC_AS(&__btrc_s_last, __btrc_cycle_additions(), memory_order_release);
 #ifdef BTRC_SINGLE_THREADED
     __btrc_cycle_collections_atomic++;
 #else
@@ -4171,8 +4227,10 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_detach_current(
     if (target < 0 || context->graph.vertices[target].live) return;
     __btrc_cycle_detach(context->graph.vertices[context->graph.source].object, object, slot, access);
 }
+/* One snapshot attempt. Negative means contention with another snapshot.
+ * The provider controls the deadline and retries outside the raw lock. */
 static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long long budget_ns) {
-    for (unsigned int spins = 0u;;) {
+    {
         __btrc_arc_lock_raw();
         if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
             __btrc_arc_unlock_raw();
@@ -4185,11 +4243,9 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
                 || __BTRC_AL(
                     &__btrc_arc_snapshotting, memory_order_acquire)) {
             __btrc_arc_unlock_raw();
-            if (__btrc_cycle_expired(start, budget_ns)) return 2;
-            __btrc_arc_lock_backoff(&spins);
-            continue;
+            return -1;
         }
-        int can_collect = __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) != 0;
+        int can_collect = __btrc_cycle_candidates(1) != 0;
 #ifdef __BTRC_ARC_BIASED
         if (can_collect) {
             __btrc_arc_suspect_lock();
@@ -4237,7 +4293,6 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
         __BTRC_AS(
             &__btrc_arc_topology_flush_pending, 0, memory_order_release);
         __btrc_arc_unlock_raw();
-        break;
     }
     __btrc_arc_drain_all_mutators();
 
@@ -4254,13 +4309,10 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
     if (__btrc_suspect_index.count) {
         if (!resume) __btrc_cycle_begin(context, budget_ns != 0);
         context->visitor = __btrc_cycle_snapshot_edge;
-        int dead = __btrc_cycle_plan(&context->graph, &context->cursor, context, start, budget_ns);
+        int dead = __btrc_cycle_commit(&context->graph, &context->cursor, context, start, budget_ns);
         finished = dead != -1;
         reclaim = dead > 0;
-        if (dead >= 0) {
-            if (context->cursor.unreachable) __btrc_arc_bump_epoch();
-            __btrc_cycle_publish(&context->graph);
-        } else if (!finished) {
+        if (!finished) {
             __btrc_cycle_reset_index(&context->locations);
             __BTRC_AS(&__btrc_cycle_dirty, 0, memory_order_release);
             __btrc_arc_shared.candidate_changed = __btrc_cycle_candidate_changed;
@@ -4282,51 +4334,71 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
     __btrc_arc_unlock_raw();
     return finished;
 }
-static __BTRC_ARC_BIAS_COLD int __btrc_arc_cycle_step(
-        int force_cycles, int budget_us, int cascade, int* started,
-        long long* start, unsigned long long* sa, unsigned long long* sc) {
-    __btrc_tls_record* tls = &__btrc_tls;
-    long long budget_ns = budget_us > 0 ? budget_us * 1000LL : 0;
-    if (budget_ns && !*started && *start == 0) *start = __btrc_arc_now_ns();
-    int pending = __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_relaxed) > 0;
-    int flush_req = __BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) != 0;
-    if (!pending && flush_req
-            && !__btrc_arc_any_topology_active()
-            && __BTRC_AL(&__btrc_arc_topology_active, memory_order_relaxed) == 0)
-        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
-    int exposed = (tls->arc_draining == 2), due = 0;
-    tls->arc_draining = 1;
-    if (pending && !force_cycles && !flush_req && cascade) {
-        if (__btrc_arc_auto_cycles_due() || exposed) due = 1;
-        else if (__BTRC_AL(&__btrc_s_adds, memory_order_acquire) > *sa) {
-            /* Let collect_cycles_once request the flush. It rechecks whether
-             * the last scope ended while the request was being published. */
-            if (__BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire) > *sc
-                    || __btrc_arc_any_topology_active()) due = 1;
-        }
-    }
-    if (!(pending && (force_cycles || flush_req || due))) return 0;
-    if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) > 0
-            || (*started && __btrc_cycle_expired(*start, budget_ns))) {
-        if (flush_req)
-            __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
-        __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
-        return 0;
-    }
-    if (__btrc_collect_cycles_once(*start, budget_ns) == 1) {
-        *sa = __BTRC_AL(&__btrc_s_adds, memory_order_acquire);
-        *sc = __BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire);
-        *started = 1;
-        return 1;
-    }
-    if (__BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) > 0)
-        __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
-    return 0;
-}
 #undef __BTRC_CYCLE_COLD
 #endif
 
 /* btrc-runtime-helper:end __btrc_collect_cycles_once */
+/* btrc-runtime-helper:begin __btrc_cycle_continue */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+/* The callback is installed lazily. An acyclic program has no direct
+ * call to the snapshot gate and does not link the graph collector. */
+static inline int __btrc_cycle_continue(BtrcCycleDrain* run) {
+    __btrc_arc_cycle_step_fn step = __BTRC_AL(&__btrc_arc_shared.cycle_step, memory_order_acquire);
+    if (step) return step(run);
+    (void)__btrc_cycle_flush_request(0);
+    return 0;
+}
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_continue */
+/* btrc-runtime-helper:begin __btrc_cycle_resume */
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+#define __btrc_cycle_resume() ((void)(__btrc_tls.arc_retire_cleanup = NULL))
+#endif
+/* btrc-runtime-helper:end __btrc_cycle_resume */
+/* btrc-runtime-helper:begin __btrc_cycle_destroy */
+/* Claim the terminal object before invoking user code. A hook may queue
+ * more objects, so unlink from the owner's FIFO before dispatching it. */
+static inline int __btrc_cycle_destroy(void* object, int* cascade) {
+    __btrc_tls_record* tls = &__btrc_tls;
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
+#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
+    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_QUEUED) {
+        fprintf(stderr, "btrc: invalid deferred ARC state\n");
+        exit(1);
+    }
+#endif
+    __btrc_cycle_dequeue(&tls->arc_deferred, header->deferred_next);
+    header->deferred_next = NULL;
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+    (void)cascade;
+    header->state = __BTRC_ARC_DESTROYING;
+    const __btrc_arc_type* type = header->type;
+    if (!type->hook) {
+        type->destroy(object);
+        return 0;
+    }
+    int suppress_hook = header->suppress_hook;
+    header->suppress_hook = 0;
+#else
+    int suppress_hook = header->suppress_hook;
+    header->suppress_hook = 0;
+    __BTRC_AS(&header->state, __BTRC_ARC_DESTROYING, memory_order_release);
+    const __btrc_arc_type* type = header->type;
+#ifndef BTRC_SINGLE_THREADED
+    for (unsigned int spins = 0u; __BTRC_AL(&header->pin_lock, memory_order_acquire) != 0u;)
+        __btrc_arc_lock_backoff(&spins);
+#endif
+    if (type->visit || type->hook) *cascade = 1;
+#endif
+    int ran_hook = type->hook && !suppress_hook;
+    if (ran_hook)
+        (void)type->guard(type->hook, object, NULL, 0);
+    type->destroy(object);
+    if (tls->error_pending)
+        __btrc_arc_raise_unlocked(type, tls->error_msg);
+    return ran_hook;
+}
+/* btrc-runtime-helper:end __btrc_cycle_destroy */
 /* btrc-runtime-helper:begin __btrc_arc_drain */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
 static __BTRC_ARC_BIAS_COLD void __btrc_arc_drain_deferred(int force_cycles) {
@@ -4339,25 +4411,7 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_drain_deferred(int force_cycles) {
     static char parked_error[sizeof tls->error_msg];
     int has_parked = __btrc_error_take(&tls->error_pending,
         tls->error_msg, parked_error, sizeof parked_error);
-    void* object;
-    while ((object = tls->arc_deferred.head) != NULL) {
-        __btrc_arc_header* header = __btrc_arc_header_of(object);
-        __btrc_cycle_dequeue(&tls->arc_deferred, header->deferred_next);
-        header->deferred_next = NULL;
-        header->state = __BTRC_ARC_DESTROYING;
-        const __btrc_arc_type* type = header->type;
-        if (type->hook) {
-            int suppress_hook = header->suppress_hook;
-            header->suppress_hook = 0;
-            if (!suppress_hook)
-                (void)type->guard(type->hook, object, NULL, 0);
-            type->destroy(object);
-            if (tls->error_pending)
-                __btrc_arc_raise_unlocked(type, tls->error_msg);
-        } else {
-            type->destroy(object);
-        }
-    }
+    __btrc_cycle_drain_batch(&tls->arc_deferred);
     tls->arc_draining = 0;
     if (has_parked) __btrc_error_keep(&tls->error_pending,
         tls->error_msg, sizeof tls->error_msg, parked_error);
@@ -4401,67 +4455,17 @@ static __BTRC_ARC_BIAS_COLD void __btrc_arc_drain_internal(int force_cycles, int
 #endif
 
     tls->arc_draining = 1;
-    long long start = 0;
-    int started = 0;
-    int completed = 0;
-    int cascade = 0;
-    unsigned long long sa = __BTRC_AL(&__btrc_s_adds, memory_order_acquire), sc = __BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire);
+    BtrcCycleDrain run = {0};
+    run.draining = &tls->arc_draining;
+    run.force = force_cycles;
+    run.additions = __btrc_cycle_additions();
+    run.collections = __btrc_cycle_collections();
     /* Park any propagating error across the drain. */
     char parked_error[sizeof tls->error_msg];
     int has_parked = __btrc_error_take(&tls->error_pending,
         tls->error_msg, parked_error, sizeof parked_error);
-    for (;;) {
-        if (resume_retirement && !tls->arc_deferred.head) {
-            __btrc_cycle_transfer(&tls->arc_retired, &tls->arc_deferred);
-            tls->arc_retire_cleanup = NULL;
-            resume_retirement = 0;
-            started = 1;
-            if (budget_us > 0) start = __btrc_arc_now_ns();
-        }
-        void* object = tls->arc_deferred.head;
-        if (object) {
-            __btrc_arc_header* header = __btrc_arc_header_of(object);
-            if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_QUEUED) {
-                fprintf(stderr, "btrc: invalid deferred ARC state\n");
-                exit(1);
-            }
-            __btrc_cycle_dequeue(&tls->arc_deferred, header->deferred_next);
-            header->deferred_next = NULL;
-            int suppress_hook = header->suppress_hook;
-            header->suppress_hook = 0;
-            __BTRC_AS(&header->state, __BTRC_ARC_DESTROYING, memory_order_release);
-            const __btrc_arc_type* type = header->type;
-#ifndef BTRC_SINGLE_THREADED
-            for (unsigned int spins = 0u; __BTRC_AL(&header->pin_lock, memory_order_acquire) != 0u;)
-                __btrc_arc_lock_backoff(&spins);
-#endif
-
-            int ran_hook = type->hook && !suppress_hook;
-            if (type->visit || type->hook) cascade = 1;
-            if (ran_hook)
-                (void)type->guard(type->hook, object, NULL, 0);
-            type->destroy(object);
-            if (tls->error_pending)
-                __btrc_arc_raise_unlocked(type, tls->error_msg);
-            if (started && budget_us > 0 && tls->arc_deferred.head
-                    && __btrc_cycle_retirement_sample(&completed, ran_hook)
-                    && __btrc_cycle_expired(start, budget_us * 1000LL)) {
-                __btrc_cycle_transfer(&tls->arc_deferred, &tls->arc_retired);
-                tls->arc_retire_cleanup = __btrc_arc_drain_internal;
-                break;
-            }
-            continue;
-        }
-        __btrc_arc_cycle_step_fn step = __BTRC_AL(&__btrc_arc_shared.cycle_step, memory_order_acquire);
-        if (!step) {
-            if (__BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) != 0
-                    && !__btrc_arc_any_topology_active()
-                    && __BTRC_AL(&__btrc_arc_topology_active, memory_order_relaxed) == 0)
-                __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
-            break;
-        }
-        if (!step(force_cycles, budget_us, cascade, &started, &start, &sa, &sc)) break;
-    }
+    if (__btrc_cycle_drain(&run, &tls->arc_deferred, &tls->arc_retired, resume_retirement, budget_us))
+        tls->arc_retire_cleanup = __btrc_arc_drain_internal;
     tls->arc_draining = 0;
 #ifndef BTRC_SINGLE_THREADED
     if (__BTRC_AFS(

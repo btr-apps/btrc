@@ -396,6 +396,8 @@ void forget_suspect(void* object);
 @noThrow
 void cycle_publish_witness(void* object, int live);
 @noThrow
+void cycle_invalidate_epoch();
+@noThrow
 void cycle_detach_slot(void* context, int index, void* owner, void* target);
 @noThrow
 void cycle_queue_dead(void* object);
@@ -494,6 +496,20 @@ void cycle_publish(struct BtrcCycleGraph* graph) {
 	}
 }
 
+// Only a finished proof may forget seeds or change witnesses. Advance
+// the witness epoch even when peeling left no cycle to detach. Actual
+// slot updates still require the caller to take the raw lock.
+@noThrow
+int cycle_commit(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
+		void* context, long long start, long long budget) {
+	int dead = cycle_plan(graph, cursor, context, start, budget);
+	if (dead >= 0) {
+		if (cursor->unreachable != 0) { cycle_invalidate_epoch(); }
+		cycle_publish(graph);
+	}
+	return dead;
+}
+
 // Slot addresses may have moved while the collector was suspended. In
 // that case the host supplies the current-slot visitor. Never dereference
 // a slot cached before suspension, including a partially built detach list.
@@ -555,8 +571,6 @@ struct BtrcCycleExits {
 
 @noThrow
 int cycle_invalidate_witness(void* object);
-@noThrow
-void cycle_invalidate_epoch();
 @noThrow
 void* cycle_construction_drop(void* context, int slot, void* owner, void* object, int suppress);
 @noThrow

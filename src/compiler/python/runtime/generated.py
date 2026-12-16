@@ -3317,19 +3317,22 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             'typedef struct BtrcCycleIndex BtrcCycleIndex;\ntypedef struct BtrcCycleBa'
             'tch BtrcCycleBatch;\ntypedef struct BtrcCycleQueue BtrcCycleQueue;\ntypede'
-            'f struct BtrcCyclePath BtrcCyclePath;\ntypedef struct BtrcCycleIncoming B'
-            'trcCycleIncoming;\n\nstruct BtrcCycleIndex {\n    uintptr_t* keys;\n    int*'
-            ' values;\n    unsigned int* marks;\n    int capacity;\n    int count;\n    u'
-            'nsigned int epoch;\n};\n\nstruct BtrcCycleBatch {\n    void** roots;\n    int'
-            ' count;\n    int capacity;\n    BtrcCycleIndex members;\n};\n\nstruct BtrcCyc'
-            'leQueue {\n    void* head;\n    void* tail;\n    unsigned long long count;\n'
-            '};\n\nstruct BtrcCyclePath {\n    void** queue;\n    int* parent;\n    int ca'
-            'pacity;\n};\n\nstruct BtrcCycleIncoming {\n    void* owner;\n    BtrcCycleInc'
-            'oming* next;\n};'
+            'f struct BtrcCycleDrain BtrcCycleDrain;\ntypedef struct BtrcCyclePath Btr'
+            'cCyclePath;\ntypedef struct BtrcCycleIncoming BtrcCycleIncoming;\n\nstruct '
+            'BtrcCycleIndex {\n    uintptr_t* keys;\n    int* values;\n    unsigned int*'
+            ' marks;\n    int capacity;\n    int count;\n    unsigned int epoch;\n};\n\nstr'
+            'uct BtrcCycleBatch {\n    void** roots;\n    int count;\n    int capacity;\n'
+            '    BtrcCycleIndex members;\n};\n\nstruct BtrcCycleQueue {\n    void* head;\n'
+            '    void* tail;\n    unsigned long long count;\n};\n\nstruct BtrcCycleDrain '
+            '{\n    int* draining;\n    int force;\n    int cascade;\n    int started;\n  '
+            '  long long start;\n    long long budget;\n    unsigned long long addition'
+            's;\n    unsigned long long collections;\n};\n\nstruct BtrcCyclePath {\n    vo'
+            'id** queue;\n    int* parent;\n    int capacity;\n};\n\nstruct BtrcCycleIncom'
+            'ing {\n    void* owner;\n    BtrcCycleIncoming* next;\n};'
         ),
         depends_on=(),
         required_headers=('stdint.h',),
-        provided_types=('BtrcCycleIndex', 'BtrcCycleBatch', 'BtrcCycleQueue', 'BtrcCyclePath', 'BtrcCycleIncoming'),
+        provided_types=('BtrcCycleIndex', 'BtrcCycleBatch', 'BtrcCycleQueue', 'BtrcCycleDrain', 'BtrcCyclePath', 'BtrcCycleIncoming'),
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
@@ -3769,261 +3772,260 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'ust remain 64 bytes");\n#endif\n#define __BTRC_ARC_STRIPE_COUNT 64\n#define'
             ' __BTRC_ARC_SLOT_LOCK_STRIPES 512\n#define __BTRC_ARC_OBJ_LOCK_BIT ((unsi'
             'gned short)0x8000u)\n#define __BTRC_ARC_PIN_MASK ((unsigned short)0x7FFFu'
-            ')\n\ntypedef int (*__btrc_arc_cycle_step_fn)(\n    int, int, int, int*, lon'
-            'g long*, unsigned long long*, unsigned long long*);\n\ntypedef struct __bt'
-            'rc_arc_stripe {\n    _Alignas(128) _Atomic int active;\n    _Atomic int to'
-            'po_entering;\n    _Atomic int topology;\n    _Atomic int drains;\n} __btrc_'
-            'arc_stripe;\n\ntypedef struct __btrc_arc_pad_lock {\n    _Alignas(128) _Ato'
-            'mic int word;\n} __btrc_arc_pad_lock;\n\n#ifdef __BTRC_ARC_BIASED\n#define _'
-            '_BTRC_ARC_BIAS_BLOCKS 2048u\n#define __BTRC_ARC_BIAS_BLOCK_SIZE 256u\n#def'
-            'ine __BTRC_ARC_BIAS_MAX_TIDS (__BTRC_ARC_BIAS_BLOCKS * __BTRC_ARC_BIAS_B'
-            'LOCK_SIZE)\n#define __BTRC_ARC_BIAS_INLINE_SLOTS 64u\n\ntypedef struct __bt'
-            'rc_arc_bias_node {\n    void* obj;\n    void (*drop)(void*);\n    struct __'
-            'btrc_arc_bias_node* next;\n} __btrc_arc_bias_node;\n\ntypedef struct __btrc'
-            '_arc_bias_ctx {\n    /* Pad rather than over-aligning with _Alignas(128) '
-            'so heap overflow slots\n     * allocated with calloc stay UBSan-clean whi'
-            'le still isolating merge_head\n     * on its own 64/128B cache line. */\n '
-            '   char pad_before[64];\n    _Atomic(__btrc_arc_bias_node*) merge_head;\n '
-            '   _Atomic int exited;\n    unsigned int tid;\n    char pad_after[64];\n   '
-            ' BtrcCycleOwner suspects;\n} __btrc_arc_bias_ctx;\n\ntypedef _Atomic(__btrc'
-            '_arc_bias_ctx*) __btrc_arc_bias_ctx_slot;\n#endif\n\ntypedef struct __btrc_'
-            'arc_shared_locks {\n    __btrc_arc_stripe stripes[__BTRC_ARC_STRIPE_COUNT'
-            '];\n    __btrc_arc_pad_lock slot_locks[__BTRC_ARC_SLOT_LOCK_STRIPES];\n   '
-            ' _Alignas(128) _Atomic int suspect_lock;\n    _Atomic unsigned int next_s'
-            'tripe;\n    _Atomic unsigned long long live_epoch;\n    /* Installed under'
-            ' the snapshot gate only while a scan is suspended. */\n    void (*candida'
-            'te_changed)(void*);\n    __BTRC_ARC_AT(__btrc_arc_cycle_step_fn) cycle_st'
-            'ep;\n#ifdef __BTRC_ARC_BIASED\n    _Atomic(__btrc_arc_bias_ctx_slot*) bias'
-            '_tid_blocks[__BTRC_ARC_BIAS_BLOCKS];\n    __btrc_arc_bias_ctx_slot bias_b'
-            'lock0[__BTRC_ARC_BIAS_BLOCK_SIZE];\n    __btrc_arc_bias_ctx bias_inline_c'
-            'txs[__BTRC_ARC_BIAS_INLINE_SLOTS];\n    _Atomic unsigned int bias_next_ti'
-            'd;\n#if defined(PTHREAD_ONCE_INIT)\n    _Atomic int bias_key_state;\n    pt'
-            'hread_key_t bias_exit_key;\n#endif\n#endif\n} __btrc_arc_shared_locks;\n\nsta'
-            'tic __BTRC_ARC_BIAS_UNUSED _Atomic int __btrc_arc_lock_word = 0;\nstatic '
-            '__BTRC_ARC_BIAS_UNUSED __btrc_arc_shared_locks __btrc_arc_shared;\n\n#if !'
-            'defined(BTRC_FREESTANDING)\n#if defined(_WIN32)\n#if !defined(_WINBASE_) &'
-            '& !defined(_SYNCHAPI_H_) && !defined(_PROCESSTHREADSAPI_H_)\nextern int S'
-            'witchToThread(void);\nextern void Sleep(unsigned long dwMilliseconds);\n#e'
-            'ndif\n#else\nextern int sched_yield(void);\n#endif\n#endif\nstatic inline __B'
-            'TRC_ARC_BIAS_UNUSED void __btrc_arc_lock_relax(void) {\n#if defined(__aar'
-            'ch64__) || defined(__arm__)\n    __asm__ __volatile__("yield" ::: "memory'
-            '");\n#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC_'
-            '_) || defined(__clang__))\n    __asm__ __volatile__("pause" ::: "memory")'
-            ';\n#endif\n}\nstatic __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_backoff(un'
-            'signed int* spins) {\n    unsigned int s = *spins;\n    if (s < 32u) { for'
-            ' (unsigned int i = 0u, r = 1u << (s < 3u ? s : 3u); i < r; i++) __btrc_a'
-            'rc_lock_relax(); *spins = s + 1u; return; }\n#if defined(BTRC_FREESTANDIN'
-            'G)\n    __btrc_arc_lock_relax();\n#elif defined(_WIN32)\n    if (s < 64u) {'
-            ' (void)SwitchToThread(); *spins = s + 1u; } else Sleep(1u);\n#else\n    if'
-            ' (s < 64u) { (void)sched_yield(); *spins = s + 1u; }\n#if defined(CLOCK_R'
-            'EALTIME)\n    else { long ns = 50000L << (s - 64u < 4u ? s - 64u : 4u); s'
-            'truct timespec req = { .tv_sec = 0, .tv_nsec = ns > 1000000L ? 1000000L '
-            ': ns }; (void)nanosleep(&req, NULL); if (s < 68u) *spins = s + 1u; }\n#el'
-            'se\n    else (void)sched_yield();\n#endif\n#endif\n}\nstatic inline __BTRC_AR'
-            'C_BIAS_UNUSED void __btrc_arc_spin_lock(_Atomic int* word) {\n    for (un'
-            'signed int spins = 0u;;) {\n        if (!__BTRC_AX(word, 1, memory_order_'
-            'acquire))\n            return;\n        while (__BTRC_AL(word, memory_orde'
-            'r_relaxed))\n            __btrc_arc_lock_backoff(&spins);\n    }\n}\n\nstatic'
-            ' inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_spin_unlock(_Atomic int* '
-            'word) {\n    __BTRC_AS(word, 0, memory_order_release);\n}\n\nstatic inline _'
-            '_BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_raw(void) {\n    __btrc_arc_sp'
-            'in_lock(&__btrc_arc_lock_word);\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED '
-            'void __btrc_arc_unlock_raw(void) {\n    __btrc_arc_spin_unlock(&__btrc_ar'
-            'c_lock_word);\n}\n\n/* A thread takes its stripe with a sequentially consis'
-            'tent increment before\n * it first enters a gate, so a snapshot that has '
-            'published its flag and then\n * reads the count sees every stripe a threa'
-            'd can still enter unwarned:\n * stripes past the count are unused and sta'
-            'y zero. */\nstatic inline __BTRC_ARC_BIAS_UNUSED size_t __btrc_arc_my_str'
-            'ipe(void) {\n    int stripe = __btrc_tls.arc_stripe;\n    if (stripe > 0) '
-            'return (size_t)(stripe - 1);\n    size_t assigned = (size_t)__BTRC_AFA(\n '
-            '       &__btrc_arc_shared.next_stripe, 1u, memory_order_seq_cst)\n       '
-            ' & (__BTRC_ARC_STRIPE_COUNT - 1);\n    __btrc_tls.arc_stripe = (int)(assi'
-            'gned + 1);\n    return assigned;\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED '
-            'size_t __btrc_arc_stripes_in_use(void) {\n    unsigned int taken = __BTRC'
-            '_AL(\n        &__btrc_arc_shared.next_stripe, memory_order_seq_cst);\n    '
-            'return taken < __BTRC_ARC_STRIPE_COUNT ? (size_t)taken : __BTRC_ARC_STRI'
-            'PE_COUNT;\n}\n\n#define __btrc_arc_cur_epoch() \\\n    (__BTRC_AL(&__btrc_arc'
-            '_shared.live_epoch, memory_order_seq_cst) + 1ULL)\n#define __btrc_arc_bum'
-            'p_epoch() \\\n    ((void)__BTRC_AFA(&__btrc_arc_shared.live_epoch, 1ULL, m'
-            'emory_order_seq_cst))\n#define __btrc_arc_stripe_for(tls_ptr) \\\n    ((tls'
-            '_ptr)->arc_stripe > 0 ? (size_t)((tls_ptr)->arc_stripe - 1) : __btrc_arc'
-            '_my_stripe())\n/* Point a witness at another current owner. A liveness pr'
-            'oof cached through\n * the old witness edge (bit 1 of witness_root) is in'
-            'validated only when that\n * edge goes, which a moved witness no longer r'
-            "eports, so the epoch moves\n * first. The caller holds the object's edge "
-            'lock. */\n#define __btrc_arc_witness_repoint(header, owner) do { \\\n    __'
-            'btrc_arc_header* __btrc_wh = (header); \\\n    if (__BTRC_AL(&__btrc_wh->w'
-            'itness_root, memory_order_acquire) & 2u) { \\\n        __BTRC_AFN(&__btrc_'
-            'wh->witness_root, (unsigned char)~2u, memory_order_relaxed); \\\n        _'
-            '_btrc_arc_bump_epoch(); \\\n    } \\\n    __BTRC_AS(&__btrc_wh->live_witness'
-            ', (owner), memory_order_release); \\\n} while (0)\n\nstatic inline __BTRC_AR'
-            'C_BIAS_UNUSED void __btrc_arc_drain_all_mutators(void) {\n    size_t used'
-            ' = __btrc_arc_stripes_in_use();\n    for (size_t i = 0; i < used; i++)\n  '
-            '      for (unsigned int spins = 0u; __BTRC_AL(\n                &__btrc_a'
-            'rc_shared.stripes[i].active, memory_order_seq_cst) != 0;)\n            __'
-            'btrc_arc_lock_backoff(&spins);\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED i'
-            'nt __btrc_arc_any_topology_active(void) {\n    size_t used = __btrc_arc_s'
-            'tripes_in_use();\n    for (size_t i = 0; i < used; i++) {\n        for (un'
-            'signed int spins = 0u; __BTRC_AL(\n                &__btrc_arc_shared.str'
-            'ipes[i].topo_entering, memory_order_seq_cst) != 0;)\n            __btrc_a'
-            'rc_lock_backoff(&spins);\n        if (__BTRC_AL(\n                &__btrc_'
-            'arc_shared.stripes[i].topology, memory_order_seq_cst) != 0)\n            '
-            'return 1;\n    }\n    return 0;\n}\n\n#define __btrc_arc_suspect_lock() \\\n   '
-            ' __btrc_arc_spin_lock(&__btrc_arc_shared.suspect_lock)\n#define __btrc_ar'
-            'c_suspect_unlock() \\\n    __btrc_arc_spin_unlock(&__btrc_arc_shared.suspe'
-            'ct_lock)\n#define __btrc_arc_slot_stripe(ptr) \\\n    ((size_t)((((uintptr_'
-            't)(ptr) >> 4) ^ ((uintptr_t)(ptr) >> 13) \\\n        ^ ((uintptr_t)(ptr) >'
-            '> 22)) & (__BTRC_ARC_SLOT_LOCK_STRIPES - 1)))\n#define __btrc_arc_slot_lo'
-            'ck(stripe) \\\n    __btrc_arc_spin_lock(&__btrc_arc_shared.slot_locks[(str'
-            'ipe)].word)\n#define __btrc_arc_slot_unlock(stripe) \\\n    __btrc_arc_spin'
-            '_unlock(&__btrc_arc_shared.slot_locks[(stripe)].word)\n#define __btrc_arc'
-            '_obj_lock(object) do { \\\n    _Atomic unsigned short* __btrc_pl = &__btrc'
-            '_arc_header_of(object)->pin_lock; \\\n    for (unsigned int __btrc_spins ='
-            ' 0u;;) { \\\n        if (!(__BTRC_AFO( \\\n                __btrc_pl, __BTRC'
-            '_ARC_OBJ_LOCK_BIT, memory_order_acquire) \\\n                & __BTRC_ARC_'
-            'OBJ_LOCK_BIT)) \\\n            break; \\\n        while (__BTRC_AL(__btrc_pl'
-            ', memory_order_relaxed) \\\n                & __BTRC_ARC_OBJ_LOCK_BIT) \\\n '
-            '           __btrc_arc_lock_backoff(&__btrc_spins); \\\n    } \\\n} while (0)'
-            '\n#define __btrc_arc_obj_unlock(object) \\\n    ((void)__BTRC_AFN( \\\n      '
-            '  &__btrc_arc_header_of(object)->pin_lock, \\\n        __BTRC_ARC_PIN_MASK'
-            ', memory_order_release))\n#define __btrc_arc_lock_objs(a, b, c, out, coun'
-            't_out) do { \\\n    void* __btrc_raw[3]; \\\n    int __btrc_n = 0; \\\n    if '
-            '((a)) __btrc_raw[__btrc_n++] = (a); \\\n    if ((b)) __btrc_raw[__btrc_n++'
-            '] = (b); \\\n    if ((c)) __btrc_raw[__btrc_n++] = (c); \\\n    for (int __b'
-            'trc_i = 1; __btrc_i < __btrc_n; __btrc_i++) { \\\n        void* __btrc_key'
-            ' = __btrc_raw[__btrc_i]; \\\n        int __btrc_j = __btrc_i - 1; \\\n      '
-            '  while (__btrc_j >= 0 \\\n                && (uintptr_t)__btrc_raw[__btrc'
-            '_j] > (uintptr_t)__btrc_key) { \\\n            __btrc_raw[__btrc_j + 1] = '
-            '__btrc_raw[__btrc_j]; \\\n            __btrc_j--; \\\n        } \\\n        __'
-            'btrc_raw[__btrc_j + 1] = __btrc_key; \\\n    } \\\n    int __btrc_cnt = 0; \\'
-            '\n    for (int __btrc_i = 0; __btrc_i < __btrc_n; __btrc_i++) { \\\n       '
-            ' if (__btrc_cnt == 0 || __btrc_raw[__btrc_i] != (out)[__btrc_cnt - 1]) {'
-            ' \\\n            (out)[__btrc_cnt] = __btrc_raw[__btrc_i]; \\\n            _'
-            '_btrc_arc_obj_lock((out)[__btrc_cnt]); \\\n            __btrc_cnt++; \\\n   '
-            '     } \\\n    } \\\n    (count_out) = __btrc_cnt; \\\n} while (0)\n#define __b'
-            'trc_arc_unlock_objs(objs, count) do { \\\n    for (int __btrc_i = (count) '
-            '- 1; __btrc_i >= 0; __btrc_i--) \\\n        __btrc_arc_obj_unlock((objs)[_'
-            '_btrc_i]); \\\n} while (0)\n#ifdef __BTRC_ARC_BIASED\nstatic inline __BTRC_A'
-            'RC_BIAS_UNUSED __btrc_arc_bias_ctx* __btrc_arc_bias_ctx_for_tid(unsigned'
-            ' int tid) {\n    if (tid == 0u || tid >= __BTRC_ARC_BIAS_MAX_TIDS) return'
-            ' NULL;\n    unsigned int blk = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;\n    unsi'
-            'gned int idx = tid % __BTRC_ARC_BIAS_BLOCK_SIZE;\n    __btrc_arc_bias_ctx'
-            '_slot* table = __BTRC_AL(\n        &__btrc_arc_shared.bias_tid_blocks[blk'
-            '], memory_order_acquire);\n    if (!table) return NULL;\n    return __BTRC'
-            '_AL(&table[idx], memory_order_acquire);\n}\n\nstatic inline __BTRC_ARC_BIAS'
-            '_UNUSED unsigned int __btrc_arc_bias_load_settled(__btrc_arc_header* hea'
-            'der) {\n    unsigned int bo = __BTRC_AL(&header->bias_owner, memory_order'
-            '_acquire);\n    if (bo != __BTRC_BIAS_SHARED && (bo & __BTRC_BIAS_STATE_M'
-            'ASK) == __BTRC_BIAS_CLAIMING) {\n        for (unsigned int spins = 0u;;) '
-            '{\n            __btrc_arc_lock_backoff(&spins);\n            bo = __BTRC_A'
-            'L(&header->bias_owner, memory_order_acquire);\n            if (bo == __BT'
-            'RC_BIAS_SHARED || (bo & __BTRC_BIAS_STATE_MASK) != __BTRC_BIAS_CLAIMING)'
-            '\n                break;\n        }\n    }\n    return bo;\n}\n\nstatic __BTRC_'
-            'ARC_BIAS_COLD void __btrc_arc_bias_drain_ctx(__btrc_arc_bias_ctx* ctx) {'
-            '\n    if (!ctx) return;\n    __btrc_arc_bias_node* head = __BTRC_AX(\n     '
-            '   &ctx->merge_head, NULL, memory_order_seq_cst);\n    while (head) {\n   '
-            '     __btrc_arc_bias_node* next = head->next;\n        void* obj = head->'
-            'obj;\n        void (*drop)(void*) = head->drop;\n        free(head);\n     '
-            '   drop(obj);\n        head = next;\n    }\n}\n\nstatic __BTRC_ARC_BIAS_COLD '
-            'void __btrc_arc_bias_poll_drain(__btrc_tls_record* tls) {\n    __btrc_arc'
-            '_bias_ctx* ctx = (__btrc_arc_bias_ctx*)tls->arc_bias_ctx;\n    if (ctx &&'
-            ' __BTRC_AL(&ctx->merge_head, memory_order_relaxed) != NULL)\n        __bt'
-            'rc_arc_bias_drain_ctx(ctx);\n}\n\n#if defined(PTHREAD_ONCE_INIT)\nstatic __B'
-            'TRC_ARC_BIAS_COLD void __btrc_arc_bias_pthread_exit(void* raw) {\n    __b'
-            'trc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)raw;\n    if (!ctx) return;'
-            '\n    __btrc_tls_record* tls = &__btrc_tls;\n    if (tls->arc_bias_ctx == '
-            '(void*)ctx) {\n        tls->arc_bias_ctx = NULL;\n        tls->arc_bias_ta'
-            'g = __BTRC_BIAS_SHARED;\n    }\n    __BTRC_AS(&ctx->exited, 1, memory_orde'
-            'r_seq_cst);\n    __btrc_arc_bias_drain_ctx(ctx);\n    if (tls->arc_retire_'
-            'cleanup) tls->arc_retire_cleanup(1, 0, 1);\n}\n\nstatic __BTRC_ARC_BIAS_COL'
-            'D void __btrc_arc_bias_ensure_pthread_key(void) {\n    int st = __BTRC_AL'
-            '(&__btrc_arc_shared.bias_key_state, memory_order_acquire);\n    if (st =='
-            ' 2 || st == -1) return;\n    int expected = 0;\n    if (__BTRC_ACASS(\n    '
-            '        &__btrc_arc_shared.bias_key_state, &expected, 1,\n            mem'
-            'ory_order_acq_rel, memory_order_acquire)) {\n        int rc = pthread_key'
-            '_create(\n            &__btrc_arc_shared.bias_exit_key, __btrc_arc_bias_p'
-            'thread_exit);\n        __BTRC_AS(\n            &__btrc_arc_shared.bias_key'
-            '_state, rc == 0 ? 2 : -1, memory_order_release);\n        return;\n    }\n '
-            '   for (unsigned int spins = 0u;\n            __BTRC_AL(&__btrc_arc_share'
-            'd.bias_key_state, memory_order_acquire) == 1;)\n        __btrc_arc_lock_b'
-            'ackoff(&spins);\n}\n#endif\n\nstatic __BTRC_ARC_BIAS_COLD unsigned int __btr'
-            'c_arc_bias_init_thread(__btrc_tls_record* tls) {\n    unsigned int tid = '
-            '__BTRC_AFA(\n        &__btrc_arc_shared.bias_next_tid, 1u, memory_order_a'
-            'cq_rel) + 1u;\n    if (tid >= __BTRC_ARC_BIAS_MAX_TIDS) {\n        tls->ar'
-            'c_bias_tag = __BTRC_BIAS_SHARED;\n        return __BTRC_BIAS_SHARED;\n    '
-            '}\n    __btrc_arc_bias_ctx* ctx = tid < __BTRC_ARC_BIAS_INLINE_SLOTS\n    '
-            '    ? &__btrc_arc_shared.bias_inline_ctxs[tid]\n        : (__btrc_arc_bia'
-            's_ctx*)__btrc_safe_calloc(\n            1, sizeof(__btrc_arc_bias_ctx));\n'
-            '    ctx->tid = tid;\n    ctx->suspects.context = ctx;\n    unsigned int bl'
-            'k = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;\n    unsigned int idx = tid % __BTR'
-            'C_ARC_BIAS_BLOCK_SIZE;\n    __btrc_arc_bias_ctx_slot* table = __BTRC_AL(\n'
-            '        &__btrc_arc_shared.bias_tid_blocks[blk], memory_order_acquire);\n'
-            '    if (!table) {\n        __btrc_arc_bias_ctx_slot* fresh = blk == 0u\n  '
-            '          ? __btrc_arc_shared.bias_block0\n            : (__btrc_arc_bias'
-            '_ctx_slot*)__btrc_safe_calloc(\n                __BTRC_ARC_BIAS_BLOCK_SIZ'
-            'E, sizeof(__btrc_arc_bias_ctx_slot));\n        __btrc_arc_bias_ctx_slot* '
-            'expected = NULL;\n        if (__BTRC_ACASS(\n                &__btrc_arc_s'
-            'hared.bias_tid_blocks[blk], &expected, fresh,\n                memory_ord'
-            'er_release, memory_order_acquire)) {\n            table = fresh;\n        '
-            '} else {\n            if (blk != 0u) free(fresh);\n            table = exp'
-            'ected;\n        }\n    }\n    __BTRC_AS(&table[idx], ctx, memory_order_rele'
-            'ase);\n    tls->arc_bias_ctx = (void*)ctx;\n    unsigned int tag = (tid <<'
-            ' 2) | __BTRC_BIAS_OWNED;\n    tls->arc_bias_tag = tag;\n#if defined(PTHREA'
-            'D_ONCE_INIT)\n    __btrc_arc_bias_ensure_pthread_key();\n    if (__BTRC_AL'
-            '(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 2)\n        '
-            '(void)pthread_setspecific(__btrc_arc_shared.bias_exit_key, ctx);\n#endif\n'
-            '    return tag;\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED BtrcCycleOwner* '
-            '__btrc_arc_suspect_owner_self(void) {\n    __btrc_tls_record* tls = &__bt'
-            'rc_tls;\n    if (!tls->arc_bias_ctx && tls->arc_bias_tag != __BTRC_BIAS_S'
-            'HARED)\n        (void)__btrc_arc_bias_init_thread(tls);\n    __btrc_arc_bi'
-            'as_ctx* ctx = (__btrc_arc_bias_ctx*)tls->arc_bias_ctx;\n    return ctx ? '
-            '&ctx->suspects : NULL;\n}\n\nstatic __BTRC_ARC_BIAS_COLD unsigned int __btr'
-            'c_arc_bias_unbias_locked(void* object) {\n    __btrc_arc_header* header ='
-            ' __btrc_arc_header_of(object);\n    unsigned int tag = __btrc_tls.arc_bia'
-            's_tag;\n    for (;;) {\n        unsigned int bo = __btrc_arc_bias_load_set'
-            'tled(header);\n        if (bo == __BTRC_BIAS_SHARED) return __BTRC_BIAS_S'
-            'HARED;\n        if (bo == __BTRC_BIAS_UNCLAIMED) {\n            unsigned i'
-            'nt expected = __BTRC_BIAS_UNCLAIMED;\n            if (__BTRC_ACASS(\n     '
-            '               &header->bias_owner, &expected, __BTRC_BIAS_SHARED,\n     '
-            '               memory_order_acq_rel, memory_order_acquire))\n            '
-            '    return __BTRC_BIAS_SHARED;\n            continue;\n        }\n        i'
-            'nt is_owner = (tag != 0u && tag != __BTRC_BIAS_SHARED\n            && (bo'
-            ' & ~__BTRC_BIAS_STATE_MASK) == (tag & ~__BTRC_BIAS_STATE_MASK));\n       '
-            ' if (!is_owner) {\n            if ((bo & __BTRC_BIAS_STATE_MASK) == __BTR'
-            'C_BIAS_OWNED) {\n                unsigned int merging = (bo & ~__BTRC_BIA'
-            'S_STATE_MASK) | __BTRC_BIAS_MERGING;\n                if (!__BTRC_ACASS(\n'
-            '                        &header->bias_owner, &bo, merging,\n             '
-            '           memory_order_acq_rel, memory_order_acquire))\n                '
-            '    continue;\n                bo = merging;\n            }\n            __'
-            'btrc_arc_bias_ctx* owner = __btrc_arc_bias_ctx_for_tid(bo >> 2);\n       '
-            '     if (!owner || !__BTRC_AL(&owner->exited, memory_order_seq_cst))\n   '
-            '             return bo;\n        }\n        unsigned short b = __BTRC_AL(\n'
-            '            &header->biased_rc, is_owner ? memory_order_relaxed : memory'
-            '_order_acquire);\n        if (b > 0u) {\n            __BTRC_AS(&header->bi'
-            'ased_rc, 0u, memory_order_relaxed);\n            __BTRC_AFA(&header->rc, '
-            '(int)b, memory_order_acq_rel);\n        }\n        __BTRC_AS(&header->bias'
-            '_owner, __BTRC_BIAS_SHARED, memory_order_release);\n        return __BTRC'
-            '_BIAS_SHARED;\n    }\n}\n\n\nstatic inline __BTRC_ARC_BIAS_UNUSED void __btrc'
-            '_arc_bias_unbias_obj(void* object) {\n    __btrc_arc_obj_lock(object);\n  '
-            '  (void)__btrc_arc_bias_unbias_locked(object);\n    __btrc_arc_obj_unlock'
-            '(object);\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_bias_sn'
-            'apshot_shared(void* object) {\n    return __btrc_arc_bias_unbias_locked(o'
-            'bject) != __BTRC_BIAS_SHARED;\n}\n\nstatic __BTRC_ARC_BIAS_COLD __btrc_arc_'
-            'bias_ctx* __btrc_arc_bias_queue_merge_locked(\n        void* object, unsi'
-            'gned int owner_tid, void (*drop)(void*)) {\n    __btrc_arc_bias_ctx* owne'
-            'r = __btrc_arc_bias_ctx_for_tid(owner_tid);\n    if (!owner) abort();\n   '
-            ' __btrc_arc_header* header = __btrc_arc_header_of(object);\n    header->b'
-            'ias_queued = 1u;\n    __BTRC_AFA(&header->rc, 1, memory_order_relaxed);\n '
-            '   __btrc_arc_bias_node* node = (__btrc_arc_bias_node*)__btrc_safe_callo'
-            'c(\n        1, sizeof(__btrc_arc_bias_node));\n    node->obj = object;\n   '
-            ' node->drop = drop;\n    __btrc_arc_bias_node* old_head = __BTRC_AL(&owne'
-            'r->merge_head, memory_order_relaxed);\n    do {\n        node->next = old_'
-            'head;\n    } while (!__BTRC_ACASW(\n        &owner->merge_head, &old_head,'
-            ' node,\n        memory_order_seq_cst, memory_order_relaxed));\n    if (__B'
-            'TRC_AL(&owner->exited, memory_order_seq_cst))\n        return owner;\n    '
-            'return NULL;\n}\n#endif'
+            ')\n\ntypedef int (*__btrc_arc_cycle_step_fn)(BtrcCycleDrain*);\n\ntypedef st'
+            'ruct __btrc_arc_stripe {\n    _Alignas(128) _Atomic int active;\n    _Atom'
+            'ic int topo_entering;\n    _Atomic int topology;\n    _Atomic int drains;\n'
+            '} __btrc_arc_stripe;\n\ntypedef struct __btrc_arc_pad_lock {\n    _Alignas('
+            '128) _Atomic int word;\n} __btrc_arc_pad_lock;\n\n#ifdef __BTRC_ARC_BIASED\n'
+            '#define __BTRC_ARC_BIAS_BLOCKS 2048u\n#define __BTRC_ARC_BIAS_BLOCK_SIZE '
+            '256u\n#define __BTRC_ARC_BIAS_MAX_TIDS (__BTRC_ARC_BIAS_BLOCKS * __BTRC_A'
+            'RC_BIAS_BLOCK_SIZE)\n#define __BTRC_ARC_BIAS_INLINE_SLOTS 64u\n\ntypedef st'
+            'ruct __btrc_arc_bias_node {\n    void* obj;\n    void (*drop)(void*);\n    '
+            'struct __btrc_arc_bias_node* next;\n} __btrc_arc_bias_node;\n\ntypedef stru'
+            'ct __btrc_arc_bias_ctx {\n    /* Pad rather than over-aligning with _Alig'
+            'nas(128) so heap overflow slots\n     * allocated with calloc stay UBSan-'
+            'clean while still isolating merge_head\n     * on its own 64/128B cache l'
+            'ine. */\n    char pad_before[64];\n    _Atomic(__btrc_arc_bias_node*) merg'
+            'e_head;\n    _Atomic int exited;\n    unsigned int tid;\n    char pad_after'
+            '[64];\n    BtrcCycleOwner suspects;\n} __btrc_arc_bias_ctx;\n\ntypedef _Atom'
+            'ic(__btrc_arc_bias_ctx*) __btrc_arc_bias_ctx_slot;\n#endif\n\ntypedef struc'
+            't __btrc_arc_shared_locks {\n    __btrc_arc_stripe stripes[__BTRC_ARC_STR'
+            'IPE_COUNT];\n    __btrc_arc_pad_lock slot_locks[__BTRC_ARC_SLOT_LOCK_STRI'
+            'PES];\n    _Alignas(128) _Atomic int suspect_lock;\n    _Atomic unsigned i'
+            'nt next_stripe;\n    _Atomic unsigned long long live_epoch;\n    /* Instal'
+            'led under the snapshot gate only while a scan is suspended. */\n    void '
+            '(*candidate_changed)(void*);\n    __BTRC_ARC_AT(__btrc_arc_cycle_step_fn)'
+            ' cycle_step;\n#ifdef __BTRC_ARC_BIASED\n    _Atomic(__btrc_arc_bias_ctx_sl'
+            'ot*) bias_tid_blocks[__BTRC_ARC_BIAS_BLOCKS];\n    __btrc_arc_bias_ctx_sl'
+            'ot bias_block0[__BTRC_ARC_BIAS_BLOCK_SIZE];\n    __btrc_arc_bias_ctx bias'
+            '_inline_ctxs[__BTRC_ARC_BIAS_INLINE_SLOTS];\n    _Atomic unsigned int bia'
+            's_next_tid;\n#if defined(PTHREAD_ONCE_INIT)\n    _Atomic int bias_key_stat'
+            'e;\n    pthread_key_t bias_exit_key;\n#endif\n#endif\n} __btrc_arc_shared_lo'
+            'cks;\n\nstatic __BTRC_ARC_BIAS_UNUSED _Atomic int __btrc_arc_lock_word = 0'
+            ';\nstatic __BTRC_ARC_BIAS_UNUSED __btrc_arc_shared_locks __btrc_arc_share'
+            'd;\n\n#if !defined(BTRC_FREESTANDING)\n#if defined(_WIN32)\n#if !defined(_WI'
+            'NBASE_) && !defined(_SYNCHAPI_H_) && !defined(_PROCESSTHREADSAPI_H_)\next'
+            'ern int SwitchToThread(void);\nextern void Sleep(unsigned long dwMillisec'
+            'onds);\n#endif\n#else\nextern int sched_yield(void);\n#endif\n#endif\nstatic i'
+            'nline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_relax(void) {\n#if defi'
+            'ned(__aarch64__) || defined(__arm__)\n    __asm__ __volatile__("yield" ::'
+            ': "memory");\n#elif (defined(__x86_64__) || defined(__i386__)) && (define'
+            'd(__GNUC__) || defined(__clang__))\n    __asm__ __volatile__("pause" ::: '
+            '"memory");\n#endif\n}\nstatic __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_b'
+            'ackoff(unsigned int* spins) {\n    unsigned int s = *spins;\n    if (s < 3'
+            '2u) { for (unsigned int i = 0u, r = 1u << (s < 3u ? s : 3u); i < r; i++)'
+            ' __btrc_arc_lock_relax(); *spins = s + 1u; return; }\n#if defined(BTRC_FR'
+            'EESTANDING)\n    __btrc_arc_lock_relax();\n#elif defined(_WIN32)\n    if (s'
+            ' < 64u) { (void)SwitchToThread(); *spins = s + 1u; } else Sleep(1u);\n#el'
+            'se\n    if (s < 64u) { (void)sched_yield(); *spins = s + 1u; }\n#if define'
+            'd(CLOCK_REALTIME)\n    else { long ns = 50000L << (s - 64u < 4u ? s - 64u'
+            ' : 4u); struct timespec req = { .tv_sec = 0, .tv_nsec = ns > 1000000L ? '
+            '1000000L : ns }; (void)nanosleep(&req, NULL); if (s < 68u) *spins = s + '
+            '1u; }\n#else\n    else (void)sched_yield();\n#endif\n#endif\n}\nstatic inline '
+            '__BTRC_ARC_BIAS_UNUSED void __btrc_arc_spin_lock(_Atomic int* word) {\n  '
+            '  for (unsigned int spins = 0u;;) {\n        if (!__BTRC_AX(word, 1, memo'
+            'ry_order_acquire))\n            return;\n        while (__BTRC_AL(word, me'
+            'mory_order_relaxed))\n            __btrc_arc_lock_backoff(&spins);\n    }\n'
+            '}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_spin_unlock(_Ato'
+            'mic int* word) {\n    __BTRC_AS(word, 0, memory_order_release);\n}\n\nstatic'
+            ' inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_lock_raw(void) {\n    __bt'
+            'rc_arc_spin_lock(&__btrc_arc_lock_word);\n}\n\nstatic inline __BTRC_ARC_BIA'
+            'S_UNUSED void __btrc_arc_unlock_raw(void) {\n    __btrc_arc_spin_unlock(&'
+            '__btrc_arc_lock_word);\n}\n\n/* A thread takes its stripe with a sequential'
+            'ly consistent increment before\n * it first enters a gate, so a snapshot '
+            'that has published its flag and then\n * reads the count sees every strip'
+            'e a thread can still enter unwarned:\n * stripes past the count are unuse'
+            'd and stay zero. */\nstatic inline __BTRC_ARC_BIAS_UNUSED size_t __btrc_a'
+            'rc_my_stripe(void) {\n    int stripe = __btrc_tls.arc_stripe;\n    if (str'
+            'ipe > 0) return (size_t)(stripe - 1);\n    size_t assigned = (size_t)__BT'
+            'RC_AFA(\n        &__btrc_arc_shared.next_stripe, 1u, memory_order_seq_cst'
+            ')\n        & (__BTRC_ARC_STRIPE_COUNT - 1);\n    __btrc_tls.arc_stripe = ('
+            'int)(assigned + 1);\n    return assigned;\n}\n\nstatic inline __BTRC_ARC_BIA'
+            'S_UNUSED size_t __btrc_arc_stripes_in_use(void) {\n    unsigned int taken'
+            ' = __BTRC_AL(\n        &__btrc_arc_shared.next_stripe, memory_order_seq_c'
+            'st);\n    return taken < __BTRC_ARC_STRIPE_COUNT ? (size_t)taken : __BTRC'
+            '_ARC_STRIPE_COUNT;\n}\n\n#define __btrc_arc_cur_epoch() \\\n    (__BTRC_AL(&_'
+            '_btrc_arc_shared.live_epoch, memory_order_seq_cst) + 1ULL)\n#define __btr'
+            'c_arc_bump_epoch() \\\n    ((void)__BTRC_AFA(&__btrc_arc_shared.live_epoch'
+            ', 1ULL, memory_order_seq_cst))\n#define __btrc_arc_stripe_for(tls_ptr) \\\n'
+            '    ((tls_ptr)->arc_stripe > 0 ? (size_t)((tls_ptr)->arc_stripe - 1) : _'
+            '_btrc_arc_my_stripe())\n/* Point a witness at another current owner. A li'
+            'veness proof cached through\n * the old witness edge (bit 1 of witness_ro'
+            'ot) is invalidated only when that\n * edge goes, which a moved witness no'
+            ' longer reports, so the epoch moves\n * first. The caller holds the objec'
+            "t's edge lock. */\n#define __btrc_arc_witness_repoint(header, owner) do {"
+            ' \\\n    __btrc_arc_header* __btrc_wh = (header); \\\n    if (__BTRC_AL(&__b'
+            'trc_wh->witness_root, memory_order_acquire) & 2u) { \\\n        __BTRC_AFN'
+            '(&__btrc_wh->witness_root, (unsigned char)~2u, memory_order_relaxed); \\\n'
+            '        __btrc_arc_bump_epoch(); \\\n    } \\\n    __BTRC_AS(&__btrc_wh->liv'
+            'e_witness, (owner), memory_order_release); \\\n} while (0)\n\nstatic inline '
+            '__BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_all_mutators(void) {\n    si'
+            'ze_t used = __btrc_arc_stripes_in_use();\n    for (size_t i = 0; i < used'
+            '; i++)\n        for (unsigned int spins = 0u; __BTRC_AL(\n                '
+            '&__btrc_arc_shared.stripes[i].active, memory_order_seq_cst) != 0;)\n     '
+            '       __btrc_arc_lock_backoff(&spins);\n}\n\nstatic inline __BTRC_ARC_BIAS'
+            '_UNUSED int __btrc_arc_any_topology_active(void) {\n    size_t used = __b'
+            'trc_arc_stripes_in_use();\n    for (size_t i = 0; i < used; i++) {\n      '
+            '  for (unsigned int spins = 0u; __BTRC_AL(\n                &__btrc_arc_s'
+            'hared.stripes[i].topo_entering, memory_order_seq_cst) != 0;)\n           '
+            ' __btrc_arc_lock_backoff(&spins);\n        if (__BTRC_AL(\n               '
+            ' &__btrc_arc_shared.stripes[i].topology, memory_order_seq_cst) != 0)\n   '
+            '         return 1;\n    }\n    return 0;\n}\n\n#define __btrc_arc_suspect_loc'
+            'k() \\\n    __btrc_arc_spin_lock(&__btrc_arc_shared.suspect_lock)\n#define '
+            '__btrc_arc_suspect_unlock() \\\n    __btrc_arc_spin_unlock(&__btrc_arc_sha'
+            'red.suspect_lock)\n#define __btrc_arc_slot_stripe(ptr) \\\n    ((size_t)((('
+            '(uintptr_t)(ptr) >> 4) ^ ((uintptr_t)(ptr) >> 13) \\\n        ^ ((uintptr_'
+            't)(ptr) >> 22)) & (__BTRC_ARC_SLOT_LOCK_STRIPES - 1)))\n#define __btrc_ar'
+            'c_slot_lock(stripe) \\\n    __btrc_arc_spin_lock(&__btrc_arc_shared.slot_l'
+            'ocks[(stripe)].word)\n#define __btrc_arc_slot_unlock(stripe) \\\n    __btrc'
+            '_arc_spin_unlock(&__btrc_arc_shared.slot_locks[(stripe)].word)\n#define _'
+            '_btrc_arc_obj_lock(object) do { \\\n    _Atomic unsigned short* __btrc_pl '
+            '= &__btrc_arc_header_of(object)->pin_lock; \\\n    for (unsigned int __btr'
+            'c_spins = 0u;;) { \\\n        if (!(__BTRC_AFO( \\\n                __btrc_p'
+            'l, __BTRC_ARC_OBJ_LOCK_BIT, memory_order_acquire) \\\n                & __'
+            'BTRC_ARC_OBJ_LOCK_BIT)) \\\n            break; \\\n        while (__BTRC_AL('
+            '__btrc_pl, memory_order_relaxed) \\\n                & __BTRC_ARC_OBJ_LOCK'
+            '_BIT) \\\n            __btrc_arc_lock_backoff(&__btrc_spins); \\\n    } \\\n} '
+            'while (0)\n#define __btrc_arc_obj_unlock(object) \\\n    ((void)__BTRC_AFN('
+            ' \\\n        &__btrc_arc_header_of(object)->pin_lock, \\\n        __BTRC_ARC'
+            '_PIN_MASK, memory_order_release))\n#define __btrc_arc_lock_objs(a, b, c, '
+            'out, count_out) do { \\\n    void* __btrc_raw[3]; \\\n    int __btrc_n = 0; '
+            '\\\n    if ((a)) __btrc_raw[__btrc_n++] = (a); \\\n    if ((b)) __btrc_raw[_'
+            '_btrc_n++] = (b); \\\n    if ((c)) __btrc_raw[__btrc_n++] = (c); \\\n    for'
+            ' (int __btrc_i = 1; __btrc_i < __btrc_n; __btrc_i++) { \\\n        void* _'
+            '_btrc_key = __btrc_raw[__btrc_i]; \\\n        int __btrc_j = __btrc_i - 1;'
+            ' \\\n        while (__btrc_j >= 0 \\\n                && (uintptr_t)__btrc_r'
+            'aw[__btrc_j] > (uintptr_t)__btrc_key) { \\\n            __btrc_raw[__btrc_'
+            'j + 1] = __btrc_raw[__btrc_j]; \\\n            __btrc_j--; \\\n        } \\\n '
+            '       __btrc_raw[__btrc_j + 1] = __btrc_key; \\\n    } \\\n    int __btrc_c'
+            'nt = 0; \\\n    for (int __btrc_i = 0; __btrc_i < __btrc_n; __btrc_i++) { '
+            '\\\n        if (__btrc_cnt == 0 || __btrc_raw[__btrc_i] != (out)[__btrc_cn'
+            't - 1]) { \\\n            (out)[__btrc_cnt] = __btrc_raw[__btrc_i]; \\\n    '
+            '        __btrc_arc_obj_lock((out)[__btrc_cnt]); \\\n            __btrc_cnt'
+            '++; \\\n        } \\\n    } \\\n    (count_out) = __btrc_cnt; \\\n} while (0)\n#d'
+            'efine __btrc_arc_unlock_objs(objs, count) do { \\\n    for (int __btrc_i ='
+            ' (count) - 1; __btrc_i >= 0; __btrc_i--) \\\n        __btrc_arc_obj_unlock'
+            '((objs)[__btrc_i]); \\\n} while (0)\n#ifdef __BTRC_ARC_BIASED\nstatic inline'
+            ' __BTRC_ARC_BIAS_UNUSED __btrc_arc_bias_ctx* __btrc_arc_bias_ctx_for_tid'
+            '(unsigned int tid) {\n    if (tid == 0u || tid >= __BTRC_ARC_BIAS_MAX_TID'
+            'S) return NULL;\n    unsigned int blk = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;'
+            '\n    unsigned int idx = tid % __BTRC_ARC_BIAS_BLOCK_SIZE;\n    __btrc_arc'
+            '_bias_ctx_slot* table = __BTRC_AL(\n        &__btrc_arc_shared.bias_tid_b'
+            'locks[blk], memory_order_acquire);\n    if (!table) return NULL;\n    retu'
+            'rn __BTRC_AL(&table[idx], memory_order_acquire);\n}\n\nstatic inline __BTRC'
+            '_ARC_BIAS_UNUSED unsigned int __btrc_arc_bias_load_settled(__btrc_arc_he'
+            'ader* header) {\n    unsigned int bo = __BTRC_AL(&header->bias_owner, mem'
+            'ory_order_acquire);\n    if (bo != __BTRC_BIAS_SHARED && (bo & __BTRC_BIA'
+            'S_STATE_MASK) == __BTRC_BIAS_CLAIMING) {\n        for (unsigned int spins'
+            ' = 0u;;) {\n            __btrc_arc_lock_backoff(&spins);\n            bo ='
+            ' __BTRC_AL(&header->bias_owner, memory_order_acquire);\n            if (b'
+            'o == __BTRC_BIAS_SHARED || (bo & __BTRC_BIAS_STATE_MASK) != __BTRC_BIAS_'
+            'CLAIMING)\n                break;\n        }\n    }\n    return bo;\n}\n\nstati'
+            'c __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drain_ctx(__btrc_arc_bias_ct'
+            'x* ctx) {\n    if (!ctx) return;\n    __btrc_arc_bias_node* head = __BTRC_'
+            'AX(\n        &ctx->merge_head, NULL, memory_order_seq_cst);\n    while (he'
+            'ad) {\n        __btrc_arc_bias_node* next = head->next;\n        void* obj'
+            ' = head->obj;\n        void (*drop)(void*) = head->drop;\n        free(hea'
+            'd);\n        drop(obj);\n        head = next;\n    }\n}\n\nstatic __BTRC_ARC_B'
+            'IAS_COLD void __btrc_arc_bias_poll_drain(__btrc_tls_record* tls) {\n    _'
+            '_btrc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)tls->arc_bias_ctx;\n    i'
+            'f (ctx && __BTRC_AL(&ctx->merge_head, memory_order_relaxed) != NULL)\n   '
+            '     __btrc_arc_bias_drain_ctx(ctx);\n}\n\n#if defined(PTHREAD_ONCE_INIT)\ns'
+            'tatic __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_pthread_exit(void* raw) '
+            '{\n    __btrc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)raw;\n    if (!ctx'
+            ') return;\n    __btrc_tls_record* tls = &__btrc_tls;\n    if (tls->arc_bia'
+            's_ctx == (void*)ctx) {\n        tls->arc_bias_ctx = NULL;\n        tls->ar'
+            'c_bias_tag = __BTRC_BIAS_SHARED;\n    }\n    __BTRC_AS(&ctx->exited, 1, me'
+            'mory_order_seq_cst);\n    __btrc_arc_bias_drain_ctx(ctx);\n    if (tls->ar'
+            'c_retire_cleanup) tls->arc_retire_cleanup(1, 0, 1);\n}\n\nstatic __BTRC_ARC'
+            '_BIAS_COLD void __btrc_arc_bias_ensure_pthread_key(void) {\n    int st = '
+            '__BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acquire);\n    '
+            'if (st == 2 || st == -1) return;\n    int expected = 0;\n    if (__BTRC_AC'
+            'ASS(\n            &__btrc_arc_shared.bias_key_state, &expected, 1,\n      '
+            '      memory_order_acq_rel, memory_order_acquire)) {\n        int rc = pt'
+            'hread_key_create(\n            &__btrc_arc_shared.bias_exit_key, __btrc_a'
+            'rc_bias_pthread_exit);\n        __BTRC_AS(\n            &__btrc_arc_shared'
+            '.bias_key_state, rc == 0 ? 2 : -1, memory_order_release);\n        return'
+            ';\n    }\n    for (unsigned int spins = 0u;\n            __BTRC_AL(&__btrc_'
+            'arc_shared.bias_key_state, memory_order_acquire) == 1;)\n        __btrc_a'
+            'rc_lock_backoff(&spins);\n}\n#endif\n\nstatic __BTRC_ARC_BIAS_COLD unsigned '
+            'int __btrc_arc_bias_init_thread(__btrc_tls_record* tls) {\n    unsigned i'
+            'nt tid = __BTRC_AFA(\n        &__btrc_arc_shared.bias_next_tid, 1u, memor'
+            'y_order_acq_rel) + 1u;\n    if (tid >= __BTRC_ARC_BIAS_MAX_TIDS) {\n      '
+            '  tls->arc_bias_tag = __BTRC_BIAS_SHARED;\n        return __BTRC_BIAS_SHA'
+            'RED;\n    }\n    __btrc_arc_bias_ctx* ctx = tid < __BTRC_ARC_BIAS_INLINE_S'
+            'LOTS\n        ? &__btrc_arc_shared.bias_inline_ctxs[tid]\n        : (__btr'
+            'c_arc_bias_ctx*)__btrc_safe_calloc(\n            1, sizeof(__btrc_arc_bia'
+            's_ctx));\n    ctx->tid = tid;\n    ctx->suspects.context = ctx;\n    unsign'
+            'ed int blk = tid / __BTRC_ARC_BIAS_BLOCK_SIZE;\n    unsigned int idx = ti'
+            'd % __BTRC_ARC_BIAS_BLOCK_SIZE;\n    __btrc_arc_bias_ctx_slot* table = __'
+            'BTRC_AL(\n        &__btrc_arc_shared.bias_tid_blocks[blk], memory_order_a'
+            'cquire);\n    if (!table) {\n        __btrc_arc_bias_ctx_slot* fresh = blk'
+            ' == 0u\n            ? __btrc_arc_shared.bias_block0\n            : (__btrc'
+            '_arc_bias_ctx_slot*)__btrc_safe_calloc(\n                __BTRC_ARC_BIAS_'
+            'BLOCK_SIZE, sizeof(__btrc_arc_bias_ctx_slot));\n        __btrc_arc_bias_c'
+            'tx_slot* expected = NULL;\n        if (__BTRC_ACASS(\n                &__b'
+            'trc_arc_shared.bias_tid_blocks[blk], &expected, fresh,\n                m'
+            'emory_order_release, memory_order_acquire)) {\n            table = fresh;'
+            '\n        } else {\n            if (blk != 0u) free(fresh);\n            ta'
+            'ble = expected;\n        }\n    }\n    __BTRC_AS(&table[idx], ctx, memory_o'
+            'rder_release);\n    tls->arc_bias_ctx = (void*)ctx;\n    unsigned int tag '
+            '= (tid << 2) | __BTRC_BIAS_OWNED;\n    tls->arc_bias_tag = tag;\n#if defin'
+            'ed(PTHREAD_ONCE_INIT)\n    __btrc_arc_bias_ensure_pthread_key();\n    if ('
+            '__BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acquire) == 2)'
+            '\n        (void)pthread_setspecific(__btrc_arc_shared.bias_exit_key, ctx)'
+            ';\n#endif\n    return tag;\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED BtrcCyc'
+            'leOwner* __btrc_arc_suspect_owner_self(void) {\n    __btrc_tls_record* tl'
+            's = &__btrc_tls;\n    if (!tls->arc_bias_ctx && tls->arc_bias_tag != __BT'
+            'RC_BIAS_SHARED)\n        (void)__btrc_arc_bias_init_thread(tls);\n    __bt'
+            'rc_arc_bias_ctx* ctx = (__btrc_arc_bias_ctx*)tls->arc_bias_ctx;\n    retu'
+            'rn ctx ? &ctx->suspects : NULL;\n}\n\nstatic __BTRC_ARC_BIAS_COLD unsigned '
+            'int __btrc_arc_bias_unbias_locked(void* object) {\n    __btrc_arc_header*'
+            ' header = __btrc_arc_header_of(object);\n    unsigned int tag = __btrc_tl'
+            's.arc_bias_tag;\n    for (;;) {\n        unsigned int bo = __btrc_arc_bias'
+            '_load_settled(header);\n        if (bo == __BTRC_BIAS_SHARED) return __BT'
+            'RC_BIAS_SHARED;\n        if (bo == __BTRC_BIAS_UNCLAIMED) {\n            u'
+            'nsigned int expected = __BTRC_BIAS_UNCLAIMED;\n            if (__BTRC_ACA'
+            'SS(\n                    &header->bias_owner, &expected, __BTRC_BIAS_SHAR'
+            'ED,\n                    memory_order_acq_rel, memory_order_acquire))\n   '
+            '             return __BTRC_BIAS_SHARED;\n            continue;\n        }\n'
+            '        int is_owner = (tag != 0u && tag != __BTRC_BIAS_SHARED\n         '
+            '   && (bo & ~__BTRC_BIAS_STATE_MASK) == (tag & ~__BTRC_BIAS_STATE_MASK))'
+            ';\n        if (!is_owner) {\n            if ((bo & __BTRC_BIAS_STATE_MASK)'
+            ' == __BTRC_BIAS_OWNED) {\n                unsigned int merging = (bo & ~_'
+            '_BTRC_BIAS_STATE_MASK) | __BTRC_BIAS_MERGING;\n                if (!__BTR'
+            'C_ACASS(\n                        &header->bias_owner, &bo, merging,\n    '
+            '                    memory_order_acq_rel, memory_order_acquire))\n       '
+            '             continue;\n                bo = merging;\n            }\n     '
+            '       __btrc_arc_bias_ctx* owner = __btrc_arc_bias_ctx_for_tid(bo >> 2)'
+            ';\n            if (!owner || !__BTRC_AL(&owner->exited, memory_order_seq_'
+            'cst))\n                return bo;\n        }\n        unsigned short b = __'
+            'BTRC_AL(\n            &header->biased_rc, is_owner ? memory_order_relaxed'
+            ' : memory_order_acquire);\n        if (b > 0u) {\n            __BTRC_AS(&h'
+            'eader->biased_rc, 0u, memory_order_relaxed);\n            __BTRC_AFA(&hea'
+            'der->rc, (int)b, memory_order_acq_rel);\n        }\n        __BTRC_AS(&hea'
+            'der->bias_owner, __BTRC_BIAS_SHARED, memory_order_release);\n        retu'
+            'rn __BTRC_BIAS_SHARED;\n    }\n}\n\n\nstatic inline __BTRC_ARC_BIAS_UNUSED vo'
+            'id __btrc_arc_bias_unbias_obj(void* object) {\n    __btrc_arc_obj_lock(ob'
+            'ject);\n    (void)__btrc_arc_bias_unbias_locked(object);\n    __btrc_arc_o'
+            'bj_unlock(object);\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED int __btrc_ar'
+            'c_bias_snapshot_shared(void* object) {\n    return __btrc_arc_bias_unbias'
+            '_locked(object) != __BTRC_BIAS_SHARED;\n}\n\nstatic __BTRC_ARC_BIAS_COLD __'
+            'btrc_arc_bias_ctx* __btrc_arc_bias_queue_merge_locked(\n        void* obj'
+            'ect, unsigned int owner_tid, void (*drop)(void*)) {\n    __btrc_arc_bias_'
+            'ctx* owner = __btrc_arc_bias_ctx_for_tid(owner_tid);\n    if (!owner) abo'
+            'rt();\n    __btrc_arc_header* header = __btrc_arc_header_of(object);\n    '
+            'header->bias_queued = 1u;\n    __BTRC_AFA(&header->rc, 1, memory_order_re'
+            'laxed);\n    __btrc_arc_bias_node* node = (__btrc_arc_bias_node*)__btrc_s'
+            'afe_calloc(\n        1, sizeof(__btrc_arc_bias_node));\n    node->obj = ob'
+            'ject;\n    node->drop = drop;\n    __btrc_arc_bias_node* old_head = __BTRC'
+            '_AL(&owner->merge_head, memory_order_relaxed);\n    do {\n        node->ne'
+            'xt = old_head;\n    } while (!__BTRC_ACASW(\n        &owner->merge_head, &'
+            'old_head, node,\n        memory_order_seq_cst, memory_order_relaxed));\n  '
+            '  if (__BTRC_AL(&owner->exited, memory_order_seq_cst))\n        return ow'
+            'ner;\n    return NULL;\n}\n#endif'
         ),
-        depends_on=('__btrc_tls_state', '__btrc_arc_header_of', '__btrc_safe_calloc', '__btrc_CycleOwners_types'),
+        depends_on=('__btrc_tls_state', '__btrc_CyclePolicy_types', '__btrc_arc_header_of', '__btrc_safe_calloc', '__btrc_CycleOwners_types'),
         required_headers=('stdatomic.h', 'stdint.h', 'stdlib.h', 'time.h'),
         provided_types=(),
         provided_objects=(),
@@ -4036,17 +4038,51 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'ust remain 64 bytes");\n#endif\n#define __BTRC_ARC_STRIPE_COUNT 64\n#define'
             ' __BTRC_ARC_SLOT_LOCK_STRIPES 512\n#define __BTRC_ARC_OBJ_LOCK_BIT ((unsi'
             'gned short)0x8000u)\n#define __BTRC_ARC_PIN_MASK ((unsigned short)0x7FFFu'
-            ')\n\ntypedef int (*__btrc_arc_cycle_step_fn)(\n    int, int, int, int*, lon'
-            'g long*, unsigned long long*, unsigned long long*);\n\ntypedef struct __bt'
-            'rc_arc_shared_locks {\n    unsigned long long live_epoch;\n    void (*cand'
-            'idate_changed)(void*);\n    __BTRC_ARC_AT(__btrc_arc_cycle_step_fn) cycle'
-            '_step;\n} __btrc_arc_shared_locks;\n\n\n#define __btrc_arc_lock_relax() ((vo'
-            'id)0)\n#define __btrc_arc_lock_backoff(spins) ((void)(spins))\n#define __b'
-            'trc_arc_spin_lock(word) ((void)(word))\n#define __btrc_arc_spin_unlock(wo'
-            'rd) ((void)(word))\n#define __btrc_arc_lock_raw() ((void)0)\n#define __btr'
-            'c_arc_unlock_raw() ((void)0)\n#define __btrc_arc_my_stripe() ((size_t)0)\n'
-            '\n#define __btrc_arc_cur_epoch() (1ULL)\n#define __btrc_arc_bump_epoch() ('
-            '(void)0)\n#define __btrc_arc_stripe_for(tls_ptr) ((void)(tls_ptr), (size_'
+            ')\n\ntypedef int (*__btrc_arc_cycle_step_fn)(BtrcCycleDrain*);\n\ntypedef st'
+            'ruct __btrc_arc_shared_locks {\n    unsigned long long live_epoch;\n    vo'
+            'id (*candidate_changed)(void*);\n    __BTRC_ARC_AT(__btrc_arc_cycle_step_'
+            'fn) cycle_step;\n} __btrc_arc_shared_locks;\n\n\n#define __btrc_arc_lock_rel'
+            'ax() ((void)0)\n#define __btrc_arc_lock_backoff(spins) ((void)(spins))\n#d'
+            'efine __btrc_arc_spin_lock(word) ((void)(word))\n#define __btrc_arc_spin_'
+            'unlock(word) ((void)(word))\n#define __btrc_arc_lock_raw() ((void)0)\n#def'
+            'ine __btrc_arc_unlock_raw() ((void)0)\n#define __btrc_arc_my_stripe() ((s'
+            'ize_t)0)\n\n#define __btrc_arc_cur_epoch() (1ULL)\n#define __btrc_arc_bump_'
+            'epoch() ((void)0)\n#define __btrc_arc_stripe_for(tls_ptr) ((void)(tls_ptr'
+            '), (size_t)0)\n#define __btrc_arc_witness_repoint(header, owner) do { \\\n '
+            '   __btrc_arc_header* __btrc_wh = (header); \\\n    if (__btrc_wh->witness'
+            '_root & 2u) { \\\n        __btrc_wh->witness_root &= (unsigned char)~2u; \\'
+            '\n        __btrc_arc_bump_epoch(); \\\n    } \\\n    __btrc_wh->live_witness '
+            '= (owner); \\\n} while (0)\n\n#define __btrc_arc_drain_all_mutators() ((void'
+            ')0)\n#define __btrc_arc_any_topology_active() (__btrc_tls.arc_topology_de'
+            'pth > 0)\n\n#define __btrc_arc_suspect_lock() ((void)0)\n#define __btrc_arc'
+            '_suspect_unlock() ((void)0)\n#define __btrc_arc_slot_stripe(ptr) ((void)('
+            'ptr), (size_t)0)\n#define __btrc_arc_slot_lock(stripe) ((void)(stripe))\n#'
+            'define __btrc_arc_slot_unlock(stripe) ((void)(stripe))\n#define __btrc_ar'
+            'c_obj_lock(object) ((void)(object))\n#define __btrc_arc_obj_unlock(object'
+            ') ((void)(object))\n#define __btrc_arc_lock_objs(a, b, c, out, count_out)'
+            ' do { \\\n    (void)(a); (void)(b); (void)(c); (void)(out); \\\n    (count_o'
+            'ut) = 0; \\\n} while (0)\n#define __btrc_arc_unlock_objs(objs, count) do { '
+            '\\\n    (void)(objs); (void)(count); \\\n} while (0)'
+        ),
+        single_threaded_c_source=(
+            '/* Striped snapshot gate + per-object locks (order: gate < slot < obj < '
+            'suspect). */\n#if defined(UINTPTR_MAX) && UINTPTR_MAX == 0xFFFFFFFFFFFFFF'
+            'FFULL\n_Static_assert(sizeof(__btrc_arc_header) == 64, "btrc ARC header m'
+            'ust remain 64 bytes");\n#endif\n#define __BTRC_ARC_STRIPE_COUNT 64\n#define'
+            ' __BTRC_ARC_SLOT_LOCK_STRIPES 512\n#define __BTRC_ARC_OBJ_LOCK_BIT ((unsi'
+            'gned short)0x8000u)\n#define __BTRC_ARC_PIN_MASK ((unsigned short)0x7FFFu'
+            ')\n\ntypedef int (*__btrc_arc_cycle_step_fn)(BtrcCycleDrain*);\n\ntypedef st'
+            'ruct __btrc_arc_shared_locks {\n    unsigned long long live_epoch;\n    vo'
+            'id (*candidate_changed)(void*);\n    __BTRC_ARC_AT(__btrc_arc_cycle_step_'
+            'fn) cycle_step;\n} __btrc_arc_shared_locks;\n\nstatic __BTRC_ARC_BIAS_UNUSE'
+            'D __btrc_arc_shared_locks __btrc_arc_shared;\n\n#define __btrc_arc_lock_re'
+            'lax() ((void)0)\n#define __btrc_arc_lock_backoff(spins) ((void)(spins))\n#'
+            'define __btrc_arc_spin_lock(word) ((void)(word))\n#define __btrc_arc_spin'
+            '_unlock(word) ((void)(word))\n#define __btrc_arc_lock_raw() ((void)0)\n#de'
+            'fine __btrc_arc_unlock_raw() ((void)0)\n#define __btrc_arc_my_stripe() (('
+            'size_t)0)\n\n#define __btrc_arc_cur_epoch() (__btrc_arc_shared.live_epoch '
+            '+ 1ULL)\n#define __btrc_arc_bump_epoch() ((void)(++__btrc_arc_shared.live'
+            '_epoch))\n#define __btrc_arc_stripe_for(tls_ptr) ((void)(tls_ptr), (size_'
             't)0)\n#define __btrc_arc_witness_repoint(header, owner) do { \\\n    __btrc'
             '_arc_header* __btrc_wh = (header); \\\n    if (__btrc_wh->witness_root & 2'
             'u) { \\\n        __btrc_wh->witness_root &= (unsigned char)~2u; \\\n        '
@@ -4063,43 +4099,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '\\\n} while (0)\n#define __btrc_arc_unlock_objs(objs, count) do { \\\n    (vo'
             'id)(objs); (void)(count); \\\n} while (0)'
         ),
-        single_threaded_c_source=(
-            '/* Striped snapshot gate + per-object locks (order: gate < slot < obj < '
-            'suspect). */\n#if defined(UINTPTR_MAX) && UINTPTR_MAX == 0xFFFFFFFFFFFFFF'
-            'FFULL\n_Static_assert(sizeof(__btrc_arc_header) == 64, "btrc ARC header m'
-            'ust remain 64 bytes");\n#endif\n#define __BTRC_ARC_STRIPE_COUNT 64\n#define'
-            ' __BTRC_ARC_SLOT_LOCK_STRIPES 512\n#define __BTRC_ARC_OBJ_LOCK_BIT ((unsi'
-            'gned short)0x8000u)\n#define __BTRC_ARC_PIN_MASK ((unsigned short)0x7FFFu'
-            ')\n\ntypedef int (*__btrc_arc_cycle_step_fn)(\n    int, int, int, int*, lon'
-            'g long*, unsigned long long*, unsigned long long*);\n\ntypedef struct __bt'
-            'rc_arc_shared_locks {\n    unsigned long long live_epoch;\n    void (*cand'
-            'idate_changed)(void*);\n    __BTRC_ARC_AT(__btrc_arc_cycle_step_fn) cycle'
-            '_step;\n} __btrc_arc_shared_locks;\n\nstatic __BTRC_ARC_BIAS_UNUSED __btrc_'
-            'arc_shared_locks __btrc_arc_shared;\n\n#define __btrc_arc_lock_relax() ((v'
-            'oid)0)\n#define __btrc_arc_lock_backoff(spins) ((void)(spins))\n#define __'
-            'btrc_arc_spin_lock(word) ((void)(word))\n#define __btrc_arc_spin_unlock(w'
-            'ord) ((void)(word))\n#define __btrc_arc_lock_raw() ((void)0)\n#define __bt'
-            'rc_arc_unlock_raw() ((void)0)\n#define __btrc_arc_my_stripe() ((size_t)0)'
-            '\n\n#define __btrc_arc_cur_epoch() (__btrc_arc_shared.live_epoch + 1ULL)\n#'
-            'define __btrc_arc_bump_epoch() ((void)(++__btrc_arc_shared.live_epoch))\n'
-            '#define __btrc_arc_stripe_for(tls_ptr) ((void)(tls_ptr), (size_t)0)\n#def'
-            'ine __btrc_arc_witness_repoint(header, owner) do { \\\n    __btrc_arc_head'
-            'er* __btrc_wh = (header); \\\n    if (__btrc_wh->witness_root & 2u) { \\\n  '
-            '      __btrc_wh->witness_root &= (unsigned char)~2u; \\\n        __btrc_ar'
-            'c_bump_epoch(); \\\n    } \\\n    __btrc_wh->live_witness = (owner); \\\n} whi'
-            'le (0)\n\n#define __btrc_arc_drain_all_mutators() ((void)0)\n#define __btrc'
-            '_arc_any_topology_active() (__btrc_tls.arc_topology_depth > 0)\n\n#define '
-            '__btrc_arc_suspect_lock() ((void)0)\n#define __btrc_arc_suspect_unlock() '
-            '((void)0)\n#define __btrc_arc_slot_stripe(ptr) ((void)(ptr), (size_t)0)\n#'
-            'define __btrc_arc_slot_lock(stripe) ((void)(stripe))\n#define __btrc_arc_'
-            'slot_unlock(stripe) ((void)(stripe))\n#define __btrc_arc_obj_lock(object)'
-            ' ((void)(object))\n#define __btrc_arc_obj_unlock(object) ((void)(object))'
-            '\n#define __btrc_arc_lock_objs(a, b, c, out, count_out) do { \\\n    (void)'
-            '(a); (void)(b); (void)(c); (void)(out); \\\n    (count_out) = 0; \\\n} while'
-            ' (0)\n#define __btrc_arc_unlock_objs(objs, count) do { \\\n    (void)(objs)'
-            '; (void)(count); \\\n} while (0)'
-        ),
-        single_threaded_depends_on=('__btrc_tls_state', '__btrc_arc_header_of', '__btrc_safe_calloc'),
+        single_threaded_depends_on=('__btrc_tls_state', '__btrc_CyclePolicy_types', '__btrc_arc_header_of', '__btrc_safe_calloc'),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -4135,21 +4135,16 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'it_table = NULL;\nstatic __BTRC_ARC_BIAS_UNUSED __btrc_destroy_fn* __btrc'
             '_destroy_table = NULL;\n#ifdef __BTRC_ARC_BIASED\nstatic __BTRC_ARC_BIAS_U'
             'NUSED BtrcCycleOwners __btrc_suspect_owners;\nstatic __BTRC_ARC_BIAS_UNUS'
-            'ED BtrcCycleOwner __btrc_unbound_suspects;\n#endif\nstatic inline __BTRC_A'
-            'RC_BIAS_UNUSED int __btrc_arc_auto_cycles_due(void) {\n    int n = __BTRC'
-            '_AL(&__btrc_suspect_count_atomic, memory_order_relaxed);\n    if (n <= 0)'
-            ' return 0;\n    unsigned long long a = __BTRC_AL(&__btrc_s_adds, memory_o'
-            'rder_acquire), l = __BTRC_AL(&__btrc_s_last, memory_order_acquire);\n    '
-            'return __btrc_cycle_due(n, a, l);\n}'
+            'ED BtrcCycleOwner __btrc_unbound_suspects;\n#endif'
         ),
-        depends_on=('__btrc_cycle_due', '__btrc_arc_callback_types', '__btrc_CyclePolicy_types', '__btrc_CycleOwners_types'),
+        depends_on=('__btrc_arc_callback_types', '__btrc_CyclePolicy_types', '__btrc_CycleOwners_types'),
         required_headers=('stdatomic.h',),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
         batch_c_source=(
-            '#define __btrc_arc_auto_cycles_due() (0)'
+            ""
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -4221,13 +4216,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             '/* The test clock advances by work units. Strict C11 hosts without a\n * '
             'monotonic clock use UTC. If neither clock is available, do one quantum. '
-            '*/\nstatic __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_now_ns(void) {\n#if'
-            ' defined(BTRC_ARC_CLOCK_NS)\n    return BTRC_ARC_CLOCK_NS();\n#elif define'
-            'd(CLOCK_MONOTONIC) || defined(TIME_UTC)\n    struct timespec now;\n#if def'
-            'ined(CLOCK_MONOTONIC)\n    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)'
-            ' return 0;\n#else\n    if (timespec_get(&now, TIME_UTC) != TIME_UTC) retur'
-            'n 0;\n#endif\n    return (long long)now.tv_sec * 1000000000LL + (long long'
-            ')now.tv_nsec;\n#else\n    return 0;\n#endif\n}'
+            '*/\nstatic __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_clock(void) {\n#if '
+            'defined(BTRC_ARC_CLOCK_NS)\n    return BTRC_ARC_CLOCK_NS();\n#elif defined'
+            '(CLOCK_MONOTONIC) || defined(TIME_UTC)\n    struct timespec now;\n#if defi'
+            'ned(CLOCK_MONOTONIC)\n    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) '
+            'return 0;\n#else\n    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return'
+            ' 0;\n#endif\n    return (long long)now.tv_sec * 1000000000LL + (long long)'
+            'now.tv_nsec;\n#else\n    return 0;\n#endif\n}'
         ),
         depends_on=('__btrc_arc_callback_types',),
         required_headers=('time.h',),
@@ -4264,7 +4259,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             'static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_expired(long long start, '
             'long long budget_ns) {\n    if (!budget_ns) return 0;\n    return __btrc_c'
-            'ycle_budget_expired(start, __btrc_arc_now_ns(), budget_ns);\n}'
+            'ycle_budget_expired(start, __btrc_arc_clock(), budget_ns);\n}'
         ),
         depends_on=('__btrc_arc_clock', '__btrc_cycle_budget_expired'),
         required_headers=(),
@@ -4334,6 +4329,284 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
+        name='__btrc_cycle_additions',
+        c_source=(
+            '#define __btrc_cycle_additions() __BTRC_AL(&__btrc_s_adds, memory_order_'
+            'acquire)'
+        ),
+        depends_on=('__btrc_suspect_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_collections',
+        c_source=(
+            '#define __btrc_cycle_collections() __BTRC_AL(&__btrc_cycle_collections_a'
+            'tomic, memory_order_acquire)'
+        ),
+        depends_on=('__btrc_suspect_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_candidates',
+        c_source=(
+            'static inline int __btrc_cycle_candidates(int acquire) {\n    return acqu'
+            'ire ? __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire)\n    '
+            '               : __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_re'
+            'laxed);\n}'
+        ),
+        depends_on=('__btrc_suspect_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_arc_auto_cycles_due',
+        c_source=(
+            'static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_auto_cycles_due(void'
+            ') {\n    int n = __btrc_cycle_candidates(0);\n    if (n <= 0) return 0;\n  '
+            '  unsigned long long added = __btrc_cycle_additions();\n    return __btrc'
+            '_cycle_due(n, added, __BTRC_AL(&__btrc_s_last, memory_order_acquire));\n}'
+        ),
+        depends_on=('__btrc_cycle_due', '__btrc_cycle_candidates', '__btrc_cycle_additions'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            '#define __btrc_arc_auto_cycles_due() (0)'
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_topology_open',
+        c_source=(
+            '#define __btrc_cycle_topology_open() __btrc_arc_any_topology_active()'
+        ),
+        depends_on=('__btrc_arc_lock_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_flush_request',
+        c_source=(
+            'static inline int __btrc_cycle_flush_request(int pending) {\n    int flus'
+            'h = __BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) '
+            '!= 0;\n    if (!pending && flush && !__btrc_cycle_topology_open()\n       '
+            '     && __BTRC_AL(&__btrc_arc_topology_active, memory_order_relaxed) == '
+            '0)\n        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order'
+            '_release);\n    return flush;\n}'
+        ),
+        depends_on=('__btrc_cycle_topology_open', '__btrc_arc_topology_state'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_continue',
+        c_source=(
+            '/* The callback is installed lazily. An acyclic program has no direct\n *'
+            ' call to the snapshot gate and does not link the graph collector. */\nsta'
+            'tic inline int __btrc_cycle_continue(BtrcCycleDrain* run) {\n    __btrc_a'
+            'rc_cycle_step_fn step = __BTRC_AL(&__btrc_arc_shared.cycle_step, memory_'
+            'order_acquire);\n    if (step) return step(run);\n    (void)__btrc_cycle_f'
+            'lush_request(0);\n    return 0;\n}'
+        ),
+        depends_on=('__btrc_CyclePolicy_types', '__btrc_arc_lock_state', '__btrc_cycle_flush_request'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_resume',
+        c_source=(
+            '#define __btrc_cycle_resume() ((void)(__btrc_tls.arc_retire_cleanup = NU'
+            'LL))'
+        ),
+        depends_on=('__btrc_tls_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_destroy',
+        c_source=(
+            '/* Claim the terminal object before invoking user code. A hook may queue'
+            "\n * more objects, so unlink from the owner's FIFO before dispatching it."
+            ' */\nstatic inline int __btrc_cycle_destroy(void* object, int* cascade) {'
+            '\n    __btrc_tls_record* tls = &__btrc_tls;\n    __btrc_arc_header* header'
+            ' = __btrc_arc_header_of(object);\n    if (__BTRC_AL(&header->state, memor'
+            'y_order_acquire) != __BTRC_ARC_QUEUED) {\n        fprintf(stderr, "btrc: '
+            'invalid deferred ARC state\\n");\n        exit(1);\n    }\n    __btrc_cycle_'
+            'dequeue(&tls->arc_deferred, header->deferred_next);\n    header->deferred'
+            '_next = NULL;\n    int suppress_hook = header->suppress_hook;\n    header-'
+            '>suppress_hook = 0;\n    __BTRC_AS(&header->state, __BTRC_ARC_DESTROYING,'
+            ' memory_order_release);\n    const __btrc_arc_type* type = header->type;\n'
+            '    for (unsigned int spins = 0u; __BTRC_AL(&header->pin_lock, memory_or'
+            'der_acquire) != 0u;)\n        __btrc_arc_lock_backoff(&spins);\n    if (ty'
+            'pe->visit || type->hook) *cascade = 1;\n    int ran_hook = type->hook && '
+            '!suppress_hook;\n    if (ran_hook)\n        (void)type->guard(type->hook, '
+            'object, NULL, 0);\n    type->destroy(object);\n    if (tls->error_pending)'
+            '\n        __btrc_arc_raise_unlocked(type, tls->error_msg);\n    return ran'
+            '_hook;\n}'
+        ),
+        depends_on=('__btrc_arc_deferred_state', '__btrc_cycle_dequeue', '__btrc_arc_lock_state'),
+        required_headers=('stdio.h', 'stdlib.h'),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            '/* Claim the terminal object before invoking user code. A hook may queue'
+            "\n * more objects, so unlink from the owner's FIFO before dispatching it."
+            ' */\nstatic inline int __btrc_cycle_destroy(void* object, int* cascade) {'
+            '\n    __btrc_tls_record* tls = &__btrc_tls;\n    __btrc_arc_header* header'
+            ' = __btrc_arc_header_of(object);\n    __btrc_cycle_dequeue(&tls->arc_defe'
+            'rred, header->deferred_next);\n    header->deferred_next = NULL;\n    (voi'
+            'd)cascade;\n    header->state = __BTRC_ARC_DESTROYING;\n    const __btrc_a'
+            'rc_type* type = header->type;\n    if (!type->hook) {\n        type->destr'
+            'oy(object);\n        return 0;\n    }\n    int suppress_hook = header->supp'
+            'ress_hook;\n    header->suppress_hook = 0;\n    int ran_hook = type->hook '
+            '&& !suppress_hook;\n    if (ran_hook)\n        (void)type->guard(type->hoo'
+            'k, object, NULL, 0);\n    type->destroy(object);\n    if (tls->error_pendi'
+            'ng)\n        __btrc_arc_raise_unlocked(type, tls->error_msg);\n    return '
+            'ran_hook;\n}'
+        ),
+        single_threaded_c_source=(
+            '/* Claim the terminal object before invoking user code. A hook may queue'
+            "\n * more objects, so unlink from the owner's FIFO before dispatching it."
+            ' */\nstatic inline int __btrc_cycle_destroy(void* object, int* cascade) {'
+            '\n    __btrc_tls_record* tls = &__btrc_tls;\n    __btrc_arc_header* header'
+            ' = __btrc_arc_header_of(object);\n    if (__BTRC_AL(&header->state, memor'
+            'y_order_acquire) != __BTRC_ARC_QUEUED) {\n        fprintf(stderr, "btrc: '
+            'invalid deferred ARC state\\n");\n        exit(1);\n    }\n    __btrc_cycle_'
+            'dequeue(&tls->arc_deferred, header->deferred_next);\n    header->deferred'
+            '_next = NULL;\n    int suppress_hook = header->suppress_hook;\n    header-'
+            '>suppress_hook = 0;\n    __BTRC_AS(&header->state, __BTRC_ARC_DESTROYING,'
+            ' memory_order_release);\n    const __btrc_arc_type* type = header->type;\n'
+            '    if (type->visit || type->hook) *cascade = 1;\n    int ran_hook = type'
+            '->hook && !suppress_hook;\n    if (ran_hook)\n        (void)type->guard(ty'
+            'pe->hook, object, NULL, 0);\n    type->destroy(object);\n    if (tls->erro'
+            'r_pending)\n        __btrc_arc_raise_unlocked(type, tls->error_msg);\n    '
+            'return ran_hook;\n}'
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_drain',
+        c_source=(
+            'static inline int __btrc_cycle_drain(BtrcCycleDrain* run, BtrcCycleQueue'
+            '* deferred, BtrcCycleQueue* retired, int resume, int budgetUs) {\n    (vo'
+            'id)((run->budget = ((budgetUs > 0) ? (((long long)budgetUs) * 1000LL) : '
+            '0LL)));\n    int completed = 0;\n    while (true) {\n        if ((resume !='
+            ' 0) && (((const void*)deferred->head) == ((const void*)((void*)0)))) {\n '
+            '           (void)(__btrc_cycle_transfer(retired, deferred));\n           '
+            ' (void)(__btrc_cycle_resume());\n            (void)((resume = 0));\n      '
+            '      (void)((run->started = 1));\n            if (run->budget > 0LL) {\n '
+            '               BtrcCycleDrain* __btrc_call_operand_1;\n                lo'
+            'ng long __btrc_call_result_2;\n                (void)((__btrc_call_operan'
+            'd_1 = run));\n                long long __btrc_call_result_3;\n           '
+            '     (void)((__btrc_call_result_3 = __btrc_arc_clock()));\n              '
+            '  (void)((__btrc_call_result_2 = (__btrc_call_operand_1->start = __btrc_'
+            'call_result_3)));\n                (void)(__btrc_call_result_2);\n        '
+            '    }\n        }\n        if (((const void*)deferred->head) == ((const voi'
+            'd*)((void*)0))) {\n            int __btrc_call_result_4;\n            (voi'
+            'd)((__btrc_call_result_4 = __btrc_cycle_continue(run)));\n            if '
+            '(__btrc_call_result_4 == 0) {\n                break;\n            }\n     '
+            '       continue;\n        }\n        int ranHook = __btrc_cycle_destroy(de'
+            'ferred->head, (&run->cascade));\n        bool __btrc_cond_value_5;\n      '
+            '  bool __btrc_cond_value_6;\n        __btrc_cond_value_6 = (!(!(((run->st'
+            'arted != 0) && (run->budget > 0LL)) && (((const void*)deferred->head) !='
+            ' ((const void*)((void*)0))))));\n        if (__btrc_cond_value_6) {\n     '
+            '       int __btrc_call_result_7;\n            (void)((__btrc_call_result_'
+            '7 = __btrc_cycle_retirement_sample((&completed), ranHook)));\n           '
+            ' __btrc_cond_value_6 = (!(!(__btrc_call_result_7 != 0)));\n        }\n    '
+            '    __btrc_cond_value_5 = (!(!__btrc_cond_value_6));\n        if (__btrc_'
+            'cond_value_5) {\n            int __btrc_call_result_8;\n            (void)'
+            '((__btrc_call_result_8 = __btrc_cycle_expired(run->start, run->budget)))'
+            ';\n            __btrc_cond_value_5 = (!(!(__btrc_call_result_8 != 0)));\n '
+            '       }\n        if (__btrc_cond_value_5) {\n            (void)(__btrc_cy'
+            'cle_transfer(deferred, retired));\n            return 1;\n        }\n    }\n'
+            '    return 0;\n}'
+        ),
+        depends_on=('__btrc_CyclePolicy_types', '__btrc_cycle_transfer', '__btrc_cycle_resume', '__btrc_arc_clock', '__btrc_cycle_continue', '__btrc_cycle_destroy', '__btrc_cycle_retirement_sample', '__btrc_cycle_expired'),
+        required_headers=('stdbool.h',),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_drain_batch',
+        c_source=(
+            ""
+        ),
+        depends_on=('__btrc_CyclePolicy_types', '__btrc_cycle_destroy'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            'static inline void __btrc_cycle_drain_batch(BtrcCycleQueue* deferred) {\n'
+            '    int cascade = 0;\n    while (((const void*)deferred->head) != ((const'
+            ' void*)((void*)0))) {\n        (void)(__btrc_cycle_destroy(deferred->head'
+            ', (&cascade)));\n    }\n    return;\n}'
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
         name='__btrc_arc_drain',
         c_source=(
             'static __BTRC_ARC_BIAS_COLD void __btrc_arc_drain_internal(int force_cyc'
@@ -4359,58 +4632,24 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'logy_flush_pending, memory_order_acquire) == 0)\n        return;\n    size'
             '_t stripe = __btrc_arc_stripe_for(tls);\n    __BTRC_AFA(\n        &__btrc_'
             'arc_shared.stripes[stripe].drains, 1, memory_order_relaxed);\n\n    tls->a'
-            'rc_draining = 1;\n    long long start = 0;\n    int started = 0;\n    int c'
-            'ompleted = 0;\n    int cascade = 0;\n    unsigned long long sa = __BTRC_AL'
-            '(&__btrc_s_adds, memory_order_acquire), sc = __BTRC_AL(&__btrc_cycle_col'
-            'lections_atomic, memory_order_acquire);\n    /* Park any propagating erro'
-            'r across the drain. */\n    char parked_error[sizeof tls->error_msg];\n   '
-            ' int has_parked = __btrc_error_take(&tls->error_pending,\n        tls->er'
-            'ror_msg, parked_error, sizeof parked_error);\n    for (;;) {\n        if ('
-            'resume_retirement && !tls->arc_deferred.head) {\n            __btrc_cycle'
-            '_transfer(&tls->arc_retired, &tls->arc_deferred);\n            tls->arc_r'
-            'etire_cleanup = NULL;\n            resume_retirement = 0;\n            sta'
-            'rted = 1;\n            if (budget_us > 0) start = __btrc_arc_now_ns();\n  '
-            '      }\n        void* object = tls->arc_deferred.head;\n        if (objec'
-            't) {\n            __btrc_arc_header* header = __btrc_arc_header_of(object'
-            ');\n            if (__BTRC_AL(&header->state, memory_order_acquire) != __'
-            'BTRC_ARC_QUEUED) {\n                fprintf(stderr, "btrc: invalid deferr'
-            'ed ARC state\\n");\n                exit(1);\n            }\n            __b'
-            'trc_cycle_dequeue(&tls->arc_deferred, header->deferred_next);\n          '
-            '  header->deferred_next = NULL;\n            int suppress_hook = header->'
-            'suppress_hook;\n            header->suppress_hook = 0;\n            __BTRC'
-            '_AS(&header->state, __BTRC_ARC_DESTROYING, memory_order_release);\n      '
-            '      const __btrc_arc_type* type = header->type;\n            for (unsig'
-            'ned int spins = 0u; __BTRC_AL(&header->pin_lock, memory_order_acquire) !'
-            '= 0u;)\n                __btrc_arc_lock_backoff(&spins);\n\n            int'
-            ' ran_hook = type->hook && !suppress_hook;\n            if (type->visit ||'
-            ' type->hook) cascade = 1;\n            if (ran_hook)\n                (voi'
-            'd)type->guard(type->hook, object, NULL, 0);\n            type->destroy(ob'
-            'ject);\n            if (tls->error_pending)\n                __btrc_arc_ra'
-            'ise_unlocked(type, tls->error_msg);\n            if (started && budget_us'
-            ' > 0 && tls->arc_deferred.head\n                    && __btrc_cycle_retir'
-            'ement_sample(&completed, ran_hook)\n                    && __btrc_cycle_e'
-            'xpired(start, budget_us * 1000LL)) {\n                __btrc_cycle_transf'
-            'er(&tls->arc_deferred, &tls->arc_retired);\n                tls->arc_reti'
-            're_cleanup = __btrc_arc_drain_internal;\n                break;\n         '
-            '   }\n            continue;\n        }\n        __btrc_arc_cycle_step_fn st'
-            'ep = __BTRC_AL(&__btrc_arc_shared.cycle_step, memory_order_acquire);\n   '
-            '     if (!step) {\n            if (__BTRC_AL(&__btrc_arc_topology_flush_p'
-            'ending, memory_order_acquire) != 0\n                    && !__btrc_arc_an'
-            'y_topology_active()\n                    && __BTRC_AL(&__btrc_arc_topolog'
-            'y_active, memory_order_relaxed) == 0)\n                __BTRC_AS(&__btrc_'
-            'arc_topology_flush_pending, 0, memory_order_release);\n            break;'
-            '\n        }\n        if (!step(force_cycles, budget_us, cascade, &started,'
-            ' &start, &sa, &sc)) break;\n    }\n    tls->arc_draining = 0;\n    if (__BT'
-            'RC_AFS(\n            &__btrc_arc_shared.stripes[stripe].drains, 1, memory'
-            '_order_release) <= 0) {\n        fprintf(stderr, "btrc: invalid ARC drain'
-            ' count\\n");\n        exit(1);\n    }\n    if (has_parked) __btrc_error_keep'
-            '(&tls->error_pending,\n        tls->error_msg, sizeof tls->error_msg, par'
-            'ked_error);\n\n}\nstatic __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_defer'
-            'red(int force_cycles) {\n    /* Compiler-inserted flushes may run inside '
-            'input or display callbacks. */\n    __btrc_arc_drain_internal(force_cycle'
-            's, 0, 0);\n}'
+            'rc_draining = 1;\n    BtrcCycleDrain run = {0};\n    run.draining = &tls->'
+            'arc_draining;\n    run.force = force_cycles;\n    run.additions = __btrc_c'
+            'ycle_additions();\n    run.collections = __btrc_cycle_collections();\n    '
+            '/* Park any propagating error across the drain. */\n    char parked_error'
+            '[sizeof tls->error_msg];\n    int has_parked = __btrc_error_take(&tls->er'
+            'ror_pending,\n        tls->error_msg, parked_error, sizeof parked_error);'
+            '\n    if (__btrc_cycle_drain(&run, &tls->arc_deferred, &tls->arc_retired,'
+            ' resume_retirement, budget_us))\n        tls->arc_retire_cleanup = __btrc'
+            '_arc_drain_internal;\n    tls->arc_draining = 0;\n    if (__BTRC_AFS(\n    '
+            '        &__btrc_arc_shared.stripes[stripe].drains, 1, memory_order_relea'
+            'se) <= 0) {\n        fprintf(stderr, "btrc: invalid ARC drain count\\n");\n'
+            '        exit(1);\n    }\n    if (has_parked) __btrc_error_keep(&tls->error'
+            '_pending,\n        tls->error_msg, sizeof tls->error_msg, parked_error);\n'
+            '\n}\nstatic __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_deferred(int forc'
+            'e_cycles) {\n    /* Compiler-inserted flushes may run inside input or dis'
+            'play callbacks. */\n    __btrc_arc_drain_internal(force_cycles, 0, 0);\n}'
         ),
-        depends_on=('__btrc_arc_deferred_state', '__btrc_arc_lock_state', '__btrc_suspect_state', '__btrc_arc_topology_state', '__btrc_arc_topology_depth_state', '__btrc_arc_shutdown_state', '__btrc_arc_active_drains_state', '__btrc_error_take', '__btrc_error_keep', '__btrc_cycle_expired', '__btrc_cycle_dequeue', '__btrc_cycle_transfer', '__btrc_cycle_retirement_sample'),
+        depends_on=('__btrc_arc_deferred_state', '__btrc_arc_lock_state', '__btrc_suspect_state', '__btrc_arc_topology_state', '__btrc_arc_topology_depth_state', '__btrc_arc_shutdown_state', '__btrc_arc_active_drains_state', '__btrc_error_take', '__btrc_error_keep', '__btrc_cycle_additions', '__btrc_cycle_collections', '__btrc_arc_auto_cycles_due', '__btrc_cycle_drain', '__btrc_cycle_drain_batch'),
         required_headers=('limits.h', 'stdio.h', 'stdlib.h', 'string.h'),
         provided_types=(),
         provided_objects=(),
@@ -4423,18 +4662,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             ' tls->arc_deferred.head == NULL)\n        return;\n    tls->arc_draining ='
             ' 1;\n    static char parked_error[sizeof tls->error_msg];\n    int has_par'
             'ked = __btrc_error_take(&tls->error_pending,\n        tls->error_msg, par'
-            'ked_error, sizeof parked_error);\n    void* object;\n    while ((object = '
-            'tls->arc_deferred.head) != NULL) {\n        __btrc_arc_header* header = _'
-            '_btrc_arc_header_of(object);\n        __btrc_cycle_dequeue(&tls->arc_defe'
-            'rred, header->deferred_next);\n        header->deferred_next = NULL;\n    '
-            '    header->state = __BTRC_ARC_DESTROYING;\n        const __btrc_arc_type'
-            '* type = header->type;\n        if (type->hook) {\n            int suppres'
-            's_hook = header->suppress_hook;\n            header->suppress_hook = 0;\n '
-            '           if (!suppress_hook)\n                (void)type->guard(type->h'
-            'ook, object, NULL, 0);\n            type->destroy(object);\n            if'
-            ' (tls->error_pending)\n                __btrc_arc_raise_unlocked(type, tl'
-            's->error_msg);\n        } else {\n            type->destroy(object);\n     '
-            '   }\n    }\n    tls->arc_draining = 0;\n    if (has_parked) __btrc_error_k'
+            'ked_error, sizeof parked_error);\n    __btrc_cycle_drain_batch(&tls->arc_'
+            'deferred);\n    tls->arc_draining = 0;\n    if (has_parked) __btrc_error_k'
             'eep(&tls->error_pending,\n        tls->error_msg, sizeof tls->error_msg, '
             'parked_error);\n}'
         ),
@@ -4460,51 +4689,20 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '   if (!has_terminal\n            && __BTRC_AL(&__btrc_suspect_count_atom'
             'ic, memory_order_acquire) == 0\n            && __BTRC_AL(&__btrc_arc_topo'
             'logy_flush_pending, memory_order_acquire) == 0)\n        return;\n\n    tls'
-            '->arc_draining = 1;\n    long long start = 0;\n    int started = 0;\n    in'
-            't completed = 0;\n    int cascade = 0;\n    unsigned long long sa = __BTRC'
-            '_AL(&__btrc_s_adds, memory_order_acquire), sc = __BTRC_AL(&__btrc_cycle_'
-            'collections_atomic, memory_order_acquire);\n    /* Park any propagating e'
-            'rror across the drain. */\n    char parked_error[sizeof tls->error_msg];\n'
-            '    int has_parked = __btrc_error_take(&tls->error_pending,\n        tls-'
-            '>error_msg, parked_error, sizeof parked_error);\n    for (;;) {\n        i'
-            'f (resume_retirement && !tls->arc_deferred.head) {\n            __btrc_cy'
-            'cle_transfer(&tls->arc_retired, &tls->arc_deferred);\n            tls->ar'
-            'c_retire_cleanup = NULL;\n            resume_retirement = 0;\n            '
-            'started = 1;\n            if (budget_us > 0) start = __btrc_arc_now_ns();'
-            '\n        }\n        void* object = tls->arc_deferred.head;\n        if (ob'
-            'ject) {\n            __btrc_arc_header* header = __btrc_arc_header_of(obj'
-            'ect);\n            if (__BTRC_AL(&header->state, memory_order_acquire) !='
-            ' __BTRC_ARC_QUEUED) {\n                fprintf(stderr, "btrc: invalid def'
-            'erred ARC state\\n");\n                exit(1);\n            }\n            '
-            '__btrc_cycle_dequeue(&tls->arc_deferred, header->deferred_next);\n       '
-            '     header->deferred_next = NULL;\n            int suppress_hook = heade'
-            'r->suppress_hook;\n            header->suppress_hook = 0;\n            __B'
-            'TRC_AS(&header->state, __BTRC_ARC_DESTROYING, memory_order_release);\n   '
-            '         const __btrc_arc_type* type = header->type;\n\n            int ra'
-            'n_hook = type->hook && !suppress_hook;\n            if (type->visit || ty'
-            'pe->hook) cascade = 1;\n            if (ran_hook)\n                (void)t'
-            'ype->guard(type->hook, object, NULL, 0);\n            type->destroy(objec'
-            't);\n            if (tls->error_pending)\n                __btrc_arc_raise'
-            '_unlocked(type, tls->error_msg);\n            if (started && budget_us > '
-            '0 && tls->arc_deferred.head\n                    && __btrc_cycle_retireme'
-            'nt_sample(&completed, ran_hook)\n                    && __btrc_cycle_expi'
-            'red(start, budget_us * 1000LL)) {\n                __btrc_cycle_transfer('
-            '&tls->arc_deferred, &tls->arc_retired);\n                tls->arc_retire_'
-            'cleanup = __btrc_arc_drain_internal;\n                break;\n            '
-            '}\n            continue;\n        }\n        __btrc_arc_cycle_step_fn step '
-            '= __BTRC_AL(&__btrc_arc_shared.cycle_step, memory_order_acquire);\n      '
-            '  if (!step) {\n            if (__BTRC_AL(&__btrc_arc_topology_flush_pend'
-            'ing, memory_order_acquire) != 0\n                    && !__btrc_arc_any_t'
-            'opology_active()\n                    && __BTRC_AL(&__btrc_arc_topology_a'
-            'ctive, memory_order_relaxed) == 0)\n                __BTRC_AS(&__btrc_arc'
-            '_topology_flush_pending, 0, memory_order_release);\n            break;\n  '
-            '      }\n        if (!step(force_cycles, budget_us, cascade, &started, &s'
-            'tart, &sa, &sc)) break;\n    }\n    tls->arc_draining = 0;\n    if (has_par'
-            'ked) __btrc_error_keep(&tls->error_pending,\n        tls->error_msg, size'
-            'of tls->error_msg, parked_error);\n\n}\nstatic __BTRC_ARC_BIAS_UNUSED void '
-            '__btrc_arc_drain_deferred(int force_cycles) {\n    /* Compiler-inserted f'
-            'lushes may run inside input or display callbacks. */\n    __btrc_arc_drai'
-            'n_internal(force_cycles, 0, 0);\n}'
+            '->arc_draining = 1;\n    BtrcCycleDrain run = {0};\n    run.draining = &tl'
+            's->arc_draining;\n    run.force = force_cycles;\n    run.additions = __btr'
+            'c_cycle_additions();\n    run.collections = __btrc_cycle_collections();\n '
+            '   /* Park any propagating error across the drain. */\n    char parked_er'
+            'ror[sizeof tls->error_msg];\n    int has_parked = __btrc_error_take(&tls-'
+            '>error_pending,\n        tls->error_msg, parked_error, sizeof parked_erro'
+            'r);\n    if (__btrc_cycle_drain(&run, &tls->arc_deferred, &tls->arc_retir'
+            'ed, resume_retirement, budget_us))\n        tls->arc_retire_cleanup = __b'
+            'trc_arc_drain_internal;\n    tls->arc_draining = 0;\n    if (has_parked) _'
+            '_btrc_error_keep(&tls->error_pending,\n        tls->error_msg, sizeof tls'
+            '->error_msg, parked_error);\n\n}\nstatic __BTRC_ARC_BIAS_UNUSED void __btrc'
+            '_arc_drain_deferred(int force_cycles) {\n    /* Compiler-inserted flushes'
+            ' may run inside input or display callbacks. */\n    __btrc_arc_drain_inte'
+            'rnal(force_cycles, 0, 0);\n}'
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -6747,6 +6945,96 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
+        name='__btrc_cycle_invalidate_epoch',
+        c_source=(
+            'static inline void __btrc_cycle_invalidate_epoch(void) { __btrc_arc_bump'
+            '_epoch(); }'
+        ),
+        depends_on=('__btrc_arc_lock_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_commit',
+        c_source=(
+            'static inline int __btrc_cycle_commit(BtrcCycleGraph* graph, BtrcCycleCu'
+            'rsor* cursor, void* context, long long start, long long budget) {\n    in'
+            't dead = __btrc_cycle_plan(graph, cursor, context, start, budget);\n    i'
+            'f (dead >= 0) {\n        if (cursor->unreachable != 0) {\n            (voi'
+            'd)(__btrc_cycle_invalidate_epoch());\n        }\n        (void)(__btrc_cyc'
+            'le_publish(graph));\n    }\n    return dead;\n}'
+        ),
+        depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_plan', '__btrc_cycle_invalidate_epoch', '__btrc_cycle_publish'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_frame_open',
+        c_source=(
+            '#define __btrc_cycle_frame_open() (__BTRC_AL(&__btrc_arc_frame_depth, me'
+            'mory_order_acquire) > 0)'
+        ),
+        depends_on=('__btrc_cycle_collector_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_defer_frame',
+        c_source=(
+            'static inline void __btrc_cycle_defer_frame(int clear_flush) {\n    if (c'
+            'lear_flush)\n        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, mem'
+            'ory_order_release);\n    __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memo'
+            'ry_order_release);\n}'
+        ),
+        depends_on=('__btrc_cycle_collector_state', '__btrc_arc_topology_state'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_backoff',
+        c_source=(
+            '#define __btrc_cycle_backoff(spins) __btrc_arc_lock_backoff(spins)'
+        ),
+        depends_on=('__btrc_arc_lock_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
         name='__btrc_collect_cycles_once',
         c_source=(
             '#if defined(__GNUC__) || defined(__clang__)\n#define __BTRC_CYCLE_COLD __'
@@ -6783,115 +7071,81 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '_suspect_index.count, &context->graph.seed_count, budgeted != 0);\n    if'
             ' (selected == 2) {\n        __btrc_cycle_reset_index(&__btrc_suspect_inde'
             'x);\n        __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_rele'
-            'ase);\n    }\n    if (selected != 0)\n        __BTRC_AS(&__btrc_s_last, __B'
-            'TRC_AL(&__btrc_s_adds, memory_order_acquire), memory_order_release);\n   '
-            ' __BTRC_AFA(&__btrc_cycle_collections_atomic, 1ULL, memory_order_relaxed'
-            ');\n}\nstatic __BTRC_ARC_BIAS_COLD void __btrc_cycle_detach_current(\n     '
-            '   volatile void* slot, __btrc_arc_slot_access_fn access,\n        const '
-            '__btrc_arc_type* type, void* opaque) {\n    (void)type;\n    if (!slot || '
-            '!access) return;\n    void* object = access(slot, NULL, NULL, 0);\n    if '
-            '(!object) return;\n    __btrc_cycle_context* context = (__btrc_cycle_cont'
-            'ext*)opaque;\n    int target = __btrc_cycle_lookup(&context->objects, obj'
-            'ect);\n    if (target < 0 || context->graph.vertices[target].live) return'
-            ';\n    __btrc_cycle_detach(context->graph.vertices[context->graph.source]'
-            '.object, object, slot, access);\n}\nstatic __BTRC_CYCLE_COLD int __btrc_co'
-            'llect_cycles_once(long long start, long long budget_ns) {\n    for (unsig'
-            'ned int spins = 0u;;) {\n        __btrc_arc_lock_raw();\n        if (__BTR'
-            'C_AL(&__btrc_arc_shutdown, memory_order_acquire)) {\n            __btrc_a'
-            'rc_unlock_raw();\n            fprintf(stderr, "btrc: ARC operation after '
-            'shutdown\\n");\n            exit(1);\n        }\n        if (__btrc_collecti'
-            'ng\n                || __BTRC_AL(\n                    &__btrc_arc_snapsho'
-            't_pending, memory_order_acquire)\n                || __BTRC_AL(\n         '
-            '           &__btrc_arc_snapshotting, memory_order_acquire)) {\n          '
-            '  __btrc_arc_unlock_raw();\n            if (__btrc_cycle_expired(start, b'
-            'udget_ns)) return 2;\n            __btrc_arc_lock_backoff(&spins);\n      '
-            '      continue;\n        }\n        int can_collect = __BTRC_AL(&__btrc_su'
-            'spect_count_atomic, memory_order_acquire) != 0;\n#ifdef __BTRC_ARC_BIASED'
-            '\n        if (can_collect) {\n            __btrc_arc_suspect_lock();\n     '
-            '       can_collect = __btrc_has_collectible_suspect_locked(__btrc_tls.ar'
-            'c_bias_ctx);\n            __btrc_arc_suspect_unlock();\n        }\n#endif\n '
-            '       if (!can_collect) {\n            /* The last thread out of a topol'
-            'ogy scope must let new scopes start\n             * even when another liv'
-            'e thread owns every remaining cycle. */\n            if (__BTRC_AL(\n     '
-            '               &__btrc_arc_topology_flush_pending, memory_order_relaxed)'
-            ' != 0) {\n                __BTRC_AS(\n                    &__btrc_arc_snap'
-            'shotting, 1, memory_order_seq_cst);\n                if (!__btrc_arc_any_'
-            'topology_active()) {\n                    __BTRC_AS(\n                    '
-            '    &__btrc_arc_topology_flush_pending, 0, memory_order_release);\n      '
-            '          }\n                __BTRC_AS(\n                    &__btrc_arc_s'
-            'napshotting, 0, memory_order_release);\n            }\n            __btrc_'
-            'arc_unlock_raw();\n            return 0;\n        }\n        __BTRC_AS(\n   '
-            '         &__btrc_arc_snapshotting, 1, memory_order_seq_cst);\n        if '
-            '(__BTRC_AL(&__btrc_arc_frame_depth, memory_order_seq_cst) > 0) {\n       '
-            '     __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_relea'
-            'se);\n            __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_orde'
-            'r_release);\n            __BTRC_AS(&__btrc_arc_snapshotting, 0, memory_or'
-            'der_release);\n            __btrc_arc_unlock_raw();\n            return 2;'
-            '\n        }\n        if (__btrc_arc_any_topology_active()) {\n            _'
-            '_BTRC_AS(\n                &__btrc_arc_topology_flush_pending, 1, memory_'
-            'order_seq_cst);\n            if (__btrc_arc_any_topology_active()) {\n    '
-            '            __BTRC_AS(\n                    &__btrc_arc_snapshotting, 0, '
-            'memory_order_release);\n                __btrc_arc_unlock_raw();\n        '
-            '        return 2;\n            }\n        }\n        __btrc_collecting = 1;'
-            '\n        __BTRC_AS(\n            &__btrc_arc_topology_flush_pending, 0, m'
-            'emory_order_release);\n        __btrc_arc_unlock_raw();\n        break;\n  '
-            '  }\n    __btrc_arc_drain_all_mutators();\n\n    __btrc_cycle_context* cont'
-            'ext = &__btrc_cycle_scratch;\n    int resume = __btrc_arc_shared.candidat'
-            'e_changed\n        && !__BTRC_AL(&__btrc_cycle_dirty, memory_order_acquir'
-            'e)\n#ifdef __BTRC_ARC_BIASED\n        && __btrc_cycle_eligible(context->ow'
-            'ner, __btrc_tls.arc_bias_ctx)\n#endif\n        ;\n    __btrc_arc_shared.can'
-            'didate_changed = NULL;\n    int finished = 0;\n    int reclaim = 0;\n    if'
-            ' (__btrc_suspect_index.count) {\n        if (!resume) __btrc_cycle_begin('
-            'context, budget_ns != 0);\n        context->visitor = __btrc_cycle_snapsh'
-            'ot_edge;\n        int dead = __btrc_cycle_plan(&context->graph, &context-'
-            '>cursor, context, start, budget_ns);\n        finished = dead != -1;\n    '
-            '    reclaim = dead > 0;\n        if (dead >= 0) {\n            if (context'
-            '->cursor.unreachable) __btrc_arc_bump_epoch();\n            __btrc_cycle_'
-            'publish(&context->graph);\n        } else if (!finished) {\n            __'
-            'btrc_cycle_reset_index(&context->locations);\n            __BTRC_AS(&__bt'
-            'rc_cycle_dirty, 0, memory_order_release);\n            __btrc_arc_shared.'
-            'candidate_changed = __btrc_cycle_candidate_changed;\n        }\n    }\n\n   '
-            ' __btrc_arc_lock_raw();\n    if (reclaim) {\n        context->visitor = __'
-            'btrc_cycle_detach_current;\n        __btrc_cycle_reclaim(&context->graph,'
-            ' &context->cursor, context);\n    }\n#ifdef __BTRC_ARC_BIASED\n    if (fini'
-            'shed && !reclaim && !__btrc_has_collectible_suspect_locked(__btrc_tls.ar'
-            'c_bias_ctx))\n        finished = 0;\n#endif\n    __btrc_collecting = 0;\n   '
-            ' __BTRC_AS(\n        &__btrc_arc_snapshotting, 0, memory_order_release);\n'
-            '    __btrc_arc_unlock_raw();\n    return finished;\n}\nstatic __BTRC_ARC_BI'
-            'AS_COLD int __btrc_arc_cycle_step(\n        int force_cycles, int budget_'
-            'us, int cascade, int* started,\n        long long* start, unsigned long l'
-            'ong* sa, unsigned long long* sc) {\n    __btrc_tls_record* tls = &__btrc_'
-            'tls;\n    long long budget_ns = budget_us > 0 ? budget_us * 1000LL : 0;\n '
-            '   if (budget_ns && !*started && *start == 0) *start = __btrc_arc_now_ns'
-            '();\n    int pending = __BTRC_AL(&__btrc_suspect_count_atomic, memory_ord'
-            'er_relaxed) > 0;\n    int flush_req = __BTRC_AL(&__btrc_arc_topology_flus'
-            'h_pending, memory_order_acquire) != 0;\n    if (!pending && flush_req\n   '
-            '         && !__btrc_arc_any_topology_active()\n            && __BTRC_AL(&'
-            '__btrc_arc_topology_active, memory_order_relaxed) == 0)\n        __BTRC_A'
-            'S(&__btrc_arc_topology_flush_pending, 0, memory_order_release);\n    int '
-            'exposed = (tls->arc_draining == 2), due = 0;\n    tls->arc_draining = 1;\n'
-            '    if (pending && !force_cycles && !flush_req && cascade) {\n        if '
-            '(__btrc_arc_auto_cycles_due() || exposed) due = 1;\n        else if (__BT'
-            'RC_AL(&__btrc_s_adds, memory_order_acquire) > *sa) {\n            /* Let '
-            'collect_cycles_once request the flush. It rechecks whether\n             '
-            '* the last scope ended while the request was being published. */\n       '
-            '     if (__BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquir'
-            'e) > *sc\n                    || __btrc_arc_any_topology_active()) due = '
-            '1;\n        }\n    }\n    if (!(pending && (force_cycles || flush_req || du'
-            'e))) return 0;\n    if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_a'
-            'cquire) > 0\n            || (*started && __btrc_cycle_expired(*start, bud'
-            'get_ns))) {\n        if (flush_req)\n            __BTRC_AS(&__btrc_arc_top'
-            'ology_flush_pending, 0, memory_order_release);\n        __BTRC_AS(&__btrc'
-            '_arc_frame_collect_due, 1, memory_order_release);\n        return 0;\n    '
-            '}\n    if (__btrc_collect_cycles_once(*start, budget_ns) == 1) {\n        '
-            '*sa = __BTRC_AL(&__btrc_s_adds, memory_order_acquire);\n        *sc = __B'
-            'TRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire);\n        '
-            '*started = 1;\n        return 1;\n    }\n    if (__BTRC_AL(&__btrc_suspect_'
-            'count_atomic, memory_order_acquire) > 0)\n        __BTRC_AS(&__btrc_arc_f'
-            'rame_collect_due, 1, memory_order_release);\n    return 0;\n}\n#undef __BTR'
-            'C_CYCLE_COLD\n'
+            'ase);\n    }\n    if (selected != 0)\n        __BTRC_AS(&__btrc_s_last, __b'
+            'trc_cycle_additions(), memory_order_release);\n    __BTRC_AFA(&__btrc_cyc'
+            'le_collections_atomic, 1ULL, memory_order_relaxed);\n}\nstatic __BTRC_ARC_'
+            'BIAS_COLD void __btrc_cycle_detach_current(\n        volatile void* slot,'
+            ' __btrc_arc_slot_access_fn access,\n        const __btrc_arc_type* type, '
+            'void* opaque) {\n    (void)type;\n    if (!slot || !access) return;\n    vo'
+            'id* object = access(slot, NULL, NULL, 0);\n    if (!object) return;\n    _'
+            '_btrc_cycle_context* context = (__btrc_cycle_context*)opaque;\n    int ta'
+            'rget = __btrc_cycle_lookup(&context->objects, object);\n    if (target < '
+            '0 || context->graph.vertices[target].live) return;\n    __btrc_cycle_deta'
+            'ch(context->graph.vertices[context->graph.source].object, object, slot, '
+            'access);\n}\n/* One snapshot attempt. Negative means contention with anoth'
+            'er snapshot.\n * The provider controls the deadline and retries outside t'
+            'he raw lock. */\nstatic __BTRC_CYCLE_COLD int __btrc_collect_cycles_once('
+            'long long start, long long budget_ns) {\n    {\n        __btrc_arc_lock_ra'
+            'w();\n        if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) '
+            '{\n            __btrc_arc_unlock_raw();\n            fprintf(stderr, "btrc'
+            ': ARC operation after shutdown\\n");\n            exit(1);\n        }\n     '
+            '   if (__btrc_collecting\n                || __BTRC_AL(\n                 '
+            '   &__btrc_arc_snapshot_pending, memory_order_acquire)\n                |'
+            '| __BTRC_AL(\n                    &__btrc_arc_snapshotting, memory_order_'
+            'acquire)) {\n            __btrc_arc_unlock_raw();\n            return -1;\n'
+            '        }\n        int can_collect = __btrc_cycle_candidates(1) != 0;\n#if'
+            'def __BTRC_ARC_BIASED\n        if (can_collect) {\n            __btrc_arc_'
+            'suspect_lock();\n            can_collect = __btrc_has_collectible_suspect'
+            '_locked(__btrc_tls.arc_bias_ctx);\n            __btrc_arc_suspect_unlock('
+            ');\n        }\n#endif\n        if (!can_collect) {\n            /* The last '
+            'thread out of a topology scope must let new scopes start\n             * '
+            'even when another live thread owns every remaining cycle. */\n           '
+            ' if (__BTRC_AL(\n                    &__btrc_arc_topology_flush_pending, '
+            'memory_order_relaxed) != 0) {\n                __BTRC_AS(\n               '
+            '     &__btrc_arc_snapshotting, 1, memory_order_seq_cst);\n               '
+            ' if (!__btrc_arc_any_topology_active()) {\n                    __BTRC_AS('
+            '\n                        &__btrc_arc_topology_flush_pending, 0, memory_o'
+            'rder_release);\n                }\n                __BTRC_AS(\n            '
+            '        &__btrc_arc_snapshotting, 0, memory_order_release);\n            '
+            '}\n            __btrc_arc_unlock_raw();\n            return 0;\n        }\n '
+            '       __BTRC_AS(\n            &__btrc_arc_snapshotting, 1, memory_order_'
+            'seq_cst);\n        if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_se'
+            'q_cst) > 0) {\n            __BTRC_AS(&__btrc_arc_topology_flush_pending, '
+            '0, memory_order_release);\n            __BTRC_AS(&__btrc_arc_frame_collec'
+            't_due, 1, memory_order_release);\n            __BTRC_AS(&__btrc_arc_snaps'
+            'hotting, 0, memory_order_release);\n            __btrc_arc_unlock_raw();\n'
+            '            return 2;\n        }\n        if (__btrc_arc_any_topology_acti'
+            've()) {\n            __BTRC_AS(\n                &__btrc_arc_topology_flus'
+            'h_pending, 1, memory_order_seq_cst);\n            if (__btrc_arc_any_topo'
+            'logy_active()) {\n                __BTRC_AS(\n                    &__btrc_'
+            'arc_snapshotting, 0, memory_order_release);\n                __btrc_arc_u'
+            'nlock_raw();\n                return 2;\n            }\n        }\n        _'
+            '_btrc_collecting = 1;\n        __BTRC_AS(\n            &__btrc_arc_topolog'
+            'y_flush_pending, 0, memory_order_release);\n        __btrc_arc_unlock_raw'
+            '();\n    }\n    __btrc_arc_drain_all_mutators();\n\n    __btrc_cycle_context'
+            '* context = &__btrc_cycle_scratch;\n    int resume = __btrc_arc_shared.ca'
+            'ndidate_changed\n        && !__BTRC_AL(&__btrc_cycle_dirty, memory_order_'
+            'acquire)\n#ifdef __BTRC_ARC_BIASED\n        && __btrc_cycle_eligible(conte'
+            'xt->owner, __btrc_tls.arc_bias_ctx)\n#endif\n        ;\n    __btrc_arc_shar'
+            'ed.candidate_changed = NULL;\n    int finished = 0;\n    int reclaim = 0;\n'
+            '    if (__btrc_suspect_index.count) {\n        if (!resume) __btrc_cycle_'
+            'begin(context, budget_ns != 0);\n        context->visitor = __btrc_cycle_'
+            'snapshot_edge;\n        int dead = __btrc_cycle_commit(&context->graph, &'
+            'context->cursor, context, start, budget_ns);\n        finished = dead != '
+            '-1;\n        reclaim = dead > 0;\n        if (!finished) {\n            __b'
+            'trc_cycle_reset_index(&context->locations);\n            __BTRC_AS(&__btr'
+            'c_cycle_dirty, 0, memory_order_release);\n            __btrc_arc_shared.c'
+            'andidate_changed = __btrc_cycle_candidate_changed;\n        }\n    }\n\n    '
+            '__btrc_arc_lock_raw();\n    if (reclaim) {\n        context->visitor = __b'
+            'trc_cycle_detach_current;\n        __btrc_cycle_reclaim(&context->graph, '
+            '&context->cursor, context);\n    }\n#ifdef __BTRC_ARC_BIASED\n    if (finis'
+            'hed && !reclaim && !__btrc_has_collectible_suspect_locked(__btrc_tls.arc'
+            '_bias_ctx))\n        finished = 0;\n#endif\n    __btrc_collecting = 0;\n    '
+            '__BTRC_AS(\n        &__btrc_arc_snapshotting, 0, memory_order_release);\n '
+            '   __btrc_arc_unlock_raw();\n    return finished;\n}\n#undef __BTRC_CYCLE_C'
+            'OLD\n'
         ),
-        depends_on=('__btrc_cycle_select', '__btrc_cycle_has_owner', '__btrc_cycle_eligible', '__btrc_cycle_witness_live', '__btrc_cycle_externally_owned', '__btrc_cycle_plan', '__btrc_cycle_publish', '__btrc_cycle_reclaim', '__btrc_arc_graph_primitives', '__btrc_suspect_state', '__btrc_arc_lock_state', '__btrc_arc_snapshot_state', '__btrc_arc_snapshot_gate_state', '__btrc_arc_topology_state', '__btrc_arc_shutdown_state', '__btrc_cycle_lookup', '__btrc_cycle_reset_index', '__btrc_cycle_expired'),
+        depends_on=('__btrc_cycle_select', '__btrc_cycle_has_owner', '__btrc_cycle_eligible', '__btrc_cycle_witness_live', '__btrc_cycle_externally_owned', '__btrc_cycle_commit', '__btrc_cycle_candidates', '__btrc_cycle_additions', '__btrc_cycle_reclaim', '__btrc_arc_graph_primitives', '__btrc_suspect_state', '__btrc_arc_lock_state', '__btrc_arc_snapshot_state', '__btrc_arc_snapshot_gate_state', '__btrc_arc_topology_state', '__btrc_arc_shutdown_state', '__btrc_cycle_lookup', '__btrc_cycle_reset_index'),
         required_headers=('time.h',),
         provided_types=(),
         provided_objects=(),
@@ -6936,112 +7190,161 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '_suspect_index.count, &context->graph.seed_count, budgeted != 0);\n    if'
             ' (selected == 2) {\n        __btrc_cycle_reset_index(&__btrc_suspect_inde'
             'x);\n        __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_rele'
-            'ase);\n    }\n    if (selected != 0)\n        __BTRC_AS(&__btrc_s_last, __B'
-            'TRC_AL(&__btrc_s_adds, memory_order_acquire), memory_order_release);\n   '
-            ' __btrc_cycle_collections_atomic++;\n}\nstatic __BTRC_ARC_BIAS_COLD void _'
-            '_btrc_cycle_detach_current(\n        volatile void* slot, __btrc_arc_slot'
-            '_access_fn access,\n        const __btrc_arc_type* type, void* opaque) {\n'
-            '    (void)type;\n    if (!slot || !access) return;\n    void* object = acc'
-            'ess(slot, NULL, NULL, 0);\n    if (!object) return;\n    __btrc_cycle_cont'
-            'ext* context = (__btrc_cycle_context*)opaque;\n    int target = __btrc_cy'
-            'cle_lookup(&context->objects, object);\n    if (target < 0 || context->gr'
-            'aph.vertices[target].live) return;\n    __btrc_cycle_detach(context->grap'
-            'h.vertices[context->graph.source].object, object, slot, access);\n}\nstati'
-            'c __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long'
-            ' long budget_ns) {\n    for (unsigned int spins = 0u;;) {\n        __btrc_'
-            'arc_lock_raw();\n        if (__BTRC_AL(&__btrc_arc_shutdown, memory_order'
-            '_acquire)) {\n            __btrc_arc_unlock_raw();\n            fprintf(st'
-            'derr, "btrc: ARC operation after shutdown\\n");\n            exit(1);\n    '
-            '    }\n        if (__btrc_collecting\n                || __BTRC_AL(\n      '
-            '              &__btrc_arc_snapshot_pending, memory_order_acquire)\n      '
-            '          || __BTRC_AL(\n                    &__btrc_arc_snapshotting, me'
-            'mory_order_acquire)) {\n            __btrc_arc_unlock_raw();\n            '
-            'if (__btrc_cycle_expired(start, budget_ns)) return 2;\n            __btrc'
-            '_arc_lock_backoff(&spins);\n            continue;\n        }\n        int c'
-            'an_collect = __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquir'
-            'e) != 0;\n#ifdef __BTRC_ARC_BIASED\n        if (can_collect) {\n           '
-            ' __btrc_arc_suspect_lock();\n            can_collect = __btrc_has_collect'
-            'ible_suspect_locked(__btrc_tls.arc_bias_ctx);\n            __btrc_arc_sus'
-            'pect_unlock();\n        }\n#endif\n        if (!can_collect) {\n            '
-            '/* The last thread out of a topology scope must let new scopes start\n   '
-            '          * even when another live thread owns every remaining cycle. */'
-            '\n            if (__BTRC_AL(\n                    &__btrc_arc_topology_flu'
-            'sh_pending, memory_order_relaxed) != 0) {\n                __BTRC_AS(\n   '
-            '                 &__btrc_arc_snapshotting, 1, memory_order_seq_cst);\n   '
-            '             if (!__btrc_arc_any_topology_active()) {\n                  '
-            '  __BTRC_AS(\n                        &__btrc_arc_topology_flush_pending,'
-            ' 0, memory_order_release);\n                }\n                __BTRC_AS(\n'
-            '                    &__btrc_arc_snapshotting, 0, memory_order_release);\n'
-            '            }\n            __btrc_arc_unlock_raw();\n            return 0;'
-            '\n        }\n        __BTRC_AS(\n            &__btrc_arc_snapshotting, 1, m'
-            'emory_order_seq_cst);\n        if (__BTRC_AL(&__btrc_arc_frame_depth, mem'
-            'ory_order_seq_cst) > 0) {\n            __BTRC_AS(&__btrc_arc_topology_flu'
-            'sh_pending, 0, memory_order_release);\n            __BTRC_AS(&__btrc_arc_'
-            'frame_collect_due, 1, memory_order_release);\n            __BTRC_AS(&__bt'
-            'rc_arc_snapshotting, 0, memory_order_release);\n            __btrc_arc_un'
-            'lock_raw();\n            return 2;\n        }\n        if (__btrc_arc_any_t'
-            'opology_active()) {\n            __BTRC_AS(\n                &__btrc_arc_t'
-            'opology_flush_pending, 1, memory_order_seq_cst);\n            if (__btrc_'
-            'arc_any_topology_active()) {\n                __BTRC_AS(\n                '
-            '    &__btrc_arc_snapshotting, 0, memory_order_release);\n                '
-            '__btrc_arc_unlock_raw();\n                return 2;\n            }\n       '
-            ' }\n        __btrc_collecting = 1;\n        __BTRC_AS(\n            &__btrc'
-            '_arc_topology_flush_pending, 0, memory_order_release);\n        __btrc_ar'
-            'c_unlock_raw();\n        break;\n    }\n    __btrc_arc_drain_all_mutators()'
-            ';\n\n    __btrc_cycle_context* context = &__btrc_cycle_scratch;\n    int re'
-            'sume = __btrc_arc_shared.candidate_changed\n        && !__BTRC_AL(&__btrc'
-            '_cycle_dirty, memory_order_acquire)\n#ifdef __BTRC_ARC_BIASED\n        && '
-            '__btrc_cycle_eligible(context->owner, __btrc_tls.arc_bias_ctx)\n#endif\n  '
-            '      ;\n    __btrc_arc_shared.candidate_changed = NULL;\n    int finished'
-            ' = 0;\n    int reclaim = 0;\n    if (__btrc_suspect_index.count) {\n       '
-            ' if (!resume) __btrc_cycle_begin(context, budget_ns != 0);\n        conte'
-            'xt->visitor = __btrc_cycle_snapshot_edge;\n        int dead = __btrc_cycl'
-            'e_plan(&context->graph, &context->cursor, context, start, budget_ns);\n  '
-            '      finished = dead != -1;\n        reclaim = dead > 0;\n        if (dea'
-            'd >= 0) {\n            if (context->cursor.unreachable) __btrc_arc_bump_e'
-            'poch();\n            __btrc_cycle_publish(&context->graph);\n        } els'
-            'e if (!finished) {\n            __btrc_cycle_reset_index(&context->locati'
-            'ons);\n            __BTRC_AS(&__btrc_cycle_dirty, 0, memory_order_release'
-            ');\n            __btrc_arc_shared.candidate_changed = __btrc_cycle_candid'
-            'ate_changed;\n        }\n    }\n\n    __btrc_arc_lock_raw();\n    if (reclaim'
-            ') {\n        context->visitor = __btrc_cycle_detach_current;\n        __bt'
-            'rc_cycle_reclaim(&context->graph, &context->cursor, context);\n    }\n#ifd'
-            'ef __BTRC_ARC_BIASED\n    if (finished && !reclaim && !__btrc_has_collect'
-            'ible_suspect_locked(__btrc_tls.arc_bias_ctx))\n        finished = 0;\n#end'
-            'if\n    __btrc_collecting = 0;\n    __BTRC_AS(\n        &__btrc_arc_snapsho'
-            'tting, 0, memory_order_release);\n    __btrc_arc_unlock_raw();\n    return'
-            ' finished;\n}\nstatic __BTRC_ARC_BIAS_COLD int __btrc_arc_cycle_step(\n    '
-            '    int force_cycles, int budget_us, int cascade, int* started,\n        '
-            'long long* start, unsigned long long* sa, unsigned long long* sc) {\n    '
-            '__btrc_tls_record* tls = &__btrc_tls;\n    long long budget_ns = budget_u'
-            's > 0 ? budget_us * 1000LL : 0;\n    if (budget_ns && !*started && *start'
-            ' == 0) *start = __btrc_arc_now_ns();\n    int pending = __BTRC_AL(&__btrc'
-            '_suspect_count_atomic, memory_order_relaxed) > 0;\n    int flush_req = __'
-            'BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) != 0;\n'
-            '    if (!pending && flush_req\n            && !__btrc_arc_any_topology_ac'
-            'tive()\n            && __BTRC_AL(&__btrc_arc_topology_active, memory_orde'
-            'r_relaxed) == 0)\n        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0'
-            ', memory_order_release);\n    int exposed = (tls->arc_draining == 2), due'
-            ' = 0;\n    tls->arc_draining = 1;\n    if (pending && !force_cycles && !fl'
-            'ush_req && cascade) {\n        if (__btrc_arc_auto_cycles_due() || expose'
-            'd) due = 1;\n        else if (__BTRC_AL(&__btrc_s_adds, memory_order_acqu'
-            'ire) > *sa) {\n            /* Let collect_cycles_once request the flush. '
-            'It rechecks whether\n             * the last scope ended while the reques'
-            't was being published. */\n            if (__BTRC_AL(&__btrc_cycle_collec'
-            'tions_atomic, memory_order_acquire) > *sc\n                    || __btrc_'
-            'arc_any_topology_active()) due = 1;\n        }\n    }\n    if (!(pending &&'
-            ' (force_cycles || flush_req || due))) return 0;\n    if (__BTRC_AL(&__btr'
-            'c_arc_frame_depth, memory_order_acquire) > 0\n            || (*started &&'
-            ' __btrc_cycle_expired(*start, budget_ns))) {\n        if (flush_req)\n    '
-            '        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_re'
-            'lease);\n        __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order'
-            '_release);\n        return 0;\n    }\n    if (__btrc_collect_cycles_once(*s'
-            'tart, budget_ns) == 1) {\n        *sa = __BTRC_AL(&__btrc_s_adds, memory_'
-            'order_acquire);\n        *sc = __BTRC_AL(&__btrc_cycle_collections_atomic'
-            ', memory_order_acquire);\n        *started = 1;\n        return 1;\n    }\n '
-            '   if (__BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) > 0'
-            ')\n        __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_relea'
-            'se);\n    return 0;\n}\n#undef __BTRC_CYCLE_COLD\n'
+            'ase);\n    }\n    if (selected != 0)\n        __BTRC_AS(&__btrc_s_last, __b'
+            'trc_cycle_additions(), memory_order_release);\n    __btrc_cycle_collectio'
+            'ns_atomic++;\n}\nstatic __BTRC_ARC_BIAS_COLD void __btrc_cycle_detach_curr'
+            'ent(\n        volatile void* slot, __btrc_arc_slot_access_fn access,\n    '
+            '    const __btrc_arc_type* type, void* opaque) {\n    (void)type;\n    if '
+            '(!slot || !access) return;\n    void* object = access(slot, NULL, NULL, 0'
+            ');\n    if (!object) return;\n    __btrc_cycle_context* context = (__btrc_'
+            'cycle_context*)opaque;\n    int target = __btrc_cycle_lookup(&context->ob'
+            'jects, object);\n    if (target < 0 || context->graph.vertices[target].li'
+            've) return;\n    __btrc_cycle_detach(context->graph.vertices[context->gra'
+            'ph.source].object, object, slot, access);\n}\n/* One snapshot attempt. Neg'
+            'ative means contention with another snapshot.\n * The provider controls t'
+            'he deadline and retries outside the raw lock. */\nstatic __BTRC_CYCLE_COL'
+            'D int __btrc_collect_cycles_once(long long start, long long budget_ns) {'
+            '\n    {\n        __btrc_arc_lock_raw();\n        if (__BTRC_AL(&__btrc_arc_'
+            'shutdown, memory_order_acquire)) {\n            __btrc_arc_unlock_raw();\n'
+            '            fprintf(stderr, "btrc: ARC operation after shutdown\\n");\n   '
+            '         exit(1);\n        }\n        if (__btrc_collecting\n              '
+            '  || __BTRC_AL(\n                    &__btrc_arc_snapshot_pending, memory'
+            '_order_acquire)\n                || __BTRC_AL(\n                    &__btr'
+            'c_arc_snapshotting, memory_order_acquire)) {\n            __btrc_arc_unlo'
+            'ck_raw();\n            return -1;\n        }\n        int can_collect = __b'
+            'trc_cycle_candidates(1) != 0;\n#ifdef __BTRC_ARC_BIASED\n        if (can_c'
+            'ollect) {\n            __btrc_arc_suspect_lock();\n            can_collect'
+            ' = __btrc_has_collectible_suspect_locked(__btrc_tls.arc_bias_ctx);\n     '
+            '       __btrc_arc_suspect_unlock();\n        }\n#endif\n        if (!can_co'
+            'llect) {\n            /* The last thread out of a topology scope must let'
+            ' new scopes start\n             * even when another live thread owns ever'
+            'y remaining cycle. */\n            if (__BTRC_AL(\n                    &__'
+            'btrc_arc_topology_flush_pending, memory_order_relaxed) != 0) {\n         '
+            '       __BTRC_AS(\n                    &__btrc_arc_snapshotting, 1, memor'
+            'y_order_seq_cst);\n                if (!__btrc_arc_any_topology_active())'
+            ' {\n                    __BTRC_AS(\n                        &__btrc_arc_to'
+            'pology_flush_pending, 0, memory_order_release);\n                }\n      '
+            '          __BTRC_AS(\n                    &__btrc_arc_snapshotting, 0, me'
+            'mory_order_release);\n            }\n            __btrc_arc_unlock_raw();\n'
+            '            return 0;\n        }\n        __BTRC_AS(\n            &__btrc_a'
+            'rc_snapshotting, 1, memory_order_seq_cst);\n        if (__BTRC_AL(&__btrc'
+            '_arc_frame_depth, memory_order_seq_cst) > 0) {\n            __BTRC_AS(&__'
+            'btrc_arc_topology_flush_pending, 0, memory_order_release);\n            _'
+            '_BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);\n      '
+            '      __BTRC_AS(&__btrc_arc_snapshotting, 0, memory_order_release);\n    '
+            '        __btrc_arc_unlock_raw();\n            return 2;\n        }\n       '
+            ' if (__btrc_arc_any_topology_active()) {\n            __BTRC_AS(\n        '
+            '        &__btrc_arc_topology_flush_pending, 1, memory_order_seq_cst);\n  '
+            '          if (__btrc_arc_any_topology_active()) {\n                __BTRC'
+            '_AS(\n                    &__btrc_arc_snapshotting, 0, memory_order_relea'
+            'se);\n                __btrc_arc_unlock_raw();\n                return 2;\n'
+            '            }\n        }\n        __btrc_collecting = 1;\n        __BTRC_AS'
+            '(\n            &__btrc_arc_topology_flush_pending, 0, memory_order_releas'
+            'e);\n        __btrc_arc_unlock_raw();\n    }\n    __btrc_arc_drain_all_muta'
+            'tors();\n\n    __btrc_cycle_context* context = &__btrc_cycle_scratch;\n    '
+            'int resume = __btrc_arc_shared.candidate_changed\n        && !__BTRC_AL(&'
+            '__btrc_cycle_dirty, memory_order_acquire)\n#ifdef __BTRC_ARC_BIASED\n     '
+            '   && __btrc_cycle_eligible(context->owner, __btrc_tls.arc_bias_ctx)\n#en'
+            'dif\n        ;\n    __btrc_arc_shared.candidate_changed = NULL;\n    int fi'
+            'nished = 0;\n    int reclaim = 0;\n    if (__btrc_suspect_index.count) {\n '
+            '       if (!resume) __btrc_cycle_begin(context, budget_ns != 0);\n       '
+            ' context->visitor = __btrc_cycle_snapshot_edge;\n        int dead = __btr'
+            'c_cycle_commit(&context->graph, &context->cursor, context, start, budget'
+            '_ns);\n        finished = dead != -1;\n        reclaim = dead > 0;\n       '
+            ' if (!finished) {\n            __btrc_cycle_reset_index(&context->locatio'
+            'ns);\n            __BTRC_AS(&__btrc_cycle_dirty, 0, memory_order_release)'
+            ';\n            __btrc_arc_shared.candidate_changed = __btrc_cycle_candida'
+            'te_changed;\n        }\n    }\n\n    __btrc_arc_lock_raw();\n    if (reclaim)'
+            ' {\n        context->visitor = __btrc_cycle_detach_current;\n        __btr'
+            'c_cycle_reclaim(&context->graph, &context->cursor, context);\n    }\n#ifde'
+            'f __BTRC_ARC_BIASED\n    if (finished && !reclaim && !__btrc_has_collecti'
+            'ble_suspect_locked(__btrc_tls.arc_bias_ctx))\n        finished = 0;\n#endi'
+            'f\n    __btrc_collecting = 0;\n    __BTRC_AS(\n        &__btrc_arc_snapshot'
+            'ting, 0, memory_order_release);\n    __btrc_arc_unlock_raw();\n    return '
+            'finished;\n}\n#undef __BTRC_CYCLE_COLD\n'
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_arc_cycle_step',
+        c_source=(
+            'static inline int __btrc_arc_cycle_step(BtrcCycleDrain* run) {\n    if (('
+            '(run->budget != 0LL) && (run->started == 0)) && (run->start == 0LL)) {\n '
+            '       BtrcCycleDrain* __btrc_call_operand_1;\n        long long __btrc_c'
+            'all_result_2;\n        (void)((__btrc_call_operand_1 = run));\n        lon'
+            'g long __btrc_call_result_3;\n        (void)((__btrc_call_result_3 = __bt'
+            'rc_arc_clock()));\n        (void)((__btrc_call_result_2 = (__btrc_call_op'
+            'erand_1->start = __btrc_call_result_3)));\n        (void)(__btrc_call_res'
+            'ult_2);\n    }\n    int pending = __btrc_cycle_candidates(0);\n    int flus'
+            'h = __btrc_cycle_flush_request(pending);\n    bool exposed = (run->draini'
+            'ng[0] == 2);\n    int* __btrc_storage_receiver_4;\n    int __btrc_storage_'
+            'index_5;\n    (void)(((__btrc_storage_receiver_4 = run->draining), (__btr'
+            'c_storage_index_5 = 0), (__btrc_storage_receiver_4[__btrc_storage_index_'
+            '5] = 1)));\n    if (pending == 0) {\n        return 0;\n    }\n    if ((run-'
+            '>force == 0) && (flush == 0)) {\n        if (run->cascade == 0) {\n       '
+            '     return 0;\n        }\n        int __btrc_call_result_14;\n        (voi'
+            'd)((__btrc_call_result_14 = __btrc_arc_auto_cycles_due()));\n        if ('
+            '(__btrc_call_result_14 == 0) && (!exposed)) {\n            unsigned long '
+            'long __btrc_call_operand_6;\n            unsigned long long __btrc_call_o'
+            'perand_7;\n            bool __btrc_call_result_8;\n            (void)((__b'
+            'trc_call_operand_6 = __btrc_cycle_additions()));\n            (void)((__b'
+            'trc_call_operand_7 = run->additions));\n            (void)((__btrc_call_r'
+            'esult_8 = (__btrc_call_operand_6 <= __btrc_call_operand_7)));\n          '
+            '  if (__btrc_call_result_8) {\n                return 0;\n            }\n  '
+            '          unsigned long long __btrc_call_operand_9;\n            unsigned'
+            ' long long __btrc_call_operand_10;\n            bool __btrc_call_result_1'
+            '1;\n            bool __btrc_cond_value_12;\n            (void)((__btrc_cal'
+            'l_operand_9 = __btrc_cycle_collections()));\n            (void)((__btrc_c'
+            'all_operand_10 = run->collections));\n            (void)((__btrc_call_res'
+            'ult_11 = (__btrc_call_operand_9 <= __btrc_call_operand_10)));\n          '
+            '  __btrc_cond_value_12 = (!(!__btrc_call_result_11));\n            if (__'
+            'btrc_cond_value_12) {\n                int __btrc_call_result_13;\n       '
+            '         (void)((__btrc_call_result_13 = __btrc_cycle_topology_open()));'
+            '\n                __btrc_cond_value_12 = (!(!(__btrc_call_result_13 == 0)'
+            '));\n            }\n            if (__btrc_cond_value_12) {\n              '
+            '  return 0;\n            }\n        }\n    }\n    bool __btrc_cond_value_15;'
+            '\n    int __btrc_call_result_16;\n    (void)((__btrc_call_result_16 = __bt'
+            'rc_cycle_frame_open()));\n    __btrc_cond_value_15 = (!(!(__btrc_call_res'
+            'ult_16 != 0)));\n    if (!__btrc_cond_value_15) {\n        bool __btrc_con'
+            'd_value_17;\n        __btrc_cond_value_17 = (!(!(run->started != 0)));\n  '
+            '      if (__btrc_cond_value_17) {\n            int __btrc_call_result_18;'
+            '\n            (void)((__btrc_call_result_18 = __btrc_cycle_expired(run->s'
+            'tart, run->budget)));\n            __btrc_cond_value_17 = (!(!(__btrc_cal'
+            'l_result_18 != 0)));\n        }\n        __btrc_cond_value_15 = (!(!__btrc'
+            '_cond_value_17));\n    }\n    if (__btrc_cond_value_15) {\n        (void)(_'
+            '_btrc_cycle_defer_frame(flush));\n        return 0;\n    }\n    unsigned in'
+            't spins = 0U;\n    int result = __btrc_collect_cycles_once(run->start, ru'
+            'n->budget);\n    while (result < 0) {\n        int __btrc_call_result_19;\n'
+            '        (void)((__btrc_call_result_19 = __btrc_cycle_expired(run->start,'
+            ' run->budget)));\n        if (__btrc_call_result_19 != 0) {\n            b'
+            'reak;\n        }\n        (void)(__btrc_cycle_backoff((&spins)));\n        '
+            'int __btrc_call_result_20;\n        (void)((__btrc_call_result_20 = __btr'
+            'c_collect_cycles_once(run->start, run->budget)));\n        (void)((result'
+            ' = __btrc_call_result_20));\n    }\n    if (result == 1) {\n        BtrcCyc'
+            'leDrain* __btrc_call_operand_21;\n        unsigned long long __btrc_call_'
+            'result_22;\n        (void)((__btrc_call_operand_21 = run));\n        unsig'
+            'ned long long __btrc_call_result_23;\n        (void)((__btrc_call_result_'
+            '23 = __btrc_cycle_additions()));\n        (void)((__btrc_call_result_22 ='
+            ' (__btrc_call_operand_21->additions = __btrc_call_result_23)));\n        '
+            '(void)(__btrc_call_result_22);\n        BtrcCycleDrain* __btrc_call_opera'
+            'nd_24;\n        unsigned long long __btrc_call_result_25;\n        (void)('
+            '(__btrc_call_operand_24 = run));\n        unsigned long long __btrc_call_'
+            'result_26;\n        (void)((__btrc_call_result_26 = __btrc_cycle_collecti'
+            'ons()));\n        (void)((__btrc_call_result_25 = (__btrc_call_operand_24'
+            '->collections = __btrc_call_result_26)));\n        (void)(__btrc_call_res'
+            'ult_25);\n        (void)((run->started = 1));\n        return 1;\n    }\n   '
+            ' int __btrc_call_result_27;\n    (void)((__btrc_call_result_27 = __btrc_c'
+            'ycle_candidates(1)));\n    if (__btrc_call_result_27 != 0) {\n        (voi'
+            'd)(__btrc_cycle_defer_frame(0));\n    }\n    return 0;\n}'
+        ),
+        depends_on=('__btrc_CyclePolicy_types', '__btrc_arc_clock', '__btrc_cycle_expired', '__btrc_cycle_candidates', '__btrc_cycle_flush_request', '__btrc_arc_auto_cycles_due', '__btrc_cycle_additions', '__btrc_cycle_collections', '__btrc_cycle_topology_open', '__btrc_cycle_frame_open', '__btrc_cycle_defer_frame', '__btrc_collect_cycles_once', '__btrc_cycle_backoff'),
+        required_headers=('stdbool.h',),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -7062,7 +7365,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'rc_arc_suspect_unlock();\n#endif\n    __btrc_arc_obj_unlock(obj);\n    __bt'
             'rc_arc_mutator_leave(stripe);\n}'
         ),
-        depends_on=('__btrc_suspect_locked', '__btrc_arc_mutation_lock', '__btrc_collect_cycles_once'),
+        depends_on=('__btrc_suspect_locked', '__btrc_arc_mutation_lock', '__btrc_arc_cycle_step'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -8126,7 +8429,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             ', NULL);\n#else\n    return __btrc_arc_release_locked_obj_ex(object, fallb'
             'ack, edge, out_suspect_type);\n#endif\n}'
         ),
-        depends_on=('__btrc_suspect_locked', '__btrc_arc_incoming_teardown_pending', '__btrc_arc_reverse_proves_live', '__btrc_cycle_walk_next', '__btrc_cycle_repair_witnesses', '__btrc_forget_suspect', '__btrc_arc_deferred_state', '__btrc_arc_mutation_lock', '__btrc_arc_snapshot_gate_state', '__btrc_arc_topology_state', '__btrc_arc_topology_depth_state', '__btrc_arc_validate_unlocked', '__btrc_arc_lock_state', '__btrc_collect_cycles_once', '__btrc_arc_drain'),
+        depends_on=('__btrc_suspect_locked', '__btrc_arc_incoming_teardown_pending', '__btrc_arc_reverse_proves_live', '__btrc_cycle_walk_next', '__btrc_cycle_repair_witnesses', '__btrc_forget_suspect', '__btrc_arc_deferred_state', '__btrc_arc_mutation_lock', '__btrc_arc_snapshot_gate_state', '__btrc_arc_topology_state', '__btrc_arc_topology_depth_state', '__btrc_arc_validate_unlocked', '__btrc_arc_lock_state', '__btrc_arc_cycle_step', '__btrc_arc_drain'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -8237,7 +8540,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '_teardown_pending(object))\n                *out_suspect_type = type;\n   '
             '     }\n    }\n    return 0;\n}'
         ),
-        single_threaded_depends_on=('__btrc_suspect_locked', '__btrc_arc_incoming_teardown_pending', '__btrc_arc_reverse_proves_live', '__btrc_cycle_walk_next', '__btrc_cycle_repair_witnesses', '__btrc_forget_suspect', '__btrc_arc_deferred_state', '__btrc_arc_mutation_lock', '__btrc_arc_topology_state', '__btrc_arc_topology_depth_state', '__btrc_arc_validate_unlocked', '__btrc_arc_lock_state', '__btrc_collect_cycles_once', '__btrc_arc_drain'),
+        single_threaded_depends_on=('__btrc_suspect_locked', '__btrc_arc_incoming_teardown_pending', '__btrc_arc_reverse_proves_live', '__btrc_cycle_walk_next', '__btrc_cycle_repair_witnesses', '__btrc_forget_suspect', '__btrc_arc_deferred_state', '__btrc_arc_mutation_lock', '__btrc_arc_topology_state', '__btrc_arc_topology_depth_state', '__btrc_arc_validate_unlocked', '__btrc_arc_lock_state', '__btrc_arc_cycle_step', '__btrc_arc_drain'),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -9379,23 +9682,6 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '\n}'
         ),
         depends_on=('__btrc_arc_header_of',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-        batch_c_source=(
-            ""
-        ),
-    ),
-    GeneratedRuntimeHelperRow(
-        category='cycles',
-        name='__btrc_cycle_invalidate_epoch',
-        c_source=(
-            'static inline void __btrc_cycle_invalidate_epoch(void) { __btrc_arc_bump'
-            '_epoch(); }'
-        ),
-        depends_on=('__btrc_arc_lock_state',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),

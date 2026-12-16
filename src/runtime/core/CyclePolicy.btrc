@@ -25,6 +25,19 @@ struct BtrcCycleQueue {
 	unsigned long long count;
 };
 
+// One drain owns its budget across graph passes and the destructors they
+// enqueue. The collector callback is installed only for cyclic programs.
+struct BtrcCycleDrain {
+	int* draining;
+	int force;
+	int cascade;
+	int started;
+	long long start;
+	long long budget;
+	unsigned long long additions;
+	unsigned long long collections;
+};
+
 struct BtrcCyclePath {
 	void** queue;
 	int* parent;
@@ -156,6 +169,118 @@ int cycle_seed_limit(int count) {
 int cycle_budget_expired(long long start, long long now, long long budget) {
 	if (budget == 0LL) { return 0; }
 	return start <= 0LL || now < start || now - start >= budget ? 1 : 0;
+}
+
+@noThrow
+long long arc_clock();
+@noThrow
+int cycle_expired(long long start, long long budget);
+@noThrow
+int cycle_candidates(int acquire);
+@noThrow
+int cycle_flush_request(int pending);
+@noThrow
+int arc_auto_cycles_due();
+@noThrow
+unsigned long long cycle_additions();
+@noThrow
+unsigned long long cycle_collections();
+@noThrow
+int cycle_topology_open();
+@noThrow
+int cycle_frame_open();
+@noThrow
+void cycle_defer_frame(int clearFlush);
+@noThrow
+int collect_cycles_once(long long start, long long budget);
+@noThrow
+void cycle_backoff(unsigned int* spins);
+@noThrow
+int cycle_continue(struct BtrcCycleDrain* run);
+@noThrow
+void cycle_resume();
+@noThrow
+int cycle_destroy(void* object, int* cascade);
+
+// A hook or a visitor can expose another component during destruction.
+// Only revisit a previously quiet graph if something actually changed.
+// Recheck the last topology exit in the snapshot gate itself.
+@noThrow
+int arc_cycle_step(struct BtrcCycleDrain* run) {
+	if (run->budget != 0LL && run->started == 0 && run->start == 0LL) {
+		run->start = arc_clock();
+	}
+	int pending = cycle_candidates(0);
+	int flush = cycle_flush_request(pending);
+	bool exposed = run->draining[0] == 2;
+	run->draining[0] = 1;
+	if (pending == 0) { return 0; }
+	if (run->force == 0 && flush == 0) {
+		if (run->cascade == 0) { return 0; }
+		if (arc_auto_cycles_due() == 0 && !exposed) {
+			if (cycle_additions() <= run->additions) { return 0; }
+			if (cycle_collections() <= run->collections && cycle_topology_open() == 0) { return 0; }
+		}
+	}
+	if (cycle_frame_open() != 0 || (run->started != 0 && cycle_expired(run->start, run->budget) != 0)) {
+		cycle_defer_frame(flush);
+		return 0;
+	}
+	// A contended snapshot yields the raw lock before checking the clock
+	// or backing off. A fresh timed pass always gets one attempt.
+	unsigned int spins = 0U;
+	int result = collect_cycles_once(run->start, run->budget);
+	while (result < 0) {
+		if (cycle_expired(run->start, run->budget) != 0) { break; }
+		cycle_backoff(&spins);
+		result = collect_cycles_once(run->start, run->budget);
+	}
+	if (result == 1) {
+		run->additions = cycle_additions();
+		run->collections = cycle_collections();
+		run->started = 1;
+		return 1;
+	}
+	if (cycle_candidates(1) != 0) { cycle_defer_frame(0); }
+	return 0;
+}
+
+// Normal final releases run before suspended work. Only an explicit
+// retirement boundary can move that work back to this thread's FIFO.
+// Return one when the host needs to install the thread-exit callback.
+@noThrow
+int cycle_drain(struct BtrcCycleDrain* run, struct BtrcCycleQueue* deferred,
+		struct BtrcCycleQueue* retired, int resume, int budgetUs) {
+	run->budget = budgetUs > 0 ? (long long)budgetUs * 1000LL : 0LL;
+	int completed = 0;
+	while (true) {
+		if (resume != 0 && deferred->head == (void*)0) {
+			cycle_transfer(retired, deferred);
+			cycle_resume();
+			resume = 0;
+			run->started = 1;
+			if (run->budget > 0LL) { run->start = arc_clock(); }
+		}
+		if (deferred->head == (void*)0) {
+			if (cycle_continue(run) == 0) { break; }
+			continue;
+		}
+		int ranHook = cycle_destroy(deferred->head, &run->cascade);
+		if (run->started != 0 && run->budget > 0LL && deferred->head != (void*)0
+				&& cycle_retirement_sample(&completed, ranHook) != 0
+				&& cycle_expired(run->start, run->budget) != 0) {
+			cycle_transfer(deferred, retired);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+// A batch has no snapshots, thread handoff, parked retirement or clock.
+@noThrow
+void cycle_drain_batch(struct BtrcCycleQueue* deferred) {
+	int cascade = 0;
+	while (deferred->head != (void*)0) { cycle_destroy(deferred->head, &cascade); }
 }
 
 // A current mark means the address belongs to this snapshot. Rehashing
