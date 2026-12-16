@@ -17,6 +17,7 @@ from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.modular import ModularCompiler, ModularGenerationRecord, ModularGroupRecord
 from src.compiler.python.application.modules import (
     ForkedModuleUnitWorkers,
+    ForkedVerificationChecks,
     ModuleShardWork,
     ModuleSourceInputs,
     ModuleUnitCompiler,
@@ -124,6 +125,43 @@ def test_interface_window_rolls_across_slow_or_buffered_replies(order):
             # original window is still in flight on the other worker.
             assert {request["group"] for request in pool.busy.values()} == {"d", "e"}
     assert not pool.busy and len(pool.sent) == len(groups)
+
+
+@pytest.mark.parametrize("failed_close", [False, True])
+def test_semantic_window_bounds_buffered_replies_until_first_check_retires(monkeypatch, failed_close):
+    """A faster worker exhausts the window before the first check completes."""
+
+    class Checks(_ScriptedPool):
+        def __init__(self, count, handle):
+            super().__init__()
+            assert count == self.size
+            self.handle = handle
+
+        def send(self, worker, request):
+            super().send(worker, dict(request, group=request["index"]))
+
+        def await_reply(self):
+            worker = 1 if 1 in self.busy else 0
+            request = self.busy.pop(worker)
+            if request["index"] == 0:
+                assert len(self.sent) == 2 * self.size
+            return worker, self.handle(request)
+
+        def close(self):
+            assert not self.busy
+            if failed_close:
+                raise CodegenError("late verification worker failure")
+
+        def terminate(self):
+            self.busy.clear()
+
+    monkeypatch.setattr(ForkedModuleUnitWorkers, "start", staticmethod(Checks))
+    checks = [lambda i=i: str(i) for i in range(4 * Checks.size)]
+    results = ["prior"]
+    session = SimpleNamespace(errors=[], diagnostics=[])
+    completed = ForkedVerificationChecks(Checks.size, None).run(checks, session, results=results)
+    assert completed is (not failed_close)
+    assert results == (["prior"] if failed_close else ["prior", *(str(i) for i in range(len(checks)))])
 
 
 def test_interface_window_stops_submission_after_buffered_failure():

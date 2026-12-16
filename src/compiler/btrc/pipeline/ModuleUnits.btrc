@@ -7426,11 +7426,16 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		Vector<ParallelBodyOutcome> outcomes = [];
 		ParallelBodyOutcome missing = ParallelBodyOutcome(1);
 		try {
+			/* A slow heavy slice must not let later workers fill the
+			 * entire reply table with raw journals. The rolling window
+			 * preserves weighted dispatch and source-order replay. */
+			Vector<string> requests = [];
 			for slice in order {
 				int idx = slice.index;
 				outcomes.push(missing);
-				wave.submit(f"{declIndices.get(idx)}\t{memberStarts.get(idx)}\t{memberEnds.get(idx)}", -1);
+				requests.push(f"{declIndices.get(idx)}\t{memberStarts.get(idx)}\t{memberEnds.get(idx)}");
 			}
+			wave.submitGroups(requests);
 			for slice in order {
 				WorkerReply reply = wave.nextReply();
 				outcomes.set(slice.index, self.decodeSlice(codec, reply.payload));
@@ -7478,7 +7483,9 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		string failure = "";
 		Vector<string> pending = [];
 		try {
-			for (int i = 0; i < count; i++) { wave.submit(Strings.fromInt(i), -1); }
+			Vector<string> requests = [];
+			for (int i = 0; i < count; i++) { requests.push(Strings.fromInt(i)); }
+			wave.submitGroups(requests);
 			for (int i = 0; i < count; i++) {
 				string raw = wave.nextReply().payload;
 				if (results != null && raw.startsWith("O")) {

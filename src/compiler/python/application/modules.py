@@ -1296,7 +1296,9 @@ class ForkedVerificationChecks:
                 self.profile[f"{phase}-workers={workers.size}"] = 0.0
             requests = ((-1, {"op": "verify", "index": index}) for index in range(len(checks)))
             pending: list[str] = []
-            for _, reply in ModuleUnitCompiler._exchange(workers, requests):
+            # Keep raw replies bounded behind a slow early check. The owner
+            # still publishes semantic results only after every worker exits.
+            for _, reply in ModuleUnitCompiler._exchange(workers, requests, window=2 * workers.size):
                 if not reply.get("ok") or (results is not None and not isinstance(reply.get("value"), str)):
                     # Recreate diagnostics on the owner with the original
                     # source objects and exactly the serial failure order.
